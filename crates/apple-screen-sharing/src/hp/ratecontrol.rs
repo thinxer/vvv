@@ -145,12 +145,14 @@ impl RateController {
             .fold(f64::INFINITY, f64::min);
         let queueing = fb.owrd - floor;
 
-        let bwe = match fb.bwe_bps {
-            0 => f64::from(self.cfg.max_bps),
-            b => f64::from(b).clamp(f64::from(self.cfg.min_bps), f64::from(self.cfg.max_bps)),
+        let ceiling = if fb.bwe_bps == 0 {
+            f64::from(self.cfg.max_bps)
+        } else {
+            (f64::from(fb.bwe_bps) * BWE_HEADROOM)
+                .clamp(f64::from(self.cfg.min_bps), f64::from(self.cfg.max_bps))
         };
         let before = self.target;
-        self.adjust(bwe, queueing, dt, now);
+        self.adjust(ceiling, queueing, dt, now);
         tracing::debug!(
             bwe_kbps = fb.bwe_bps / 1000,
             owrd_ms = (fb.owrd * 1e3).round(),
@@ -162,16 +164,15 @@ impl RateController {
         );
     }
 
-    fn adjust(&mut self, bwe: f64, queueing: f64, dt: f64, now: Duration) {
-        if queueing > QUEUE_HIGH || bwe * BWE_HEADROOM < self.target {
+    fn adjust(&mut self, ceiling: f64, queueing: f64, dt: f64, now: Duration) {
+        if queueing > QUEUE_HIGH || ceiling < self.target {
             if self
                 .last_decrease
                 .is_none_or(|t| now.saturating_sub(t) >= MIN_DECREASE_GAP)
             {
-                self.decrease_to((self.target * DECREASE_FACTOR).min(bwe * BWE_HEADROOM), now);
+                self.decrease_to((self.target * DECREASE_FACTOR).min(ceiling), now);
             }
         } else if queueing < QUEUE_LOW {
-            let ceiling = bwe * BWE_HEADROOM;
             self.target = (self.target * (1.0 + RAMP_PER_SEC * dt))
                 .min(ceiling)
                 .max(self.target);
@@ -218,7 +219,9 @@ impl RateController {
     }
 
     fn report(&mut self) -> Option<u32> {
-        if (self.target - self.reported).abs() >= self.reported * REPORT_STEP {
+        if (self.target - self.reported).abs() >= self.reported * REPORT_STEP
+            || (self.target == f64::from(self.cfg.max_bps) && self.target != self.reported)
+        {
             self.reported = self.target;
             Some(self.reported as u32)
         } else {
@@ -351,6 +354,30 @@ mod tests {
             rc.target_bps() <= 44_000_000 * 9 / 10 + 1,
             "follows BWE drop to 44 Mbit/s"
         );
+    }
+
+    #[test]
+    fn receiver_headroom_precedes_the_server_cap() {
+        let cap = 8_000_000;
+        let mut rc = RateController::new(RateConfig {
+            min_bps: 1_000_000,
+            start_bps: cap,
+            max_bps: cap,
+        });
+        let ev = parse(&hex(CAPPED[2].1)).unwrap();
+        let RtcpEvent::RateControl { data, .. } = &ev[0] else {
+            unreachable!()
+        };
+        let mut fb = RateFeedback::parse(data).unwrap();
+        for (bps, expected) in [(0, cap), (4_336_000, 3_902_400), (10_352_000, cap)] {
+            fb.bwe_bps = bps;
+            for _ in 0..200 {
+                let now = rc.last_feedback.unwrap_or_default() + Duration::from_millis(100);
+                rc.on_feedback(&fb, now);
+                rc.report();
+            }
+            assert_eq!(rc.target_bps(), expected);
+        }
     }
 
     #[test]

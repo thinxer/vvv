@@ -38,7 +38,7 @@ Use local Cargo path dependencies. These demo APIs may change. Cargo generates N
 
 One Apple viewer and multiple RDP viewers can share a guest. The primary controls guest input and resolution. Observers see an aspect-fitted desktop and the primary’s cursor, and can click **Take control**. Guest DPI requests reach the virtual display; applying those requests to desktop UI is guest policy.
 
-Both NVENC encoders default to 8 Mbps CBR per stream. Set `--avg-bitrate BPS` on `vvv serve` to override it. Supported GPU surfaces go directly to the encoder after device-side conversion. Software and legacy bitmap paths can use CPU copies. Apple audio currently carries silence.
+Both NVENC encoders default to 8 Mbps per stream. On RDP, `--avg-bitrate BPS` sets the CBR target. On Apple High Performance, it sets the initial and maximum CBR target. Receiver feedback can lower the target as network conditions change. Supported GPU surfaces go directly to the encoder after device-side conversion. Software and legacy bitmap paths can use CPU copies. Apple audio currently carries silence.
 
 The combined receiver defaults to loopback. To test over a trusted LAN, pass `-- --listen HOST_IP:5990`. Apple uses TCP 5990 for control and UDP 5992/5994 for media. RDP defaults to TCP 3389. Apple accepts arbitrary credentials only with `--dev-login`. Configure an SRP verifier with `vvv set-password --session NAME -- --user USER` for password verification. RDP accepts development connections without credentials even when Apple uses SRP. The workspace launcher preserves the RDP-only mode’s all-IPv4 bind. Pass `-- --listen [::]:5990` for a dual-stack address. All three modes use the same receiver executable.
 

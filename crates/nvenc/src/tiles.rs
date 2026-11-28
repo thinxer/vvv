@@ -37,8 +37,6 @@ pub(super) trait Backend {
     fn set_bitrate(&mut self, bps: u64) -> bool;
 }
 
-const RATE_MIN_CHANGE: f64 = 0.15;
-
 /// Longest gap between coded pictures. The viewer FIRs ("No video displayed timeout") after
 /// ~5 s without video, which a static screen would otherwise trigger.
 const HEARTBEAT: Duration = Duration::from_secs(1);
@@ -53,9 +51,7 @@ struct RateState {
 impl RateState {
     fn take_due(&mut self) -> Option<u64> {
         let bps = self.pending?;
-        if let Some(cur) = self.current
-            && (bps as f64 - cur as f64).abs() < cur as f64 * RATE_MIN_CHANGE
-        {
+        if self.current == Some(bps) {
             self.pending = None;
             return None;
         }

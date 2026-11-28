@@ -2,7 +2,7 @@
 //! The High Performance media pipeline: capture, encode, packetize, SRTP, and RTCP handling.
 
 use std::net::{SocketAddr, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -38,8 +38,8 @@ pub(super) struct MediaParams<B: FrameBuffer> {
     pub(super) peer: SocketAddr,
     pub(super) port: u16,
     pub(super) encoder: Arc<dyn EncoderFactory<B>>,
-    /// hp.bitrate was configured: use it as the rate controller's starting point.
-    pub(super) fixed_bitrate: Option<u64>,
+    /// Optional ceiling for the adaptive encoder target.
+    pub(super) bitrate_cap: Option<u64>,
     pub(super) ssrc: u32,
     pub(super) remote_ssrc: u32,
     pub(super) payload_type: u8,
@@ -204,8 +204,20 @@ fn pct(v: &mut [f64], q: f64) -> Option<f64> {
         .map(|x| (x * 10.0).round() / 10.0)
 }
 
+/// Keep the first datagram immediate and spread larger pictures over at most half
+/// a 60 Hz interval. Streamed strips each consume at most their share of that budget.
+fn packet_offset(sent_bytes: u64, coded_bytes: u64, target_bps: u32, parts: usize) -> Duration {
+    if coded_bytes <= 2400 || sent_bytes == 0 {
+        return Duration::ZERO;
+    }
+    let fraction = sent_bytes.min(coded_bytes) as f64 / coded_bytes as f64;
+    let span = (coded_bytes as f64 * 8.0 / f64::from(target_bps)).min(0.008 / parts as f64);
+    Duration::from_secs_f64(span * fraction)
+}
+
 struct Sender {
     sock: UdpSocket,
+    pacing_bps: Arc<AtomicU32>,
     pk: Packetizer,
     tx: SrtpContext,
     ssrc: u32,
@@ -277,6 +289,9 @@ impl Sender {
         }
         let mut first_sent = None;
         let (mut bytes, mut errors) = (0u64, 0u64);
+        let coded_bytes = out.tiles.iter().map(|tile| tile.data.len() as u64).sum();
+        let parts = if out.strip.is_some() { self.tiles } else { 1 };
+        let target = self.pacing_bps.load(Ordering::Relaxed);
         let emit = |mut pkt: Vec<u8>| {
             if self.tx.protect_rtp(&mut pkt).is_err() {
                 errors += 1;
@@ -284,6 +299,10 @@ impl Sender {
             }
             self.packets = self.packets.wrapping_add(1);
             self.octets = self.octets.wrapping_add(pkt.len() as u32);
+            let deadline = t0 + packet_offset(bytes, coded_bytes, target, parts);
+            if let Some(wait) = deadline.checked_duration_since(Instant::now()) {
+                std::thread::sleep(wait);
+            }
             bytes += pkt.len() as u64;
             // The marker is the last packet of this tile. Record only successful sends.
             let marker = pkt[1] & 0x80 != 0;
@@ -448,9 +467,9 @@ pub(super) fn run_media<B: FrameBuffer>(p: MediaParams<B>, stop: &AtomicBool) ->
         "encoder returned a different HEVC strip layout"
     );
     let mut rate_cfg = RateConfig::default();
-    if let Some(bps) = p.fixed_bitrate {
-        rate_cfg.start_bps = bps.min(u32::MAX as u64) as u32;
-        rate_cfg.min_bps = rate_cfg.start_bps;
+    if let Some(bps) = p.bitrate_cap {
+        rate_cfg.start_bps = bps.clamp(1, u32::MAX as u64) as u32;
+        rate_cfg.min_bps = rate_cfg.min_bps.min(rate_cfg.start_bps);
         rate_cfg.max_bps = rate_cfg.start_bps;
     }
     let mut rc = RateController::new(rate_cfg);
@@ -477,7 +496,9 @@ pub(super) fn run_media<B: FrameBuffer>(p: MediaParams<B>, stop: &AtomicBool) ->
         payload_limit = packet_config.mtu_payload,
         "HP video packet sizing"
     );
+    let pacing_bps = Arc::new(AtomicU32::new(rc.target_bps()));
     let sender = Sender {
+        pacing_bps: pacing_bps.clone(),
         sent: sent.clone(),
         sock: sock.try_clone()?,
         pk: Packetizer::new(packet_config),
@@ -505,6 +526,7 @@ pub(super) fn run_media<B: FrameBuffer>(p: MediaParams<B>, stop: &AtomicBool) ->
         &mut cap,
         &mut enc,
         &mut rc,
+        &pacing_bps,
         &mut rx,
         first,
         start,
@@ -555,6 +577,7 @@ fn media_loop<B: FrameBuffer>(
     cap: &mut Source<B>,
     enc: &mut Encoder<B>,
     rc: &mut RateController,
+    pacing_bps: &AtomicU32,
     rx: &mut RtcpFeedback,
     first: crate::capture::Frame<B>,
     start: Instant,
@@ -608,6 +631,7 @@ fn media_loop<B: FrameBuffer>(
         }
 
         drain_rtcp(sock, rx, enc, rc, start, &mut stats, sent);
+        pacing_bps.store(rc.target_bps(), Ordering::Relaxed);
         rx.check_timeout(start, Instant::now())?;
 
         if last_log.elapsed() >= Duration::from_secs(5) {
@@ -804,6 +828,20 @@ fn drain_rtcp<B: FrameBuffer>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packet_deadlines_fit_one_frame_budget() {
+        assert_eq!(packet_offset(0, 100_000, 1_000_000, 1), Duration::ZERO);
+        assert_eq!(packet_offset(1200, 2000, 1_000_000, 1), Duration::ZERO);
+        assert_eq!(
+            packet_offset(50_000, 100_000, 1_000_000, 1),
+            Duration::from_millis(4)
+        );
+        assert_eq!(
+            packet_offset(26_000, 25_000, 1_000_000, 4),
+            Duration::from_millis(2)
+        );
+    }
 
     fn protected_report(tx: &mut SrtpContext, malformed: bool) -> Vec<u8> {
         let mut pkt = vec![0x80, rtcp::PT_RR, 0, 1, 0, 0, 0, 7];
