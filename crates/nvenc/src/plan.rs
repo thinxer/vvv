@@ -33,10 +33,15 @@ pub struct Planner {
     pics: u64,
     /// Backends that can't reference across skipped tiles code all tiles whenever any changed.
     per_tile_skip: bool,
+    tile_count: usize,
 }
 
 impl Planner {
     pub fn new(per_tile_skip: bool) -> Self {
+        Self::with_count(per_tile_skip, TILE_COUNT)
+    }
+
+    pub(crate) fn with_count(per_tile_skip: bool, tile_count: usize) -> Self {
         Self {
             refresh: true,
             intra: 0,
@@ -44,13 +49,14 @@ impl Planner {
             last: [0; TILE_COUNT],
             pics: 0,
             per_tile_skip,
+            tile_count,
         }
     }
 
     /// `None`: full refresh (IDR on tile 0, intra on the rest). `Some(t)`: intra-code tile `t`.
     pub fn request_keyframe(&mut self, tile: Option<usize>) {
         match tile {
-            Some(t) if t < TILE_COUNT => self.intra |= 1 << t,
+            Some(t) if t < self.tile_count => self.intra |= 1 << t,
             _ => self.refresh = true,
         }
     }
@@ -69,7 +75,7 @@ impl Planner {
         let pics: Vec<TilePic> = if std::mem::take(&mut self.refresh) {
             self.intra = 0;
             self.pics = 0;
-            (0..TILE_COUNT)
+            (0..self.tile_count)
                 .map(|tile| TilePic {
                     tile,
                     kind: if tile == 0 {
@@ -80,18 +86,18 @@ impl Planner {
                 })
                 .collect()
         } else {
-            let stale = (0..TILE_COUNT)
+            let stale = (0..self.tile_count)
                 .filter(|&t| self.pics - self.last[t] >= KEEPALIVE)
                 .fold(0u8, |m, t| m | 1 << t);
             let intra = std::mem::take(&mut self.intra);
             let mut mask = changed | intra | stale;
             if mask == 0 && heartbeat {
-                mask = 1 << (0..TILE_COUNT).min_by_key(|&t| self.last[t]).unwrap();
+                mask = 1 << (0..self.tile_count).min_by_key(|&t| self.last[t]).unwrap();
             }
             if !self.per_tile_skip && mask != 0 {
-                mask = (1 << TILE_COUNT) - 1;
+                mask = (1 << self.tile_count) - 1;
             }
-            (0..TILE_COUNT)
+            (0..self.tile_count)
                 .filter(|t| mask & (1 << t) != 0)
                 .map(|tile| TilePic {
                     tile,
@@ -159,6 +165,15 @@ mod tests {
         p.request_heartbeat();
         assert_eq!(kinds(&p.plan(0b0001)), [(0, Inter)]);
         assert!(p.plan(0).is_empty());
+    }
+
+    #[test]
+    fn single_picture_stream() {
+        let mut p = Planner::with_count(false, 1);
+        assert_eq!(kinds(&p.plan(0)), [(0, Idr)]);
+        assert_eq!(kinds(&p.plan(1)), [(0, Inter)]);
+        p.request_heartbeat();
+        assert_eq!(kinds(&p.plan(0)), [(0, Inter)]);
     }
 
     #[test]

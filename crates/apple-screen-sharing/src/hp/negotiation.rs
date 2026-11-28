@@ -11,6 +11,7 @@ use plist::{Dictionary, Value as Plist};
 
 use super::proto::{Writer, fields};
 
+pub const MODE_LOW_BANDWIDTH_VIDEO: i64 = 5;
 pub const MODE_VIDEO: i64 = 7;
 pub const MODE_AUDIO: i64 = 8;
 /// RTP payload type Apple's negotiator maps to HEVC (codec type 102).
@@ -433,7 +434,7 @@ pub fn answer(offer: &Offer, params: &AnswerParams) -> Result<Answer> {
         ..Default::default()
     };
     let (payload_type, tiles) = match offer.mode {
-        MODE_VIDEO => {
+        MODE_VIDEO | MODE_LOW_BANDWIDTH_VIDEO => {
             let s = o
                 .screen
                 .as_ref()
@@ -449,7 +450,15 @@ pub fn answer(offer: &Offer, params: &AnswerParams) -> Result<Answer> {
                 formats: 128,
                 preferred_format: Some(0),
             });
-            let tiles = s.tiles_per_frame.unwrap_or(1);
+            let tiles = if offer.mode == MODE_LOW_BANDWIDTH_VIDEO {
+                1
+            } else {
+                s.tiles_per_frame.unwrap_or(1)
+            };
+            anyhow::ensure!(
+                matches!(tiles, 1 | 4),
+                "unsupported HEVC tile count {tiles}"
+            );
             blob.audio = Some(AudioSettings {
                 audio_unit_model: Some(0),
                 use_sbr: true,
@@ -555,6 +564,22 @@ mod tests {
         }
         let ci = CallInfo::parse(&Offer::parse(OFFER7).unwrap().remote.encode()).unwrap();
         assert_eq!(ci.framework_version, "2235.63.5.2");
+    }
+
+    #[test]
+    fn constrained_offer_selects_a_single_hevc_picture() {
+        let mut offer = Offer::parse(OFFER7).unwrap();
+        offer.mode = MODE_LOW_BANDWIDTH_VIDEO;
+        let params = AnswerParams {
+            ssrc: 16,
+            local: None,
+            stream_size: (1280, 720),
+        };
+        let result = answer(&offer, &params).unwrap();
+        assert_eq!(result.tiles, 1);
+        assert_eq!(result.payload_type, PAYLOAD_HEVC as u8);
+        let blob = MediaBlob::parse(&sample_blob(&result.bytes)).unwrap();
+        assert_eq!(blob.screen.unwrap().tiles_per_frame, Some(1));
     }
 
     #[test]

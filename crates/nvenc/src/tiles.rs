@@ -99,7 +99,7 @@ impl<B: Backend> Tiles<B> {
         Ok(Self {
             backend,
             layout,
-            planner: Planner::new(per_tile_skip),
+            planner: Planner::with_count(per_tile_skip, layout.tile_count),
             rate: RateState {
                 current: cfg.bitrate_bps,
                 pending: None,
@@ -167,7 +167,7 @@ impl<B: Backend> Tiles<B> {
             }
         };
         let changed = match detected {
-            Some(c) => (0..TILE_COUNT)
+            Some(c) => (0..self.layout.tile_count)
                 .filter(|&t| c[t])
                 .fold(0u8, |m, t| m | 1 << t),
             _ => self.layout.tiles_touched(&frame.damage),

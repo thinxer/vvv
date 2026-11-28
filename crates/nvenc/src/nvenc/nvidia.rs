@@ -15,7 +15,7 @@ struct Slot {
 
 pub(super) struct Nvidia {
     input: Handle,
-    slots: [Slot; super::TILE_COUNT],
+    slots: [Slot; crate::TILE_COUNT],
     params: NV_ENC_INITIALIZE_PARAMS,
     config: NV_ENC_CONFIG,
     pts: u64,
@@ -82,7 +82,7 @@ impl Nvidia {
         c.rcParams.set_enableLookahead(0);
         c.rcParams.set_zeroReorderDelay(1);
         let bitrate = u32::try_from(cfg.bitrate_bps.context("missing average bitrate")?)?;
-        let picture_rate = cfg.fps * super::TILE_COUNT as u32;
+        let picture_rate = cfg.fps * layout.tile_count as u32;
         ensure!(picture_rate > 0 && bitrate > 0, "invalid encoder rate");
         c.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
         c.rcParams.averageBitRate = bitrate;

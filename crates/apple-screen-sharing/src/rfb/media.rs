@@ -73,6 +73,16 @@ pub trait HpBackend: Send + Sync {
         peer: SocketAddr,
         config: MediaStreamConfig,
     ) -> Result<Option<MediaAnswer>>;
+    /// Configure media for an accepted TCP connection, including its local endpoint.
+    fn configure_on(
+        &self,
+        session: super::SessionId,
+        _local: SocketAddr,
+        peer: SocketAddr,
+        config: MediaStreamConfig,
+    ) -> Result<Option<MediaAnswer>> {
+        self.configure(session, peer, config)
+    }
     /// Called only after the negotiated media answer has been written successfully.
     fn answer_sent(&self, _session: super::SessionId) {}
     /// False once media started by `session` has stopped on its own (e.g. RTCP timeout).

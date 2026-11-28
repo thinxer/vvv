@@ -159,6 +159,16 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
         peer: SocketAddr,
         config: MediaStreamConfig,
     ) -> Result<Option<MediaAnswer>> {
+        self.configure_on(session, self.media_bind, peer, config)
+    }
+
+    fn configure_on(
+        &self,
+        session: SessionId,
+        local: SocketAddr,
+        peer: SocketAddr,
+        config: MediaStreamConfig,
+    ) -> Result<Option<MediaAnswer>> {
         let display = self.external.display();
         let stream_size = (u32::from(display.pixels.0), u32::from(display.pixels.1));
         let video = Offer::parse(&config.video1.offer).context("parsing video offer")?;
@@ -203,7 +213,12 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
         let peer_ip = canonical_ip(peer.ip());
         let mut video_peer = peer;
         video_peer.set_port(self.port);
-        let mut bind = self.media_bind;
+        // A connected viewer UDP socket expects the same server IP it dialed over TCP.
+        let mut bind = if self.media_bind.ip().is_unspecified() {
+            local
+        } else {
+            self.media_bind
+        };
         if bind.ip().is_unspecified() && bind.is_ipv4() != video_peer.is_ipv4() {
             bind = if video_peer.is_ipv4() {
                 (std::net::Ipv4Addr::UNSPECIFIED, 0).into()

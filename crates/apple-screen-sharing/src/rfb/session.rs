@@ -36,6 +36,7 @@ const FRAME_INTERVAL: Duration = Duration::from_millis(33);
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 const ENCRYPTION_METHOD: u32 = 1;
 const MAX_RECTS: usize = 64;
+const HP_OFFER_GRACE: Duration = Duration::from_secs(2);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
 type Rect = (u16, u16, u16, u16);
@@ -45,6 +46,7 @@ type StreamKeys = Arc<Mutex<Option<([u8; 16], [u8; 16])>>>;
 pub async fn run(mut stream: TcpStream, cfg: Arc<Config>, id: SessionId) -> Result<()> {
     stream.set_nodelay(true)?;
     set_keepalive(&stream);
+    let local = stream.local_addr()?;
     let peer = stream.peer_addr()?;
     let source = blocking(|| (cfg.frame_source)()).context("creating frame source")?;
     let (w, h) = source.size();
@@ -54,18 +56,31 @@ pub async fn run(mut stream: TcpStream, cfg: Arc<Config>, id: SessionId) -> Resu
     let mut permit = None;
     let admission = async {
         if let Some(slot) = &cfg.viewer_slot {
-            permit = Some(slot.clone().try_lock_owned()
-                .map_err(|_| anyhow!("An Apple Screen Sharing viewer is already connected"))?);
+            permit = Some(
+                slot.clone()
+                    .try_lock_owned()
+                    .map_err(|_| anyhow!("An Apple Screen Sharing viewer is already connected"))?,
+            );
         }
         Ok(())
     };
     let handshake = handshake::run_with_admission(
-        &mut stream, &cfg.auth, w, h, &PixelFormat::NATIVE, &cfg.name, &cmds, admission,
+        &mut stream,
+        &cfg.auth,
+        w,
+        h,
+        &PixelFormat::NATIVE,
+        &cfg.name,
+        &cmds,
+        admission,
     );
-    let hs = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake).await
+    let hs = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake)
+        .await
         .map_err(|_| anyhow!("handshake timed out after {HANDSHAKE_TIMEOUT:?}"))??;
-    let Some(hs) = hs else { return Ok(()); };
-    info!(user = %hs.username, flags = format_args!("{:#04x}", hs.client_flags), ?cmds, "session started");
+    let Some(hs) = hs else {
+        return Ok(());
+    };
+    info!(%local, user = %hs.username, flags = format_args!("{:#04x}", hs.client_flags), ?cmds, "session started");
 
     let (rd, wr) = stream.into_split();
     let (tx, mut rx) = mpsc::channel(256);
@@ -96,6 +111,7 @@ pub async fn run(mut stream: TcpStream, cfg: Arc<Config>, id: SessionId) -> Resu
         media_active: false,
         cfg: cfg.clone(),
         peer,
+        local,
         auth_key: hs.session_key,
         out: Output { wr, enc: None },
         keys,
@@ -112,6 +128,8 @@ pub async fn run(mut stream: TcpStream, cfg: Arc<Config>, id: SessionId) -> Resu
         cursor_pos: None,
         device_info_sent: false,
         hp_offered: false,
+        hp_offer_deadline: None,
+        deferred_frame: false,
         hp_restarting: false,
         last_first_frame_mismatch: None,
         unsupported_size: None,
@@ -240,6 +258,7 @@ struct Session {
     media_active: bool,
     cfg: Arc<Config>,
     peer: SocketAddr,
+    local: SocketAddr,
     auth_key: [u8; 16],
     out: Output,
     keys: StreamKeys,
@@ -256,6 +275,8 @@ struct Session {
     cursor_pos: Option<(u16, u16)>,
     device_info_sent: bool,
     hp_offered: bool,
+    hp_offer_deadline: Option<tokio::time::Instant>,
+    deferred_frame: bool,
     /// HP media was stopped on purpose for a display change; a new msg 28 is expected.
     hp_restarting: bool,
     last_first_frame_mismatch: Option<CaptureSizeMismatch>,
@@ -287,6 +308,9 @@ impl Session {
                     .find(|e| *e == ENC_ZLIB || *e == ENC_RAW)
                     .unwrap_or(ENC_RAW);
                 self.encodings = list;
+                if !self.supports(ENC_MEDIA_STREAM) {
+                    self.hp_offer_deadline = None;
+                }
                 if let Some(display) = self.pending_display_info.take() {
                     self.send_display_info(display).await?;
                 }
@@ -502,6 +526,20 @@ impl Session {
                 .await?;
             debug!(len = text.len(), "sent ServerCutText");
         }
+        if self
+            .hp_offer_deadline
+            .is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
+        {
+            self.hp_offer_deadline = None;
+        }
+        if self.deferred_frame && self.hp_offer_deadline.is_none() {
+            self.deferred_frame = false;
+            if !self.media_active {
+                return self
+                    .send_frame(&[(0, 0, self.fb_size.0, self.fb_size.1)])
+                    .await;
+            }
+        }
         if changed && (self.pending.is_some() || self.auto.is_some()) {
             self.pending = None;
             let rects = damage_rects(self.source.damage(), self.fb_size);
@@ -513,6 +551,11 @@ impl Session {
     }
 
     async fn send_frame(&mut self, rects: &[Rect]) -> Result<()> {
+        // A large Standard update can block this handler while the HP reply is queued.
+        if self.hp_offer_deadline.is_some() {
+            self.deferred_frame = true;
+            return Ok(());
+        }
         // With HP active, fb_size follows the applied display mode while the paused source
         // still holds a frame at the old size.
         let f = self.source.frame();
@@ -761,10 +804,14 @@ impl Session {
         self.out.send(&media::ports_update(&ports)).await?;
         info!(?ports, "sent media stream ports (1010 type 1)");
         self.hp_offered = true;
+        if !self.media_active {
+            self.hp_offer_deadline = Some(tokio::time::Instant::now() + HP_OFFER_GRACE);
+        }
         Ok(())
     }
 
     async fn media_stream_config(&mut self, raw: &[u8]) -> Result<()> {
+        self.hp_offer_deadline = None;
         let Some(hp) = self.cfg.hp.clone() else {
             warn!(
                 len = raw.len(),
@@ -780,7 +827,7 @@ impl Session {
                     video2 = config.video2.is_some(),
                     "MediaStreamConfiguration"
                 );
-                match blocking(|| hp.configure(self.id, self.peer, config)) {
+                match blocking(|| hp.configure_on(self.id, self.local, self.peer, config)) {
                     Ok(Some(answer)) => {
                         self.media_active = true;
                         self.hp_restarting = false;
@@ -1618,15 +1665,28 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn msg29_before_encodings_defers_display_info() {
         let (mut client, server) = start(test_config()).await.unwrap();
-        client.write_all(include_bytes!("../../tests/fixtures/msg29-0.bin")).await.unwrap();
+        client
+            .write_all(include_bytes!("../../tests/fixtures/msg29-0.bin"))
+            .await
+            .unwrap();
         let mut encodings = vec![2, 0, 0, 1];
         encodings.extend_from_slice(&pseudo::ENC_DISPLAY_INFO.to_be_bytes());
         client.write_all(&encodings).await.unwrap();
-        let payload = apple::encode_display_info(64, 48, 0, &[apple::DisplayInfoEntry {
-            display_id: 1, pixel_width: 64, pixel_height: 48,
-        }]);
+        let payload = apple::encode_display_info(
+            64,
+            48,
+            0,
+            &[apple::DisplayInfoEntry {
+                display_id: 1,
+                pixel_width: 64,
+                pixel_height: 48,
+            }],
+        );
         let expected = pseudo::single_rect(0, 0, 64, 48, pseudo::ENC_DISPLAY_INFO, &payload);
-        read_until(&mut client, "deferred display info", |got| has_seq(got, &expected)).await;
+        read_until(&mut client, "deferred display info", |got| {
+            has_seq(got, &expected)
+        })
+        .await;
         drop(client);
         server.await.unwrap().unwrap();
     }

@@ -59,18 +59,57 @@ pub(super) fn receive(sock: &UdpSocket, buf: &mut [u8]) -> io::Result<(usize, Op
     }
 }
 
+struct CachedRtp {
+    sequence: u16,
+    bytes: Vec<u8>,
+    last_retry: Option<std::time::Instant>,
+}
+
 pub(super) struct SentTiles {
+    // Only server-generated SSRCs enter this map. Keep a bounded ring per strip.
+    packets: std::collections::HashMap<u32, Vec<Option<CachedRtp>>>,
     reports: std::collections::VecDeque<(u32, u32, SystemTime)>,
-    slots: Vec<Option<(u16, SystemTime)>>,
+    slots: Vec<Option<(u32, SystemTime)>>,
 }
 
 impl SentTiles {
     pub(super) fn new() -> Self {
         Self {
+            packets: Default::default(),
             slots: vec![None; 4096],
             reports: Default::default(),
         }
     }
+    pub(super) fn remember_rtp(&mut self, bytes: Vec<u8>) {
+        let sequence = u16::from_be_bytes([bytes[2], bytes[3]]);
+        let ssrc = u32::from_be_bytes(bytes[8..12].try_into().unwrap());
+        let slots = self
+            .packets
+            .entry(ssrc)
+            .or_insert_with(|| std::iter::repeat_with(|| None).take(2048).collect());
+        let index = usize::from(sequence) % slots.len();
+        slots[index] = Some(CachedRtp {
+            sequence,
+            bytes,
+            last_retry: None,
+        });
+    }
+
+    pub(super) fn retry_rtp(&mut self, ssrc: u32, sequence: u16) -> Option<Vec<u8>> {
+        let slots = self.packets.get_mut(&ssrc)?;
+        let index = usize::from(sequence) % slots.len();
+        let packet = slots[index].as_mut()?;
+        if packet.sequence != sequence
+            || packet
+                .last_retry
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(20))
+        {
+            return None;
+        }
+        packet.last_retry = Some(std::time::Instant::now());
+        Some(packet.bytes.clone())
+    }
+
     pub(super) fn remember_report(&mut self, ssrc: u32, lsr: u32, at: SystemTime) {
         if self.reports.len() == 32 {
             self.reports.pop_front();
@@ -90,14 +129,14 @@ impl SentTiles {
         let peer_delay = Duration::from_secs_f64(f64::from(dlsr) / 65536.0);
         Some(elapsed.checked_sub(peer_delay)?.as_secs_f64() * 1000.0)
     }
-    pub(super) fn sent(&mut self, don: u16, time: SystemTime) {
-        let index = usize::from(don) % self.slots.len();
-        self.slots[index] = Some((don, time));
+    pub(super) fn sent(&mut self, key: u32, time: SystemTime) {
+        let index = key as usize % self.slots.len();
+        self.slots[index] = Some((key, time));
     }
-    pub(super) fn ack(&mut self, don: u16, arrival: SystemTime) -> Option<f64> {
-        let index = usize::from(don) % self.slots.len();
+    pub(super) fn ack(&mut self, key: u32, arrival: SystemTime) -> Option<f64> {
+        let index = key as usize % self.slots.len();
         let (stored, sent) = self.slots[index]?;
-        if stored != don {
+        if stored != key {
             return None;
         }
         let delay = arrival.duration_since(sent).ok()?;
@@ -115,15 +154,18 @@ mod tests {
         let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
         enable(&sock).unwrap();
         let mut tiles = SentTiles::new();
-        tiles.sent(u16::MAX, SystemTime::now());
+        tiles.sent(u32::MAX, SystemTime::now());
         sock.send_to(&[7], sock.local_addr().unwrap()).unwrap();
         std::thread::sleep(Duration::from_millis(50));
         let (len, arrival) = receive(&sock, &mut [0; 4]).unwrap();
         let arrival = arrival.unwrap();
         assert_eq!(len, 1);
         assert!(arrival.elapsed().unwrap() >= Duration::from_millis(40));
-        assert!(tiles.ack(u16::MAX, arrival).is_some());
-        assert!(tiles.ack(u16::MAX, arrival).is_none());
+        assert!(tiles.ack(u32::MAX, arrival).is_some());
+        assert!(tiles.ack(u32::MAX, arrival).is_none());
+        tiles.sent(0x1234_5678, arrival);
+        assert!(tiles.ack(0x5678, arrival).is_none());
+        assert_eq!(tiles.ack(0x1234_5678, arrival), Some(0.0));
         tiles.sent(0, arrival);
         tiles.sent(4096, arrival);
         assert!(tiles.ack(0, arrival).is_none());

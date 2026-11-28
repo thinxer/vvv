@@ -18,6 +18,7 @@ pub struct TileLayout {
     pub width: u32,
     pub height: u32,
     pub tile_height: u32,
+    pub tile_count: usize,
 }
 
 impl TileLayout {
@@ -27,6 +28,16 @@ impl TileLayout {
             width,
             height,
             tile_height,
+            tile_count: TILE_COUNT,
+        }
+    }
+
+    pub fn single(width: u32, height: u32) -> Self {
+        Self {
+            width,
+            height,
+            tile_height: height,
+            tile_count: 1,
         }
     }
 
@@ -47,7 +58,7 @@ impl TileLayout {
         for r in rects.iter().filter(|r| r.width > 0 && r.height > 0) {
             let first = (r.y / self.tile_height) as usize;
             let last = ((r.y + r.height - 1) / self.tile_height) as usize;
-            for t in first..=last.min(TILE_COUNT - 1) {
+            for t in first..=last.min(self.tile_count - 1) {
                 mask |= 1 << t;
             }
         }

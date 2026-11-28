@@ -66,11 +66,7 @@ impl Default for EncoderConfig {
 }
 impl apple_screen_sharing::encode::EncoderFactory<capture::DmabufBuffer> for EncoderConfig {
     fn open(&self, layout: TileLayout) -> anyhow::Result<Encoder<capture::DmabufBuffer>> {
-        Ok(Box::new(NvencEncoder::new(
-            layout.width,
-            layout.height,
-            self,
-        )?))
+        Ok(Box::new(NvencEncoder::with_layout(layout, self)?))
     }
 }
 impl EncoderConfig {

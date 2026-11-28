@@ -3,7 +3,7 @@ use super::convert::{Coeffs, Planes, bgrx_to_yuv};
 use super::plan::{PicKind, TilePic};
 use super::tiles::{Backend, Tiles};
 use super::{
-    Chroma, EncodedFrame, EncodedTile, EncoderConfig, Primaries, TILE_COUNT, TileLayout, Transfer,
+    Chroma, EncodedFrame, EncodedTile, EncoderConfig, Primaries, TileLayout, Transfer,
     VideoEncoder, nal,
 };
 use crate::capture::Frame;
@@ -38,7 +38,7 @@ impl Session {
             cfg.chroma == Chroma::Yuv420
                 && layout.width % 2 == 0
                 && layout.height % 2 == 0
-                && layout.tile_rows(TILE_COUNT - 1) >= 2,
+                && layout.tile_rows(layout.tile_count - 1) >= 2,
             "NVENC requires even HEVC 4:2:0 tiles"
         );
         let handle = Nvidia::open(layout, cfg)?;
@@ -59,7 +59,10 @@ impl Session {
 
 impl NvencEncoder {
     pub fn new(w: u32, h: u32, cfg: &EncoderConfig) -> Result<Self> {
-        let layout = TileLayout::new(w, h);
+        Self::with_layout(TileLayout::new(w, h), cfg)
+    }
+
+    pub(crate) fn with_layout(layout: TileLayout, cfg: &EncoderConfig) -> Result<Self> {
         let session = Session::new(layout, cfg)?;
         Ok(Self {
             tiles: Tiles::new(session, layout, cfg, false, Duration::from_secs(1))?,

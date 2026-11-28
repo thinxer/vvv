@@ -62,6 +62,10 @@ struct Stats {
     burst_gaps_ms: Vec<f64>,
     unmatched: u64,
     other_rtcp: u64,
+    nack_requests: u64,
+    retransmitted: u64,
+    last_nack: Option<Instant>,
+    repair_ms: Vec<f64>,
     /// Latest receiver feedback (RCTL): bandwidth estimate and one-way relative delay.
     feedback: Option<RateFeedback>,
     last_refresh: Option<Instant>,
@@ -283,16 +287,26 @@ impl Sender {
             bytes += pkt.len() as u64;
             // The marker is the last packet of this tile. Record only successful sends.
             let marker = pkt[1] & 0x80 != 0;
-            let mut ledger = marker.then(|| self.sent.lock().unwrap());
-            let sent_at = ledger.as_ref().map(|_| SystemTime::now());
+            let sent_at = marker.then(SystemTime::now);
+            let len = pkt.len();
             let result = self.sock.send(&pkt);
             if first && first_sent.is_none() && result.is_ok() {
                 first_sent = Some(monotonic_now());
             }
-            if let Some(tracker) = ledger.as_mut() {
-                if result.is_ok() {
-                    tracker.sent(don, sent_at.unwrap());
+            if result.is_ok() {
+                let mut tracker = self.sent.lock().unwrap();
+                if let Some(at) = sent_at {
+                    // RootShell echoes the full RTP timestamp for a single-picture stream.
+                    let key = if self.tiles == 1 {
+                        self.frame_ts
+                    } else {
+                        u32::from(don)
+                    };
+                    tracker.sent(key, at);
                 }
+                tracker.remember_rtp(pkt);
+            }
+            if marker {
                 don = don.wrapping_add(1);
             }
             if let Err(e) = result {
@@ -300,7 +314,7 @@ impl Sender {
                 if errors == 1 && self.send_errors_logged < 10 {
                     self.send_errors_logged += 1;
                     warn!(
-                        len = pkt.len(),
+                        len,
                         frame_bytes = out.tiles.iter().map(|t| t.data.len()).sum::<usize>(),
                         "HP video send failed: {e}"
                     );
@@ -423,7 +437,11 @@ pub(super) fn run_media<B: FrameBuffer>(p: MediaParams<B>, stop: &AtomicBool) ->
             first_frame_mismatch: true,
         });
     }
-    let layout = TileLayout::new(w, h);
+    let layout = if p.tiles == 1 {
+        TileLayout::single(w, h)
+    } else {
+        TileLayout::new(w, h)
+    };
     let mut enc = p.encoder.open(layout)?;
     ensure!(
         enc.layout() == layout,
@@ -438,10 +456,10 @@ pub(super) fn run_media<B: FrameBuffer>(p: MediaParams<B>, stop: &AtomicBool) ->
     let mut rc = RateController::new(rate_cfg);
     enc.set_bitrate(rc.target_bps() as u64);
     ensure!(
-        u32::from(p.tiles) == crate::encode::TILE_COUNT as u32,
+        usize::from(p.tiles) == layout.tile_count,
         "answer has {} tiles, encoder produces {}",
         p.tiles,
-        crate::encode::TILE_COUNT
+        layout.tile_count
     );
     let mut rx = RtcpFeedback::new(&p.recv_key);
     info!(width = w, height = h, layout = ?enc.layout(), "HP encoder ready");
@@ -621,6 +639,9 @@ fn media_loop<B: FrameBuffer>(
                 bwe_mbps = ?stats.feedback.as_ref().map(|f| f.bwe_bps as f64 / 1e6),
                 owrd_ms = ?stats.feedback.as_ref().map(|f| (f.owrd * 1000.0).round()),
                 other_rtcp = stats.other_rtcp,
+                nack_requests = stats.nack_requests,
+                retransmitted = stats.retransmitted,
+                nack_to_resend_p95_ms = ?pct(&mut stats.repair_ms, 0.95),
                 send_errors = st.send_errors,
                 present_to_first_p50_ms = ?pct(&mut st.present_to_first_ms, 0.5),
                 present_to_first_p95_ms = ?pct(&mut st.present_to_first_ms, 0.95),
@@ -638,6 +659,7 @@ fn media_loop<B: FrameBuffer>(
                 send_p50_ms = ?pct(&mut st.send_ms, 0.5),
                 "HP stats"
             );
+            stats.repair_ms.clear();
             stats.ack_ms.clear();
             stats.unmatched = 0;
             stats.report_rtt_ms.clear();
@@ -649,7 +671,10 @@ fn media_loop<B: FrameBuffer>(
         }
 
         // Poll quickly while a frame waits for the encoder.
-        let wait = if held.is_some() { 2 } else { 20 };
+        let repairing = stats
+            .last_nack
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(1));
+        let wait = if held.is_some() || repairing { 2 } else { 20 };
         if let Some(f) = cap.next_frame(Duration::from_millis(wait))? {
             if let Some(p) = f.presented {
                 let ready = monotonic_now().saturating_sub(f.ready_at.elapsed());
@@ -693,6 +718,24 @@ fn drain_rtcp<B: FrameBuffer>(
             enc.set_bitrate(bps as u64);
         }
         match ev {
+            RtcpEvent::GenericNack {
+                media_ssrc,
+                sequences,
+            } => {
+                stats.last_nack = Some(Instant::now());
+                stats.nack_requests += sequences.len() as u64;
+                for sequence in sequences {
+                    let packet = sent.lock().unwrap().retry_rtp(media_ssrc, sequence);
+                    if let Some(packet) = packet
+                        && sock.send(&packet).is_ok()
+                    {
+                        stats.retransmitted += 1;
+                        if let Some(delay) = arrival.and_then(|at| at.elapsed().ok()) {
+                            stats.repair_ms.push(delay.as_secs_f64() * 1000.0);
+                        }
+                    }
+                }
+            }
             RtcpEvent::KeyframeRequest { .. } => {
                 stats.firs += 1;
                 if stats.last_refresh.is_none_or(|t| t.elapsed() >= FIR_DEDUPE) {
@@ -703,7 +746,12 @@ fn drain_rtcp<B: FrameBuffer>(
             }
             RtcpEvent::DonAck { don, .. } => {
                 stats.acks += 1;
-                if let Some(ms) = arrival.and_then(|t| sent.lock().unwrap().ack(don as u16, t)) {
+                let key = if enc.layout().tile_count == 1 {
+                    don
+                } else {
+                    u32::from(don as u16)
+                };
+                if let Some(ms) = arrival.and_then(|t| sent.lock().unwrap().ack(key, t)) {
                     stats.ack_ms.push(ms);
                     if let Some(at) = arrival {
                         let gap = stats

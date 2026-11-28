@@ -174,16 +174,30 @@ impl Packetizer {
     }
 
     /// Packetizes one strip without advancing the capture frame until its final strip.
-    pub fn packetize_strip(&mut self, tile: usize, au: &[u8], rtp_ts: u32,
-                           refresh: bool, last: bool, mut emit: impl FnMut(Vec<u8>)) {
+    pub fn packetize_strip(
+        &mut self,
+        tile: usize,
+        au: &[u8],
+        rtp_ts: u32,
+        refresh: bool,
+        last: bool,
+        mut emit: impl FnMut(Vec<u8>),
+    ) {
         self.emit_tile(tile, split_annexb(au), rtp_ts, refresh, last, &mut emit);
         if last {
             self.frame = self.frame.wrapping_add(1);
         }
     }
 
-    fn emit_tile(&mut self, i: usize, nals: Vec<&[u8]>, rtp_ts: u32,
-                 refresh: bool, last: bool, emit: &mut impl FnMut(Vec<u8>)) {
+    fn emit_tile(
+        &mut self,
+        i: usize,
+        nals: Vec<&[u8]>,
+        rtp_ts: u32,
+        refresh: bool,
+        last: bool,
+        emit: &mut impl FnMut(Vec<u8>),
+    ) {
         let payloads = self.payloads(nals, self.don, i, refresh, last);
         self.don = self.don.wrapping_add(1);
         let count = payloads.len() as u16;
@@ -236,7 +250,9 @@ impl Packetizer {
         refresh: bool,
         last_tile: bool,
     ) -> Vec<Vec<u8>> {
-        let donl = don.to_be_bytes();
+        // Only interleaved strips carry a decoding-order field in their HEVC payloads.
+        let order = don.to_be_bytes();
+        let donl: &[u8] = if self.cfg.tiles > 1 { &order } else { &[] };
         let mtu = self.cfg.mtu_payload;
         let nals: Vec<&[u8]> = nals
             .into_iter()
@@ -272,7 +288,7 @@ impl Packetizer {
             if ap.is_empty() {
                 ap = packet_buffer(mtu);
                 ap.extend_from_slice(&[(n[0] & 0x81) | NAL_AP << 1, n[1]]);
-                ap.extend_from_slice(&donl);
+                ap.extend_from_slice(donl);
             }
             ap.extend_from_slice(&(n.len() as u16).to_be_bytes());
             ap.extend_from_slice(n);
@@ -293,10 +309,10 @@ impl Packetizer {
             } else {
                 Cow::Borrowed(&n[2..])
             };
-            if body.len() + 4 <= mtu {
+            if body.len() + 2 + donl.len() <= mtu {
                 let mut p = packet_buffer(body.len() + 4);
                 p.extend_from_slice(&n[..2]);
-                p.extend_from_slice(&donl);
+                p.extend_from_slice(donl);
                 p.extend_from_slice(&body);
                 out.push(p);
                 continue;
@@ -310,7 +326,7 @@ impl Packetizer {
                 let mut p = packet_buffer(chunk.len() + 5);
                 p.extend_from_slice(&hdr);
                 p.push(start | end | nal_type(n));
-                p.extend_from_slice(&donl);
+                p.extend_from_slice(donl);
                 p.extend_from_slice(chunk);
                 out.push(p);
             }
@@ -364,10 +380,19 @@ mod tests {
     fn incremental_strips_match_complete_frame_packets() {
         let mut whole = Packetizer::new(cfg());
         let mut incremental = Packetizer::new(cfg());
-        let idr = annexb(&[nal(NAL_VPS, 12), nal(NAL_SPS, 20), nal(NAL_PPS, 8), nal(19, 4000)]);
+        let idr = annexb(&[
+            nal(NAL_VPS, 12),
+            nal(NAL_SPS, 20),
+            nal(NAL_PPS, 8),
+            nal(19, 4000),
+        ]);
         let inter = annexb(&[nal(1, 100)]);
         for refresh in [true, false] {
-            let first = if refresh { idr.as_slice() } else { inter.as_slice() };
+            let first = if refresh {
+                idr.as_slice()
+            } else {
+                inter.as_slice()
+            };
             let ts = if refresh { 1200 } else { 1600 };
             let expected = whole.packetize(&[Some(first), None, Some(&inter), None], ts);
             let mut sent = Vec::new();
@@ -434,6 +459,33 @@ mod tests {
     fn split() {
         let d = [0, 0, 0, 1, 0x40, 1, 9, 0, 0, 1, 0x42, 1, 0, 0];
         assert_eq!(split_annexb(&d), vec![&[0x40, 1, 9][..], &[0x42, 1][..]]);
+    }
+
+    #[test]
+    fn sequential_picture_payloads_have_no_donl() {
+        let mut config = cfg();
+        config.tiles = 1;
+        let mut p = Packetizer::new(config);
+        let sps = nal(33, 24);
+        let idr = nal(19, 3000);
+        let au = annexb(&[sps.clone(), idr.clone()]);
+        let packets = p.packetize(&[Some(&au)], 4800);
+        let ap = &packets[0][20..];
+        assert_eq!(nal_type(ap), NAL_AP);
+        assert_eq!(usize::from(u16::from_be_bytes([ap[2], ap[3]])), sps.len());
+        assert_eq!(&ap[4..], &sps);
+        let mut body = Vec::new();
+        for packet in &packets[1..] {
+            let fu = &packet[20..];
+            assert_eq!(nal_type(fu), NAL_FU);
+            body.extend_from_slice(&fu[3..]);
+        }
+        assert!(body.starts_with(&idr[2..]));
+        let slice = nal(1, 100);
+        let au = annexb(std::slice::from_ref(&slice));
+        let packets = p.packetize(&[Some(&au)], 5200);
+        assert_eq!(packets.len(), 1);
+        assert!(packets[0][20..].starts_with(&slice));
     }
 
     #[test]

@@ -41,7 +41,7 @@ pub enum RtcpEvent {
         ssrc: u32,
         blocks: Vec<ReportBlock>,
     },
-    /// APP `0x00000005`: the receiver decoded the frame carrying `don`.
+    /// APP `0x00000005`: frame acknowledgment. In single-picture mode RootShell echoes the RTP timestamp in `don`.
     DonAck {
         ssrc: u32,
         don: u32,
@@ -62,6 +62,10 @@ pub enum RtcpEvent {
     /// send a refresh frame.
     KeyframeRequest {
         ssrc: u32,
+    },
+    GenericNack {
+        media_ssrc: u32,
+        sequences: Vec<u16>,
     },
     Sdes,
     Bye {
@@ -138,6 +142,31 @@ pub fn parse(buf: &[u8]) -> Result<Vec<RtcpEvent>> {
                         name,
                         data: data.to_vec(),
                     },
+                }
+            }
+            205 if count == 1 => {
+                let end = if p[0] & 0x20 != 0 {
+                    let padding = usize::from(p[len - 1]);
+                    ensure!(padding > 0 && padding <= len, "invalid NACK padding");
+                    len - padding
+                } else {
+                    len
+                };
+                ensure!(end >= 16 && end % 4 == 0, "invalid NACK length");
+                let mut sequences = Vec::new();
+                for entry in p[12..end].chunks_exact(4) {
+                    let pid = u16::from_be_bytes([entry[0], entry[1]]);
+                    let mask = u16::from_be_bytes([entry[2], entry[3]]);
+                    sequences.push(pid);
+                    for bit in 0..16 {
+                        if mask & (1 << bit) != 0 {
+                            sequences.push(pid.wrapping_add(bit + 1));
+                        }
+                    }
+                }
+                RtcpEvent::GenericNack {
+                    media_ssrc: be32(p, 8),
+                    sequences,
                 }
             }
             PT_FIR if len >= 8 => RtcpEvent::KeyframeRequest { ssrc },
@@ -282,5 +311,24 @@ mod tests {
             }
         );
         assert!(parse(&app[..10]).is_err());
+    }
+}
+
+#[cfg(test)]
+mod nack_tests {
+    use super::*;
+
+    #[test]
+    fn generic_nack_wraps_sequence_numbers_and_excludes_padding() {
+        let packet = [
+            0xa1, 205, 0, 4, 0, 0, 0, 9, 0, 0, 0, 23, 255, 255, 0, 5, 0, 0, 0, 4,
+        ];
+        assert_eq!(
+            parse(&packet).unwrap(),
+            vec![RtcpEvent::GenericNack {
+                media_ssrc: 23,
+                sequences: vec![65535, 0, 2],
+            }]
+        );
     }
 }
