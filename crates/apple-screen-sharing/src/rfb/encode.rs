@@ -4,10 +4,15 @@ use flate2::{Compress, Compression, FlushCompress};
 use super::pixel::PixelFormat;
 use crate::source::Frame;
 
+mod mvs;
+
+pub const ENC_MVS: i32 = 1011;
 pub const ENC_RAW: i32 = 0;
 pub const ENC_ZLIB: i32 = 6;
 
 pub struct Encoder {
+    baseline: Option<Frame>,
+    mvs_tables_sent: bool,
     zlib: Compress,
     scratch: Vec<u8>,
 }
@@ -15,6 +20,8 @@ pub struct Encoder {
 impl Default for Encoder {
     fn default() -> Self {
         Self {
+            baseline: None,
+            mvs_tables_sent: false,
             zlib: Compress::new(Compression::fast(), true),
             scratch: Vec::new(),
         }
@@ -41,17 +48,48 @@ impl Encoder {
         encoding: i32,
         rects: &[(u16, u16, u16, u16)],
     ) -> Result<Vec<u8>> {
-        ensure!(rects.len() <= u16::MAX as usize, "too many rects");
+        let send_tables = encoding == ENC_MVS && !self.mvs_tables_sent && !rects.is_empty();
+        let count = u16::try_from(rects.len() + usize::from(send_tables))?;
         let pixels: usize = rects.iter().map(|r| r.2 as usize * r.3 as usize).sum();
-        let mut out = Vec::with_capacity(4 + rects.len() * 16 + pixels * pf.bytes_per_pixel());
+        let reserve = if encoding == ENC_MVS {
+            pixels / 4
+        } else {
+            pixels * pf.bytes_per_pixel()
+        };
+        let mut out = Vec::with_capacity(4 + rects.len() * 16 + reserve);
         out.extend_from_slice(&[0, 0]);
-        out.extend_from_slice(&(rects.len() as u16).to_be_bytes());
+        out.extend_from_slice(&count.to_be_bytes());
+        if send_tables {
+            // Use the first image rectangle's geometry for the table update.
+            let (x, y, w, h) = rects[0];
+            for v in [x, y, w, h] {
+                out.extend_from_slice(&v.to_be_bytes());
+            }
+            out.extend_from_slice(&ENC_MVS.to_be_bytes());
+            mvs::quantization(&mut out);
+            self.mvs_tables_sent = true;
+        }
+        if encoding != ENC_MVS {
+            self.mvs_tables_sent = false;
+        }
         for &(x, y, w, h) in rects {
             for v in [x, y, w, h] {
                 out.extend_from_slice(&v.to_be_bytes());
             }
+            // Some viewers paint whole 8x8 tiles even for a partial right/bottom
+            // edge. Raw (mandatory in RFB) keeps arbitrary subrectangle requests exact.
+            let aligned = x % 8 == 0
+                && y % 8 == 0
+                && (w % 8 == 0 || u32::from(x) + u32::from(w) == u32::from(frame.width))
+                && (h % 8 == 0 || u32::from(y) + u32::from(h) == u32::from(frame.height));
+            let encoding = if encoding == ENC_MVS && !aligned {
+                ENC_RAW
+            } else {
+                encoding
+            };
             out.extend_from_slice(&encoding.to_be_bytes());
             match encoding {
+                ENC_MVS => mvs::encode(&mut out, frame, (x, y, w, h)),
                 ENC_ZLIB => {
                     self.scratch.clear();
                     pf.convert_rect(frame, x, y, w, h, &mut self.scratch);
@@ -65,7 +103,88 @@ impl Encoder {
                 _ => pf.convert_rect(frame, x, y, w, h, &mut out),
             }
         }
+        self.remember(frame, rects);
         Ok(out)
+    }
+
+    pub(super) fn forget_damage(&mut self) {
+        self.mvs_tables_sent = false;
+        self.baseline = None;
+    }
+
+    fn remember(&mut self, frame: &Frame, rects: &[(u16, u16, u16, u16)]) {
+        if self
+            .baseline
+            .as_ref()
+            .is_none_or(|f| (f.width, f.height) != (frame.width, frame.height))
+        {
+            self.baseline = None;
+            if rects == [(0, 0, frame.width, frame.height)] {
+                self.baseline = Some(Frame {
+                    width: frame.width,
+                    height: frame.height,
+                    pixels: frame.pixels.clone(),
+                });
+            }
+            return;
+        }
+        let prev = self.baseline.as_mut().unwrap();
+        for &(x, y, w, h) in rects {
+            for row in y..y + h {
+                let start = usize::from(row) * usize::from(frame.width) + usize::from(x);
+                let span = start..start + usize::from(w);
+                prev.pixels[span.clone()].copy_from_slice(&frame.pixels[span]);
+            }
+        }
+    }
+
+    /// Scanouts can report full damage even when only the cursor or one window moved.
+    /// Compare against the pixels covered by this viewer's last transmitted rectangles.
+    pub(super) fn changed_bounds(&self, frame: &Frame) -> Option<(u16, u16, u16, u16)> {
+        let full = (0, 0, frame.width, frame.height);
+        let Some(old) = self.baseline.as_ref() else {
+            return Some(full);
+        };
+        if (old.width, old.height) != (frame.width, frame.height) {
+            return Some(full);
+        }
+        if frame.width == 0 || frame.height == 0 {
+            return None;
+        }
+        let stride = usize::from(frame.width);
+        let (mut left, mut top, mut right, mut bottom) = (stride, usize::from(frame.height), 0, 0);
+        for (y, (a, b)) in frame
+            .pixels
+            .chunks_exact(stride)
+            .zip(old.pixels.chunks_exact(stride))
+            .enumerate()
+        {
+            if a == b {
+                continue;
+            }
+            let first = a
+                .chunks(32)
+                .zip(b.chunks(32))
+                .position(|(a, b)| a != b)
+                .unwrap();
+            let last = a
+                .chunks(32)
+                .zip(b.chunks(32))
+                .rposition(|(a, b)| a != b)
+                .unwrap();
+            left = left.min(first * 32);
+            right = right.max(((last + 1) * 32).min(stride));
+            top = top.min(y & !7);
+            bottom = ((y + 8) & !7).min(usize::from(frame.height));
+        }
+        (right > left).then(|| {
+            (
+                left as u16,
+                top as u16,
+                (right - left) as u16,
+                (bottom - top) as u16,
+            )
+        })
     }
 
     fn deflate(&mut self, out: &mut Vec<u8>) -> Result<()> {
@@ -91,6 +210,48 @@ impl Encoder {
 mod tests {
     use super::*;
     use flate2::{Decompress, FlushDecompress};
+
+    #[test]
+    fn mvs_white_tile_has_independent_command_and_body_markers() {
+        let frame = Frame {
+            width: 8,
+            height: 8,
+            pixels: vec![0xffffff; 64],
+        };
+        let mut enc = Encoder::default();
+        let output = enc
+            .update(&frame, &PixelFormat::NATIVE, ENC_MVS, (0, 0, 8, 8))
+            .unwrap();
+        assert_eq!(&output[12..16], &1011i32.to_be_bytes());
+        assert_eq!(
+            &output[161..],
+            &[0, 0, 0, 9, 0, 64, 64, 0, 0, 8, 0x03, 0x68, 0x6d]
+        );
+        assert_eq!(&output[2..4], &2u16.to_be_bytes());
+        assert_eq!(&output[16..21], &[0, 0, 0, 129, 2]);
+        let partial = enc
+            .update(&frame, &PixelFormat::NATIVE, ENC_MVS, (0, 0, 3, 4))
+            .unwrap();
+        assert_eq!(&partial[12..16], &ENC_RAW.to_be_bytes());
+    }
+
+    #[test]
+    fn damage_tracks_only_sent_pixels_and_clips_to_screen_edges() {
+        let mut frame = Frame {
+            width: 65,
+            height: 17,
+            pixels: vec![0; 65 * 17],
+        };
+        let mut enc = Encoder::default();
+        enc.remember(&frame, &[(0, 0, 65, 17)]);
+        assert_eq!(enc.changed_bounds(&frame), None);
+        frame.pixels[16 * 65 + 64] = 1;
+        frame.pixels[32] = 2;
+        enc.remember(&frame, &[(32, 0, 1, 1)]);
+        assert_eq!(enc.changed_bounds(&frame), Some((64, 16, 1, 1)));
+        enc.forget_damage();
+        assert_eq!(enc.changed_bounds(&frame), Some((0, 0, 65, 17)));
+    }
 
     #[test]
     fn zlib_stream_persists_across_updates() {

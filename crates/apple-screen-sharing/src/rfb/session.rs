@@ -15,7 +15,7 @@ use super::Config;
 use super::clipboard::ClipboardSync;
 use super::crypt::{self, RecordReader, RecordWriter};
 use super::dh::ecb_decrypt;
-use super::encode::{ENC_RAW, ENC_ZLIB, Encoder};
+use super::encode::{ENC_MVS, ENC_RAW, ENC_ZLIB, Encoder};
 use super::handshake::{self, MSG_SET_ENCRYPTION};
 use super::media::{self, ENC_MEDIA_STREAM, MediaStreamConfig};
 use super::messages::{self, ClientMessage, EventBlock};
@@ -119,6 +119,7 @@ pub async fn run(mut stream: TcpStream, cfg: Arc<Config>, id: SessionId) -> Resu
         encodings: Vec::new(),
         encoding: ENC_RAW,
         encoder: Encoder::default(),
+        skipped_standard_frame: false,
         pending: None,
         auto: None,
         fb_size: (w, h),
@@ -266,6 +267,7 @@ struct Session {
     encodings: Vec<i32>,
     encoding: i32,
     encoder: Encoder,
+    skipped_standard_frame: bool,
     pending: Option<Rect>,
     auto: Option<Rect>,
     fb_size: (u16, u16),
@@ -285,6 +287,17 @@ struct Session {
 }
 
 impl Session {
+    fn select_encoding(&mut self) {
+        self.encoding = self
+            .encodings
+            .iter()
+            .copied()
+            .find(|&id| {
+                id == ENC_RAW || id == ENC_ZLIB || (id == ENC_MVS && self.pf.bits_per_pixel == 32)
+            })
+            .unwrap_or(ENC_RAW);
+    }
+
     fn supports(&self, encoding: i32) -> bool {
         self.encodings.contains(&encoding)
     }
@@ -297,17 +310,15 @@ impl Session {
                 if new != self.pf {
                     self.cursor_ids.clear();
                     self.cursor_serial = None;
+                    self.encoder.forget_damage();
                 }
                 self.pf = new;
+                self.select_encoding();
             }
             ClientMessage::SetEncodings(list) => {
                 info!(?list, "SetEncodings");
-                self.encoding = list
-                    .iter()
-                    .copied()
-                    .find(|e| *e == ENC_ZLIB || *e == ENC_RAW)
-                    .unwrap_or(ENC_RAW);
                 self.encodings = list;
+                self.select_encoding();
                 if !self.supports(ENC_MEDIA_STREAM) {
                     self.hp_offer_deadline = None;
                 }
@@ -540,10 +551,24 @@ impl Session {
                     .await;
             }
         }
-        if changed && (self.pending.is_some() || self.auto.is_some()) {
-            self.pending = None;
-            let rects = damage_rects(self.source.damage(), self.fb_size);
+        if self.pending.is_none() && self.auto.is_none() {
+            self.skipped_standard_frame |= changed;
+        } else if !self.media_active && (changed || self.skipped_standard_frame) {
+            let full = (0, 0, self.fb_size.0, self.fb_size.1);
+            let mut rects = if std::mem::take(&mut self.skipped_standard_frame) {
+                vec![full]
+            } else {
+                damage_rects(self.source.damage(), self.fb_size)
+            };
+            if self.hp_offer_deadline.is_none() && rects == [full] {
+                rects = self
+                    .encoder
+                    .changed_bounds(self.source.frame())
+                    .into_iter()
+                    .collect();
+            }
             if !rects.is_empty() {
+                self.pending = None;
                 self.send_frame(&rects).await?;
             }
         }
@@ -583,6 +608,7 @@ impl Session {
         if secs >= 5.0 {
             let s = &self.stats;
             info!(
+                encoding = self.encoding,
                 fps = format_args!("{:.1}", s.updates as f64 / secs),
                 mbps = format_args!("{:.1}", s.bytes as f64 * 8.0 / secs / 1e6),
                 rects_per_update = format_args!("{:.1}", s.rects as f64 / s.updates as f64),
@@ -683,6 +709,7 @@ impl Session {
         {
             self.send_display_info(applied).await?;
         }
+        self.encoder.forget_damage();
         self.fb_size = size;
         self.pending = Some((0, 0, size.0, size.1));
         if self.auto.is_some() {
