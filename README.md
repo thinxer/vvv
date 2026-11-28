@@ -23,7 +23,7 @@ Supply a dedicated writable disk for this VM. The custom launcher opens it direc
 | Cargo package | Integration point |
 | --- | --- |
 | `vvv` | `GuestConfig::command` constructs a process command for a caller-supplied kernel, disk, optional initramfs and session directory. The application owns the child and the asset lifecycle. |
-| `vvv-remote` (`crates/combined`) | `serve(ServerConfig, shutdown)` embeds the remote desktop service. The caller supplies a multithreaded Tokio runtime and shutdown future. The default feature enables both protocols. Disable default features for Apple alone. |
+| `vvv-remote` (`crates/combined`) | `serve(ServerConfig, shutdown)` embeds the remote desktop service. Use `ServerConfig::new(socket)` for CLI defaults. The caller supplies a multithreaded Tokio runtime and shutdown future. Service errors include listener and capture termination. The default feature enables both protocols. Disable default features for Apple alone. |
 | `apple-screen-sharing` | `Config` and `serve` provide the RFB server. Attach `HpServer` with your own `ExternalScreen` and `EncoderFactory` for High Performance. |
 | `vvv-apple` and `vvv-nvenc` | `configure_video` connects a host framebuffer to standard and NVENC High Performance video. |
 | `vvv-nvenc-driver` | Shared NVENC API 13 bindings, CUDA primary-context retention and encoder session lifetime for HEVC and H.264. |

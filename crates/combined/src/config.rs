@@ -1,0 +1,76 @@
+use clap::Parser;
+use std::{
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+    path::PathBuf,
+};
+
+const DEFAULT_LISTEN: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 5990));
+const DEFAULT_MEDIA_PORT: u16 = 5992;
+#[cfg(feature = "combined")]
+const DEFAULT_RDP_PORT: u16 = 3389;
+
+#[derive(Parser)]
+pub struct ServerConfig {
+    /// New Unix socket for a separate crosvm --wayland-sock.
+    #[arg(long)]
+    pub socket: PathBuf,
+    #[arg(long)]
+    pub cuda_socket: Option<PathBuf>,
+    /// Average NVENC video bitrate in bits per second per stream.
+    #[arg(long, default_value_t = cuda_scanout::DEFAULT_AVG_BITRATE)]
+    pub avg_bitrate: std::num::NonZeroU32,
+    /// SRP verifier created with vvv-combined set-password.
+    #[arg(long, conflicts_with = "dev_login")]
+    pub srp_file: Option<PathBuf>,
+    /// Development receiver: accept any viewer credentials using Apple DH login.
+    #[arg(long)]
+    pub dev_login: bool,
+    #[arg(long, default_value_t = DEFAULT_LISTEN)]
+    pub listen: SocketAddr,
+    #[arg(long, default_value_t = DEFAULT_MEDIA_PORT)]
+    pub media_port: u16,
+    #[cfg(feature = "combined")]
+    #[arg(long, default_value_t = DEFAULT_RDP_PORT)]
+    pub rdp_port: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum Protocol {
+    Apple,
+    #[cfg(feature = "combined")]
+    Rdp,
+    #[cfg(feature = "combined")]
+    Both,
+}
+
+impl ServerConfig {
+    /// Construct an embedded receiver with the same defaults as the CLI.
+    pub fn new(socket: PathBuf) -> Self {
+        Self {
+            socket,
+            cuda_socket: None,
+            avg_bitrate: cuda_scanout::DEFAULT_AVG_BITRATE,
+            srp_file: None,
+            dev_login: false,
+            listen: DEFAULT_LISTEN,
+            media_port: DEFAULT_MEDIA_PORT,
+            #[cfg(feature = "combined")]
+            rdp_port: DEFAULT_RDP_PORT,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn sdk_and_command_line_share_listener_defaults() {
+        let cli = ServerConfig::try_parse_from(["vvv-combined", "--socket", "frame.sock"]).unwrap();
+        let sdk = ServerConfig::new("frame.sock".into());
+        assert_eq!(cli.listen, sdk.listen);
+        assert_eq!(cli.media_port, sdk.media_port);
+        assert_eq!(cli.avg_bitrate, sdk.avg_bitrate);
+        #[cfg(feature = "combined")]
+        assert_eq!(cli.rdp_port, sdk.rdp_port);
+    }
+}

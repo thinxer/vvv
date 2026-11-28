@@ -13,17 +13,8 @@ async fn main() -> anyhow::Result<()> {
         args.next()
             .ok_or_else(|| anyhow::anyhow!("missing SRP verifier path"))?,
     );
-    let config = ServerConfig {
-        socket,
-        cuda_socket: None,
-        avg_bitrate: cuda_scanout::DEFAULT_AVG_BITRATE,
-        srp_file: Some(verifier),
-        dev_login: false,
-        listen: "127.0.0.1:5990".parse()?,
-        media_port: 5992,
-        #[cfg(feature = "combined")]
-        rdp_port: 3389,
-    };
+    let mut config = ServerConfig::new(socket);
+    config.srp_file = Some(verifier);
     serve(config, async {
         let _ = tokio::signal::ctrl_c().await;
     })

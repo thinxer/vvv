@@ -1,5 +1,7 @@
 //! Remote desktop service lifecycle and listener selection.
 mod apple;
+mod config;
+pub use config::{Protocol, ServerConfig};
 mod cursor;
 mod desktop;
 mod input;
@@ -9,43 +11,8 @@ mod resize;
 mod virtio_input;
 use anyhow::Result;
 use apple_screen_sharing::rfb;
-use clap::Parser;
 use desktop::Screen;
-use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
-#[derive(Parser)]
-pub struct ServerConfig {
-    /// New Unix socket for a separate crosvm --wayland-sock.
-    #[arg(long)]
-    pub socket: PathBuf,
-    #[arg(long)]
-    pub cuda_socket: Option<PathBuf>,
-    /// Average NVENC video bitrate in bits per second per stream.
-    #[arg(long, default_value_t = cuda_scanout::DEFAULT_AVG_BITRATE)]
-    pub avg_bitrate: std::num::NonZeroU32,
-    /// SRP verifier created with vvv-combined set-password.
-    #[arg(long, conflicts_with = "dev_login")]
-    pub srp_file: Option<PathBuf>,
-    /// Development receiver: accept any viewer credentials using Apple DH login.
-    #[arg(long)]
-    pub dev_login: bool,
-    #[arg(long, default_value = "127.0.0.1:5990")]
-    pub listen: SocketAddr,
-    #[arg(long, default_value_t = 5992)]
-    pub media_port: u16,
-    #[cfg(feature = "combined")]
-    #[arg(long, default_value_t = 3389)]
-    pub rdp_port: u16,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
-pub enum Protocol {
-    Apple,
-    #[cfg(feature = "combined")]
-    Rdp,
-    #[cfg(feature = "combined")]
-    Both,
-}
-
+use std::{sync::Arc, time::Duration};
 /// Serve the protocols enabled in this SDK build.
 pub async fn serve(
     args: ServerConfig,
@@ -130,7 +97,7 @@ async fn serve_inner(
     #[cfg(feature = "combined")]
     desktop::start_view_updates(&screen, &seat)?;
     #[cfg(feature = "combined")]
-    let _rdp = if protocol != Protocol::Apple {
+    let rdp = if protocol != Protocol::Apple {
         Some(rdp::start(
             &args,
             &screen,
@@ -143,20 +110,41 @@ async fn serve_inner(
     } else {
         None
     };
-    let Some(auth) = auth else {
-        return tokio::select! { _ = shutdown => Ok(()), e = &mut capture_end => anyhow::bail!("capture ended: {e:?}") };
+    #[cfg(feature = "combined")]
+    let listener_end = async {
+        match &rdp {
+            Some(receiver) => receiver.finished().await,
+            None => std::future::pending().await,
+        }
     };
-    let cfg = apple::configure(
-        &args,
-        auth,
-        screen,
-        display,
-        keyboard,
-        tablet,
-        #[cfg(feature = "combined")]
-        seat,
-    )?;
-    tracing::info!(listen = %args.listen, w, h, media_port = args.media_port, "Apple NVENC receiver ready");
-    tokio::select! { result = rfb::serve(args.listen, Arc::new(cfg), shutdown) => result,
-    e = &mut capture_end => anyhow::bail!("capture ended: {e:?}"), }
+    #[cfg(not(feature = "combined"))]
+    let listener_end = std::future::pending::<Result<()>>();
+
+    // Allow the Apple listener to drain its sessions on sibling failure, then
+    // return the original failure to the embedding application.
+    let mut outcome = Ok(());
+    let stop = async {
+        outcome = tokio::select! {
+            _ = shutdown => Ok(()),
+            result = &mut capture_end => Err(anyhow::anyhow!("capture ended: {result:?}")),
+            result = listener_end => result.and_then(|()| anyhow::bail!("RDP listener stopped unexpectedly")),
+        };
+    };
+    if let Some(auth) = auth {
+        let cfg = apple::configure(
+            &args,
+            auth,
+            screen,
+            display,
+            keyboard,
+            tablet,
+            #[cfg(feature = "combined")]
+            seat,
+        )?;
+        tracing::info!(listen = %args.listen, w, h, media_port = args.media_port, "Apple NVENC receiver ready");
+        rfb::serve(args.listen, Arc::new(cfg), stop).await?;
+    } else {
+        stop.await;
+    }
+    outcome
 }

@@ -483,6 +483,7 @@ pub struct Receiver {
     cursor: watch::Sender<DisplayUpdate>,
     stop: Option<oneshot::Sender<()>>,
     worker: Option<thread::JoinHandle<()>>,
+    completion: watch::Receiver<Option<Result<(), String>>>,
 }
 
 async fn serve(
@@ -617,6 +618,7 @@ pub fn start_on(
         .worker_threads(2)
         .enable_all()
         .build()?;
+    let (done, completion) = watch::channel(None);
     let worker = thread::Builder::new()
         .name("ironrdp".into())
         .spawn(move || {
@@ -626,15 +628,18 @@ pub fn start_on(
                     listener, tls, frame_rx, cursor_rx, handler, managed, encoder, stopped, seat,
                 ),
             );
-            if let Err(error) = result {
+            let result = result.map_err(|error| {
                 eprintln!("IronRDP listener: {error:#}");
-            }
+                format!("{error:#}")
+            });
+            done.send_replace(Some(result));
         })?;
     Ok(Receiver {
         frames,
         cursor,
         stop: Some(stop),
         worker: Some(worker),
+        completion,
     })
 }
 
@@ -669,6 +674,44 @@ extern "C" fn iron_start(
 unsafe extern "C" fn iron_stop(server: *mut Receiver) {
     drop(unsafe { Box::from_raw(server) });
 }
+impl Receiver {
+    /// Observe listener termination, including a worker that unwinds before reporting.
+    /// Individual peer disconnects do not end the listener.
+    pub async fn finished(&self) -> Result<()> {
+        let mut completion = self.completion.clone();
+        let status = completion
+            .wait_for(Option::is_some)
+            .await
+            .context("RDP worker exited without reporting completion")?;
+        status.as_ref().unwrap().clone().map_err(anyhow::Error::msg)
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn reports_worker_failure_even_to_a_late_observer() {
+        let (done, completion) = watch::channel(None);
+        let mut receiver = Receiver {
+            frames: watch::channel(None).0,
+            cursor: watch::channel(DisplayUpdate::DefaultPointer).0,
+            stop: None,
+            worker: None,
+            completion,
+        };
+        done.send_replace(Some(Err("accept failed".into())));
+        drop(done);
+        assert_eq!(receiver.finished().await.unwrap_err().to_string(), "accept failed");
+
+        let (done, completion) = watch::channel(None);
+        receiver.completion = completion;
+        drop(done);
+        assert!(receiver.finished().await.unwrap_err().to_string().contains("without reporting"));
+    }
+}
+
 impl Drop for Receiver {
     fn drop(&mut self) {
         if let Some(stop) = self.stop.take() {

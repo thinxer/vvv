@@ -37,13 +37,13 @@ async fn main() -> Result<()> {
         )
         .init();
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    let encoder = if cli.protocol == Protocol::Rdp && !cli.nvenc {
-        vvv_rdp::Encoder::ClearCodec
-    } else {
-        vvv_rdp::Encoder::Nvenc(config.avg_bitrate)
-    };
-    vvv_remote::serve_with_rdp_encoder(config, cli.protocol, encoder, async {
+    let shutdown = async {
         tokio::select! { _ = tokio::signal::ctrl_c() => (), _ = term.recv() => () }
-    })
-    .await
+    };
+    if cli.nvenc {
+        let encoder = vvv_rdp::Encoder::Nvenc(config.avg_bitrate);
+        vvv_remote::serve_with_rdp_encoder(config, cli.protocol, encoder, shutdown).await
+    } else {
+        vvv_remote::serve_protocol(config, cli.protocol, shutdown).await
+    }
 }
