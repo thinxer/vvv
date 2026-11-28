@@ -153,6 +153,7 @@ dependencies = [
  "subtle",
  "tokio",
  "tracing",
+ "vvv-desktop",
 ]
 
 [[package]]
@@ -718,6 +719,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "libloading 0.8.9",
+ "vvv-desktop",
 ]
 
 [[package]]
@@ -3611,6 +3613,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "vvv-desktop"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "vvv-nvenc"
 version = "0.1.0"
 dependencies = [
@@ -3670,7 +3679,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "vvv-apple",
- "vvv-nvenc",
+ "vvv-desktop",
  "vvv-rdp",
  "vvv-session",
  "wayland-capture",
@@ -3680,8 +3689,8 @@ dependencies = [
 name = "vvv-session"
 version = "0.1.0"
 dependencies = [
- "cuda-scanout",
  "tokio",
+ "vvv-desktop",
 ]
 
 [[package]]

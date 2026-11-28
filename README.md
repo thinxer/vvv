@@ -28,6 +28,7 @@ Supply a dedicated writable disk for this VM. The custom launcher opens it direc
 | `vvv-apple` and `vvv-nvenc` | `configure_video` connects a host framebuffer to standard and NVENC High Performance video. |
 | `vvv-nvenc-driver` | Shared NVENC API 13 bindings, CUDA primary-context retention and encoder session lifetime for HEVC and H.264. |
 | `vvv-rdp` (`crates/ironrdp`) | `start_on`, `Receiver` and the input callback embed an RDP endpoint directly. Supply captured frames, cursor updates and guest input handling. |
+| `vvv-desktop` | Shared frame, cursor, display layout, and takeover geometry types for producers and protocol adapters. |
 | `vvv-session` | `ViewerSeat` coordinates control, resize preferences, observer views and ownership changes across protocol adapters. |
 | `wayland-capture` | `CaptureSink` receives guest frames and cursor planes from the crosvm Wayland socket. |
 | `cuda-scanout` | Rust frame and CUDA IPC APIs plus the presenter shared library for the crosvm GPU hook. |

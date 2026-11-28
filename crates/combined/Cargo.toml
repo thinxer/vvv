@@ -15,6 +15,7 @@ default = ["combined"]
 combined = ["dep:vvv-rdp", "dep:vvv-session", "dep:bytes"]
 
 [dependencies]
+vvv-desktop = { path = "../desktop" }
 vvv-apple = { path = "../apple" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
@@ -24,7 +25,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 serde_json = "1"
 socket2 = "0.6"
 apple-screen-sharing = { path = "../apple-screen-sharing" }
-vvv-nvenc = { path = "../nvenc" }
 vvv-rdp = { path = "../ironrdp", optional = true }
 vvv-session = { path = "../session", optional = true }
 bytes = { version = "1", optional = true }

@@ -1,0 +1,25 @@
+//! Frame, cursor and display contracts shared by desktop producers and viewers.
+mod cursor;
+mod display;
+mod frame;
+mod pixels;
+
+pub use cursor::ObserverCursor;
+pub use display::DisplayLayout;
+pub use frame::{Frame, FrameBuffer, monotonic_now};
+pub use pixels::{CursorImage, Rect};
+
+/// Geometry shared by the takeover button renderer and pointer input handling.
+pub mod take_control {
+    pub const BUTTON_X: usize = 12;
+    pub const BUTTON_Y: usize = 12;
+    pub const HEIGHT: usize = 32;
+    pub const LABEL: &str = "TAKE CONTROL";
+    pub const fn label_width(text: &str) -> usize {
+        20 + text.len() * 12
+    }
+    pub fn hit(x: i32, y: i32) -> bool {
+        (BUTTON_X as i32..(BUTTON_X + label_width(LABEL)) as i32).contains(&x)
+            && (BUTTON_Y as i32..(BUTTON_Y + HEIGHT) as i32).contains(&y)
+    }
+}

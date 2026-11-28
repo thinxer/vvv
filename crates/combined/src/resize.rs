@@ -1,8 +1,5 @@
 use super::Screen;
 use anyhow::{Context, Result, ensure};
-use apple_screen_sharing::display::apple::DisplayRequest;
-use apple_screen_sharing::rfb::{AppliedDisplay, DisplayControl, SessionId};
-use apple_screen_sharing::server::ExternalScreen;
 use serde_json::{Value, json};
 use socket2::{Domain, SockAddr, Socket, Type};
 use std::collections::BTreeSet;
@@ -70,9 +67,9 @@ fn remove(path: &std::path::Path, id: u32) -> Result<()> {
 }
 
 pub struct GuestDisplay {
-    screen: Arc<Screen>,
+    pub(super) screen: Arc<Screen>,
     control: std::path::PathBuf,
-    owner: Mutex<Option<SessionId>>,
+    pub(super) owner: Mutex<Option<u64>>,
     dpi: Mutex<u32>,
     #[cfg(feature = "combined")]
     pub(super) viewer: Mutex<std::sync::Weak<vvv_session::Viewer>>,
@@ -97,10 +94,7 @@ impl GuestDisplay {
             .map(|dpi| ((*dpi + 6) / 12).clamp(8, 32) as u16)
     }
 
-    pub(super) fn apply_apple_layout(
-        &self,
-        layout: cuda_scanout::display::DisplayLayout,
-    ) -> Result<()> {
+    pub(super) fn apply_layout(&self, layout: vvv_desktop::DisplayLayout) -> Result<()> {
         let (w, h) = layout.backing;
         let scale = f64::from(w) / f64::from(layout.logical.0);
         let dpi = (96.0 * scale.clamp(1.0, 4.0)).round() as u32;
@@ -155,63 +149,6 @@ impl GuestDisplay {
         ensure!(current.is_some(), "guest lost its scanout during resize");
         *active_dpi = dpi;
         remove(path, old)?;
-        Ok(())
-    }
-}
-
-impl DisplayControl for GuestDisplay {
-    fn configure(&self, id: SessionId, req: &DisplayRequest) -> Result<Option<AppliedDisplay>> {
-        let mut owner = self.owner.lock().unwrap();
-        if owner.is_some_and(|s| s != id) {
-            return Ok(None);
-        }
-        let mode = req
-            .displays
-            .first()
-            .and_then(|d| d.preferred())
-            .context("missing preferred mode")?;
-        let (w, h) = (mode.pixel_width, mode.pixel_height);
-        ensure!(
-            (320..=7680).contains(&w) && (200..=4320).contains(&h),
-            "unsupported display size {w}x{h}"
-        );
-        let (w, h) = (w.next_multiple_of(2), h.next_multiple_of(2));
-        let pixels = (w as u16, h as u16);
-        let points = match (
-            u16::try_from(mode.point_width),
-            u16::try_from(mode.point_height),
-        ) {
-            (Ok(x), Ok(y)) if x > 0 && y > 0 => (x, y),
-            _ => pixels,
-        };
-        let layout = cuda_scanout::display::DisplayLayout {
-            backing: pixels,
-            logical: points,
-        };
-        #[cfg(feature = "combined")]
-        if let Some(viewer) = self.viewer.lock().unwrap().upgrade() {
-            viewer.layout(layout);
-        }
-        #[cfg(not(feature = "combined"))]
-        self.apply_apple_layout(layout)?;
-        *self.screen.apple_layout.lock().unwrap() = Some(layout);
-        *owner = Some(id);
-        let size = self.screen.size();
-        #[cfg(feature = "combined")]
-        let size = self
-            .screen
-            .views
-            .get()
-            .and_then(|r| r.borrow().apple_canvas(size))
-            .unwrap_or(size);
-        Ok(Some(self.screen.apple_display(size)))
-    }
-    fn restore(&self, id: SessionId) -> Result<()> {
-        let mut owner = self.owner.lock().unwrap();
-        if *owner == Some(id) {
-            *owner = None;
-            *self.screen.apple_layout.lock().unwrap() = None;
-        }
         Ok(())
     }
 }

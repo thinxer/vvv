@@ -1,6 +1,7 @@
 use super::Screen;
 use crate::cursor;
 use anyhow::Result;
+use cuda_scanout::buffer::DmabufBuffer;
 use std::{
     path::PathBuf,
     sync::{
@@ -8,7 +9,6 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-use vvv_nvenc::capture::DmabufBuffer;
 pub(crate) struct Capture {
     _cuda: Option<CudaListener>,
     stop: Arc<AtomicBool>,

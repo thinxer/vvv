@@ -1,8 +1,8 @@
 use crate::{Screen, resize::GuestDisplay};
 use anyhow::Result;
 use apple_screen_sharing::{rfb::Config, server::ExternalScreen};
+use cuda_scanout::buffer::DmabufBuffer;
 use std::sync::{Arc, Mutex};
-use vvv_nvenc::capture::DmabufBuffer;
 use vvv_session::{Viewer, ViewerSeat};
 pub(super) fn configure_apple_seat(
     cfg: &mut Config,
@@ -25,7 +25,7 @@ pub(super) fn configure_apple_seat(
                 }
             },
             move |layout| {
-                if let Err(e) = resize.apply_apple_layout(layout) {
+                if let Err(e) = resize.apply_layout(layout) {
                     tracing::warn!("Apple resize: {e:#}");
                 }
             },
@@ -109,7 +109,7 @@ impl ExternalScreen<DmabufBuffer> for AppleView {
         &self,
         after: u64,
         timeout: std::time::Duration,
-    ) -> Option<vvv_nvenc::capture::Frame> {
+    ) -> Option<vvv_desktop::Frame<DmabufBuffer>> {
         let mut frame = self.screen.next_frame(after, timeout)?;
         let mut cache = self.cache.lock().unwrap();
         let Some(canvas) = self.canvas((frame.buffer.width as u16, frame.buffer.height as u16))

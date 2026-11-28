@@ -1,13 +1,13 @@
 //! Shared guest scanout, presentation and observer updates.
 mod capture;
 use crate::resize;
-use apple_screen_sharing::{encode::Rect, server::ExternalScreen, source};
 pub(super) use capture::Capture;
+use cuda_scanout::buffer::DmabufBuffer;
 use std::{
     sync::{Arc, Condvar, Mutex},
     time::{Duration, Instant},
 };
-use vvv_nvenc::capture::{DmabufBuffer, Frame};
+use vvv_desktop::{CursorImage, DisplayLayout, Frame, Rect, monotonic_now};
 #[cfg(feature = "combined")]
 use {anyhow::Result, vvv_session::ViewerSeat};
 #[cfg(feature = "combined")]
@@ -32,7 +32,7 @@ impl Scanout {
 
 #[derive(Default)]
 pub(super) struct Screen {
-    pub(super) apple_layout: Mutex<Option<cuda_scanout::display::DisplayLayout>>,
+    pub(super) preferred_layout: Mutex<Option<DisplayLayout>>,
     #[cfg(feature = "combined")]
     observer_motion: Arc<tokio::sync::Notify>,
     #[cfg(feature = "combined")]
@@ -41,7 +41,7 @@ pub(super) struct Screen {
     pub(super) seat: std::sync::OnceLock<Arc<vvv_session::ViewerSeat>>,
     #[cfg(feature = "combined")]
     output: std::sync::OnceLock<std::sync::Weak<dyn DesktopOutput>>,
-    pub(super) cursor: Mutex<Option<Arc<source::CursorImage>>>,
+    pub(super) cursor: Mutex<Option<Arc<CursorImage>>>,
     pub(super) pointer_position: Mutex<Option<(i32, i32)>>,
     pub(super) displays: Mutex<resize::Handoff>,
     pub(super) display_changed: Condvar,
@@ -58,25 +58,6 @@ impl Drop for Screen {
 }
 
 impl Screen {
-    pub(super) fn apple_display(
-        &self,
-        pixels: (u16, u16),
-    ) -> apple_screen_sharing::rfb::AppliedDisplay {
-        let layout = *self.apple_layout.lock().unwrap();
-        let points = layout
-            .filter(|l| l.backing == pixels)
-            .map_or(pixels, |l| l.logical);
-        apple_screen_sharing::rfb::AppliedDisplay {
-            pixels,
-            points,
-            scale: if points.0 == 0 {
-                1.0
-            } else {
-                f64::from(pixels.0) / f64::from(points.0)
-            },
-        }
-    }
-
     pub(super) fn set_pointer(&self, pos: (i32, i32)) {
         if self.pointer_position.lock().unwrap().replace(pos) != Some(pos) {
             #[cfg(feature = "combined")]
@@ -99,7 +80,7 @@ impl Screen {
         if !handoff.accepts(id, buffer.width, buffer.height) {
             return;
         }
-        self.publish(buffer, apple_screen_sharing::capture::monotonic_now());
+        self.publish(buffer, monotonic_now());
         if handoff.active != Some(id) {
             handoff.active = Some(id);
             handoff.pending = None;
@@ -156,11 +137,8 @@ impl Screen {
     }
 }
 
-impl ExternalScreen<DmabufBuffer> for Screen {
-    fn display(&self) -> apple_screen_sharing::rfb::AppliedDisplay {
-        self.apple_display(self.size())
-    }
-    fn size(&self) -> (u16, u16) {
+impl Screen {
+    pub(super) fn size(&self) -> (u16, u16) {
         self.latest
             .lock()
             .unwrap()
@@ -168,7 +146,7 @@ impl ExternalScreen<DmabufBuffer> for Screen {
             .map_or((0, 0), |s| (s.buffer.width as u16, s.buffer.height as u16))
     }
 
-    fn next_frame(&self, after: u64, timeout: Duration) -> Option<Frame> {
+    pub(super) fn next_frame(&self, after: u64, timeout: Duration) -> Option<Frame<DmabufBuffer>> {
         let (latest, _) = self
             .changed
             .wait_timeout_while(self.latest.lock().unwrap(), timeout, |latest| {
@@ -301,7 +279,7 @@ pub(super) fn start_view_updates(screen: &Arc<Screen>, seat: &Arc<ViewerSeat>) -
             if !roles_changed && !near {
                 if changed && views.apple_observing() {
                     last.seq += 1;
-                    last.captured = apple_screen_sharing::capture::monotonic_now();
+                    last.captured = monotonic_now();
                     screen.changed.notify_all();
                 }
                 if changed
@@ -324,9 +302,7 @@ pub(super) fn start_view_updates(screen: &Arc<Screen>, seat: &Arc<ViewerSeat>) -
                     .clean_copy(last.badge.as_ref().map(|(_, stamp)| stamp.as_ref()));
                 drop(latest);
                 match clean {
-                    Ok(buffer) => {
-                        screen.publish(buffer, apple_screen_sharing::capture::monotonic_now())
-                    }
+                    Ok(buffer) => screen.publish(buffer, monotonic_now()),
                     Err(e) => tracing::warn!("refreshing viewer status: {e:#}"),
                 }
             }

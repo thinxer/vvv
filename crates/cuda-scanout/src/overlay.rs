@@ -3,9 +3,8 @@ use super::{Frame, driver::*};
 use anyhow::Result;
 use std::{ffi::c_void, sync::OnceLock};
 
-pub const BUTTON_X: usize = 12;
-pub const BUTTON_Y: usize = 12;
-const HEIGHT: usize = 32;
+pub use vvv_desktop::take_control::{BUTTON_X, BUTTON_Y};
+use vvv_desktop::take_control::{HEIGHT, LABEL, label_width};
 pub(crate) const SHADOW_BYTES: usize = 512 * HEIGHT * 4;
 
 #[derive(Clone, Copy)]
@@ -36,7 +35,7 @@ pub struct Stamp {
 
 impl Stamp {
     fn label(text: &str, background: [u8; 4]) -> Self {
-        let width = 20 + text.len() * 12;
+        let width = label_width(text);
         let mut pixels = background.repeat(width * HEIGHT);
         for (i, c) in text.bytes().enumerate() {
             for (col, bits) in glyph(c).iter().enumerate() {
@@ -69,11 +68,10 @@ impl Stamp {
     }
     pub fn button() -> &'static Self {
         static BUTTON: OnceLock<Stamp> = OnceLock::new();
-        BUTTON.get_or_init(|| Self::label("TAKE CONTROL", [25, 94, 177, 255]))
+        BUTTON.get_or_init(|| Self::label(LABEL, [25, 94, 177, 255]))
     }
     pub fn hit(x: i32, y: i32) -> bool {
-        (BUTTON_X as i32..(BUTTON_X + Self::button().width) as i32).contains(&x)
-            && (BUTTON_Y as i32..(BUTTON_Y + HEIGHT) as i32).contains(&y)
+        vvv_desktop::take_control::hit(x, y)
     }
     pub fn avoids(&self, w: usize, h: usize, pointer: Option<(i32, i32)>) -> bool {
         let Some((px, py)) = pointer else { return true };
@@ -183,25 +181,7 @@ fn viewport(sw: usize, sh: usize, w: usize, h: usize) -> (usize, usize, usize, u
     ((w - fw) / 2, (h - fh) / 2, fw, fh)
 }
 
-/// Guest backing-pixel position, hotspot and straight-alpha ARGB bitmap.
-#[derive(Clone)]
-pub struct ObserverCursor {
-    pub position: (i32, i32),
-    pub hotspot: (u16, u16),
-    pub width: u16,
-    pub height: u16,
-    pub pixels: std::sync::Arc<[u32]>,
-    pub serial: u64,
-}
-
-impl ObserverCursor {
-    pub fn key(&self) -> (u64, (i32, i32)) {
-        (self.serial, self.position)
-    }
-    fn valid(&self) -> bool {
-        self.pixels.len() == usize::from(self.width) * usize::from(self.height)
-    }
-}
+pub use vvv_desktop::ObserverCursor;
 
 pub fn fit_bitmap(src: &[u8], stride: usize, sw: usize, sh: usize, w: usize, h: usize) -> Vec<u8> {
     fit_bitmap_with_cursor(src, stride, sw, sh, w, h, None)

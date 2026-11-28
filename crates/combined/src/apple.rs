@@ -1,13 +1,15 @@
+use apple_screen_sharing::display::apple::DisplayRequest;
+use apple_screen_sharing::rfb::{AppliedDisplay, DisplayControl, SessionId};
 #[cfg(feature = "combined")]
 mod view;
 use crate::{Screen, ServerConfig, cursor, input, resize::GuestDisplay, virtio_input::VirtioInput};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use apple_screen_sharing::{
     rfb::{AuthConfig, Config, srp::VerifierRecord},
     server::ExternalScreen,
 };
+use cuda_scanout::buffer::DmabufBuffer;
 use std::sync::Arc;
-use vvv_nvenc::capture::DmabufBuffer;
 
 pub(super) fn auth(args: &ServerConfig) -> Result<AuthConfig> {
     ensure!(
@@ -86,5 +88,100 @@ struct DevelopmentLogin;
 impl apple_screen_sharing::auth::Authenticator for DevelopmentLogin {
     fn verify(&self, _username: &str, _password: &[u8]) -> bool {
         true
+    }
+}
+
+impl Screen {
+    pub(super) fn apple_display(
+        &self,
+        pixels: (u16, u16),
+    ) -> apple_screen_sharing::rfb::AppliedDisplay {
+        let layout = *self.preferred_layout.lock().unwrap();
+        let points = layout
+            .filter(|l| l.backing == pixels)
+            .map_or(pixels, |l| l.logical);
+        apple_screen_sharing::rfb::AppliedDisplay {
+            pixels,
+            points,
+            scale: if points.0 == 0 {
+                1.0
+            } else {
+                f64::from(pixels.0) / f64::from(points.0)
+            },
+        }
+    }
+}
+
+#[cfg(not(feature = "combined"))]
+impl ExternalScreen<DmabufBuffer> for Screen {
+    fn display(&self) -> apple_screen_sharing::rfb::AppliedDisplay {
+        self.apple_display(self.size())
+    }
+    fn size(&self) -> (u16, u16) {
+        Screen::size(self)
+    }
+    fn next_frame(
+        &self,
+        after: u64,
+        timeout: std::time::Duration,
+    ) -> Option<vvv_desktop::Frame<DmabufBuffer>> {
+        Screen::next_frame(self, after, timeout)
+    }
+}
+
+impl DisplayControl for GuestDisplay {
+    fn configure(&self, id: SessionId, req: &DisplayRequest) -> Result<Option<AppliedDisplay>> {
+        let mut owner = self.owner.lock().unwrap();
+        if owner.is_some_and(|s| s != id) {
+            return Ok(None);
+        }
+        let mode = req
+            .displays
+            .first()
+            .and_then(|d| d.preferred())
+            .context("missing preferred mode")?;
+        let (w, h) = (mode.pixel_width, mode.pixel_height);
+        ensure!(
+            (320..=7680).contains(&w) && (200..=4320).contains(&h),
+            "unsupported display size {w}x{h}"
+        );
+        let (w, h) = (w.next_multiple_of(2), h.next_multiple_of(2));
+        let pixels = (w as u16, h as u16);
+        let points = match (
+            u16::try_from(mode.point_width),
+            u16::try_from(mode.point_height),
+        ) {
+            (Ok(x), Ok(y)) if x > 0 && y > 0 => (x, y),
+            _ => pixels,
+        };
+        let layout = vvv_desktop::DisplayLayout {
+            backing: pixels,
+            logical: points,
+        };
+        #[cfg(feature = "combined")]
+        if let Some(viewer) = self.viewer.lock().unwrap().upgrade() {
+            viewer.layout(layout);
+        }
+        #[cfg(not(feature = "combined"))]
+        self.apply_layout(layout)?;
+        *self.screen.preferred_layout.lock().unwrap() = Some(layout);
+        *owner = Some(id);
+        let size = self.screen.size();
+        #[cfg(feature = "combined")]
+        let size = self
+            .screen
+            .views
+            .get()
+            .and_then(|r| r.borrow().apple_canvas(size))
+            .unwrap_or(size);
+        Ok(Some(self.screen.apple_display(size)))
+    }
+    fn restore(&self, id: SessionId) -> Result<()> {
+        let mut owner = self.owner.lock().unwrap();
+        if *owner == Some(id) {
+            *owner = None;
+            *self.screen.preferred_layout.lock().unwrap() = None;
+        }
+        Ok(())
     }
 }

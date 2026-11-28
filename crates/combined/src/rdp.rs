@@ -2,9 +2,8 @@ use crate::{
     Screen, ServerConfig, desktop::DesktopOutput, resize::GuestDisplay, virtio_input::VirtioInput,
 };
 use anyhow::Result;
-use apple_screen_sharing::server::ExternalScreen;
+use cuda_scanout::buffer::DmabufBuffer;
 use std::sync::{Arc, Mutex};
-use vvv_nvenc::capture::DmabufBuffer;
 use vvv_rdp::{
     Encoder, Event, Receiver,
     input::{Input, InputDevice},

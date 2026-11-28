@@ -1,6 +1,6 @@
 //! All joined viewers receive frames. Only the primary may affect the guest.
-use cuda_scanout::display::DisplayLayout;
 use std::sync::{Arc, Condvar, Mutex};
+use vvv_desktop::DisplayLayout;
 
 type Action = Arc<dyn Fn() + Send + Sync>;
 type Resize = Arc<dyn Fn(DisplayLayout) + Send + Sync>;
@@ -66,7 +66,7 @@ pub struct ViewerSeat {
     state: Mutex<State>,
     actions: Dispatcher,
     views: tokio::sync::watch::Sender<Views>,
-    pub observer_cursor: Mutex<Option<cuda_scanout::overlay::ObserverCursor>>,
+    pub observer_cursor: Mutex<Option<vvv_desktop::ObserverCursor>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -214,7 +214,7 @@ impl Viewer {
         let suppressed = member.suppressed & changed_mask != 0;
         member.suppressed &= member.held;
         if index != 0 {
-            if pressed & 1 != 0 && cuda_scanout::overlay::Stamp::hit(position.0, position.1) {
+            if pressed & 1 != 0 && vvv_desktop::take_control::hit(position.0, position.1) {
                 let old = &mut state.members[0];
                 let release = old.release.clone();
                 old.suppressed = old.held;

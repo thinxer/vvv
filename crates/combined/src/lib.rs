@@ -8,7 +8,7 @@ mod rdp;
 mod resize;
 mod virtio_input;
 use anyhow::Result;
-use apple_screen_sharing::{rfb, server::ExternalScreen};
+use apple_screen_sharing::rfb;
 use clap::Parser;
 use desktop::Screen;
 use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};

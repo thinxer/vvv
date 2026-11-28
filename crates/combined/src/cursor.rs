@@ -1,8 +1,9 @@
 use super::Screen;
-use apple_screen_sharing::source::{CursorImage, CursorSource};
+use apple_screen_sharing::source::CursorSource;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
+use vvv_desktop::CursorImage;
 
 pub struct GuestCursor {
     screen: Arc<Screen>,
