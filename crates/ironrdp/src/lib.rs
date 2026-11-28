@@ -34,6 +34,8 @@ pub enum Event {
     Wheel,
     Resize,
     Relative,
+    /// Horizontal right and vertical up, in 1/120 detent units.
+    Wheel120,
 }
 
 #[derive(Clone)]
@@ -165,15 +167,9 @@ impl RdpServerInputHandler for Session {
         match event {
             Move { x, y } => self.emit(Event::Move, x.into(), y.into()),
             RelMove { x, y } => self.emit(Event::Relative, x, y),
-            VerticalScroll { value } => self.emit(Event::Wheel, 0, wheel_pixels(-i32::from(value))),
-            Scroll { x, y } => self.emit(
-                Event::Wheel,
-                wheel_pixels(x),
-                wheel_pixels(y.saturating_neg()),
-            ),
-            HorizontalScroll { value } => {
-                self.emit(Event::Wheel, wheel_pixels(i32::from(value)), 0)
-            }
+            VerticalScroll { value } => self.emit(Event::Wheel120, 0, value.into()),
+            HorizontalScroll { value } => self.emit(Event::Wheel120, value.into(), 0),
+            Scroll { x, y } => self.emit(Event::Wheel120, x, y),
             Button {
                 x,
                 y,
@@ -659,7 +655,17 @@ extern "C" fn iron_start(
     let address = ctx as usize;
     match start(
         port,
-        Arc::new(move |event, a, b| callback(address as *mut c_void, event as u32, a, b)),
+        Arc::new(move |event, a, b| {
+            let (event, a, b) = match event {
+                Event::Wheel120 => (
+                    Event::Wheel,
+                    wheel_pixels(a),
+                    wheel_pixels(b.saturating_neg()),
+                ),
+                event => (event, a, b),
+            };
+            callback(address as *mut c_void, event as u32, a, b)
+        }),
         managed,
         encoder,
     ) {

@@ -161,7 +161,7 @@ pub async fn read<R: AsyncRead + Unpin>(r: &mut R) -> Result<ClientMessage> {
             r.read_exact(&mut block).await?;
             ClientMessage::EncryptedEvent { flags, block }
         }
-        23 => {
+        super::handshake::MSG_EVENT_MESSAGE2 => {
             let hdr_flags = r.read_u8().await?;
             let len = r.read_u16().await? as usize;
             ensure!(len <= 50_000, "EventMessage2 body length {len} too large");

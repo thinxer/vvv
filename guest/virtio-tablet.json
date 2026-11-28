@@ -19,7 +19,9 @@
       "event_type_code": 2,
       "supported_events": {
         "REL_HWHEEL": 6,
-        "REL_WHEEL": 8
+        "REL_WHEEL": 8,
+        "REL_WHEEL_HI_RES": 11,
+        "REL_HWHEEL_HI_RES": 12
       }
     },
     {

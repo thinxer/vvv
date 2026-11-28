@@ -112,6 +112,9 @@ impl Config {
     /// HP (28/29) is left out when the backend is busy with another viewer.
     pub fn server_cmds(&self, peer: std::net::IpAddr) -> Vec<u8> {
         let mut cmds = handshake::BASE_CLIENT_MESSAGES.to_vec();
+        if self.input.is_some() {
+            cmds.push(handshake::MSG_EVENT_MESSAGE2);
+        }
         if self.stream_encryption {
             cmds.push(handshake::MSG_SET_ENCRYPTION);
         }
@@ -211,15 +214,16 @@ mod tests {
             [0, 2, 3, 4, 5, 6, 9, 33]
         );
         cfg.hp = Some(Arc::new(NoHp));
+        cfg.input = Some(Arc::new(|_, _| anyhow::bail!("unused test input factory")));
         cfg.stream_encryption = true;
         assert_eq!(
             cfg.server_cmds(std::net::Ipv4Addr::LOCALHOST.into()),
-            [0, 2, 3, 4, 5, 6, 9, 18, 28, 29, 33]
+            [0, 2, 3, 4, 5, 6, 9, 18, 23, 28, 29, 33]
         );
         cfg.clipboard_backend = Some(Arc::new(crate::clipboard::MemoryBackend::default()));
         assert_eq!(
             cfg.server_cmds(std::net::Ipv4Addr::LOCALHOST.into()),
-            [0, 2, 3, 4, 5, 6, 9, 11, 18, 21, 28, 29, 31, 33]
+            [0, 2, 3, 4, 5, 6, 9, 11, 18, 21, 23, 28, 29, 31, 33]
         );
     }
 }

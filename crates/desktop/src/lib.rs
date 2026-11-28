@@ -3,6 +3,7 @@ mod cursor;
 mod display;
 mod frame;
 mod pixels;
+pub mod wheel;
 
 pub use cursor::ObserverCursor;
 pub use display::DisplayLayout;

@@ -9,6 +9,7 @@ publish = false
 crate-type = ["staticlib","rlib"]
 
 [dependencies]
+vvv-desktop = { path = "../desktop" }
 vvv-session = { path = "../session" }
 vvv-nvenc-driver = { path = "../nvenc-driver" }
 yuv = "0.8.20"

@@ -219,7 +219,7 @@ impl PointerEngine {
                 if px != 0 {
                     out.push(PtrAction::Axis {
                         axis,
-                        value: self.sign(-px) as f64,
+                        value: -f64::from(self.sign(px)),
                     });
                 }
             }
@@ -242,7 +242,7 @@ impl PointerEngine {
                 } else if px != 0 {
                     out.push(PtrAction::Axis {
                         axis,
-                        value: self.sign(-px) as f64,
+                        value: -f64::from(self.sign(px)),
                     });
                 }
             }
@@ -277,7 +277,7 @@ impl PointerEngine {
     }
 
     fn sign(&self, v: i32) -> i32 {
-        if self.cfg.invert_scroll { -v } else { v }
+        if self.cfg.invert_scroll { v.saturating_neg() } else { v }
     }
 }
 

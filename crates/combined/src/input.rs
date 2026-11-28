@@ -13,6 +13,7 @@ pub struct GuestInput {
     keys: Arc<VirtioInput>,
     keyboard: KeyboardEngine,
     pointer: PointerEngine,
+    wheel: vvv_desktop::wheel::Wheel,
     tablet: Arc<VirtioInput>,
 }
 
@@ -29,7 +30,16 @@ impl GuestInput {
             keys,
             tablet,
             keyboard: KeyboardEngine::new(Default::default()),
-            pointer: PointerEngine::new(Default::default(), w, h),
+            pointer: PointerEngine::new(
+                apple_screen_sharing::input::PointerConfig {
+                    // The virtio wheel cannot signal finger lifts to start guest inertia.
+                    momentum: true,
+                    ..Default::default()
+                },
+                w,
+                h,
+            ),
+            wheel: Default::default(),
         }
     }
 }
@@ -51,11 +61,13 @@ impl InputSink for GuestInput {
     fn pointer(&mut self, x: i32, y: i32, buttons: u8) -> Result<()> {
         *self.screen.last_input.lock().unwrap() = Some(Instant::now());
         self.screen.set_pointer((x, y));
-        self.tablet.pointer(self.pointer.pointer(x, y, buttons))
+        self.tablet
+            .pointer(&mut self.wheel, self.pointer.pointer(x, y, buttons))
     }
     fn scroll(&mut self, event: &ScrollEvent) -> Result<()> {
         *self.screen.last_input.lock().unwrap() = Some(Instant::now());
-        self.tablet.pointer(self.pointer.scroll(event))
+        self.tablet
+            .pointer(&mut self.wheel, self.pointer.scroll(event))
     }
     fn set_extent(&mut self, w: u32, h: u32) {
         self.pointer.set_extent(w, h);
@@ -64,7 +76,9 @@ impl InputSink for GuestInput {
         Ok(())
     }
     fn release_all(&mut self) -> Result<()> {
+        self.wheel = Default::default();
         keys(&self.keys, self.keyboard.release_all())?;
-        self.tablet.pointer(self.pointer.release_all())
+        self.tablet
+            .pointer(&mut self.wheel, self.pointer.release_all())
     }
 }

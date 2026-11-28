@@ -3658,6 +3658,7 @@ dependencies = [
  "rcgen",
  "tokio",
  "tokio-rustls",
+ "vvv-desktop",
  "vvv-nvenc-driver",
  "vvv-session",
  "yuv",

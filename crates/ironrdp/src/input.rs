@@ -70,6 +70,7 @@ impl Drop for Device {
 pub struct Input {
     keyboard: Box<dyn InputDevice>,
     tablet: Box<dyn InputDevice>,
+    wheel: vvv_desktop::wheel::Wheel,
     keys: BTreeSet<u16>,
     buttons: BTreeSet<u16>,
     pub position: (i32, i32),
@@ -86,6 +87,7 @@ impl Input {
         Self {
             keyboard,
             tablet,
+            wheel: Default::default(),
             keys: BTreeSet::new(),
             buttons: BTreeSet::new(),
             position: (0, 0),
@@ -104,6 +106,7 @@ impl Input {
     pub fn event(&mut self, event: Event, a: i32, b: i32) {
         match event {
             Event::Reset => {
+                self.wheel = Default::default();
                 for k in std::mem::take(&mut self.keys) {
                     self.keyboard.key(k, false);
                 }
@@ -145,16 +148,17 @@ impl Input {
                     self.tablet.key(k, b != 0);
                 }
             }
-            Event::Wheel => {
-                for (code, value) in [(6, a), (8, b.saturating_neg())] {
-                    if value != 0 {
-                        let ticks = value / 15;
-                        self.tablet.send(&[(
-                            2,
-                            code,
-                            if ticks == 0 { value.signum() } else { ticks },
-                        )]);
-                    }
+            Event::Wheel | Event::Wheel120 => {
+                let (x, y) = if matches!(event, Event::Wheel) {
+                    (a.saturating_mul(8), b.saturating_mul(-8))
+                } else {
+                    (a, b)
+                };
+                let mut events = Vec::with_capacity(4);
+                self.wheel
+                    .report(x, y, |kind, code, value| events.push((kind, code, value)));
+                if !events.is_empty() {
+                    self.tablet.send(&events);
                 }
             }
             Event::Resize => {}
