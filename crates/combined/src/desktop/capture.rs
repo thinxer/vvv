@@ -119,8 +119,8 @@ impl CudaListener {
                     if stopping.load(Ordering::Acquire) {
                         break;
                     }
-                    match cuda_scanout::receive(socket) {
-                        Ok((id, frame)) => screen.commit(id, DmabufBuffer::from_cuda(frame)),
+                    match cuda_scanout::receive_buffer(socket) {
+                        Ok((id, frame)) => screen.commit(id, frame),
                         Err(e) => tracing::warn!("CUDA scanout: {e:#}"),
                     }
                 }

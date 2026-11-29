@@ -32,3 +32,5 @@ tools/smoke/run .local/smoke.log
 ```
 
 The KDE test fixture can be booted with `vvv guest --session smoke --cuda --example kde`. Wait for the receiver log to report both listeners ready before running the probe. The test decodes four Apple HEVC strips, keeps Apple connected, paints the RDP observer view, clicks Take Control, and receives an RDP frame after a portrait resize. The receiver log confirms the primary changed and the new H.264 surface uses NVENC. All client dependencies (FreeRDP, iShareScreen, PyAV and crypto libraries) live in the test image. After testing, shut down the dedicated guest and interrupt the receiver.
+
+For the HDR variant, launch the dedicated receiver with `--apple-hdr` and run the probe with `VVV_SMOKE_APPLE_FORMAT=yuv420p10le`. Add `--apple-444` and select `yuv444p10le` to check both features together. The probe requests the HDR display mode, checks all four decoded strips, and verifies P3 primaries, PQ transfer, and the matrix coefficients. For SDR 4:4:4, use `--apple-444` and `VVV_SMOKE_APPLE_FORMAT=yuv444p`.

@@ -26,7 +26,7 @@ struct ResourceInfo {
     fd: i32,
 }
 
-fn texture(resource: u32, w: u32, h: u32) -> Result<u32> {
+fn texture(resource: u32, w: u32, h: u32) -> Result<(u32, Option<bool>)> {
     type Query = unsafe extern "C" fn(i32, *mut ResourceInfo) -> i32;
     static QUERY: OnceLock<Option<Query>> = OnceLock::new();
     let query = QUERY
@@ -44,14 +44,27 @@ fn texture(resource: u32, w: u32, h: u32) -> Result<u32> {
             "virgl texture query"
         );
     }
+    // A fourcc identifies precision and layout only. The producer explicitly
+    // declares the compositor output color space before we accept PQ samples.
+    let pq = if std::env::var_os("VVV_CUDA_P3_PQ").is_some_and(|v| v == "1") {
+        // virgl can back both logical channel orders with an AB30 host texture.
+        // transfer_read_iov returns the guest resource layout from virgl_hw.h.
+        match info.format {
+            8 | 308 => Some(false),  // R10G10B10A2 / R10G10B10X2
+            131 | 233 => Some(true), // B10G10R10A2 / B10G10R10X2
+            _ => None,
+        }
+    } else {
+        None
+    };
     ensure!(
         info.width == w
             && info.height == h
             && info.texture != 0
-            && info.fourcc == u32::from_le_bytes(*b"AB24"),
+            && (info.fourcc == u32::from_le_bytes(*b"AB24") || pq.is_some()),
         "unsupported scanout format or size"
     );
-    Ok(info.texture)
+    Ok((info.texture, pq))
 }
 fn blit(tex: u32, ptr: u64, w: u32, h: u32) -> Result<()> {
     let d = driver()?;
@@ -92,18 +105,68 @@ fn blit(tex: u32, ptr: u64, w: u32, h: u32) -> Result<()> {
         ok((d.sync)(), "blit completion")
     }
 }
+// Packed RGB10_A2 textures are not registerable with CUDA on every GL driver.
+// virgl can read them in their original format before we copy into the IPC allocation.
+fn read_packed_pq(resource: u32, ptr: u64, w: u32, h: u32, swap: bool) -> Result<()> {
+    #[repr(C)]
+    struct Iovec {
+        base: *mut u32,
+        len: usize,
+    }
+    type ReadResource =
+        unsafe extern "C" fn(u32, u32, u32, u32, u32, *const [u32; 6], u64, *mut Iovec, i32) -> i32;
+    let mut pixels = vec![0u32; w as usize * h as usize];
+    let row = w as usize * 4;
+    let mut iov = Iovec {
+        base: pixels.as_mut_ptr(),
+        len: row * h as usize,
+    };
+    let region = [0, 0, 0, w, h, 1];
+    let lib = libloading::os::unix::Library::this();
+    let read = unsafe { lib.get::<ReadResource>(b"virgl_renderer_transfer_read_iov")? };
+    ensure!(
+        unsafe { read(resource, 0, 0, w * 4, 0, &region, 0, &mut iov, 1) } == 0,
+        "read packed PQ scanout"
+    );
+    if swap {
+        for pixel in &mut pixels {
+            *pixel = (*pixel & 1023) << 20 | (*pixel & (1023 << 10)) | ((*pixel >> 20) & 1023);
+        }
+    }
+    let copy = Copy2D {
+        src: CopySide {
+            kind: 1,
+            host: pixels.as_ptr() as usize,
+            pitch: row,
+            ..Default::default()
+        },
+        dst: CopySide {
+            kind: 2,
+            device: ptr,
+            pitch: row.next_multiple_of(256),
+            ..Default::default()
+        },
+        width: row,
+        height: h as usize,
+    };
+    let d = driver()?;
+    unsafe {
+        ok((d.copy)(&copy), "upload packed PQ scanout")?;
+        ok((d.sync)(), "PQ upload completion")
+    }
+}
 fn present(id: u32, resource: u32, w: u32, h: u32) -> Result<()> {
     static SOCKET: OnceLock<Option<PathBuf>> = OnceLock::new();
     let path = SOCKET
         .get_or_init(|| std::env::var_os("VVV_CUDA_SOCKET").map(PathBuf::from))
         .as_ref()
         .context("no CUDA socket")?;
-    let tex = texture(resource, w, h)?;
+    let (tex, pq) = texture(resource, w, h)?;
     let mut socket = UnixStream::connect(path)?;
     let timeout = Some(Duration::from_secs(3));
     socket.set_read_timeout(timeout)?;
     socket.set_write_timeout(timeout)?;
-    let mut request = Vec::from(*b"GPU1");
+    let mut request = Vec::from(if pq.is_some() { *b"P3PQ" } else { *b"GPU1" });
     for word in [id, w, h] {
         request.extend_from_slice(&word.to_le_bytes());
     }
@@ -116,7 +179,11 @@ fn present(id: u32, resource: u32, w: u32, h: u32) -> Result<()> {
     unsafe {
         ok((d.import)(&mut ptr, handle, 1), "open frame")?;
     }
-    let result = blit(tex, ptr, w, h);
+    let result = match pq {
+        Some(true) => read_packed_pq(resource, ptr, w, h, true),
+        Some(false) => blit(tex, ptr, w, h).or_else(|_| read_packed_pq(resource, ptr, w, h, false)),
+        None => blit(tex, ptr, w, h),
+    };
     let close = unsafe { ok((d.close)(ptr), "release frame") };
     result.and(close)?;
     socket.write_all(&[1])?;

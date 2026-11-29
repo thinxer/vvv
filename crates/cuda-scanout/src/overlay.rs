@@ -172,7 +172,7 @@ fn glyph(c: u8) -> [u8; 5] {
     }
 }
 
-fn viewport(sw: usize, sh: usize, w: usize, h: usize) -> (usize, usize, usize, usize) {
+pub(crate) fn viewport(sw: usize, sh: usize, w: usize, h: usize) -> (usize, usize, usize, usize) {
     let (fw, fh) = if sw * h > sh * w {
         (w, (sh * w / sw).max(1))
     } else {

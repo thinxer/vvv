@@ -105,6 +105,7 @@ pub async fn run(mut stream: TcpStream, cfg: Arc<Config>, id: SessionId) -> Resu
         keycode_needs_bit1: false,
         display_applied: None,
         pending_display_info: None,
+        hdr_requested: false,
         dynamic_resolution: false,
         stats: RfbStats::new(),
         source,
@@ -253,6 +254,7 @@ struct Session {
     pending_display_info: Option<AppliedDisplay>,
     /// The viewer's last msg 29 asked for dynamic resolution.
     dynamic_resolution: bool,
+    hdr_requested: bool,
     stats: RfbStats,
     source: Box<dyn FrameSource>,
     /// HP media is streaming, so RFB framebuffer updates are paused.
@@ -448,6 +450,8 @@ impl Session {
                             hz = ?pref.map(|m| m.refresh_hz),
                             "SetDisplayConfiguration"
                         );
+                        self.hdr_requested =
+                            pref.is_some_and(|m| m.flags & apple::MODE_FLAG_HDR != 0);
                         self.dynamic_resolution =
                             req.displays.first().is_some_and(|d| d.dynamic_resolution());
                         // Like Apple's host: stop HP media, resize, then offer a new stream.
@@ -603,7 +607,8 @@ impl Session {
         let send_start = std::time::Instant::now();
         self.out.send(&msg).await?;
         if self.encoding == super::encode::ENC_MVS {
-            self.encoder.observe_mvs_write(msg.len(), send_start.elapsed());
+            self.encoder
+                .observe_mvs_write(msg.len(), send_start.elapsed());
         }
         self.stats.updates += 1;
         self.stats.bytes += msg.len() as u64;
@@ -858,7 +863,15 @@ impl Session {
                     video2 = config.video2.is_some(),
                     "MediaStreamConfiguration"
                 );
-                match blocking(|| hp.configure_on(self.id, self.local, self.peer, config)) {
+                match blocking(|| {
+                    hp.configure_display_mode(
+                        self.id,
+                        self.local,
+                        self.peer,
+                        config,
+                        self.hdr_requested,
+                    )
+                }) {
                     Ok(Some(answer)) => {
                         self.media_active = true;
                         self.hp_restarting = false;

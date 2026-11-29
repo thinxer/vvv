@@ -5,6 +5,7 @@ pub const DEFAULT_AVG_BITRATE: NonZeroU32 = NonZeroU32::new(8_000_000).unwrap();
 pub mod buffer;
 pub mod display;
 mod driver;
+pub mod hdr;
 mod nv12;
 pub mod overlay;
 mod presenter;
@@ -64,7 +65,7 @@ impl Frame {
         }
         Ok(frame)
     }
-    pub fn bgra(&self) -> Result<Vec<u8>> {
+    fn read_pixels(&self) -> Result<Vec<u8>> {
         let row = self.width as usize * 4;
         let mut data = vec![0; row * self.height as usize];
         let d = driver()?;
@@ -88,6 +89,10 @@ impl Frame {
         unsafe {
             ok((d.copy)(&copy), "bitmap readback")?;
         }
+        Ok(data)
+    }
+    pub fn bgra(&self) -> Result<Vec<u8>> {
+        let mut data = self.read_pixels()?;
         for px in data.chunks_exact_mut(4) {
             px.swap(0, 2);
         }
@@ -105,13 +110,35 @@ impl Drop for Frame {
         }
     }
 }
-pub fn receive(mut stream: UnixStream) -> Result<(u32, Frame)> {
+pub fn receive(stream: UnixStream) -> Result<(u32, Frame)> {
+    let (id, frame, _) = receive_scanout(stream, false)?;
+    Ok((id, frame))
+}
+pub fn receive_buffer(stream: UnixStream) -> Result<(u32, buffer::DmabufBuffer)> {
+    let (id, frame, pq) = receive_scanout(stream, true)?;
+    let buffer = if pq {
+        let pixels = frame
+            .read_pixels()?
+            .chunks_exact(4)
+            .map(|p| u32::from_le_bytes(p.try_into().unwrap()))
+            .collect();
+        buffer::DmabufBuffer::from_p3_pq10(frame.width.into(), frame.height.into(), pixels)?
+    } else {
+        buffer::DmabufBuffer::from_cuda(frame)
+    };
+    Ok((id, buffer))
+}
+fn receive_scanout(mut stream: UnixStream, allow_hdr: bool) -> Result<(u32, Frame, bool)> {
     let timeout = Some(Duration::from_secs(3));
     stream.set_read_timeout(timeout)?;
     stream.set_write_timeout(timeout)?;
     let mut req = [0; 16];
     stream.read_exact(&mut req)?;
-    ensure!(&req[..4] == b"GPU1", "invalid CUDA request");
+    let pq = &req[..4] == b"P3PQ";
+    ensure!(
+        &req[..4] == b"GPU1" || (allow_hdr && pq),
+        "invalid CUDA request"
+    );
     let word = |i| u32::from_le_bytes(req[i..i + 4].try_into().unwrap());
     let frame = Frame::allocate(word(8), word(12))?;
     let d = driver()?;
@@ -126,5 +153,5 @@ pub fn receive(mut stream: UnixStream) -> Result<(u32, Frame)> {
     let mut ack = [0];
     stream.read_exact(&mut ack)?;
     ensure!(ack == [1], "producer abandoned frame");
-    Ok((word(4), frame))
+    Ok((word(4), frame, pq))
 }

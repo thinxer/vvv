@@ -42,6 +42,12 @@ const FREXT: GUID = GUID {
     Data3: 0x453c,
     Data4: [0x9c, 0xbd, 0xb6, 0x16, 0xbd, 0x62, 0x13, 0x41],
 };
+const MAIN10: GUID = GUID {
+    Data1: 0xfa4d2b6c,
+    Data2: 0x3a5b,
+    Data3: 0x411a,
+    Data4: [0x80, 0x18, 0x0a, 0x3f, 0x5e, 0x3c, 0x9b, 0xe5],
+};
 const MAIN: GUID = GUID {
     Data1: 0xb514c39a,
     Data2: 0xb55b,
@@ -61,10 +67,11 @@ impl Nvidia {
     pub(super) fn open(layout: super::TileLayout, cfg: &super::EncoderConfig) -> Result<Self> {
         let full_chroma = cfg.chroma == super::Chroma::Yuv444;
         let mut s = Self {
-            format: if full_chroma {
-                NV_ENC_BUFFER_FORMAT_YUV444
-            } else {
-                NV_ENC_BUFFER_FORMAT_NV12
+            format: match (cfg.color.transfer == super::Transfer::Pq, full_chroma) {
+                (true, true) => NV_ENC_BUFFER_FORMAT_YUV444_10BIT,
+                (true, false) => NV_ENC_BUFFER_FORMAT_YUV420_10BIT,
+                (false, true) => NV_ENC_BUFFER_FORMAT_YUV444,
+                (false, false) => NV_ENC_BUFFER_FORMAT_NV12,
             },
             driver: Session::open()?,
             input: ptr::null_mut(),
@@ -89,7 +96,13 @@ impl Nvidia {
             &mut preset
         );
         let mut c = preset.presetCfg;
-        c.profileGUID = if full_chroma { FREXT } else { MAIN };
+        c.profileGUID = if full_chroma {
+            FREXT
+        } else if cfg.color.transfer == super::Transfer::Pq {
+            MAIN10
+        } else {
+            MAIN
+        };
         c.gopLength = u32::MAX;
         c.frameIntervalP = 1;
         c.rcParams.set_enableLookahead(0);
@@ -101,6 +114,10 @@ impl Nvidia {
         c.rcParams.averageBitRate = bitrate;
         c.rcParams.vbvBufferSize = bitrate.div_ceil(picture_rate);
         let hevc = unsafe { &mut c.encodeCodecConfig.hevcConfig };
+        if cfg.color.transfer == super::Transfer::Pq {
+            hevc.inputBitDepth = NV_ENC_BIT_DEPTH_10;
+            hevc.outputBitDepth = NV_ENC_BIT_DEPTH_10;
+        }
         hevc.idrPeriod = u32::MAX;
         hevc.maxNumRefFramesInDPB = 4;
         hevc.numRefL0 = NV_ENC_NUM_REF_FRAMES_4;
@@ -117,6 +134,7 @@ impl Nvidia {
         vui.transferCharacteristics = match cfg.color.transfer {
             super::Transfer::Bt709 => 1,
             super::Transfer::Srgb => 13,
+            super::Transfer::Pq => 16,
         };
         vui.colourMatrix = NV_ENC_VUI_MATRIX_COEFFS_BT709;
         s.config = c;
@@ -259,6 +277,83 @@ impl Nvidia {
             self.driver.handle(),
             self.input
         );
+        self.submit_picture(0, self.input, 0, kind)?;
+        self.finish(0)
+    }
+
+    /// Encode a PQ strip as 10-bit limited-range YCbCr with a BT.709 matrix.
+    pub(super) fn encode_pq(
+        &mut self,
+        rgb: &[u32],
+        rows: usize,
+        kind: super::PicKind,
+    ) -> Result<Vec<u8>> {
+        let w = self.params.encodeWidth as usize;
+        let h = self.params.encodeHeight as usize;
+        let full = self.format == NV_ENC_BUFFER_FORMAT_YUV444_10BIT;
+        ensure!(
+            rows >= 2 && rows <= h && rows % 2 == 0 && rgb.len() >= w * rows,
+            "invalid PQ tile"
+        );
+        let mut lock = NV_ENC_LOCK_INPUT_BUFFER {
+            version: RUST_NV_ENC_LOCK_INPUT_BUFFER_VER,
+            inputBuffer: self.input,
+            ..Default::default()
+        };
+        call!(self, nvEncLockInputBuffer, self.driver.handle(), &mut lock);
+        let pitch = lock.pitch as usize;
+        let valid = !lock.bufferDataPtr.is_null() && pitch >= 2 * w && pitch % 2 == 0;
+        if valid {
+            // NVENC stores the ten significant bits in the high bits of each word.
+            let stride = pitch / 2;
+            let planes = if full { 3 * h } else { h + h / 2 };
+            let dst = unsafe {
+                std::slice::from_raw_parts_mut(lock.bufferDataPtr.cast::<u16>(), stride * planes)
+            };
+            let convert = |pixel: u32| {
+                let r = (pixel & 1023) as f32;
+                let g = ((pixel >> 10) & 1023) as f32;
+                let b = ((pixel >> 20) & 1023) as f32;
+                let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                [
+                    64. + y * (876. / 1023.),
+                    512. + (b - y) * (896. / (1023. * 1.8556)),
+                    512. + (r - y) * (896. / (1023. * 1.5748)),
+                ]
+            };
+            let word = |v: f32| (v.round().clamp(0., 1023.) as u16) << 6;
+            for y in (0..h).step_by(2) {
+                for x in (0..w).step_by(2) {
+                    let mut chroma = [0.; 2];
+                    for dy in 0..2 {
+                        for dx in 0..2 {
+                            let [l, u, v] = convert(rgb[(y + dy).min(rows - 1) * w + x + dx]);
+                            let pos = (y + dy) * stride + x + dx;
+                            dst[pos] = word(l);
+                            if full {
+                                dst[h * stride + pos] = word(u);
+                                dst[2 * h * stride + pos] = word(v);
+                            } else {
+                                chroma[0] += u;
+                                chroma[1] += v;
+                            }
+                        }
+                    }
+                    if !full {
+                        let pos = (h + y / 2) * stride + x;
+                        dst[pos] = word(chroma[0] / 4.);
+                        dst[pos + 1] = word(chroma[1] / 4.);
+                    }
+                }
+            }
+        }
+        call!(
+            self,
+            nvEncUnlockInputBuffer,
+            self.driver.handle(),
+            self.input
+        );
+        ensure!(valid, "invalid 10-bit input surface");
         self.submit_picture(0, self.input, 0, kind)?;
         self.finish(0)
     }

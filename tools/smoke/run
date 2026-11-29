@@ -6,6 +6,8 @@ log=${1:?usage: tools/smoke/run PATH_TO_DEDICATED_RECEIVER_LOG}
 offset=$(stat -c %s "$log")
 tools/podman build -t localhost/vvv-smoke -f tools/smoke/Containerfile tools/smoke
 tools/podman run --rm --network host --http-proxy=false \
+    -e VVV_SMOKE_APPLE_FORMAT \
+    -v "$PWD/crates/apple-screen-sharing/tests/fixtures/offer7.bin:/smoke/offer7.bin:ro" \
     -v "$PWD/crates/apple-screen-sharing/tests/fixtures/msg29-0.bin:/smoke/msg29.bin:ro" \
     localhost/vvv-smoke
 events=$(tail -c "+$((offset + 1))" "$log")

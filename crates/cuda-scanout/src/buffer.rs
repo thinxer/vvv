@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: MIT
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use std::sync::Arc;
 
 pub struct DmabufBuffer {
     pub width: u32,
     pub height: u32,
     storage: Storage,
+    pq10: Option<Arc<[u32]>>,
 }
 enum Storage {
     Cpu(Vec<u8>),
@@ -34,13 +35,51 @@ impl DmabufBuffer {
         Ok(Self {
             width,
             height,
+            pq10: None,
             storage: Storage::Cpu(pixels),
+        })
+    }
+    /// Full-range A2B10G10R10 samples encoded in P3-D65 with the PQ transfer.
+    pub fn from_p3_pq10(width: u32, height: u32, pixels: Vec<u32>) -> Result<Self> {
+        ensure!(
+            pixels.len()
+                == (width as usize)
+                    .checked_mul(height as usize)
+                    .context("frame too large")?,
+            "invalid PQ plane"
+        );
+        let preview = pixels
+            .iter()
+            .flat_map(|&p| crate::hdr::to_bgrx(p))
+            .collect();
+        let mut frame = Self::from_bgrx(width, height, preview)?;
+        frame.pq10 = Some(pixels.into());
+        Ok(frame)
+    }
+
+    pub fn p3_pq10(&self) -> Result<Vec<u32>> {
+        self.with_read(|guard| {
+            guard
+                .bytes()
+                .chunks_exact(4)
+                .enumerate()
+                .map(|(i, px)| {
+                    if let Some(raw) = &self.pq10 {
+                        let original = raw[i];
+                        if crate::hdr::to_bgrx(original)[..3] == px[..3] {
+                            return original;
+                        }
+                    }
+                    crate::hdr::from_bgrx(px)
+                })
+                .collect()
         })
     }
     pub fn from_cuda(frame: crate::Frame) -> Self {
         Self {
             width: frame.width.into(),
             height: frame.height.into(),
+            pq10: None,
             storage: Storage::Gpu(Arc::new(frame)),
         }
     }
@@ -63,7 +102,9 @@ impl DmabufBuffer {
                 if let Some(stamp) = status {
                     stamp.restore_bitmap(&mut copy, self.width as usize, self.height as usize);
                 }
-                Self::from_bgrx(self.width, self.height, copy)
+                let mut frame = Self::from_bgrx(self.width, self.height, copy)?;
+                frame.pq10 = self.pq10.clone();
+                Ok(frame)
             }
         }
     }
@@ -75,19 +116,25 @@ impl DmabufBuffer {
     ) -> Result<Self> {
         match &self.storage {
             Storage::Gpu(f) => Ok(Self::from_cuda(f.fitted_with_cursor(w, h, cursor)?)),
-            Storage::Cpu(data) => Self::from_bgrx(
-                w.into(),
-                h.into(),
-                crate::overlay::fit_bitmap_with_cursor(
-                    data,
-                    self.width as usize * 4,
-                    self.width as usize,
-                    self.height as usize,
-                    w.into(),
-                    h.into(),
-                    cursor,
-                ),
-            ),
+            Storage::Cpu(data) => {
+                let (sw, sh) = (self.width as usize, self.height as usize);
+                let (dw, dh) = (usize::from(w), usize::from(h));
+                let preview =
+                    crate::overlay::fit_bitmap_with_cursor(data, sw * 4, sw, sh, dw, dh, cursor);
+                let mut frame = Self::from_bgrx(w.into(), h.into(), preview)?;
+                if let Some(src) = &self.pq10 {
+                    let (left, top, fw, fh) = crate::overlay::viewport(sw, sh, dw, dh);
+                    let mut fitted = vec![0; dw * dh];
+                    for y in 0..fh {
+                        for x in 0..fw {
+                            fitted[(top + y) * dw + left + x] =
+                                src[(y * sh / fh) * sw + x * sw / fw];
+                        }
+                    }
+                    frame.pq10 = Some(fitted.into());
+                }
+                Ok(frame)
+            }
         }
     }
     pub fn cuda(&self) -> Option<&Arc<crate::Frame>> {

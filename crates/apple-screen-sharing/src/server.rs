@@ -40,6 +40,7 @@ pub struct HpServer<B: FrameBuffer> {
     external: Arc<dyn ExternalScreen<B>>,
     port: u16,
     encoder: Arc<dyn EncoderFactory<B>>,
+    hdr_encoder: Option<Arc<dyn EncoderFactory<B>>>,
     bitrate_cap: Option<u64>,
     audio: bool,
     swap_keys: bool,
@@ -76,6 +77,11 @@ impl Drop for Media {
 }
 
 impl<B: FrameBuffer> HpServer<B> {
+    pub fn with_hdr_encoder(mut self, encoder: Arc<dyn EncoderFactory<B>>) -> Self {
+        self.hdr_encoder = Some(encoder);
+        self
+    }
+
     /// Start HP media on the supplied display. Enabling audio sends the silent AAC-ELD track.
     pub fn new(
         external: Arc<dyn ExternalScreen<B>>,
@@ -91,6 +97,7 @@ impl<B: FrameBuffer> HpServer<B> {
             media_bind,
             port,
             encoder,
+            hdr_encoder: None,
             bitrate_cap,
             audio,
             swap_keys,
@@ -169,17 +176,40 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
         peer: SocketAddr,
         config: MediaStreamConfig,
     ) -> Result<Option<MediaAnswer>> {
+        self.configure_display_mode(session, local, peer, config, false)
+    }
+
+    fn configure_display_mode(
+        &self,
+        session: SessionId,
+        local: SocketAddr,
+        peer: SocketAddr,
+        config: MediaStreamConfig,
+        hdr_requested: bool,
+    ) -> Result<Option<MediaAnswer>> {
         let display = self.external.display();
         let stream_size = (u32::from(display.pixels.0), u32::from(display.pixels.1));
         let video = Offer::parse(&config.video1.offer).context("parsing video offer")?;
         let audio = Offer::parse(&config.audio.offer).context("parsing audio offer")?;
-        let v = negotiation::answer(
+        let hdr = self.hdr_encoder.as_ref().filter(|_| {
+            hdr_requested
+                && video
+                    .blob
+                    .screen
+                    .as_ref()
+                    .and_then(|s| s.hdr_modes_supported)
+                    .unwrap_or(0)
+                    & 1
+                    != 0
+        });
+        let v = negotiation::answer_with_hdr(
             &video,
             &AnswerParams {
                 ssrc: rand::random::<u32>() & !0xf,
                 local: None,
                 stream_size,
             },
+            self.hdr_encoder.is_some(),
         )?;
         let a = negotiation::answer(
             &audio,
@@ -197,6 +227,7 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
             pt = v.payload_type,
             tiles = v.tiles,
             ?stream_size,
+            hdr = hdr.is_some(),
             "HP answers built"
         );
         let (send_key, recv_key) = if self.swap_keys {
@@ -232,7 +263,7 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
             external: self.external.clone(),
             peer: video_peer,
             port: self.port,
-            encoder: self.encoder.clone(),
+            encoder: hdr.unwrap_or(&self.encoder).clone(),
             bitrate_cap: self.bitrate_cap,
             ssrc: v.ssrc,
             remote_ssrc: v.remote_ssrc,

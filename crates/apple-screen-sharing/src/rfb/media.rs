@@ -83,6 +83,17 @@ pub trait HpBackend: Send + Sync {
     ) -> Result<Option<MediaAnswer>> {
         self.configure(session, peer, config)
     }
+    /// Select the transfer function from the requesting session's preferred display mode.
+    fn configure_display_mode(
+        &self,
+        session: super::SessionId,
+        local: SocketAddr,
+        peer: SocketAddr,
+        config: MediaStreamConfig,
+        _hdr: bool,
+    ) -> Result<Option<MediaAnswer>> {
+        self.configure_on(session, local, peer, config)
+    }
     /// Called only after the negotiated media answer has been written successfully.
     fn answer_sent(&self, _session: super::SessionId) {}
     /// False once media started by `session` has stopped on its own (e.g. RTCP timeout).

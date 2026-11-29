@@ -18,6 +18,7 @@ struct Session {
     layout: TileLayout,
     full_range: bool,
     chroma: Chroma,
+    hdr: bool,
     coeffs: Coeffs,
     y: Vec<u8>,
     u: Vec<u8>,
@@ -41,6 +42,11 @@ impl Session {
                 && layout.tile_rows(layout.tile_count - 1) >= 2,
             "NVENC requires even HEVC tiles"
         );
+        ensure!(
+            cfg.color.transfer != Transfer::Pq
+                || (cfg.color.primaries == Primaries::DisplayP3 && !cfg.color.full_range),
+            "PQ encoding requires P3-D65 primaries and limited-range YCbCr"
+        );
         let handle = Nvidia::open(layout, cfg)?;
         let pixels = layout.width as usize * layout.height as usize;
         let chroma_pixels = if cfg.chroma == Chroma::Yuv444 {
@@ -50,6 +56,7 @@ impl Session {
         };
         Ok(Self {
             chroma: cfg.chroma,
+            hdr: cfg.color.transfer == Transfer::Pq,
             handle,
             layout,
             full_range: cfg.color.full_range,
@@ -128,9 +135,10 @@ impl Backend for Session {
         let gpu = frame
             .buffer
             .cuda()
-            .filter(|_| self.chroma == Chroma::Yuv420);
+            .filter(|_| self.chroma == Chroma::Yuv420 && !self.hdr);
         let subsampling = if self.chroma == Chroma::Yuv420 { 2 } else { 1 };
-        if gpu.is_none() {
+        let pq = self.hdr.then(|| frame.buffer.p3_pq10()).transpose()?;
+        if gpu.is_none() && pq.is_none() {
             frame.buffer.with_read(|pixels| {
                 bgrx_to_yuv(
                     pixels.bytes(),
@@ -174,6 +182,13 @@ impl Backend for Session {
         for (i, pic) in pics.iter().enumerate() {
             let data = if gpu.is_some() {
                 self.handle.finish(pic.tile)?
+            } else if let Some(rgb) = &pq {
+                let offset = self.layout.tile_y(pic.tile) as usize * width;
+                self.handle.encode_pq(
+                    &rgb[offset..],
+                    self.layout.tile_rows(pic.tile) as usize,
+                    pic.kind,
+                )?
             } else {
                 let offset = self.layout.tile_y(pic.tile) as usize * width;
                 self.handle.encode(
