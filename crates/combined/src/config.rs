@@ -20,6 +20,12 @@ pub struct ServerConfig {
     /// Average NVENC video bitrate in bits per second per stream.
     #[arg(long, default_value_t = cuda_scanout::DEFAULT_AVG_BITRATE)]
     pub avg_bitrate: std::num::NonZeroU32,
+    /// Use HEVC Range Extensions for an Apple HP viewer that can decode 4:4:4.
+    #[arg(long)]
+    pub apple_444: bool,
+    /// Offer 10-bit P3/PQ video to Apple viewers requesting an HDR display mode.
+    #[arg(long)]
+    pub apple_hdr: bool,
     /// SRP verifier created with vvv-combined set-password.
     #[arg(long, conflicts_with = "dev_login")]
     pub srp_file: Option<PathBuf>,
@@ -50,6 +56,8 @@ impl ServerConfig {
         Self {
             socket,
             shm: false,
+            apple_444: false,
+            apple_hdr: false,
             avg_bitrate: cuda_scanout::DEFAULT_AVG_BITRATE,
             srp_file: None,
             dev_login: false,

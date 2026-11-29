@@ -421,6 +421,14 @@ pub struct Answer {
 
 /// Builds an answer shaped like the one Apple's own negotiator produces for `offer`.
 pub fn answer(offer: &Offer, params: &AnswerParams) -> Result<Answer> {
+    answer_with_hdr(offer, params, false)
+}
+
+pub(crate) fn answer_with_hdr(
+    offer: &Offer,
+    params: &AnswerParams,
+    hdr_available: bool,
+) -> Result<Answer> {
     let o = &offer.blob;
     let mut blob = MediaBlob {
         allow_dynamic_max_bitrate: Some(true),
@@ -475,8 +483,10 @@ pub fn answer(offer: &Offer, params: &AnswerParams) -> Result<Answer> {
                 custom_height: Some(params.stream_size.1),
                 tiles_per_frame: Some(tiles),
                 ltrp_enabled: s.ltrp_enabled,
-                pixel_formats: s.pixel_formats,
-                hdr_modes_supported: s.hdr_modes_supported,
+                hdr_modes_supported: s
+                    .hdr_modes_supported
+                    .filter(|m| hdr_available && m & 1 != 0)
+                    .map(|_| 1),
                 black_frame_on_clear_screen: s.black_frame_on_clear_screen,
                 ..Default::default()
             });
@@ -583,6 +593,27 @@ mod tests {
     }
 
     #[test]
+    fn hdr_answer_intersects_the_viewer_offer() {
+        let mut offer = Offer::parse(OFFER7).unwrap();
+        let params = AnswerParams {
+            ssrc: 1,
+            local: None,
+            stream_size: (1920, 1080),
+        };
+        for (offered, expected) in [
+            (Some(1), Some(1)),
+            (Some(3), Some(1)),
+            (Some(2), None),
+            (None, None),
+        ] {
+            offer.blob.screen.as_mut().unwrap().hdr_modes_supported = offered;
+            let answer = answer_with_hdr(&offer, &params, true).unwrap();
+            let blob = MediaBlob::parse(&sample_blob(&answer.bytes)).unwrap();
+            assert_eq!(blob.screen.unwrap().hdr_modes_supported, expected);
+        }
+    }
+
+    #[test]
     fn answer_matches_apple_shape() {
         let o = Offer::parse(OFFER7).unwrap();
         let a = answer(
@@ -602,6 +633,8 @@ mod tests {
             apple.screen.as_ref().unwrap(),
         );
         assert_eq!(ms.rtp_ssrc, 0x1234_5678);
+        assert_eq!(ms.pixel_formats, None);
+        assert_eq!(ms.hdr_modes_supported, None);
         assert_eq!(ms.payloads[0].rules, as_.payloads[0].rules);
         assert_eq!(ms.payloads[0].parameter_set, as_.payloads[0].parameter_set);
         let strip = |m: &MediaBlob| MediaBlob {

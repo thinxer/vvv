@@ -6,6 +6,7 @@ pub mod buffer;
 pub mod display;
 pub mod dmabuf;
 mod driver;
+pub mod hdr;
 mod nv12;
 pub mod overlay;
 use anyhow::{Result, ensure};
@@ -51,7 +52,7 @@ impl Frame {
         }
         Ok(frame)
     }
-    pub fn bgra(&self) -> Result<Vec<u8>> {
+    fn read_pixels(&self) -> Result<Vec<u8>> {
         let row = self.width as usize * 4;
         let mut data = vec![0; row * self.height as usize];
         let d = driver()?;
@@ -75,6 +76,10 @@ impl Frame {
         unsafe {
             ok((d.copy)(&copy), "bitmap readback")?;
         }
+        Ok(data)
+    }
+    pub fn bgra(&self) -> Result<Vec<u8>> {
+        let mut data = self.read_pixels()?;
         for px in data.chunks_exact_mut(4) {
             px.swap(0, 2);
         }

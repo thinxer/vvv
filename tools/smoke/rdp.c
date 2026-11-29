@@ -6,6 +6,7 @@
 #include <freerdp/gdi/gdi.h>
 #include <freerdp/gdi/gfx.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 static DispClientContext *display;
@@ -20,16 +21,20 @@ static UINT caps(DispClientContext *d, UINT32 n, UINT32 a, UINT32 b) {
     return d->SendMonitorLayout(d, 1, &m);
 }
 static pcRdpgfxResetGraphics on_reset;
-static int portrait_reset, portrait_frame;
+static int landscape_reset, landscape_frame, portrait_reset, portrait_frame;
 static pcRdpgfxEndFrame on_frame;
 static UINT reset(RdpgfxClientContext *c, const RDPGFX_RESET_GRAPHICS_PDU *r) {
     UINT rc = on_reset(c, r);
     fprintf(stderr, "Wire reset %ux%u rc=%u\n", r->width, r->height, rc);
+    landscape_reset = (rc == 0 && r->width == 1024 && r->height == 768);
+    landscape_frame = 0;
     portrait_reset = (rc == 0 && r->width == 864 && r->height == 1024);
     return rc;
 }
 static UINT end_frame(RdpgfxClientContext *c, const RDPGFX_END_FRAME_PDU *f) {
     UINT rc = on_frame(c, f);
+    if (landscape_reset && rc == 0)
+        landscape_frame = 1;
     if (portrait_reset && rc == 0)
         portrait_frame = 1;
     return rc;
@@ -104,6 +109,16 @@ int main(int argc, char **argv) {
     freerdp_settings_set_uint32(s, FreeRDP_DesktopWidth, 1024);
     freerdp_settings_set_uint32(s, FreeRDP_DesktopHeight, 768);
     freerdp_settings_set_bool(s, FreeRDP_GfxH264, TRUE);
+    const char *codec = getenv("VVV_SMOKE_RDP_CODEC");
+    if (codec && *codec && strcmp(codec, "AVC420")) {
+        if (strcmp(codec, "AVC444") && strcmp(codec, "AVC444v2"))
+            return 2;
+        freerdp_settings_set_bool(s, FreeRDP_GfxAVC444, TRUE);
+        // FreeRDP 3 orders the 10.0 capability at bit 2. Limit the v1 test
+        // to 10.0 and earlier so the server cannot select AVC444v2.
+        if (!strcmp(codec, "AVC444"))
+            freerdp_settings_set_uint32(s, FreeRDP_GfxCapsFilter, 0x7f8);
+    }
     f->LoadChannels = freerdp_client_load_channels;
     const char *disp_name = "disp";
     const char *gfx_name = "rdpgfx";
@@ -124,8 +139,9 @@ int main(int argc, char **argv) {
             clicked = 1;
             fprintf(stderr, "clicked\n");
         }
-        static int ticks;
-        if (clicked && ++ticks == 60) {
+        static int requested_portrait;
+        if (clicked && landscape_frame && !requested_portrait) {
+            requested_portrait = 1;
             DISPLAY_CONTROL_MONITOR_LAYOUT portrait = {.Flags = 1,
                                                        .Width = 864,
                                                        .Height = 1024,
@@ -135,7 +151,7 @@ int main(int argc, char **argv) {
                 return 4;
             fprintf(stderr, "sent portrait layout\n");
         }
-        if (ticks > 60 && portrait_frame)
+        if (requested_portrait && portrait_frame)
             return 0;
         if (i == 50)
             freerdp_input_send_mouse_event(f->context->input, PTR_FLAGS_MOVE, 20, 20);

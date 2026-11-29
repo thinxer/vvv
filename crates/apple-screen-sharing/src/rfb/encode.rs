@@ -13,6 +13,8 @@ pub const ENC_ZLIB: i32 = 6;
 pub struct Encoder {
     baseline: Option<Frame>,
     mvs_tables_sent: bool,
+    mvs_detail: usize,
+    write_streak: i8,
     zlib: Compress,
     scratch: Vec<u8>,
 }
@@ -22,6 +24,8 @@ impl Default for Encoder {
         Self {
             baseline: None,
             mvs_tables_sent: false,
+            mvs_detail: 0,
+            write_streak: 0,
             zlib: Compress::new(Compression::fast(), true),
             scratch: Vec::new(),
         }
@@ -89,7 +93,7 @@ impl Encoder {
             };
             out.extend_from_slice(&encoding.to_be_bytes());
             match encoding {
-                ENC_MVS => mvs::encode(&mut out, frame, (x, y, w, h)),
+                ENC_MVS => mvs::encode(&mut out, frame, (x, y, w, h), [64, 24, 6][self.mvs_detail]),
                 ENC_ZLIB => {
                     self.scratch.clear();
                     pf.convert_rect(frame, x, y, w, h, &mut self.scratch);
@@ -105,6 +109,33 @@ impl Encoder {
         }
         self.remember(frame, rects);
         Ok(out)
+    }
+
+    // Keep the wire quantization tables stable. Reducing the number of AC
+    // coefficients saves bandwidth on photographic tiles while solid colors
+    // and two-color text keep their existing representation.
+    pub(super) fn observe_mvs_write(&mut self, bytes: usize, elapsed: std::time::Duration) {
+        if bytes < 4096 {
+            return;
+        }
+        let ms = elapsed.as_millis();
+        self.write_streak = if ms >= 32 {
+            self.write_streak.max(0) + 1
+        } else if ms < 8 {
+            self.write_streak.min(0) - 1
+        } else {
+            0
+        };
+        if self.write_streak == 2 {
+            self.mvs_detail = (self.mvs_detail + 1).min(2);
+            self.write_streak = 0;
+        } else if self.write_streak == -8 {
+            if self.mvs_detail > 0 {
+                self.mvs_detail -= 1;
+                self.baseline = None;
+            }
+            self.write_streak = 0;
+        }
     }
 
     pub(super) fn forget_damage(&mut self) {
@@ -233,6 +264,28 @@ mod tests {
             .update(&frame, &PixelFormat::NATIVE, ENC_MVS, (0, 0, 3, 4))
             .unwrap();
         assert_eq!(&partial[12..16], &ENC_RAW.to_be_bytes());
+    }
+
+    #[test]
+    fn mvs_detail_tracks_sustained_socket_pressure() {
+        let mut encoder = Encoder::default();
+        let slow = std::time::Duration::from_millis(40);
+        let fast = std::time::Duration::from_millis(2);
+        encoder.observe_mvs_write(8192, slow);
+        encoder.observe_mvs_write(8192, fast);
+        assert_eq!(encoder.mvs_detail, 0);
+        for _ in 0..4 {
+            encoder.observe_mvs_write(8192, slow);
+        }
+        assert_eq!(encoder.mvs_detail, 2);
+        for _ in 0..8 {
+            encoder.observe_mvs_write(128, fast);
+        }
+        assert_eq!(encoder.mvs_detail, 2);
+        for _ in 0..16 {
+            encoder.observe_mvs_write(8192, fast);
+        }
+        assert_eq!(encoder.mvs_detail, 0);
     }
 
     #[test]

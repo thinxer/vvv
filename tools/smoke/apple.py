@@ -19,6 +19,8 @@ from isharescreen.proxy.protocol.srtp import SRTCPEncryptor, SRTPDecryptor
 HOST = "127.0.0.1"
 CLIENT = "127.0.0.2"
 VIDEO_PORT = 45992
+EXPECTED_FORMAT = os.getenv("VVV_SMOKE_APPLE_FORMAT", "")
+HDR = EXPECTED_FORMAT in ("yuv420p10le", "yuv444p10le")
 
 
 def read(stream, count):
@@ -57,8 +59,13 @@ def negotiate(sock):
     sock.sendall(struct.pack(">BBHiii", 2, 0, 3, 1010, -223, 1105))
     display = bytearray(Path("/smoke/msg29.bin").read_bytes())
     struct.pack_into(">IIII", display, 12 + 0x9c, 1360, 900, 680, 450)
+    if HDR:
+        preferred = struct.unpack_from(">H", display, 12 + 0x94)[0]
+        struct.pack_into(">I", display, 12 + 0x9c + preferred * 0x1c + 24, 1)
     sock.sendall(display)
     video, audio = create_offers()
+    if HDR:
+        video = Path("/smoke/offer7.bin").read_bytes()
     audio_keys = os.urandom(92)
     client_key, server_key = os.urandom(46), os.urandom(46)
     message = (struct.pack(">HI5H", 3, 3, len(audio), len(video), 0, 0, 0)
@@ -90,6 +97,11 @@ def decode(udp, decryptor, feedback):
             unit = b"".join(b"\0\0\0\1" + nal for nal in nals)
             for frame in decoder.decode(av.Packet(unit)):
                 assert (frame.width, frame.height) == (1360, 240)
+                if EXPECTED_FORMAT:
+                    actual = frame.format.name.replace("yuvj", "yuv")
+                    assert actual == EXPECTED_FORMAT, (actual, EXPECTED_FORMAT)
+                if HDR:
+                    assert (frame.color_trc, frame.color_primaries, frame.colorspace) == (16, 12, 1)
                 decoded.add(ssrc & 3)
             if len(decoded) == 4:
                 return

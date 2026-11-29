@@ -41,7 +41,12 @@ impl Drop for LastFragment {
 }
 use tokio::sync::{Notify, mpsc};
 
-struct Handler(Arc<Notify>, Vec<CapabilitySet>);
+struct Handler(
+    Arc<Notify>,
+    Vec<CapabilitySet>,
+    Arc<Mutex<crate::bitrate::Feedback>>,
+    Arc<AtomicBool>,
+);
 impl GraphicsPipelineHandler for Handler {
     fn capabilities_advertise(&mut self, caps: &CapabilitiesAdvertisePdu) {
         // Preserve client restrictions, in particular the negative AVC_DISABLED
@@ -51,6 +56,10 @@ impl GraphicsPipelineHandler for Handler {
             .iter()
             .filter_map(|raw| raw.parsed().ok().flatten())
             .collect();
+        self.3.store(
+            self.1.iter().any(|c| matches!(c, CapabilitySet::V10_1)),
+            Ordering::Relaxed,
+        );
     }
     fn preferred_capabilities(&self) -> Vec<CapabilitySet> {
         self.1.clone()
@@ -62,7 +71,8 @@ impl GraphicsPipelineHandler for Handler {
     fn on_close(&mut self) {
         self.0.notify_one();
     }
-    fn on_frame_ack(&mut self, _: u32, _: u32, _: u32) {
+    fn on_frame_ack(&mut self, id: u32, queue: u32, _: u32) {
+        self.2.lock().unwrap().ack(id, queue, Instant::now());
         self.0.notify_one();
     }
     fn max_frames_in_flight(&self) -> u32 {
@@ -78,6 +88,8 @@ pub struct Graphics {
     started: Instant,
     queued: Arc<AtomicBool>,
     codec: Arc<Mutex<ClearCodecEncoder>>,
+    feedback: Arc<Mutex<crate::bitrate::Feedback>>,
+    avc444v2: Arc<AtomicBool>,
     encoder: Encoder,
     video: Arc<Mutex<Option<H264>>>,
 }
@@ -147,7 +159,18 @@ fn encode_damage(
 impl Graphics {
     pub fn new(encoder: Encoder) -> Self {
         let wake = Arc::new(Notify::new());
-        let server = GraphicsPipelineServer::new(Box::new(Handler(wake.clone(), Vec::new())));
+        let ceiling = match encoder {
+            Encoder::Nvenc(rate) => rate.get(),
+            Encoder::ClearCodec => 0,
+        };
+        let avc444v2 = Arc::new(AtomicBool::new(false));
+        let feedback = Arc::new(Mutex::new(crate::bitrate::Feedback::new(ceiling)));
+        let server = GraphicsPipelineServer::new(Box::new(Handler(
+            wake.clone(),
+            Vec::new(),
+            feedback.clone(),
+            avc444v2.clone(),
+        )));
         Self {
             wake,
             pipeline: Arc::new(Mutex::new(server)),
@@ -155,6 +178,8 @@ impl Graphics {
             started: Instant::now(),
             queued: Default::default(),
             codec: Default::default(),
+            feedback,
+            avc444v2,
             encoder,
             video: Default::default(),
         }
@@ -197,21 +222,22 @@ impl Graphics {
                     "EGFX surface mapping failed"
                 );
                 *video = None;
-                let avc420 = matches!(
-                    pipe.negotiated_capabilities(),
-                    Some(CapabilitySet::V8_1 { .. } | CapabilitySet::V10_7 { .. })
-                ) && pipe.supports_avc420();
                 if let Encoder::Nvenc(avg_bitrate) = self.encoder
-                    && avc420
+                    && pipe.supports_avc420()
                     && w % 2 == 0
                     && h % 2 == 0
                 {
-                    *video = H264::new(w, h, avg_bitrate);
+                    let full_chroma = pipe
+                        .supports_avc444()
+                        .then(|| self.avc444v2.load(Ordering::Relaxed));
+                    *video = H264::new(w, h, avg_bitrate, full_chroma);
                     if video.is_none() {
                         eprintln!("IronRDP NVENC initialization failed; using ClearCodec");
                     }
                 }
-                let mode = if video.is_some() {
+                let mode = if let Some(v2) = video.as_ref().and_then(H264::full_chroma) {
+                    if v2 { "AVC444v2 NVENC" } else { "AVC444 NVENC" }
+                } else if video.is_some() {
                     "AVC420 NVENC"
                 } else {
                     "ClearCodec"
@@ -226,18 +252,41 @@ impl Graphics {
         let mut baseline = previous.filter(|_| existing == Some(surface));
         let timestamp = self.started.elapsed().as_millis() as u32;
         if let Some(encoder) = video.as_mut() {
-            match match frame {
-                crate::Frame::Gpu(f) => encoder.encode_gpu(f),
-                crate::Frame::Bitmap(f) => encoder.encode(f),
-            } {
-                Ok(packet) => {
-                    if matches!(frame, crate::Frame::Gpu(_)) && existing != Some(surface) {
+            encoder.set_bitrate(self.feedback.lock().unwrap().target);
+            let full_chroma = encoder.full_chroma();
+            match encoder.encode_frame(frame) {
+                Ok((packet, auxiliary)) => {
+                    if full_chroma.is_none()
+                        && matches!(frame, crate::Frame::Gpu(_))
+                        && existing != Some(surface)
+                    {
                         eprintln!("IronRDP submitted CUDA AVC420 {w}x{h}");
                     }
                     let mut region = ironrdp_egfx::pdu::Avc420Region::full_frame(w, h, 24);
                     region.quality = 80;
-                    pipe.send_avc420_frame(surface, packet, &[region], timestamp)
-                        .context("EGFX H.264 frame rejected")?;
+                    let regions = [region];
+                    let id = match full_chroma {
+                        Some(true) => pipe.send_avc444v2_frame(
+                            surface,
+                            ironrdp_egfx::pdu::Encoding::LUMA_AND_CHROMA,
+                            packet,
+                            &regions,
+                            auxiliary,
+                            Some(&regions),
+                            timestamp,
+                        ),
+                        Some(false) => pipe.send_avc444_frame(
+                            surface,
+                            packet,
+                            &regions,
+                            auxiliary,
+                            Some(&regions),
+                            timestamp,
+                        ),
+                        None => pipe.send_avc420_frame(surface, packet, &regions, timestamp),
+                    }
+                    .context("EGFX H.264 frame rejected")?;
+                    self.feedback.lock().unwrap().sent(id, Instant::now());
                 }
                 Err(error) => {
                     eprintln!("IronRDP {error}; repainting with ClearCodec");
@@ -301,7 +350,12 @@ impl ServerEventSender for Graphics {
 }
 impl GfxServerFactory for Graphics {
     fn build_gfx_handler(&self) -> Box<dyn GraphicsPipelineHandler> {
-        Box::new(Handler(self.wake.clone(), Vec::new()))
+        Box::new(Handler(
+            self.wake.clone(),
+            Vec::new(),
+            self.feedback.clone(),
+            self.avc444v2.clone(),
+        ))
     }
     fn build_server_with_handle(&self) -> Option<(GfxDvcBridge, GfxServerHandle)> {
         Some((

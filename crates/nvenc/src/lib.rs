@@ -29,6 +29,8 @@ pub enum Transfer {
     Bt709,
     /// IEC 61966-2-1, what Hyprland outputs and Apple tags.
     Srgb,
+    /// SMPTE ST 2084 with 10-bit P3-D65 input.
+    Pq,
 }
 
 impl Default for ColorTags {
@@ -44,10 +46,11 @@ impl Default for ColorTags {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Chroma {
     Yuv420,
-    /// x265 only (Main 4:4:4 8-bit).
+    /// HEVC Range Extensions, full-resolution 8-bit chroma.
     Yuv444,
 }
 
+#[derive(Clone)]
 pub struct EncoderConfig {
     pub bitrate_bps: Option<u64>,
     pub fps: u32,

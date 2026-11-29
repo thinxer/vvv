@@ -78,9 +78,9 @@ impl wayland_capture::CaptureSink for GuestCapture {
             .as_ref()
             .ok_or_else(|| io::Error::other("DMA-BUF importer not initialized"))?;
         let frame = importer
-            .capture(id, fd.as_raw_fd())
+            .capture_buffer(id, fd.as_raw_fd())
             .map_err(|e| io::Error::other(format!("DMA-BUF frame capture failed: {e:#}")))?;
-        self.screen.commit(display, DmabufBuffer::from_cuda(frame));
+        self.screen.commit(display, frame);
         Ok(())
     }
     fn cursor_dmabuf(
@@ -96,8 +96,8 @@ impl wayland_capture::CaptureSink for GuestCapture {
             .as_ref()
             .ok_or_else(|| io::Error::other("DMA-BUF importer not initialized"))?;
         let pixels = importer
-            .capture(id, fd.as_raw_fd())
-            .and_then(|f| f.bgra())
+            .capture_buffer(id, fd.as_raw_fd())
+            .and_then(|f| f.with_read(|view| view.bytes().to_vec()))
             .map_err(|e| io::Error::other(format!("DMA-BUF cursor capture failed: {e:#}")))?;
         self.cursor(dmabuf.width, dmabuf.height, &pixels, x, y);
         Ok(())

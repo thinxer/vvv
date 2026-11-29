@@ -12,6 +12,10 @@ use std::{
 
 const AB24: u32 = u32::from_le_bytes(*b"AB24");
 const XB24: u32 = u32::from_le_bytes(*b"XB24");
+const AB30: u32 = u32::from_le_bytes(*b"AB30");
+const XB30: u32 = u32::from_le_bytes(*b"XB30");
+const AR30: u32 = u32::from_le_bytes(*b"AR30");
+const XR30: u32 = u32::from_le_bytes(*b"XR30");
 const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 
 const EGL_NONE: c_int = 0x3038;
@@ -158,6 +162,7 @@ fn wait_dmabuf_read(fd: RawFd) {
 }
 
 struct Imported {
+    fourcc: u32,
     egl_image: usize,
     resource: usize,
     width: u32,
@@ -192,7 +197,10 @@ impl DmabufImporter {
         modifier: u64,
     ) -> Result<()> {
         ensure!(
-            fourcc == AB24 || fourcc == XB24,
+            matches!(fourcc, AB24 | XB24)
+                || (std::env::var_os("VVV_CUDA_P3_PQ").as_deref()
+                    == Some(std::ffi::OsStr::new("1"))
+                    && matches!(fourcc, AB30 | XB30 | AR30 | XR30)),
             "unsupported DMA-BUF fourcc {fourcc:#x}"
         );
         ensure!(
@@ -261,6 +269,7 @@ impl DmabufImporter {
         if let Some(old) = self.buffers.insert(
             id,
             Imported {
+                fourcc,
                 egl_image: egl_image as usize,
                 resource,
                 width,
@@ -277,6 +286,39 @@ impl DmabufImporter {
             .buffers
             .get(&id)
             .context("unknown imported DMA-BUF buffer")?;
+        ensure!(
+            matches!(imported.fourcc, AB24 | XB24),
+            "RGBA8 capture requires an 8-bit scanout"
+        );
+        self.copy_frame(imported, fd)
+    }
+
+    pub fn capture_buffer(&self, id: u64, fd: RawFd) -> Result<crate::buffer::DmabufBuffer> {
+        let imported = self
+            .buffers
+            .get(&id)
+            .context("unknown imported DMA-BUF buffer")?;
+        let frame = self.copy_frame(imported, fd)?;
+        use crate::buffer::DmabufBuffer;
+        if matches!(imported.fourcc, AB24 | XB24) {
+            return Ok(DmabufBuffer::from_cuda(frame));
+        }
+        let pixels = frame
+            .read_pixels()?
+            .chunks_exact(4)
+            .map(|bytes| {
+                let p = u32::from_le_bytes(bytes.try_into().unwrap());
+                if matches!(imported.fourcc, AR30 | XR30) {
+                    (p & 0xc00ffc00) | ((p & 0x3ff) << 20) | ((p >> 20) & 0x3ff)
+                } else {
+                    p
+                }
+            })
+            .collect();
+        DmabufBuffer::from_p3_pq10(imported.width, imported.height, pixels)
+    }
+
+    fn copy_frame(&self, imported: &Imported, fd: RawFd) -> Result<Frame> {
         wait_dmabuf_read(fd);
         let frame = Frame::allocate(imported.width, imported.height)?;
         let _ctx = self.cuda.enter()?;

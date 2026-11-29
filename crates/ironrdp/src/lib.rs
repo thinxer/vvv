@@ -1,5 +1,7 @@
 pub mod input;
 pub use vvv_session::{Viewer, ViewerSeat, Views};
+mod avc444;
+mod bitrate;
 mod gfx;
 mod h264;
 mod nvenc;
