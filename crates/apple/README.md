@@ -16,3 +16,5 @@ The Rust receiver uses the workspace `wayland-capture` crate for owned BGRX scan
 The protocol and transport live in `apple-screen-sharing`. The `vvv-nvenc` crate supplies the HEVC strip encoder. Both video encoders use `vvv-nvenc-driver` for the generated NVIDIA bindings and driver session lifetime. The `vvv-combined` process runs natively and loads the host driver libraries.
 
 When launched with `vvv serve --protocol apple --session mac --cuda` and `vvv guest --session mac --cuda`, the guest presents supported RGBA textures through CUDA IPC. A device kernel converts each HEVC tile to BT.709 NV12 and extends the last tile to its coded height. NVENC consumes that surface directly. Standard framebuffer requests can read back the GPU frame, and unsupported guest scanouts use the Wayland pixel path. Cursor images continue to arrive over Wayland.
+
+Pass `-- --apple-444` to select NVENC HEVC 4:4:4 for a compatible HP viewer. This mode uses CPU conversion of the captured pixels and requires NVENC HEVC Range Extensions support. The default 4:2:0 path retains device-side conversion.

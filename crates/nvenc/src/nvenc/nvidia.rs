@@ -14,6 +14,7 @@ struct Slot {
 }
 
 pub(super) struct Nvidia {
+    format: NV_ENC_BUFFER_FORMAT,
     input: Handle,
     slots: [Slot; crate::TILE_COUNT],
     params: NV_ENC_INITIALIZE_PARAMS,
@@ -35,6 +36,12 @@ const PRESET_P1: GUID = GUID {
     Data3: 0x4cf8,
     Data4: [0x80, 0xc7, 0x29, 0x88, 0x71, 0x59, 0x0e, 0xbf],
 };
+const FREXT: GUID = GUID {
+    Data1: 0x51ec32b5,
+    Data2: 0x1b4c,
+    Data3: 0x453c,
+    Data4: [0x9c, 0xbd, 0xb6, 0x16, 0xbd, 0x62, 0x13, 0x41],
+};
 const MAIN: GUID = GUID {
     Data1: 0xb514c39a,
     Data2: 0xb55b,
@@ -52,7 +59,13 @@ macro_rules! call {
 
 impl Nvidia {
     pub(super) fn open(layout: super::TileLayout, cfg: &super::EncoderConfig) -> Result<Self> {
+        let full_chroma = cfg.chroma == super::Chroma::Yuv444;
         let mut s = Self {
+            format: if full_chroma {
+                NV_ENC_BUFFER_FORMAT_YUV444
+            } else {
+                NV_ENC_BUFFER_FORMAT_NV12
+            },
             driver: Session::open()?,
             input: ptr::null_mut(),
             slots: Default::default(),
@@ -76,7 +89,7 @@ impl Nvidia {
             &mut preset
         );
         let mut c = preset.presetCfg;
-        c.profileGUID = MAIN;
+        c.profileGUID = if full_chroma { FREXT } else { MAIN };
         c.gopLength = u32::MAX;
         c.frameIntervalP = 1;
         c.rcParams.set_enableLookahead(0);
@@ -92,7 +105,7 @@ impl Nvidia {
         hevc.maxNumRefFramesInDPB = 4;
         hevc.numRefL0 = NV_ENC_NUM_REF_FRAMES_4;
         hevc.set_repeatSPSPPS(1);
-        hevc.set_chromaFormatIDC(1);
+        hevc.set_chromaFormatIDC(if full_chroma { 3 } else { 1 });
         let vui = &mut hevc.hevcVUIParameters;
         vui.videoSignalTypePresentFlag = 1;
         vui.videoFullRangeFlag = cfg.color.full_range.into();
@@ -129,7 +142,7 @@ impl Nvidia {
             version: RUST_NV_ENC_CREATE_INPUT_BUFFER_VER,
             width: layout.width,
             height: layout.tile_height,
-            bufferFmt: NV_ENC_BUFFER_FORMAT_NV12,
+            bufferFmt: s.format,
             ..Default::default()
         };
         call!(s, nvEncCreateInputBuffer, s.driver.handle(), &mut input);
@@ -176,14 +189,16 @@ impl Nvidia {
     ) -> Result<Vec<u8>> {
         let w = self.params.encodeWidth as usize;
         let h = self.params.encodeHeight as usize;
+        let full_chroma = self.format == NV_ENC_BUFFER_FORMAT_YUV444;
+        let chroma_size = rows * w / if full_chroma { 1 } else { 4 };
         ensure!(
             rows >= 2
                 && rows <= h
                 && rows % 2 == 0
                 && y.len() >= rows * w
-                && u.len() >= rows * w / 4
-                && v.len() >= rows * w / 4,
-            "invalid NV12 tile planes"
+                && u.len() >= chroma_size
+                && v.len() >= chroma_size,
+            "invalid HEVC tile planes"
         );
         let mut lock = NV_ENC_LOCK_INPUT_BUFFER {
             version: RUST_NV_ENC_LOCK_INPUT_BUFFER_VER,
@@ -213,13 +228,28 @@ impl Nvidia {
                 );
             }
         }
-        for i in 0..h / 2 {
-            let off = i.min(rows / 2 - 1) * (w / 2);
-            let dst = unsafe { lock.bufferDataPtr.cast::<u8>().add((h + i) * pitch) };
-            for x in 0..w / 2 {
-                unsafe {
-                    dst.add(2 * x).write(u[off + x]);
-                    dst.add(2 * x + 1).write(v[off + x]);
+        if full_chroma {
+            for (plane, src) in [u, v].into_iter().enumerate() {
+                for i in 0..h {
+                    let off = i.min(rows - 1) * w;
+                    unsafe {
+                        let dst = lock
+                            .bufferDataPtr
+                            .cast::<u8>()
+                            .add(((plane + 1) * h + i) * pitch);
+                        ptr::copy_nonoverlapping(src[off..].as_ptr(), dst, w);
+                    }
+                }
+            }
+        } else {
+            for i in 0..h / 2 {
+                let off = i.min(rows / 2 - 1) * (w / 2);
+                let dst = unsafe { lock.bufferDataPtr.cast::<u8>().add((h + i) * pitch) };
+                for x in 0..w / 2 {
+                    unsafe {
+                        dst.add(2 * x).write(u[off + x]);
+                        dst.add(2 * x + 1).write(v[off + x]);
+                    }
                 }
             }
         }
@@ -301,7 +331,7 @@ impl Nvidia {
             inputBuffer: input,
             inputPitch: pitch,
             outputBitstream: self.slots[index].output,
-            bufferFmt: NV_ENC_BUFFER_FORMAT_NV12,
+            bufferFmt: self.format,
             pictureStruct: NV_ENC_PIC_STRUCT_FRAME,
             encodePicFlags: match kind {
                 super::PicKind::Idr => NV_ENC_PIC_FLAG_FORCEIDR | NV_ENC_PIC_FLAG_OUTPUT_SPSPPS,

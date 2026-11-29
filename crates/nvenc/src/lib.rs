@@ -44,7 +44,7 @@ impl Default for ColorTags {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Chroma {
     Yuv420,
-    /// x265 only (Main 4:4:4 8-bit).
+    /// HEVC Range Extensions, full-resolution 8-bit chroma.
     Yuv444,
 }
 

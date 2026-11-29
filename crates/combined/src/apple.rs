@@ -51,12 +51,17 @@ pub(super) fn configure(
         Arc::new(view::AppleView::new(screen.clone()));
     #[cfg(not(feature = "combined"))]
     let output: Arc<dyn ExternalScreen<DmabufBuffer>> = screen.clone();
-    vvv_apple::configure_video(
+    vvv_apple::configure_video_with_chroma(
         &mut cfg,
         output,
         args.listen,
         args.media_port,
         args.avg_bitrate,
+        if args.apple_444 {
+            vvv_apple::Chroma::Yuv444
+        } else {
+            vvv_apple::Chroma::Yuv420
+        },
     )?;
     let cursors = screen.clone();
     let cursor_display = display.clone();

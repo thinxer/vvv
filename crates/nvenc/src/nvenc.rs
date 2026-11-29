@@ -17,6 +17,7 @@ struct Session {
     handle: Nvidia,
     layout: TileLayout,
     full_range: bool,
+    chroma: Chroma,
     coeffs: Coeffs,
     y: Vec<u8>,
     u: Vec<u8>,
@@ -35,22 +36,27 @@ pub struct NvencEncoder {
 impl Session {
     fn new(layout: TileLayout, cfg: &EncoderConfig) -> Result<Self> {
         ensure!(
-            cfg.chroma == Chroma::Yuv420
-                && layout.width % 2 == 0
+            layout.width % 2 == 0
                 && layout.height % 2 == 0
                 && layout.tile_rows(layout.tile_count - 1) >= 2,
-            "NVENC requires even HEVC 4:2:0 tiles"
+            "NVENC requires even HEVC tiles"
         );
         let handle = Nvidia::open(layout, cfg)?;
         let pixels = layout.width as usize * layout.height as usize;
+        let chroma_pixels = if cfg.chroma == Chroma::Yuv444 {
+            pixels
+        } else {
+            pixels / 4
+        };
         Ok(Self {
+            chroma: cfg.chroma,
             handle,
             layout,
             full_range: cfg.color.full_range,
             coeffs: Coeffs::bt709(cfg.color.full_range),
             y: vec![0; pixels],
-            u: vec![0; pixels / 4],
-            v: vec![0; pixels / 4],
+            u: vec![0; chroma_pixels],
+            v: vec![0; chroma_pixels],
             done: VecDeque::new(),
             stream: None,
         })
@@ -119,7 +125,11 @@ impl Backend for Session {
     fn submit(&mut self, frame: &Frame, pics: &[TilePic], mut meta: EncodedFrame) -> Result<()> {
         let start = Instant::now();
         let width = self.layout.width as usize;
-        let gpu = frame.buffer.cuda();
+        let gpu = frame
+            .buffer
+            .cuda()
+            .filter(|_| self.chroma == Chroma::Yuv420);
+        let subsampling = if self.chroma == Chroma::Yuv420 { 2 } else { 1 };
         if gpu.is_none() {
             frame.buffer.with_read(|pixels| {
                 bgrx_to_yuv(
@@ -127,14 +137,14 @@ impl Backend for Session {
                     pixels.stride,
                     width,
                     self.layout.height as usize,
-                    Chroma::Yuv420,
+                    self.chroma,
                     &self.coeffs,
                     Planes {
                         y: &mut self.y,
                         u: &mut self.u,
                         v: &mut self.v,
                         y_stride: width,
-                        c_stride: width / 2,
+                        c_stride: width / subsampling,
                     },
                 )
             })?;
@@ -168,8 +178,8 @@ impl Backend for Session {
                 let offset = self.layout.tile_y(pic.tile) as usize * width;
                 self.handle.encode(
                     &self.y[offset..],
-                    &self.u[offset / 4..],
-                    &self.v[offset / 4..],
+                    &self.u[offset / (subsampling * subsampling)..],
+                    &self.v[offset / (subsampling * subsampling)..],
                     self.layout.tile_rows(pic.tile) as usize,
                     pic.kind,
                 )?
