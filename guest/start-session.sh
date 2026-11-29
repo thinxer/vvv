@@ -20,12 +20,6 @@ export CROSVM_CTRL_SOCK="$state/crosvm.sock"
 export CROSVM_WAYLAND_SOCK="$state/frames.sock" CROSVM_MOUSE_SOCK="$state/mouse.sock" CROSVM_KEYBOARD_SOCK="$state/keyboard.sock"
 export CROSVM_CPUS=4 CROSVM_MEM=4096
 export CROSVM_GPU_ARGS='backend=virglrenderer,vulkan=true,implicit-render-server=true,displays=[[mode=windowed[1280,720],dpi=[96,96]]]'
-if [[ ${2:-} == --cuda ]]; then
-    [[ -S "$state/cuda.sock" ]] || { echo "Start the receiver with --cuda first" >&2; exit 1; }
-    export VVV_CUDA_SOCKET="$state/cuda.sock"
-    export VVV_CUDA_PRESENTER="$PWD/target/debug/libcuda_scanout.so"
-    [[ -r "$VVV_CUDA_PRESENTER" ]] || { echo "Build the CUDA presenter first" >&2; exit 1; }
-fi
 if [[ ! -w /dev/kvm ]]; then
     exec sg kvm -c 'exec guest/run-crosvm.sh'
 fi

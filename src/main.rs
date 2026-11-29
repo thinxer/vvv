@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const USAGE: &str =
-    "vvv serve --protocol rdp|apple|both --session NAME [--dev-login] [--cuda] [--avg-bitrate BPS] [-- RECEIVER_OPTIONS...]
-vvv guest --session NAME [--kernel PATH --disk PATH [--initrd PATH] | --example kde] [--cuda]
+    "vvv serve --protocol rdp|apple|both --session NAME [--dev-login] [--shm] [--avg-bitrate BPS] [-- RECEIVER_OPTIONS...]
+vvv guest --session NAME [--kernel PATH --disk PATH [--initrd PATH] | --example kde]
 vvv set-password --session NAME -- --user USER [--password-file PATH]";
 
 fn workspace() -> Result<PathBuf, Box<dyn Error>> {
@@ -37,7 +37,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut protocol = None;
     let mut session = None;
     let mut dev = false;
-    let mut cuda = false;
+    let mut shm = false;
     let (mut kernel, mut disk, mut initrd, mut example) = (None, None, None, None);
     let mut options = Vec::new();
     while let Some(arg) = args.next() {
@@ -58,7 +58,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 example = Some(args.next().ok_or("missing example name")?)
             }
             "--session" => session = Some(args.next().ok_or("missing session name")?),
-            "--cuda" if matches!(action.as_str(), "guest" | "serve") => cuda = true,
+            "--shm" if action == "serve" => shm = true,
             "--avg-bitrate" if action == "serve" => {
                 let bitrate = args
                     .next()
@@ -91,7 +91,6 @@ fn main() -> Result<(), Box<dyn Error>> {
                 kernel,
                 disk,
                 initrd,
-                cuda_scanout: cuda,
             }
             .command(&root, &state)?,
             (profile @ (None | Some("kde")), None, None, None)
@@ -101,9 +100,6 @@ fn main() -> Result<(), Box<dyn Error>> {
                 cmd.arg(&state)
                     .env_remove("VVV_GUEST_DISK")
                     .env_remove("VVV_GUEST_KERNEL");
-                if cuda {
-                    cmd.arg("--cuda");
-                }
                 cmd
             }
             _ => {
@@ -135,8 +131,8 @@ fn main() -> Result<(), Box<dyn Error>> {
                     cmd.arg("--srp-file").arg(state.join("verifier"));
                 }
             }
-            if cuda {
-                cmd.arg("--cuda-socket").arg(state.join("cuda.sock"));
+            if shm {
+                cmd.arg("--shm");
             }
             cmd
         }

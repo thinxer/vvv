@@ -4,21 +4,15 @@ pub const DEFAULT_AVG_BITRATE: NonZeroU32 = NonZeroU32::new(8_000_000).unwrap();
 
 pub mod buffer;
 pub mod display;
+pub mod dmabuf;
 mod driver;
 mod nv12;
 pub mod overlay;
-mod presenter;
 use anyhow::{Result, ensure};
 use driver::*;
 pub use nv12::Nv12Tile;
-use std::{
-    io::{Read, Write},
-    os::unix::net::UnixStream,
-    time::Duration,
-};
 
-// Each socket transaction transfers ownership of one immutable frame to the receiver.
-// A producer may only write between receiving the CUDA handle and closing its mapping.
+/// Immutable device-local RGBA scanout frame owned by the receiver.
 pub struct Frame {
     pub width: u16,
     pub height: u16,
@@ -42,12 +36,8 @@ impl Frame {
         let d = driver()?;
         let _ctx = d.enter()?;
         let mut ptr = 0;
-        // Dedicated 2 MiB granularity prevents IPC from sharing adjacent allocations.
         unsafe {
-            ok(
-                (d.alloc)(&mut ptr, bytes.next_multiple_of(2 << 20)),
-                "allocate",
-            )?;
+            ok((d.alloc)(&mut ptr, bytes), "allocate")?;
         }
         let frame = Self {
             width: w as u16,
@@ -56,10 +46,7 @@ impl Frame {
             ptr,
         };
         unsafe {
-            ok(
-                (d.zero)(ptr, 0, bytes.next_multiple_of(2 << 20)),
-                "clear padding",
-            )?;
+            ok((d.zero)(ptr, 0, bytes), "clear padding")?;
             ok((d.sync)(), "clear completion")?;
         }
         Ok(frame)
@@ -104,27 +91,4 @@ impl Drop for Frame {
             }
         }
     }
-}
-pub fn receive(mut stream: UnixStream) -> Result<(u32, Frame)> {
-    let timeout = Some(Duration::from_secs(3));
-    stream.set_read_timeout(timeout)?;
-    stream.set_write_timeout(timeout)?;
-    let mut req = [0; 16];
-    stream.read_exact(&mut req)?;
-    ensure!(&req[..4] == b"GPU1", "invalid CUDA request");
-    let word = |i| u32::from_le_bytes(req[i..i + 4].try_into().unwrap());
-    let frame = Frame::allocate(word(8), word(12))?;
-    let d = driver()?;
-    let _ctx = d.enter()?;
-    let mut handle = IpcHandle([0; 64]);
-    unsafe {
-        ok((d.export)(&mut handle, frame.ptr), "export")?;
-    }
-    // Keep the allocation alive until the local producer finishes or closes the socket.
-    stream.set_read_timeout(None)?;
-    stream.write_all(&handle.0)?;
-    let mut ack = [0];
-    stream.read_exact(&mut ack)?;
-    ensure!(ack == [1], "producer abandoned frame");
-    Ok((word(4), frame))
 }

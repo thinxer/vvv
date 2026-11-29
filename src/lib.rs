@@ -10,7 +10,6 @@ pub struct GuestConfig {
     pub kernel: PathBuf,
     pub disk: PathBuf,
     pub initrd: Option<PathBuf>,
-    pub cuda_scanout: bool,
 }
 
 impl GuestConfig {
@@ -24,9 +23,6 @@ impl GuestConfig {
             .env_remove("VVV_GUEST_INITRD");
         if let Some(path) = &self.initrd {
             cmd.env("VVV_GUEST_INITRD", path.canonicalize()?);
-        }
-        if self.cuda_scanout {
-            cmd.arg("--cuda");
         }
         Ok(cmd)
     }

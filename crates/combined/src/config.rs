@@ -14,8 +14,9 @@ pub struct ServerConfig {
     /// New Unix socket for a separate crosvm --wayland-sock.
     #[arg(long)]
     pub socket: PathBuf,
+    /// Use CPU-copied Wayland SHM scanouts instead of requiring zero-copy GPU DMA-BUF capture.
     #[arg(long)]
-    pub cuda_socket: Option<PathBuf>,
+    pub shm: bool,
     /// Average NVENC video bitrate in bits per second per stream.
     #[arg(long, default_value_t = cuda_scanout::DEFAULT_AVG_BITRATE)]
     pub avg_bitrate: std::num::NonZeroU32,
@@ -48,7 +49,7 @@ impl ServerConfig {
     pub fn new(socket: PathBuf) -> Self {
         Self {
             socket,
-            cuda_socket: None,
+            shm: false,
             avg_bitrate: cuda_scanout::DEFAULT_AVG_BITRATE,
             srp_file: None,
             dev_login: false,

@@ -1,6 +1,6 @@
 # RDP receiver
 
-Build with `./build.sh`. Start the shared receiver with `vvv serve --protocol rdp --session demo --cuda -- --nvenc` and boot the guest with the same session name. Use `--protocol both` to include Apple Screen Sharing. The shared receiver derives the input and control socket paths from the frame socket directory.
+Build with `./build.sh`. Start the shared receiver with `vvv serve --protocol rdp --session demo -- --nvenc` and boot the guest with the same session name. Use `--protocol both` to include Apple Screen Sharing. Pass `--shm` on `vvv serve` to explicitly select CPU Wayland SHM capture instead of GPU DMA-BUF capture. The shared receiver derives the input and control socket paths from the frame socket directory.
 
 The default RDP port is 3389. Additional viewers can observe the desktop and click **Take control**. This development endpoint uses TLS with a per-process self-signed certificate and accepts clients without credentials.
 
@@ -10,8 +10,8 @@ The IronRDP crates are pinned together at upstream revision e0727394, which corr
 
 The native backend builds against the NVIDIA header from `nv-codec-headers` tag `n13.0.19.0` in `vendor/nvenc`. Encoding requires a driver supporting NVENC API 13.0.
 
-### CUDA scanout on Linux
+### GPU DMA-BUF scanout on Linux
 
-Supply `--cuda` on the workspace receiver and guest commands. The crosvm binary needs the presenter hook and the `gpu,virgl_renderer` features.
+Stock crosvm built with the `gpu,virgl_renderer` features delivers guest scanouts over Wayland `zwp_linux_dmabuf_v1` (requires `nvidia-drm.modeset=1` and `/dev/dri/renderD128` access on NVIDIA hosts).
 
-On each supported primary scanout the receiver allocates a pitched CUDA buffer. The presenter maps the virgl GL texture, copies it into that buffer, synchronizes and closes the IPC mapping. The receiver retains the frame through NVENC completion. Its log reports `IronRDP submitted CUDA IPC AVC420` when the first GPU frame enters a new H.264 surface. Cursor updates still use Wayland. Unsupported scanout formats use the existing Wayland pixel path, and legacy bitmap and ClearCodec clients can read back a GPU frame.
+By default, the receiver imports each `AB24`/`XB24` DMA-BUF through NVIDIA EGL into CUDA (`cuGraphicsEGLRegisterImage`), copies it into a pitched device-local CUDA buffer after waiting on the DMA-BUF sync file, and retains the frame through NVENC completion. Its log reports `IronRDP submitted CUDA AVC420` when the first GPU frame enters a new H.264 surface. Legacy bitmap and ClearCodec clients can read back a GPU frame. There is no automatic fallback to SHM; pass `--shm` to explicitly select CPU Wayland capture.

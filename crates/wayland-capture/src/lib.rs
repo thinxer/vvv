@@ -1,3 +1,4 @@
+mod dmabuf;
 mod metadata;
 use rustix::event::{PollFd, PollFlags, poll};
 mod protocol;
@@ -27,6 +28,8 @@ struct Capture {
     serial: u32,
     scanouts: HashMap<ObjectId, Option<u32>>,
     written: HashMap<ObjectId, Instant>,
+    next_dmabuf_id: u64,
+    fatal: Option<io::Error>,
     cursor: Vec<u8>,
     output: Output,
     start: Instant,
@@ -61,6 +64,34 @@ impl Capture {
         {
             return Ok(());
         }
+        if let Some(image) = buffer.data::<dmabuf::StreamImage>() {
+            if let Output::Stream {
+                mode: CaptureMode::Dmabuf,
+                sink,
+            } = &mut self.output
+            {
+                if let Some(id) = scanout {
+                    sink.frame_dmabuf(id, image.id, &image.info, image.file.as_fd())?;
+                } else {
+                    let (x, y) = self.surfaces[&surface.id()].position;
+                    sink.cursor_dmabuf(image.id, &image.info, image.file.as_fd(), x, y)?;
+                }
+                return Ok(());
+            }
+            return Err(io::Error::other("unexpected streaming DMA-BUF"));
+        }
+        if matches!(
+            self.output,
+            Output::Stream {
+                mode: CaptureMode::Dmabuf,
+                ..
+            }
+        ) && scanout.is_some()
+        {
+            return Err(io::Error::other(
+                "received SHM scanout while DMA-BUF capture is required; pass --shm to allow CPU frame copies",
+            ));
+        }
         let buffer = buffer
             .data::<shm::Buffer>()
             .ok_or_else(|| io::Error::other("expected SHM buffer"))?;
@@ -69,7 +100,7 @@ impl Capture {
         let (x, y) = self.surfaces[&surface.id()].position;
         let output = match &mut self.output {
             Output::Snapshots(path) => path,
-            Output::Stream(sink) => {
+            Output::Stream { sink, .. } => {
                 if let Some(id) = scanout {
                     sink.frame(id, width as u32, height as u32, pixels);
                 } else {
@@ -111,9 +142,32 @@ impl Capture {
     }
 }
 
+/// Transport selection for live Wayland scanout capture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureMode {
+    /// Require zero-copy DMA-BUF scanouts and reject SHM scanout fallback.
+    Dmabuf,
+    /// Use Wayland SHM scanouts and decline DMA-BUF buffer negotiation.
+    Shm,
+}
+
 enum Output {
     Snapshots(PathBuf),
-    Stream(Box<dyn CaptureSink>),
+    Stream {
+        mode: CaptureMode,
+        sink: Box<dyn CaptureSink>,
+    },
+}
+
+/// Single-plane Linux DMA-BUF layout received over `zwp_linux_dmabuf_v1`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Dmabuf {
+    pub width: u32,
+    pub height: u32,
+    pub fourcc: u32,
+    pub stride: u32,
+    pub offset: u32,
+    pub modifier: u64,
 }
 
 /// Buffers use tightly packed four-byte BGRX (desktop) or BGRA (cursor) pixels.
@@ -121,13 +175,58 @@ pub trait CaptureSink {
     fn frame(&mut self, display: u32, width: u32, height: u32, pixels: Vec<u8>);
     fn cursor(&mut self, width: u32, height: u32, pixels: &[u8], x: i32, y: i32);
     fn stopped(&self) -> bool;
+
+    /// Import a DMA-BUF once when a Wayland `wl_buffer` is created.
+    fn import_dmabuf(
+        &mut self,
+        _id: u64,
+        _dmabuf: &Dmabuf,
+        _fd: std::os::fd::BorrowedFd<'_>,
+    ) -> io::Result<()> {
+        Err(io::Error::other("DMA-BUF import unsupported"))
+    }
+
+    /// Present a previously imported DMA-BUF `wl_buffer` on `display`.
+    /// The buffer is released to the client once this method returns.
+    fn frame_dmabuf(
+        &mut self,
+        _display: u32,
+        _id: u64,
+        _dmabuf: &Dmabuf,
+        _fd: std::os::fd::BorrowedFd<'_>,
+    ) -> io::Result<()> {
+        Err(io::Error::other("DMA-BUF frame capture unsupported"))
+    }
+
+    /// Present a previously imported DMA-BUF `wl_buffer` for the cursor plane.
+    fn cursor_dmabuf(
+        &mut self,
+        _id: u64,
+        _dmabuf: &Dmabuf,
+        _fd: std::os::fd::BorrowedFd<'_>,
+        _x: i32,
+        _y: i32,
+    ) -> io::Result<()> {
+        Err(io::Error::other("DMA-BUF cursor capture unsupported"))
+    }
+
+    /// Release any cached import state when the Wayland `wl_buffer` is destroyed.
+    fn destroy_dmabuf(&mut self, _id: u64) {}
 }
-pub fn run(socket: PathBuf, sink: impl CaptureSink + 'static) -> Result<(), Box<dyn Error>> {
+
+pub fn run(
+    socket: PathBuf,
+    mode: CaptureMode,
+    sink: impl CaptureSink + 'static,
+) -> Result<(), Box<dyn Error>> {
     let listener = ListeningSocket::bind_absolute(std::path::absolute(socket)?)?;
     serve(
         &listener,
         || listener.accept(),
-        Output::Stream(Box::new(sink)),
+        Output::Stream {
+            mode,
+            sink: Box::new(sink),
+        },
     )
 }
 
@@ -151,6 +250,8 @@ fn serve(
         serial: 0,
         scanouts: HashMap::new(),
         written: HashMap::new(),
+        next_dmabuf_id: 1,
+        fatal: None,
         cursor: Vec::new(),
         output,
         start: Instant::now(),
@@ -165,8 +266,8 @@ fn serve(
             tv_nsec: 100_000_000,
         };
         let timeout = match &state.output {
-            Output::Stream(sink) if sink.stopped() => return Ok(()),
-            Output::Stream(_) => Some(&timeout),
+            Output::Stream { sink, .. } if sink.stopped() => return Ok(()),
+            Output::Stream { .. } => Some(&timeout),
             Output::Snapshots(_) => None,
         };
         if let Err(err) = poll(&mut fds, timeout) {
@@ -180,5 +281,8 @@ fn serve(
         }
         display.dispatch_clients(&mut state)?;
         display.flush_clients()?;
+        if let Some(err) = state.fatal.take() {
+            return Err(err.into());
+        }
     }
 }

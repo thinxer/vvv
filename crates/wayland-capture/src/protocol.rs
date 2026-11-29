@@ -1,11 +1,6 @@
 // Server-side subset used by crosvm's display_wl backend.
 use super::Capture;
-use wayland_protocols::{
-    wp::linux_dmabuf::zv1::server::{
-        zwp_linux_buffer_params_v1 as params, zwp_linux_dmabuf_v1 as dma,
-    },
-    xdg::shell::server::{xdg_surface, xdg_toplevel, xdg_wm_base},
-};
+use wayland_protocols::xdg::shell::server::{xdg_surface, xdg_toplevel, xdg_wm_base};
 use wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
     backend::{ClientId, ObjectId},
@@ -35,7 +30,7 @@ pub fn register(d: &DisplayHandle) {
     d.create_global::<Capture, wl_shm::WlShm, _>(1, ());
     d.create_global::<Capture, wl_seat::WlSeat, _>(5, ());
     d.create_global::<Capture, xdg_wm_base::XdgWmBase, _>(1, ());
-    d.create_global::<Capture, dma::ZwpLinuxDmabufV1, _>(1, ());
+    super::dmabuf::register(d);
 }
 
 macro_rules! global {
@@ -58,7 +53,6 @@ macro_rules! global {
 global!(wl_compositor::WlCompositor, |_res| {});
 global!(wl_subcompositor::WlSubcompositor, |_res| {});
 global!(xdg_wm_base::XdgWmBase, |_res| {});
-global!(dma::ZwpLinuxDmabufV1, |_res| {});
 global!(wl_shm::WlShm, |res| {
     res.format(wl_shm::Format::Argb8888);
     res.format(wl_shm::Format::Xrgb8888);
@@ -151,25 +145,6 @@ handler!(
     |_state, _res, _req, _data, _init| {}
 );
 handler!(
-    dma::ZwpLinuxDmabufV1,
-    (),
-    |_state, _res, req, _data, init| {
-        if let dma::Request::CreateParams { params_id } = req {
-            init.init(params_id, ());
-        }
-    }
-);
-handler!(
-    params::ZwpLinuxBufferParamsV1,
-    (),
-    |_state, res, req, _data, _init| {
-        // Advertise no importable formats. The receiver consumes SHM only.
-        if let params::Request::Create { .. } = req {
-            res.failed();
-        }
-    }
-);
-handler!(
     wl_subcompositor::WlSubcompositor,
     (),
     |state, res, req, _data, init| {
@@ -234,12 +209,16 @@ impl Capture {
         match commit.buffer {
             Some(Some(buffer)) => {
                 if let Err(e) = self.capture(surface, &buffer) {
-                    eprintln!("capture failed: {e}");
+                    if matches!(self.output, super::Output::Stream { .. }) {
+                        self.fatal.get_or_insert(e);
+                    } else {
+                        eprintln!("capture failed: {e}");
+                    }
                 }
                 buffer.release();
             }
             Some(None) if s.parent.is_some() => {
-                if let super::Output::Stream(sink) = &mut self.output {
+                if let super::Output::Stream { sink, .. } = &mut self.output {
                     sink.cursor(0, 0, &[], 0, 0);
                 }
             }

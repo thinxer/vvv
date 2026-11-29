@@ -7,5 +7,5 @@ if [[ -x "$toolchain/cargo" && -z "${RUSTUP_HOME:-}" ]]; then
     export PATH="$toolchain:$PATH"
 fi
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
-cargo build --locked -p vvv -p cuda-scanout
+cargo build --locked -p vvv
 cargo build --locked --release -p vvv-remote

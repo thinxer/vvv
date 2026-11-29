@@ -5,14 +5,14 @@ This receiver sends the guest's active crosvm scanout through WayShare using NVI
 Build with `./build.sh`. Start the receiver and guest in separate terminals. Replace the example listener address with a trusted LAN address.
 
 ```sh
-./target/debug/vvv serve --protocol apple --session mac --cuda --dev-login -- --listen 192.0.2.10:5990
-./target/debug/vvv guest --session mac --cuda --example kde
+./target/debug/vvv serve --protocol apple --session mac --dev-login -- --listen 192.0.2.10:5990
+./target/debug/vvv guest --session mac --example kde
 ```
 
 Open `vnc://192.0.2.10:5990` in Screen Sharing and select **High Performance**. For password verification, run `vvv set-password --session mac -- --user vvv` and omit `--dev-login` when serving. TCP 5990 carries session control. UDP 5992 and 5994 carry video and audio. Session files live under `.local/sessions/mac`.
 
-The Rust receiver uses the workspace `wayland-capture` crate for owned BGRX scanouts, sends resize requests directly over the crosvm control socket, and encodes HEVC through the NVIDIA driver. Audio is a 48 kHz stereo AAC-ELD silence track. Each 10 ms packet carries the same 160-byte reference access unit with a fresh RTP sequence number, timestamp and authentication tag.
+The Rust receiver uses the workspace `wayland-capture` crate to receive stock crosvm `zwp_linux_dmabuf_v1` scanouts (or `wl_shm` when `--shm` is passed explicitly), sends resize requests directly over the crosvm control socket, and encodes HEVC through the NVIDIA driver. Audio is a 48 kHz stereo AAC-ELD silence track. Each 10 ms packet carries the same 160-byte reference access unit with a fresh RTP sequence number, timestamp and authentication tag.
 
 The protocol and transport live in `apple-screen-sharing`. The `vvv-nvenc` crate supplies the HEVC strip encoder. Both video encoders use `vvv-nvenc-driver` for the generated NVIDIA bindings and driver session lifetime. The `vvv-combined` process runs natively and loads the host driver libraries.
 
-When launched with `vvv serve --protocol apple --session mac --cuda` and `vvv guest --session mac --cuda`, the guest presents supported RGBA textures through CUDA IPC. A device kernel converts each HEVC tile to BT.709 NV12 and extends the last tile to its coded height. NVENC consumes that surface directly. Standard framebuffer requests can read back the GPU frame, and unsupported guest scanouts use the Wayland pixel path. Cursor images continue to arrive over Wayland.
+By default, the receiver imports each `AB24`/`XB24` DMA-BUF scanout once through NVIDIA EGL (`EGL_LINUX_DMA_BUF_EXT`) into CUDA (`cuGraphicsEGLRegisterImage`), blits it into a device-local frame after waiting on `DMA_BUF_IOCTL_EXPORT_SYNC_FILE`, and converts each HEVC tile to BT.709 NV12 on the GPU for NVENC. Standard framebuffer requests can read back the GPU frame. There is no automatic fallback to CPU copies; pass `--shm` to explicitly select Wayland SHM capture.

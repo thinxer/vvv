@@ -18,14 +18,11 @@ KEYBOARD_ARGS=(--display-window-keyboard)
 if [ -n "${CROSVM_KEYBOARD_SOCK:-}" ]; then
   KEYBOARD_ARGS+=(--input "keyboard[path=$CROSVM_KEYBOARD_SOCK]")
 fi
-if [[ -n "${VVV_CUDA_PRESENTER:-}" ]]; then
-    export LD_PRELOAD="$VVV_CUDA_PRESENTER${LD_PRELOAD:+:$LD_PRELOAD}"
-fi
 initrd_args=()
 if [[ -n ${CROSVM_INITRD-"$ROOT/guest/initramfs-arm64.img"} ]]; then
     initrd_args+=(--initrd "${CROSVM_INITRD-"$ROOT/guest/initramfs-arm64.img"}")
 fi
-exec "$ROOT/crosvm/target/debug/crosvm" run \
+exec "${CROSVM_BIN:-$ROOT/crosvm/target/debug/crosvm}" run \
   --disable-sandbox \
   --socket "$CTRL_SOCK" \
   --cpus "$CPUS" \

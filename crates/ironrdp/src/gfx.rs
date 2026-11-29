@@ -202,7 +202,10 @@ impl Graphics {
                     Some(CapabilitySet::V8_1 { .. } | CapabilitySet::V10_7 { .. })
                 ) && pipe.supports_avc420();
                 if let Encoder::Nvenc(avg_bitrate) = self.encoder
-                    && avc420 && w % 2 == 0 && h % 2 == 0 {
+                    && avc420
+                    && w % 2 == 0
+                    && h % 2 == 0
+                {
                     *video = H264::new(w, h, avg_bitrate);
                     if video.is_none() {
                         eprintln!("IronRDP NVENC initialization failed; using ClearCodec");
@@ -229,7 +232,7 @@ impl Graphics {
             } {
                 Ok(packet) => {
                     if matches!(frame, crate::Frame::Gpu(_)) && existing != Some(surface) {
-                        eprintln!("IronRDP submitted CUDA IPC AVC420 {w}x{h}");
+                        eprintln!("IronRDP submitted CUDA AVC420 {w}x{h}");
                     }
                     let mut region = ironrdp_egfx::pdu::Avc420Region::full_frame(w, h, 24);
                     region.quality = 80;

@@ -75,11 +75,8 @@ async fn serve_inner(
     let keyboard = Arc::new(virtio_input::VirtioInput::bind(
         &args.socket.with_file_name("keyboard.sock"),
     )?);
-    let (_capture, mut capture_end) = desktop::Capture::start(
-        args.socket.clone(),
-        args.cuda_socket.clone(),
-        screen.clone(),
-    )?;
+    let (_capture, mut capture_end) =
+        desktop::Capture::start(args.socket.clone(), args.shm, screen.clone())?;
     tracing::info!(socket = %args.socket.display(), "waiting for guest scanout");
     tokio::pin!(shutdown);
     while screen.size() == (0, 0) {

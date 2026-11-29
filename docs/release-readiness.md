@@ -12,17 +12,10 @@ Prepare a source-only developer preview for the tested AArch64 Linux, KVM, crosv
 | --- | --- | --- |
 | IronRDP | `e0727394c0c5ef172a13617594e1b2db90e006f7` | Cargo Git dependency. The audited checkout had no tracked changes. |
 | WayShare | `257791a461fb1d30ab000a5ff6e5a64134216116` | Historical import origin. The modified Apple library is maintained directly under `crates/apple-screen-sharing`, with its license and third-party notices. |
-| crosvm | `f4ef01fabd83f3c7ac8db34cace20d893a059347` | Apply the included CUDA presenter patch to this revision. Build crosvm with the GPU and virgl_renderer features. |
+| crosvm | `f4ef01fabd83f3c7ac8db34cace20d893a059347` | Stock upstream checkout built with the `gpu` and `virgl_renderer` features. No local patches required. |
 | virglrenderer | `29a4b623a8a15416fa12ab21a1982f75bb6b67e4` | The local source checkout had no tracked changes. The current launcher loads libraries from `runtime/lib`. The tested Venus configuration uses render-server-mode=thread and render-server-worker=thread, with vulkan=true and implicit-render-server=true on the crosvm GPU. |
 | NVENC interface | `nv-codec-headers` tag `n13.0.19.0` per the encoder build notes | The vendored header carries NVIDIA’s copyright and permission notice. The host supplies the NVIDIA driver libraries. |
 | Wayland metadata XML | `gpu_display/protocol/virtio-gpu-metadata-v1.xml` in the pinned crosvm tree | The vendored copy matches upstream byte for byte and contains its source notice. |
-
-From the project root, with crosvm checked out at the revision above, check and apply its patch once:
-
-```sh
-git -C crosvm apply --check ../patches/crosvm-cuda-present.patch
-git -C crosvm apply ../patches/crosvm-cuda-present.patch
-```
 
 ## Before publication
 

@@ -1,22 +1,26 @@
 use super::Screen;
 use crate::cursor;
-use anyhow::Result;
-use cuda_scanout::buffer::DmabufBuffer;
+use anyhow::{Context, Result};
+use cuda_scanout::{buffer::DmabufBuffer, dmabuf::DmabufImporter};
 use std::{
+    io,
+    os::fd::{AsRawFd, BorrowedFd},
     path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
 };
+
 pub(crate) struct Capture {
-    _cuda: Option<CudaListener>,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 struct GuestCapture {
     hotspots: std::collections::HashMap<u64, (u16, u16)>,
+    dmabuf: Option<DmabufImporter>,
+    dmabuf_logged: bool,
     screen: Arc<Screen>,
     stop: Arc<AtomicBool>,
 }
@@ -25,6 +29,82 @@ impl wayland_capture::CaptureSink for GuestCapture {
     fn frame(&mut self, id: u32, w: u32, h: u32, pixels: Vec<u8>) {
         if let Ok(buffer) = DmabufBuffer::from_bgrx(w, h, pixels) {
             self.screen.commit(id, buffer);
+        }
+    }
+    fn import_dmabuf(
+        &mut self,
+        id: u64,
+        dmabuf: &wayland_capture::Dmabuf,
+        fd: BorrowedFd<'_>,
+    ) -> io::Result<()> {
+        let importer = self
+            .dmabuf
+            .as_mut()
+            .ok_or_else(|| io::Error::other("DMA-BUF importer not initialized"))?;
+        importer
+            .import(
+                id,
+                fd.as_raw_fd(),
+                dmabuf.width,
+                dmabuf.height,
+                dmabuf.fourcc,
+                dmabuf.stride,
+                dmabuf.offset,
+                dmabuf.modifier,
+            )
+            .map_err(|e| io::Error::other(format!("DMA-BUF import failed: {e:#}")))?;
+        if !self.dmabuf_logged {
+            self.dmabuf_logged = true;
+            let fourcc = dmabuf.fourcc.to_le_bytes();
+            tracing::info!(
+                width = dmabuf.width,
+                height = dmabuf.height,
+                fourcc = %String::from_utf8_lossy(&fourcc),
+                modifier = format_args!("{:#x}", dmabuf.modifier),
+                "imported GPU DMA-BUF scanout into CUDA"
+            );
+        }
+        Ok(())
+    }
+    fn frame_dmabuf(
+        &mut self,
+        display: u32,
+        id: u64,
+        _dmabuf: &wayland_capture::Dmabuf,
+        fd: BorrowedFd<'_>,
+    ) -> io::Result<()> {
+        let importer = self
+            .dmabuf
+            .as_ref()
+            .ok_or_else(|| io::Error::other("DMA-BUF importer not initialized"))?;
+        let frame = importer
+            .capture(id, fd.as_raw_fd())
+            .map_err(|e| io::Error::other(format!("DMA-BUF frame capture failed: {e:#}")))?;
+        self.screen.commit(display, DmabufBuffer::from_cuda(frame));
+        Ok(())
+    }
+    fn cursor_dmabuf(
+        &mut self,
+        id: u64,
+        dmabuf: &wayland_capture::Dmabuf,
+        fd: BorrowedFd<'_>,
+        x: i32,
+        y: i32,
+    ) -> io::Result<()> {
+        let importer = self
+            .dmabuf
+            .as_ref()
+            .ok_or_else(|| io::Error::other("DMA-BUF importer not initialized"))?;
+        let pixels = importer
+            .capture(id, fd.as_raw_fd())
+            .and_then(|f| f.bgra())
+            .map_err(|e| io::Error::other(format!("DMA-BUF cursor capture failed: {e:#}")))?;
+        self.cursor(dmabuf.width, dmabuf.height, &pixels, x, y);
+        Ok(())
+    }
+    fn destroy_dmabuf(&mut self, id: u64) {
+        if let Some(importer) = &mut self.dmabuf {
+            importer.remove(id);
         }
     }
     fn cursor(&mut self, w: u32, h: u32, pixels: &[u8], x: i32, y: i32) {
@@ -50,15 +130,22 @@ impl wayland_capture::CaptureSink for GuestCapture {
 impl Capture {
     pub(crate) fn start(
         path: PathBuf,
-        cuda_socket: Option<PathBuf>,
+        shm: bool,
         screen: Arc<Screen>,
     ) -> Result<(Self, tokio::sync::oneshot::Receiver<String>)> {
         let stop = Arc::new(AtomicBool::new(false));
-        let cuda = cuda_socket
-            .map(|p| CudaListener::start(p, screen.clone()))
-            .transpose()?;
+        let (mode, dmabuf) = if shm {
+            tracing::info!("Wayland SHM scanout enabled (--shm)");
+            (wayland_capture::CaptureMode::Shm, None)
+        } else {
+            let importer = DmabufImporter::new()
+                .context("GPU DMA-BUF capture unavailable; pass --shm to allow CPU frame copies")?;
+            (wayland_capture::CaptureMode::Dmabuf, Some(importer))
+        };
         let sink = GuestCapture {
             hotspots: Default::default(),
+            dmabuf,
+            dmabuf_logged: false,
             screen,
             stop: stop.clone(),
         };
@@ -66,7 +153,7 @@ impl Capture {
         let thread = std::thread::Builder::new()
             .name("guest-capture".into())
             .spawn(move || {
-                let result = wayland_capture::run(path, sink);
+                let result = wayland_capture::run(path, mode, sink);
                 let _ = tx.send(
                     result
                         .err()
@@ -77,61 +164,17 @@ impl Capture {
             Self {
                 stop,
                 thread: Some(thread),
-                _cuda: cuda,
             },
             rx,
         ))
     }
 }
+
 impl Drop for Capture {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
-    }
-}
-
-struct CudaListener {
-    path: PathBuf,
-    stop: Arc<AtomicBool>,
-}
-impl CudaListener {
-    fn start(path: PathBuf, screen: Arc<Screen>) -> Result<Self> {
-        use std::os::unix::fs::{FileTypeExt, PermissionsExt};
-        use std::os::unix::net::UnixStream;
-        if std::fs::symlink_metadata(&path).is_ok_and(|s| s.file_type().is_socket())
-            && UnixStream::connect(&path)
-                .is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused)
-        {
-            std::fs::remove_file(&path)?;
-        }
-        let listener = std::os::unix::net::UnixListener::bind(&path)?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-        let stop = Arc::new(AtomicBool::new(false));
-        let stopping = stop.clone();
-        // crosvm may wait for this socket while a viewer callback waits for a
-        // display hotplug. Scanout delivery must progress independently of that runtime.
-        std::thread::Builder::new()
-            .name("cuda-scanout".into())
-            .spawn(move || {
-                while let Ok((socket, _)) = listener.accept() {
-                    if stopping.load(Ordering::Acquire) {
-                        break;
-                    }
-                    match cuda_scanout::receive(socket) {
-                        Ok((id, frame)) => screen.commit(id, DmabufBuffer::from_cuda(frame)),
-                        Err(e) => tracing::warn!("CUDA scanout: {e:#}"),
-                    }
-                }
-            })?;
-        Ok(Self { path, stop })
-    }
-}
-impl Drop for CudaListener {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        let _ = std::os::unix::net::UnixStream::connect(&self.path);
-        let _ = std::fs::remove_file(&self.path);
     }
 }
