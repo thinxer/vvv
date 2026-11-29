@@ -475,8 +475,8 @@ pub fn answer(offer: &Offer, params: &AnswerParams) -> Result<Answer> {
                 custom_height: Some(params.stream_size.1),
                 tiles_per_frame: Some(tiles),
                 ltrp_enabled: s.ltrp_enabled,
-                pixel_formats: s.pixel_formats,
-                hdr_modes_supported: s.hdr_modes_supported,
+                // The HEVC sender produces SDR NV12. Omit optional format
+                // capabilities until the encoder can negotiate them.
                 black_frame_on_clear_screen: s.black_frame_on_clear_screen,
                 ..Default::default()
             });
@@ -602,6 +602,8 @@ mod tests {
             apple.screen.as_ref().unwrap(),
         );
         assert_eq!(ms.rtp_ssrc, 0x1234_5678);
+        assert_eq!(ms.pixel_formats, None);
+        assert_eq!(ms.hdr_modes_supported, None);
         assert_eq!(ms.payloads[0].rules, as_.payloads[0].rules);
         assert_eq!(ms.payloads[0].parameter_set, as_.payloads[0].parameter_set);
         let strip = |m: &MediaBlob| MediaBlob {

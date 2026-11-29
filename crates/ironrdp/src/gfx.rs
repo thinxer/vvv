@@ -197,12 +197,11 @@ impl Graphics {
                     "EGFX surface mapping failed"
                 );
                 *video = None;
-                let avc420 = matches!(
-                    pipe.negotiated_capabilities(),
-                    Some(CapabilitySet::V8_1 { .. } | CapabilitySet::V10_7 { .. })
-                ) && pipe.supports_avc420();
                 if let Encoder::Nvenc(avg_bitrate) = self.encoder
-                    && avc420 && w % 2 == 0 && h % 2 == 0 {
+                    && pipe.supports_avc420()
+                    && w % 2 == 0
+                    && h % 2 == 0
+                {
                     *video = H264::new(w, h, avg_bitrate);
                     if video.is_none() {
                         eprintln!("IronRDP NVENC initialization failed; using ClearCodec");
