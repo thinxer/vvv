@@ -30,6 +30,9 @@ pub struct Nvenc {
     visible: (usize, usize),
     coded: (u32, u32),
     pts: u64,
+    config: NV_ENC_CONFIG,
+    params: NV_ENC_INITIALIZE_PARAMS,
+    attempted_rate: u32,
     driver: Session,
 }
 // The CUDA primary context and NVENC session support calls from different threads.
@@ -60,6 +63,9 @@ impl Nvenc {
                 u32::from(height).next_multiple_of(16),
             ),
             pts: 0,
+            config: Default::default(),
+            params: Default::default(),
+            attempted_rate: avg_bitrate.get(),
         };
         enc.initialize(avg_bitrate.get())?;
         Ok(enc)
@@ -117,6 +123,9 @@ impl Nvenc {
             self.driver.handle(),
             &mut init
         );
+        init.encodeConfig = ptr::null_mut();
+        self.params = init;
+        self.config = *cfg;
         let mut input = NV_ENC_CREATE_INPUT_BUFFER {
             version: RUST_NV_ENC_CREATE_INPUT_BUFFER_VER,
             width: w,
@@ -144,6 +153,46 @@ impl Nvenc {
         self.output = output.bitstreamBuffer;
         Ok(())
     }
+    pub fn set_bitrate(&mut self, target: u32) {
+        if target == self.attempted_rate {
+            return;
+        }
+        self.attempted_rate = target;
+        if let Err(e) = self.reconfigure(target) {
+            eprintln!("IronRDP NVENC bitrate update failed: {e}");
+        }
+    }
+
+    fn reconfigure(&mut self, target: u32) -> Result<()> {
+        if self.locked {
+            call!(
+                self,
+                nvEncUnlockBitstream,
+                self.driver.handle(),
+                self.output
+            );
+            self.locked = false;
+        }
+        let mut config = self.config;
+        config.rcParams.averageBitRate = target;
+        config.rcParams.vbvBufferSize = target.div_ceil(self.params.frameRateNum);
+        let mut request = NV_ENC_RECONFIGURE_PARAMS {
+            version: RUST_NV_ENC_RECONFIGURE_PARAMS_VER,
+            reInitEncodeParams: self.params,
+            ..Default::default()
+        };
+        request.reInitEncodeParams.encodeConfig = &mut config;
+        call!(
+            self,
+            nvEncReconfigureEncoder,
+            self.driver.handle(),
+            &mut request
+        );
+        self.config = config;
+        eprintln!("IronRDP H.264 target {target} bps");
+        Ok(())
+    }
+
     pub fn encode(&mut self, y: &[u8], uv: &[u8]) -> Result<&[u8]> {
         let (w, h) = self.visible;
         let (cw, ch) = self.coded;
@@ -321,5 +370,23 @@ impl Drop for Nvenc {
             self.driver.destroy_bitstream(self.output);
             self.driver.destroy_input(self.input);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires an NVIDIA GPU with NVENC"]
+    fn reconfigure_active_stream() -> Result<()> {
+        let mut encoder = Nvenc::new(640, 480, 2_000_000u32.try_into()?)?;
+        let y = vec![100; 640 * 480];
+        let uv = vec![128; 640 * 240];
+        for rate in [2_000_000, 700_000, 2_000_000] {
+            encoder.reconfigure(rate)?;
+            assert!(!encoder.encode(&y, &uv)?.is_empty());
+        }
+        Ok(())
     }
 }

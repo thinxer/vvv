@@ -27,6 +27,10 @@ impl H264 {
         Some(Self { encoder, nv12 })
     }
 
+    pub fn set_bitrate(&mut self, target: u32) {
+        self.encoder.set_bitrate(target);
+    }
+
     pub fn encode_gpu(&mut self, frame: &cuda_scanout::Frame) -> Result<&[u8]> {
         self.encoder.encode_gpu(frame)
     }
