@@ -25,6 +25,16 @@ pub async fn serve(
     serve_protocol(args, protocol, shutdown).await
 }
 
+/// Select the RDP NVENC profile configured by `--rdp-444`.
+#[cfg(feature = "combined")]
+pub fn rdp_nvenc_encoder(config: &ServerConfig) -> vvv_rdp::Encoder {
+    if config.rdp_444 {
+        vvv_rdp::Encoder::Nvenc444(config.avg_bitrate)
+    } else {
+        vvv_rdp::Encoder::Nvenc(config.avg_bitrate)
+    }
+}
+
 /// Serve only the selected listeners on the shared guest.
 pub async fn serve_protocol(
     args: ServerConfig,
@@ -35,7 +45,7 @@ pub async fn serve_protocol(
     let encoder = if protocol == Protocol::Rdp {
         vvv_rdp::Encoder::ClearCodec
     } else {
-        vvv_rdp::Encoder::Nvenc(args.avg_bitrate)
+        rdp_nvenc_encoder(&args)
     };
     serve_inner(
         args,
@@ -69,14 +79,17 @@ async fn serve_inner(
     let apple = protocol == Protocol::Apple;
     let auth = apple.then(|| apple::auth(&args)).transpose()?;
     let screen = Arc::new(Screen::default());
-    let tablet = Arc::new(virtio_input::VirtioInput::bind(
-        &args.socket.with_file_name("mouse.sock"),
-    )?);
-    let keyboard = Arc::new(virtio_input::VirtioInput::bind(
-        &args.socket.with_file_name("keyboard.sock"),
-    )?);
+    let input = vvv_bridge::InputSender::new();
+    let tablet = Arc::new(virtio_input::VirtioInput::new(
+        input.clone(),
+        vvv_bridge::InputDevice::Tablet,
+    ));
+    let keyboard = Arc::new(virtio_input::VirtioInput::new(
+        input.clone(),
+        vvv_bridge::InputDevice::Keyboard,
+    ));
     let (_capture, mut capture_end) =
-        desktop::Capture::start(args.socket.clone(), args.shm, screen.clone())?;
+        desktop::Capture::start(args.socket.clone(), args.shm, screen.clone(), input)?;
     tracing::info!(socket = %args.socket.display(), "waiting for guest scanout");
     tokio::pin!(shutdown);
     while screen.size() == (0, 0) {

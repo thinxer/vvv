@@ -1,0 +1,19 @@
+[package]
+name = "vvv-bridge"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+name = "vvv_bridge"
+path = "src/lib.rs"
+
+[[bin]]
+name = "vvv-bridge"
+path = "src/main.rs"
+
+[dependencies]
+wayland-capture = { path = "../wayland-capture" }
+libc = "0.2"
+rustix = { version = "1", features = ["event"] }

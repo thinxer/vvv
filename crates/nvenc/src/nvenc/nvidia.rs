@@ -7,7 +7,7 @@ use vvv_nvenc_driver::{Handle, Session, sys::*};
 #[derive(Default)]
 struct Slot {
     output: Handle,
-    surface: Option<cuda_scanout::Nv12Tile>,
+    surface: Option<cuda_scanout::Nv12Surface>,
     registered: Handle,
     mapped: Handle,
     pending: bool,
@@ -360,7 +360,7 @@ impl Nvidia {
 
     pub(super) fn submit_tile(
         &mut self,
-        frame: &cuda_scanout::Frame,
+        buffer: &crate::capture::DmabufBuffer,
         pic: &super::TilePic,
         y: u32,
         full_range: bool,
@@ -372,7 +372,7 @@ impl Nvidia {
         );
         if slot.surface.is_none() {
             let surface =
-                cuda_scanout::Nv12Tile::new(self.params.encodeWidth, self.params.encodeHeight)?;
+                cuda_scanout::Nv12Surface::new(self.params.encodeWidth, self.params.encodeHeight)?;
             let mut registration = NV_ENC_REGISTER_RESOURCE {
                 version: RUST_NV_ENC_REGISTER_RESOURCE_VER,
                 resourceType: NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR,
@@ -400,7 +400,14 @@ impl Nvidia {
             }
         }
         let surface = slot.surface.as_mut().unwrap();
-        surface.convert(frame, y, full_range)?;
+        let color = if full_range {
+            cuda_scanout::ColorSpace::Bt709Full
+        } else {
+            cuda_scanout::ColorSpace::Bt709Limited
+        };
+        buffer
+            .with_gpu_source(|src, badge| surface.convert(src, y, color, badge))
+            .context("Apple HEVC GPU frame missing CUDA source")??;
         let pitch = surface.pitch();
         let mut map = NV_ENC_MAP_INPUT_RESOURCE {
             version: RUST_NV_ENC_MAP_INPUT_RESOURCE_VER,

@@ -72,17 +72,12 @@ impl GlobalDispatch<dma::ZwpLinuxDmabufV1, ()> for Capture {
         if matches!(
             state.output,
             Output::Stream {
-                mode: CaptureMode::Dmabuf,
+                mode: CaptureMode::Dmabuf | CaptureMode::Bridge,
                 ..
             }
         ) {
             for format in [AB24, XB24, AR24, XR24] {
                 res.format(format);
-            }
-            if std::env::var_os("VVV_CUDA_P3_PQ").as_deref() == Some(std::ffi::OsStr::new("1")) {
-                for format in [*b"AB30", *b"XB30", *b"AR30", *b"XR30"] {
-                    res.format(u32::from_le_bytes(format));
-                }
             }
         }
     }
@@ -156,7 +151,7 @@ impl Dispatch<params::ZwpLinuxBufferParamsV1, Mutex<Params>> for Capture {
                 let plane = p.plane.take();
                 let valid = p.planes == 1 && matches!(flags, WEnum::Value(f) if f.is_empty());
                 let Output::Stream {
-                    mode: CaptureMode::Dmabuf,
+                    mode: CaptureMode::Dmabuf | CaptureMode::Bridge,
                     sink,
                 } = &mut state.output
                 else {

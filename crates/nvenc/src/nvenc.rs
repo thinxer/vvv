@@ -132,13 +132,10 @@ impl Backend for Session {
     fn submit(&mut self, frame: &Frame, pics: &[TilePic], mut meta: EncodedFrame) -> Result<()> {
         let start = Instant::now();
         let width = self.layout.width as usize;
-        let gpu = frame
-            .buffer
-            .cuda()
-            .filter(|_| self.chroma == Chroma::Yuv420 && !self.hdr);
+        let gpu = frame.buffer.is_gpu() && self.chroma == Chroma::Yuv420 && !self.hdr;
         let subsampling = if self.chroma == Chroma::Yuv420 { 2 } else { 1 };
         let pq = self.hdr.then(|| frame.buffer.p3_pq10()).transpose()?;
-        if gpu.is_none() && pq.is_none() {
+        if !gpu && pq.is_none() {
             frame.buffer.with_read(|pixels| {
                 bgrx_to_yuv(
                     pixels.bytes(),
@@ -161,10 +158,10 @@ impl Backend for Session {
         let start = Instant::now();
         // Queue only this frame. NVENC sees one HEVC sequence in planner order,
         // and each strip owns its input and output until its bitstream is read.
-        if let Some(frame) = gpu {
+        if gpu {
             for pic in pics {
                 self.handle.submit_tile(
-                    frame,
+                    &frame.buffer,
                     pic,
                     self.layout.tile_y(pic.tile),
                     self.full_range,
@@ -174,13 +171,12 @@ impl Backend for Session {
         // A selective intra refresh can first reveal an IRAP in a later strip.
         // Keep that uncommon batch together so its frame-wide refresh flag is exact.
         let stream = self.stream.as_ref().filter(|_| {
-            gpu.is_some()
-                && (pics.first().is_some_and(|p| p.kind == PicKind::Idr)
-                    || pics.iter().all(|p| p.kind == PicKind::Inter))
+            gpu && (pics.first().is_some_and(|p| p.kind == PicKind::Idr)
+                || pics.iter().all(|p| p.kind == PicKind::Inter))
         });
         let mut refresh = false;
         for (i, pic) in pics.iter().enumerate() {
-            let data = if gpu.is_some() {
+            let data = if gpu {
                 self.handle.finish(pic.tile)?
             } else if let Some(rgb) = &pq {
                 let offset = self.layout.tile_y(pic.tile) as usize * width;

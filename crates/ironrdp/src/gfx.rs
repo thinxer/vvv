@@ -45,7 +45,6 @@ struct Handler(
     Arc<Notify>,
     Vec<CapabilitySet>,
     Arc<Mutex<crate::bitrate::Feedback>>,
-    Arc<AtomicBool>,
 );
 impl GraphicsPipelineHandler for Handler {
     fn capabilities_advertise(&mut self, caps: &CapabilitiesAdvertisePdu) {
@@ -56,10 +55,6 @@ impl GraphicsPipelineHandler for Handler {
             .iter()
             .filter_map(|raw| raw.parsed().ok().flatten())
             .collect();
-        self.3.store(
-            self.1.iter().any(|c| matches!(c, CapabilitySet::V10_1)),
-            Ordering::Relaxed,
-        );
     }
     fn preferred_capabilities(&self) -> Vec<CapabilitySet> {
         self.1.clone()
@@ -89,9 +84,22 @@ pub struct Graphics {
     queued: Arc<AtomicBool>,
     codec: Arc<Mutex<ClearCodecEncoder>>,
     feedback: Arc<Mutex<crate::bitrate::Feedback>>,
-    avc444v2: Arc<AtomicBool>,
     encoder: Encoder,
     video: Arc<Mutex<Option<H264>>>,
+}
+
+fn supports_avc444v2(cap: &CapabilitySet) -> bool {
+    matches!(
+        cap,
+        CapabilitySet::V10_1
+            | CapabilitySet::V10_2 { .. }
+            | CapabilitySet::V10_3 { .. }
+            | CapabilitySet::V10_4 { .. }
+            | CapabilitySet::V10_5 { .. }
+            | CapabilitySet::V10_6 { .. }
+            | CapabilitySet::V10_6Err { .. }
+            | CapabilitySet::V10_7 { .. }
+    )
 }
 
 pub enum Submission {
@@ -159,17 +167,12 @@ fn encode_damage(
 impl Graphics {
     pub fn new(encoder: Encoder) -> Self {
         let wake = Arc::new(Notify::new());
-        let ceiling = match encoder {
-            Encoder::Nvenc(rate) => rate.get(),
-            Encoder::ClearCodec => 0,
-        };
-        let avc444v2 = Arc::new(AtomicBool::new(false));
+        let ceiling = encoder.bitrate().map_or(0, std::num::NonZeroU32::get);
         let feedback = Arc::new(Mutex::new(crate::bitrate::Feedback::new(ceiling)));
         let server = GraphicsPipelineServer::new(Box::new(Handler(
             wake.clone(),
             Vec::new(),
             feedback.clone(),
-            avc444v2.clone(),
         )));
         Self {
             wake,
@@ -179,7 +182,6 @@ impl Graphics {
             queued: Default::default(),
             codec: Default::default(),
             feedback,
-            avc444v2,
             encoder,
             video: Default::default(),
         }
@@ -187,15 +189,15 @@ impl Graphics {
 
     pub(crate) fn submit(
         &self,
-        frame: &crate::Frame,
-        previous: Option<&crate::Frame>,
-    ) -> Result<Submission> {
+        frame: &crate::SubmitFrame<'_>,
+        previous: Option<&BitmapUpdate>,
+    ) -> Result<(Submission, Option<BitmapUpdate>)> {
         let mut pipe = self.pipeline.lock().unwrap();
         let Some(channel) = pipe.channel_id().filter(|_| pipe.is_ready()) else {
-            return Ok(Submission::Bitmap);
+            return Ok((Submission::Bitmap, None));
         };
         if self.queued.load(Ordering::Acquire) {
-            return Ok(Submission::Busy);
+            return Ok((Submission::Busy, None));
         }
         let (w, h) = frame.dimensions();
         let existing = pipe.surface_ids().next();
@@ -222,14 +224,16 @@ impl Graphics {
                     "EGFX surface mapping failed"
                 );
                 *video = None;
-                if let Encoder::Nvenc(avg_bitrate) = self.encoder
+                if let Some(avg_bitrate) = self.encoder.bitrate()
                     && pipe.supports_avc420()
                     && w % 2 == 0
                     && h % 2 == 0
                 {
-                    let full_chroma = pipe
-                        .supports_avc444()
-                        .then(|| self.avc444v2.load(Ordering::Relaxed));
+                    let full_chroma = (self.encoder.allows_avc444() && pipe.supports_avc444())
+                        .then(|| {
+                            pipe.negotiated_capabilities()
+                                .is_some_and(supports_avc444v2)
+                        });
                     *video = H264::new(w, h, avg_bitrate, full_chroma);
                     if video.is_none() {
                         eprintln!("IronRDP NVENC initialization failed; using ClearCodec");
@@ -247,7 +251,7 @@ impl Graphics {
             }
         };
         if pipe.should_backpressure() {
-            return Ok(Submission::Busy);
+            return Ok((Submission::Busy, None));
         }
         let mut baseline = previous.filter(|_| existing == Some(surface));
         let timestamp = self.started.elapsed().as_millis() as u32;
@@ -256,10 +260,7 @@ impl Graphics {
             let full_chroma = encoder.full_chroma();
             match encoder.encode_frame(frame) {
                 Ok((packet, auxiliary)) => {
-                    if full_chroma.is_none()
-                        && matches!(frame, crate::Frame::Gpu(_))
-                        && existing != Some(surface)
-                    {
+                    if full_chroma.is_none() && frame.is_gpu() && existing != Some(surface) {
                         eprintln!("IronRDP submitted CUDA AVC420 {w}x{h}");
                     }
                     let mut region = ironrdp_egfx::pdu::Avc420Region::full_frame(w, h, 24);
@@ -295,18 +296,16 @@ impl Graphics {
                 }
             }
         }
+        let mut rendered_bitmap = None;
         if video.is_none() {
             let bitmap = frame.bitmap()?;
-            let baseline = baseline.and_then(|p| match p {
-                crate::Frame::Bitmap(f) => Some(f),
-                _ => None,
-            });
             let tiles = encode_damage(&bitmap, baseline, &mut self.codec.lock().unwrap());
             if tiles.is_empty() {
-                return Ok(Submission::Sent);
+                return Ok((Submission::Sent, Some(bitmap)));
             }
             pipe.send_mixed_frame(surface, tiles, timestamp)
                 .context("EGFX frame rejected")?;
+            rendered_bitmap = Some(bitmap);
         }
         let mut messages = ironrdp_dvc::encode_dvc_messages(
             channel,
@@ -335,7 +334,7 @@ impl Graphics {
                 messages,
             }))
             .map_err(|_| anyhow::anyhow!("EGFX receiver stopped"))?;
-        Ok(Submission::Sent)
+        Ok((Submission::Sent, rendered_bitmap))
     }
 
     pub fn ready(&self) -> bool {
@@ -354,7 +353,6 @@ impl GfxServerFactory for Graphics {
             self.wake.clone(),
             Vec::new(),
             self.feedback.clone(),
-            self.avc444v2.clone(),
         ))
     }
     fn build_server_with_handle(&self) -> Option<(GfxDvcBridge, GfxServerHandle)> {
@@ -362,5 +360,63 @@ impl GfxServerFactory for Graphics {
             GfxDvcBridge::new(self.pipeline.clone()),
             self.pipeline.clone(),
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::supports_avc444v2;
+    use ironrdp_egfx::pdu::{
+        CapabilitiesV10Flags, CapabilitiesV81Flags, CapabilitiesV8Flags, CapabilitiesV103Flags,
+        CapabilitiesV104Flags, CapabilitiesV107Flags, CapabilitySet,
+    };
+
+    #[test]
+    fn avc444v2_requires_capability_10_1_or_later() {
+        assert!(!supports_avc444v2(&CapabilitySet::V8 {
+            flags: CapabilitiesV8Flags::empty(),
+        }));
+        assert!(!supports_avc444v2(&CapabilitySet::V8_1 {
+            flags: CapabilitiesV81Flags::empty(),
+        }));
+        assert!(!supports_avc444v2(&CapabilitySet::V10 {
+            flags: CapabilitiesV10Flags::empty(),
+        }));
+
+        assert!(supports_avc444v2(&CapabilitySet::V10_1));
+        assert!(supports_avc444v2(&CapabilitySet::V10_2 {
+            flags: CapabilitiesV10Flags::empty(),
+        }));
+        assert!(supports_avc444v2(&CapabilitySet::V10_3 {
+            flags: CapabilitiesV103Flags::empty(),
+        }));
+        assert!(supports_avc444v2(&CapabilitySet::V10_4 {
+            flags: CapabilitiesV104Flags::empty(),
+        }));
+        assert!(supports_avc444v2(&CapabilitySet::V10_5 {
+            flags: CapabilitiesV104Flags::empty(),
+        }));
+        assert!(supports_avc444v2(&CapabilitySet::V10_6 {
+            flags: CapabilitiesV104Flags::empty(),
+        }));
+        assert!(supports_avc444v2(&CapabilitySet::V10_6Err {
+            flags: CapabilitiesV104Flags::empty(),
+        }));
+        assert!(supports_avc444v2(&CapabilitySet::V10_7 {
+            flags: CapabilitiesV107Flags::empty(),
+        }));
+    }
+
+    #[test]
+    fn encoder_defaults_to_avc420_and_requires_opt_in_for_avc444() {
+        let rate = std::num::NonZeroU32::new(8_000_000).unwrap();
+        assert_eq!(super::Encoder::ClearCodec.bitrate(), None);
+        assert!(!super::Encoder::ClearCodec.allows_avc444());
+
+        assert_eq!(super::Encoder::Nvenc(rate).bitrate(), Some(rate));
+        assert!(!super::Encoder::Nvenc(rate).allows_avc444());
+
+        assert_eq!(super::Encoder::Nvenc444(rate).bitrate(), Some(rate));
+        assert!(super::Encoder::Nvenc444(rate).allows_avc444());
     }
 }

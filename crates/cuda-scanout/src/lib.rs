@@ -10,10 +10,49 @@ pub mod hdr;
 mod nv12;
 pub mod overlay;
 use anyhow::{Result, ensure};
+pub use driver::alloc_stats;
 use driver::*;
-pub use nv12::Nv12Tile;
+pub use nv12::{ColorSpace, Nv12Surface, Nv12Tile};
 
-/// Immutable device-local RGBA scanout frame owned by the receiver.
+/// GPU-resident source image accepted by `to_nv12` and `fit` kernels.
+#[derive(Clone, Copy, Debug)]
+pub enum GpuSource {
+    Linear {
+        ptr: u64,
+        pitch: u32,
+        width: u32,
+        height: u32,
+        bgra: bool,
+    },
+    Texture {
+        tex_obj: u64,
+        width: u32,
+        height: u32,
+        bgra: bool,
+    },
+}
+
+impl GpuSource {
+    pub fn width(self) -> u32 {
+        match self {
+            Self::Linear { width, .. } | Self::Texture { width, .. } => width,
+        }
+    }
+
+    pub fn height(self) -> u32 {
+        match self {
+            Self::Linear { height, .. } | Self::Texture { height, .. } => height,
+        }
+    }
+
+    pub fn is_bgra(self) -> bool {
+        match self {
+            Self::Linear { bgra, .. } | Self::Texture { bgra, .. } => bgra,
+        }
+    }
+}
+
+/// Device-local RGBA scanout/canvas surface owned by the receiver.
 pub struct Frame {
     pub width: u16,
     pub height: u16,
@@ -24,34 +63,35 @@ impl Frame {
     pub fn device_ptr(&self) -> u64 {
         self.ptr
     }
-    fn allocate(w: u32, h: u32) -> Result<Self> {
-        Self::allocate_with_scratch(w, h, overlay::SHADOW_BYTES)
+
+    pub fn gpu_source(&self) -> GpuSource {
+        GpuSource::Linear {
+            ptr: self.ptr,
+            pitch: self.pitch as u32,
+            width: self.width.into(),
+            height: self.height.into(),
+            bgra: false,
+        }
     }
-    fn allocate_with_scratch(w: u32, h: u32, scratch: usize) -> Result<Self> {
+
+    pub fn allocate(w: u32, h: u32) -> Result<Self> {
         ensure!(
             (1..=8192).contains(&w) && (1..=8192).contains(&h),
             "invalid scanout size"
         );
         let pitch = (w as usize * 4).next_multiple_of(256);
-        let bytes = pitch * (h as usize).next_multiple_of(16) + scratch.max(overlay::SHADOW_BYTES);
+        let bytes = pitch * h as usize;
         let d = driver()?;
         let _ctx = d.enter()?;
-        let mut ptr = 0;
-        unsafe {
-            ok((d.alloc)(&mut ptr, bytes), "allocate")?;
-        }
-        let frame = Self {
+        let ptr = d.alloc_mem(bytes)?;
+        Ok(Self {
             width: w as u16,
             height: h as u16,
             pitch,
             ptr,
-        };
-        unsafe {
-            ok((d.zero)(ptr, 0, bytes), "clear padding")?;
-            ok((d.sync)(), "clear completion")?;
-        }
-        Ok(frame)
+        })
     }
+
     fn read_pixels(&self) -> Result<Vec<u8>> {
         let row = self.width as usize * 4;
         let mut data = vec![0; row * self.height as usize];
@@ -78,6 +118,7 @@ impl Frame {
         }
         Ok(data)
     }
+
     pub fn bgra(&self) -> Result<Vec<u8>> {
         let mut data = self.read_pixels()?;
         for px in data.chunks_exact_mut(4) {
@@ -88,12 +129,10 @@ impl Frame {
 }
 impl Drop for Frame {
     fn drop(&mut self) {
-        if let Ok(d) = driver() {
-            if let Ok(_ctx) = d.enter() {
-                unsafe {
-                    (d.free)(self.ptr);
-                }
-            }
+        if let Ok(d) = driver()
+            && let Ok(_ctx) = d.enter()
+        {
+            d.free_mem(self.ptr);
         }
     }
 }

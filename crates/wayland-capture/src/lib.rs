@@ -3,25 +3,42 @@ mod metadata;
 use rustix::event::{PollFd, PollFlags, poll};
 mod protocol;
 mod shm;
-use std::os::{fd::AsFd, unix::net::UnixStream};
+use std::os::{
+    fd::{AsFd, BorrowedFd},
+    unix::net::UnixStream,
+};
 use std::{
     collections::HashMap,
     error::Error,
     fs,
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 use wayland_server::{
     Display, ListeningSocket, Resource,
-    backend::{ClientData, ObjectId},
+    backend::{ClientData, ClientId, DisconnectReason, ObjectId},
     protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface},
 };
 
 #[derive(Default)]
-struct Guest;
-impl ClientData for Guest {}
+struct Guest {
+    clients: AtomicUsize,
+    had_client: AtomicBool,
+}
+impl ClientData for Guest {
+    fn initialized(&self, _client_id: ClientId) {
+        self.clients.fetch_add(1, Ordering::Relaxed);
+        self.had_client.store(true, Ordering::Relaxed);
+    }
+    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {
+        self.clients.fetch_sub(1, Ordering::Relaxed);
+    }
+}
 
 struct Capture {
     surfaces: HashMap<ObjectId, protocol::Surface>,
@@ -66,7 +83,7 @@ impl Capture {
         }
         if let Some(image) = buffer.data::<dmabuf::StreamImage>() {
             if let Output::Stream {
-                mode: CaptureMode::Dmabuf,
+                mode: CaptureMode::Dmabuf | CaptureMode::Bridge,
                 sink,
             } = &mut self.output
             {
@@ -149,6 +166,8 @@ pub enum CaptureMode {
     Dmabuf,
     /// Use Wayland SHM scanouts and decline DMA-BUF buffer negotiation.
     Shm,
+    /// Advertise DMA-BUF formats while also forwarding SHM scanouts to the bridge.
+    Bridge,
 }
 
 enum Output {
@@ -212,6 +231,78 @@ pub trait CaptureSink {
 
     /// Release any cached import state when the Wayland `wl_buffer` is destroyed.
     fn destroy_dmabuf(&mut self, _id: u64) {}
+
+    /// Notify the sink when a scanout surface is destroyed.
+    fn scanout_removed(&mut self, _display: u32) {}
+}
+
+/// Poll-driven Wayland capture server for external event loops such as `vvv-bridge`.
+pub struct WaylandServer {
+    listener: ListeningSocket,
+    display: Display<Capture>,
+    state: Capture,
+    guest: Arc<Guest>,
+}
+
+impl WaylandServer {
+    pub fn bind(
+        socket: PathBuf,
+        mode: CaptureMode,
+        sink: impl CaptureSink + 'static,
+    ) -> Result<Self, Box<dyn Error>> {
+        let listener = ListeningSocket::bind_absolute(std::path::absolute(socket)?)?;
+        let display = Display::<Capture>::new()?;
+        let dh = display.handle();
+        protocol::register(&dh);
+        metadata::register(&dh);
+        let state = Capture {
+            surfaces: HashMap::new(),
+            serial: 0,
+            scanouts: HashMap::new(),
+            written: HashMap::new(),
+            next_dmabuf_id: 1,
+            fatal: None,
+            cursor: Vec::new(),
+            output: Output::Stream {
+                mode,
+                sink: Box::new(sink),
+            },
+            start: Instant::now(),
+        };
+        Ok(Self {
+            listener,
+            display,
+            state,
+            guest: Arc::new(Guest::default()),
+        })
+    }
+
+    pub fn listener_fd(&self) -> BorrowedFd<'_> {
+        self.listener.as_fd()
+    }
+
+    pub fn display_fd(&self) -> BorrowedFd<'_> {
+        self.display.as_fd()
+    }
+
+    pub fn poll_once(&mut self) -> Result<(), Box<dyn Error>> {
+        while let Some(stream) = self.listener.accept()? {
+            self.display
+                .handle()
+                .insert_client(stream, self.guest.clone())?;
+        }
+        self.display.dispatch_clients(&mut self.state)?;
+        self.display.flush_clients()?;
+        if let Some(err) = self.state.fatal.take() {
+            return Err(err.into());
+        }
+        Ok(())
+    }
+
+    pub fn guest_exited(&self) -> bool {
+        self.guest.had_client.load(Ordering::Relaxed)
+            && self.guest.clients.load(Ordering::Relaxed) == 0
+    }
 }
 
 pub fn run(
@@ -245,6 +336,7 @@ fn serve(
     let dh = display.handle();
     protocol::register(&dh);
     metadata::register(&dh);
+    let guest = Arc::new(Guest::default());
     let mut state = Capture {
         surfaces: HashMap::new(),
         serial: 0,
@@ -277,7 +369,7 @@ fn serve(
             return Err(err.into());
         }
         while let Some(stream) = accept()? {
-            display.handle().insert_client(stream, Arc::new(Guest))?;
+            display.handle().insert_client(stream, guest.clone())?;
         }
         display.dispatch_clients(&mut state)?;
         display.flush_clients()?;

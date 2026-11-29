@@ -11,7 +11,7 @@ const DEFAULT_RDP_PORT: u16 = 3389;
 
 #[derive(Parser)]
 pub struct ServerConfig {
-    /// New Unix socket for a separate crosvm --wayland-sock.
+    /// Unix socket (`streamer.sock`) hosted by `vvv-bridge`.
     #[arg(long)]
     pub socket: PathBuf,
     /// Use CPU-copied Wayland SHM scanouts instead of requiring zero-copy GPU DMA-BUF capture.
@@ -36,6 +36,10 @@ pub struct ServerConfig {
     pub listen: SocketAddr,
     #[arg(long, default_value_t = DEFAULT_MEDIA_PORT)]
     pub media_port: u16,
+    /// Enable experimental two-picture RDP AVC444/AVC444v2 (currently broken on macOS Windows App with 0x200d).
+    #[cfg(feature = "combined")]
+    #[arg(long)]
+    pub rdp_444: bool,
     #[cfg(feature = "combined")]
     #[arg(long, default_value_t = DEFAULT_RDP_PORT)]
     pub rdp_port: u16,
@@ -64,6 +68,8 @@ impl ServerConfig {
             listen: DEFAULT_LISTEN,
             media_port: DEFAULT_MEDIA_PORT,
             #[cfg(feature = "combined")]
+            rdp_444: false,
+            #[cfg(feature = "combined")]
             rdp_port: DEFAULT_RDP_PORT,
         }
     }
@@ -80,6 +86,10 @@ mod tests {
         assert_eq!(cli.media_port, sdk.media_port);
         assert_eq!(cli.avg_bitrate, sdk.avg_bitrate);
         #[cfg(feature = "combined")]
-        assert_eq!(cli.rdp_port, sdk.rdp_port);
+        {
+            assert_eq!(cli.rdp_444, sdk.rdp_444);
+            assert!(!cli.rdp_444);
+            assert_eq!(cli.rdp_port, sdk.rdp_port);
+        }
     }
 }

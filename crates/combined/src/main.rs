@@ -41,7 +41,7 @@ async fn main() -> Result<()> {
         tokio::select! { _ = tokio::signal::ctrl_c() => (), _ = term.recv() => () }
     };
     if cli.nvenc {
-        let encoder = vvv_rdp::Encoder::Nvenc(config.avg_bitrate);
+        let encoder = vvv_remote::rdp_nvenc_encoder(&config);
         vvv_remote::serve_with_rdp_encoder(config, cli.protocol, encoder, shutdown).await
     } else {
         vvv_remote::serve_protocol(config, cli.protocol, shutdown).await

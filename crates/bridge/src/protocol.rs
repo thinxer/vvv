@@ -1,0 +1,457 @@
+//! Framed AF_UNIX stream protocol with SCM_RIGHTS FD passing between `vvv-bridge` and `vvv-combined`.
+use rustix::event::{PollFd, PollFlags, poll};
+use std::{
+    io, mem,
+    os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd},
+    ptr,
+};
+use wayland_capture::Dmabuf;
+
+pub const HEADER_LEN: usize = 8;
+pub const MAX_PAYLOAD_LEN: usize = 256 * 1024 * 1024;
+pub const MAX_INPUT_PAYLOAD: usize = 4096;
+
+pub const TAG_IMPORT_DMABUF: u8 = 1;
+pub const TAG_DESTROY_DMABUF: u8 = 2;
+pub const TAG_PRESENT: u8 = 3;
+pub const TAG_SCANOUT_REMOVED: u8 = 4;
+pub const TAG_CURSOR_DMABUF: u8 = 5;
+pub const TAG_CURSOR_SHM: u8 = 6;
+pub const TAG_CURSOR_HIDE: u8 = 7;
+pub const TAG_SHM_FRAME: u8 = 8;
+pub const TAG_INPUT: u8 = 16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum InputDevice {
+    Keyboard = 0,
+    Tablet = 1,
+}
+
+impl InputDevice {
+    pub fn from_flags(flags: u8) -> io::Result<Self> {
+        match flags {
+            0 => Ok(Self::Keyboard),
+            1 => Ok(Self::Tablet),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("unknown input device flag {flags}"),
+            )),
+        }
+    }
+}
+
+/// Outgoing framed message queued on a non-blocking socket.
+pub struct OutMsg {
+    pub bytes: Vec<u8>,
+    pub offset: usize,
+    pub fd: Option<OwnedFd>,
+}
+
+impl OutMsg {
+    pub fn new(tag: u8, flags: u8, payload_len: usize, fd: Option<OwnedFd>) -> Self {
+        let mut bytes = Vec::with_capacity(HEADER_LEN + payload_len);
+        bytes.push(tag);
+        bytes.push(flags);
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+        bytes.extend_from_slice(&(payload_len as u32).to_le_bytes());
+        Self {
+            bytes,
+            offset: 0,
+            fd,
+        }
+    }
+}
+
+pub fn encode_import_dmabuf(buf_id: u64, dmabuf: &Dmabuf, fd: OwnedFd) -> OutMsg {
+    let mut msg = OutMsg::new(TAG_IMPORT_DMABUF, 0, 36, Some(fd));
+    msg.bytes.extend_from_slice(&buf_id.to_le_bytes());
+    msg.bytes.extend_from_slice(&dmabuf.width.to_le_bytes());
+    msg.bytes.extend_from_slice(&dmabuf.height.to_le_bytes());
+    msg.bytes.extend_from_slice(&dmabuf.fourcc.to_le_bytes());
+    msg.bytes.extend_from_slice(&dmabuf.stride.to_le_bytes());
+    msg.bytes.extend_from_slice(&dmabuf.offset.to_le_bytes());
+    msg.bytes.extend_from_slice(&dmabuf.modifier.to_le_bytes());
+    msg
+}
+
+pub fn encode_destroy_dmabuf(buf_id: u64) -> OutMsg {
+    let mut msg = OutMsg::new(TAG_DESTROY_DMABUF, 0, 8, None);
+    msg.bytes.extend_from_slice(&buf_id.to_le_bytes());
+    msg
+}
+
+pub fn encode_present(scanout_id: u32, buf_id: u64, timestamp_ns: u64) -> OutMsg {
+    let mut msg = OutMsg::new(TAG_PRESENT, 0, 20, None);
+    msg.bytes.extend_from_slice(&scanout_id.to_le_bytes());
+    msg.bytes.extend_from_slice(&buf_id.to_le_bytes());
+    msg.bytes.extend_from_slice(&timestamp_ns.to_le_bytes());
+    msg
+}
+
+pub fn encode_scanout_removed(scanout_id: u32) -> OutMsg {
+    let mut msg = OutMsg::new(TAG_SCANOUT_REMOVED, 0, 4, None);
+    msg.bytes.extend_from_slice(&scanout_id.to_le_bytes());
+    msg
+}
+
+pub fn encode_cursor_dmabuf(buf_id: u64, x: i32, y: i32) -> OutMsg {
+    let mut msg = OutMsg::new(TAG_CURSOR_DMABUF, 0, 16, None);
+    msg.bytes.extend_from_slice(&buf_id.to_le_bytes());
+    msg.bytes.extend_from_slice(&x.to_le_bytes());
+    msg.bytes.extend_from_slice(&y.to_le_bytes());
+    msg
+}
+
+pub fn encode_cursor_shm(width: u32, height: u32, x: i32, y: i32, pixels: &[u8]) -> OutMsg {
+    let mut msg = OutMsg::new(TAG_CURSOR_SHM, 0, 16 + pixels.len(), None);
+    msg.bytes.extend_from_slice(&width.to_le_bytes());
+    msg.bytes.extend_from_slice(&height.to_le_bytes());
+    msg.bytes.extend_from_slice(&x.to_le_bytes());
+    msg.bytes.extend_from_slice(&y.to_le_bytes());
+    msg.bytes.extend_from_slice(pixels);
+    msg
+}
+
+pub fn encode_cursor_hide() -> OutMsg {
+    OutMsg::new(TAG_CURSOR_HIDE, 0, 0, None)
+}
+
+pub fn encode_shm_frame(
+    scanout_id: u32,
+    width: u32,
+    height: u32,
+    timestamp_ns: u64,
+    pixels: &[u8],
+) -> OutMsg {
+    let mut msg = OutMsg::new(TAG_SHM_FRAME, 0, 20 + pixels.len(), None);
+    msg.bytes.extend_from_slice(&scanout_id.to_le_bytes());
+    msg.bytes.extend_from_slice(&width.to_le_bytes());
+    msg.bytes.extend_from_slice(&height.to_le_bytes());
+    msg.bytes.extend_from_slice(&timestamp_ns.to_le_bytes());
+    msg.bytes.extend_from_slice(pixels);
+    msg
+}
+
+pub fn encode_input(device: InputDevice, payload: &[u8]) -> OutMsg {
+    let mut msg = OutMsg::new(TAG_INPUT, device as u8, payload.len(), None);
+    msg.bytes.extend_from_slice(payload);
+    msg
+}
+
+pub fn decode_header(hdr: &[u8; HEADER_LEN]) -> io::Result<(u8, u8, usize)> {
+    let tag = hdr[0];
+    let flags = hdr[1];
+    let len = u32::from_le_bytes(hdr[4..8].try_into().unwrap()) as usize;
+    if len > MAX_PAYLOAD_LEN {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("frame payload {len} exceeds maximum"),
+        ));
+    }
+    Ok((tag, flags, len))
+}
+
+#[repr(C)]
+union CmsgFdBuf {
+    align: libc::cmsghdr,
+    bytes: [u8; 64],
+}
+
+/// Send one framed message without blocking. Returns `Ok(true)` when completely sent,
+/// `Ok(false)` on `WouldBlock`. Clears `msg.fd` as soon as at least 1 byte is written so
+/// the FD is attached only to byte 0 of the message and never duplicated on partial writes.
+pub fn send_msg_nonblocking(fd: BorrowedFd<'_>, msg: &mut OutMsg) -> io::Result<bool> {
+    while msg.offset < msg.bytes.len() {
+        let slice = &msg.bytes[msg.offset..];
+        let mut iov = libc::iovec {
+            iov_base: slice.as_ptr().cast_mut().cast(),
+            iov_len: slice.len(),
+        };
+        let mut cbuf = CmsgFdBuf { bytes: [0; 64] };
+        let mut hdr: libc::msghdr = unsafe { mem::zeroed() };
+        hdr.msg_iov = &mut iov;
+        hdr.msg_iovlen = 1;
+
+        let raw_attach = if msg.offset == 0 {
+            msg.fd.as_ref().map(AsRawFd::as_raw_fd)
+        } else {
+            None
+        };
+        if let Some(attach_fd) = raw_attach {
+            let space = unsafe { libc::CMSG_SPACE(mem::size_of::<RawFd>() as u32) as usize };
+            assert!(space <= mem::size_of::<CmsgFdBuf>());
+            hdr.msg_control = unsafe { cbuf.bytes.as_mut_ptr().cast() };
+            hdr.msg_controllen = space as _;
+            unsafe {
+                let cmsg = libc::CMSG_FIRSTHDR(&hdr);
+                (*cmsg).cmsg_level = libc::SOL_SOCKET;
+                (*cmsg).cmsg_type = libc::SCM_RIGHTS;
+                (*cmsg).cmsg_len = libc::CMSG_LEN(mem::size_of::<RawFd>() as u32) as _;
+                ptr::copy_nonoverlapping(
+                    &attach_fd as *const RawFd as *const u8,
+                    libc::CMSG_DATA(cmsg),
+                    mem::size_of::<RawFd>(),
+                );
+            }
+        }
+
+        let n = unsafe { libc::sendmsg(fd.as_raw_fd(), &hdr, libc::MSG_NOSIGNAL) };
+        if n < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            if err.kind() == io::ErrorKind::WouldBlock {
+                return Ok(false);
+            }
+            return Err(err);
+        }
+        if n == 0 {
+            return Err(io::Error::from(io::ErrorKind::WriteZero));
+        }
+        msg.offset += n as usize;
+        msg.fd = None;
+    }
+    Ok(true)
+}
+
+/// Send an entire framed message, waiting with `poll(POLLOUT)` if non-blocking.
+pub fn send_msg_blocking(fd: BorrowedFd<'_>, mut msg: OutMsg) -> io::Result<()> {
+    loop {
+        if send_msg_nonblocking(fd, &mut msg)? {
+            return Ok(());
+        }
+        let mut fds = [PollFd::new(&fd, PollFlags::OUT)];
+        if let Err(err) = poll(&mut fds, None)
+            && err != rustix::io::Errno::INTR
+        {
+            return Err(err.into());
+        }
+    }
+}
+
+/// Read exact bytes via `recvmsg(..., MSG_CMSG_CLOEXEC)`, collecting at most one FD.
+fn recv_exact_with_fd(
+    fd: BorrowedFd<'_>,
+    buf: &mut [u8],
+    allow_eof_at_zero: bool,
+) -> io::Result<Option<Option<OwnedFd>>> {
+    let mut read = 0;
+    let mut received_fd: Option<OwnedFd> = None;
+    while read < buf.len() {
+        let mut iov = libc::iovec {
+            iov_base: buf[read..].as_mut_ptr().cast(),
+            iov_len: buf.len() - read,
+        };
+        let mut cbuf = CmsgFdBuf { bytes: [0; 64] };
+        let mut hdr: libc::msghdr = unsafe { mem::zeroed() };
+        hdr.msg_iov = &mut iov;
+        hdr.msg_iovlen = 1;
+        hdr.msg_control = unsafe { cbuf.bytes.as_mut_ptr().cast() };
+        hdr.msg_controllen = mem::size_of::<CmsgFdBuf>() as _;
+
+        let n = unsafe { libc::recvmsg(fd.as_raw_fd(), &mut hdr, libc::MSG_CMSG_CLOEXEC) };
+        if n < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err);
+        }
+
+        // Immediately wrap every received SCM_RIGHTS fd in OwnedFd so none can ever leak.
+        let mut cmsg = unsafe { libc::CMSG_FIRSTHDR(&hdr) };
+        let mut cmsg_err = false;
+        while !cmsg.is_null() {
+            unsafe {
+                if (*cmsg).cmsg_level == libc::SOL_SOCKET && (*cmsg).cmsg_type == libc::SCM_RIGHTS {
+                    let base_len = libc::CMSG_LEN(0) as usize;
+                    let data_len = ((*cmsg).cmsg_len as usize).saturating_sub(base_len);
+                    let count = data_len / mem::size_of::<RawFd>();
+                    let data = libc::CMSG_DATA(cmsg);
+                    for i in 0..count {
+                        let mut raw_fd: RawFd = -1;
+                        ptr::copy_nonoverlapping(
+                            data.add(i * mem::size_of::<RawFd>()),
+                            (&mut raw_fd as *mut RawFd).cast(),
+                            mem::size_of::<RawFd>(),
+                        );
+                        if raw_fd >= 0 {
+                            let owned = OwnedFd::from_raw_fd(raw_fd);
+                            if received_fd.is_none() {
+                                received_fd = Some(owned);
+                            } else {
+                                cmsg_err = true;
+                            }
+                        }
+                    }
+                }
+                cmsg = libc::CMSG_NXTHDR(&hdr, cmsg);
+            }
+        }
+        if (hdr.msg_flags & libc::MSG_CTRUNC) != 0 || cmsg_err {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "truncated or extra SCM_RIGHTS descriptors",
+            ));
+        }
+
+        if n == 0 {
+            if allow_eof_at_zero && read == 0 {
+                return Ok(None);
+            }
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+        }
+        read += n as usize;
+    }
+    Ok(Some(received_fd))
+}
+
+/// Read one framed message from a blocking (or poll-ready) stream without over-reading into
+/// the next message. Returns `Ok(None)` on clean EOF at a message boundary.
+pub fn read_frame(fd: BorrowedFd<'_>) -> io::Result<Option<(u8, u8, Vec<u8>, Option<OwnedFd>)>> {
+    let mut hdr = [0u8; HEADER_LEN];
+    let Some(attached) = recv_exact_with_fd(fd, &mut hdr, true)? else {
+        return Ok(None);
+    };
+    let (tag, flags, len) = decode_header(&hdr)?;
+    let mut payload = vec![0u8; len];
+    if len > 0 {
+        let extra = recv_exact_with_fd(fd, &mut payload, false)?;
+        if extra.flatten().is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "unexpected SCM_RIGHTS descriptor mid-payload",
+            ));
+        }
+    }
+    Ok(Some((tag, flags, payload, attached)))
+}
+
+pub fn decode_u32(slice: &[u8]) -> u32 {
+    u32::from_le_bytes(slice[..4].try_into().unwrap())
+}
+
+pub fn decode_i32(slice: &[u8]) -> i32 {
+    i32::from_le_bytes(slice[..4].try_into().unwrap())
+}
+
+pub fn decode_u64(slice: &[u8]) -> u64 {
+    u64::from_le_bytes(slice[..8].try_into().unwrap())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Seek, Write};
+    use std::os::fd::AsFd;
+    use std::os::unix::net::UnixStream;
+
+    fn temp_fd(contents: &[u8]) -> io::Result<OwnedFd> {
+        let name = c"vvv-bridge-test";
+        let raw = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
+        if raw < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut file = unsafe { std::fs::File::from_raw_fd(raw) };
+        file.write_all(contents)?;
+        file.rewind()?;
+        Ok(file.into())
+    }
+
+    #[test]
+    fn round_trip_mixed_frames_and_back_to_back_scm_rights() -> io::Result<()> {
+        let (tx, rx) = UnixStream::pair()?;
+        let dmabuf1 = Dmabuf {
+            width: 1280,
+            height: 720,
+            fourcc: u32::from_le_bytes(*b"AB24"),
+            stride: 5120,
+            offset: 0,
+            modifier: 0x0300_0000_00e0_8014,
+        };
+        let dmabuf2 = Dmabuf {
+            width: 864,
+            height: 1024,
+            fourcc: u32::from_le_bytes(*b"XR24"),
+            stride: 3456,
+            offset: 64,
+            modifier: 0,
+        };
+
+        send_msg_blocking(tx.as_fd(), encode_cursor_hide())?;
+        send_msg_blocking(
+            tx.as_fd(),
+            encode_import_dmabuf(1, &dmabuf1, temp_fd(b"fd-one")?),
+        )?;
+        send_msg_blocking(
+            tx.as_fd(),
+            encode_import_dmabuf(2, &dmabuf2, temp_fd(b"fd-two")?),
+        )?;
+        send_msg_blocking(tx.as_fd(), encode_present(0, 1, 123_456_789))?;
+        send_msg_blocking(tx.as_fd(), encode_destroy_dmabuf(1))?;
+        send_msg_blocking(tx.as_fd(), encode_scanout_removed(0))?;
+        send_msg_blocking(tx.as_fd(), encode_cursor_dmabuf(2, 10, -20))?;
+        send_msg_blocking(tx.as_fd(), encode_cursor_shm(1, 1, 3, 4, &[1, 2, 3, 4]))?;
+        send_msg_blocking(tx.as_fd(), encode_shm_frame(1, 1, 1, 999, &[9, 8, 7, 6]))?;
+        send_msg_blocking(tx.as_fd(), encode_input(InputDevice::Keyboard, &[0; 8]))?;
+        drop(tx);
+
+        let (tag, _, p, fd) = read_frame(rx.as_fd())?.unwrap();
+        assert_eq!((tag, p.len(), fd.is_none()), (TAG_CURSOR_HIDE, 0, true));
+
+        let (tag, _, p, fd) = read_frame(rx.as_fd())?.unwrap();
+        assert_eq!(tag, TAG_IMPORT_DMABUF);
+        assert_eq!(decode_u64(&p[0..8]), 1);
+        assert_eq!(decode_u32(&p[8..12]), 1280);
+        assert_eq!(decode_u64(&p[28..36]), 0x0300_0000_00e0_8014);
+        let mut buf = String::new();
+        std::fs::File::from(fd.unwrap()).read_to_string(&mut buf)?;
+        assert_eq!(buf, "fd-one");
+
+        let (tag, _, p, fd) = read_frame(rx.as_fd())?.unwrap();
+        assert_eq!(tag, TAG_IMPORT_DMABUF);
+        assert_eq!(decode_u64(&p[0..8]), 2);
+        let mut buf = String::new();
+        std::fs::File::from(fd.unwrap()).read_to_string(&mut buf)?;
+        assert_eq!(buf, "fd-two");
+
+        let (tag, _, p, fd) = read_frame(rx.as_fd())?.unwrap();
+        assert_eq!((tag, fd.is_none()), (TAG_PRESENT, true));
+        assert_eq!(decode_u32(&p[0..4]), 0);
+        assert_eq!(decode_u64(&p[4..12]), 1);
+        assert_eq!(decode_u64(&p[12..20]), 123_456_789);
+
+        let (tag, _, p, _) = read_frame(rx.as_fd())?.unwrap();
+        assert_eq!((tag, decode_u64(&p[0..8])), (TAG_DESTROY_DMABUF, 1));
+
+        let (tag, _, p, _) = read_frame(rx.as_fd())?.unwrap();
+        assert_eq!((tag, decode_u32(&p[0..4])), (TAG_SCANOUT_REMOVED, 0));
+
+        let (tag, _, p, _) = read_frame(rx.as_fd())?.unwrap();
+        assert_eq!(
+            (
+                tag,
+                decode_u64(&p[0..8]),
+                decode_i32(&p[8..12]),
+                decode_i32(&p[12..16])
+            ),
+            (TAG_CURSOR_DMABUF, 2, 10, -20)
+        );
+
+        let (tag, _, p, _) = read_frame(rx.as_fd())?.unwrap();
+        assert_eq!(tag, TAG_CURSOR_SHM);
+        assert_eq!(&p[16..], &[1, 2, 3, 4]);
+
+        let (tag, _, p, _) = read_frame(rx.as_fd())?.unwrap();
+        assert_eq!(tag, TAG_SHM_FRAME);
+        assert_eq!(&p[20..], &[9, 8, 7, 6]);
+
+        let (tag, flags, p, _) = read_frame(rx.as_fd())?.unwrap();
+        assert_eq!((tag, flags, p.as_slice()), (TAG_INPUT, 0, &[0; 8][..]));
+
+        assert!(read_frame(rx.as_fd())?.is_none());
+        Ok(())
+    }
+}

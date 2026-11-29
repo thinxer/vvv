@@ -52,4 +52,4 @@ The KDE test fixture can be booted with `vvv guest --session smoke --example kde
 
 For the HDR variant, launch the dedicated receiver with `--apple-hdr` and run the probe with `VVV_SMOKE_APPLE_FORMAT=yuv420p10le`. Add `--apple-444` and select `yuv444p10le` to check both features together. The probe requests the HDR display mode, checks all four decoded strips, and verifies P3 primaries, PQ transfer, and the matrix coefficients. For SDR 4:4:4, use `--apple-444` and `VVV_SMOKE_APPLE_FORMAT=yuv444p`.
 
-Use `VVV_SMOKE_RDP_CODEC=AVC444` or `VVV_SMOKE_RDP_CODEC=AVC444v2` to check a full-chroma RDP capability profile. The default exercises AVC420. The probe waits for the initial landscape EGFX frame before requesting portrait.
+Use `VVV_SMOKE_RDP_CODEC=AVC444` or `VVV_SMOKE_RDP_CODEC=AVC444v2` (with `--rdp-444` on the dedicated receiver; experimental and currently broken with `0x200d` on Windows App for macOS) to check a full-chroma RDP capability profile. The default exercises AVC420. The probe waits for the initial landscape EGFX frame before requesting portrait.

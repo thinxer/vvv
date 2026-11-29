@@ -1,16 +1,19 @@
 use super::Screen;
 use crate::cursor;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use cuda_scanout::{buffer::DmabufBuffer, dmabuf::DmabufImporter};
 use std::{
+    collections::HashMap,
+    fs::File,
     io,
-    os::fd::{AsRawFd, BorrowedFd},
     path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
+use vvv_bridge::{BridgeClient, BridgeEvent, InputSender};
 
 pub(crate) struct Capture {
     stop: Arc<AtomicBool>,
@@ -18,95 +21,113 @@ pub(crate) struct Capture {
 }
 
 struct GuestCapture {
-    hotspots: std::collections::HashMap<u64, (u16, u16)>,
+    hotspots: HashMap<u64, (u16, u16)>,
     dmabuf: Option<DmabufImporter>,
     dmabuf_logged: bool,
     screen: Arc<Screen>,
-    stop: Arc<AtomicBool>,
 }
 
-impl wayland_capture::CaptureSink for GuestCapture {
-    fn frame(&mut self, id: u32, w: u32, h: u32, pixels: Vec<u8>) {
-        if let Ok(buffer) = DmabufBuffer::from_bgrx(w, h, pixels) {
-            self.screen.commit(id, buffer);
-        }
-    }
-    fn import_dmabuf(
-        &mut self,
-        id: u64,
-        dmabuf: &wayland_capture::Dmabuf,
-        fd: BorrowedFd<'_>,
-    ) -> io::Result<()> {
-        let importer = self
-            .dmabuf
-            .as_mut()
-            .ok_or_else(|| io::Error::other("DMA-BUF importer not initialized"))?;
-        importer
-            .import(
-                id,
-                fd.as_raw_fd(),
-                dmabuf.width,
-                dmabuf.height,
-                dmabuf.fourcc,
-                dmabuf.stride,
-                dmabuf.offset,
-                dmabuf.modifier,
-            )
-            .map_err(|e| io::Error::other(format!("DMA-BUF import failed: {e:#}")))?;
-        if !self.dmabuf_logged {
-            self.dmabuf_logged = true;
-            let fourcc = dmabuf.fourcc.to_le_bytes();
-            tracing::info!(
-                width = dmabuf.width,
-                height = dmabuf.height,
-                fourcc = %String::from_utf8_lossy(&fourcc),
-                modifier = format_args!("{:#x}", dmabuf.modifier),
-                "imported GPU DMA-BUF scanout into CUDA"
-            );
+impl GuestCapture {
+    fn handle(&mut self, event: BridgeEvent) -> Result<()> {
+        match event {
+            BridgeEvent::ImportDmabuf { buf_id, dmabuf, fd } => {
+                let Some(importer) = self.dmabuf.as_mut() else {
+                    return Ok(());
+                };
+                importer
+                    .import(
+                        buf_id,
+                        File::from(fd),
+                        dmabuf.width,
+                        dmabuf.height,
+                        dmabuf.fourcc,
+                        dmabuf.stride,
+                        dmabuf.offset,
+                        dmabuf.modifier,
+                    )
+                    .context("DMA-BUF import failed")?;
+                if !self.dmabuf_logged {
+                    self.dmabuf_logged = true;
+                    let fourcc = dmabuf.fourcc.to_le_bytes();
+                    tracing::info!(
+                        width = dmabuf.width,
+                        height = dmabuf.height,
+                        fourcc = %String::from_utf8_lossy(&fourcc),
+                        modifier = format_args!("{:#x}", dmabuf.modifier),
+                        "imported GPU DMA-BUF scanout into CUDA"
+                    );
+                }
+            }
+            BridgeEvent::DestroyDmabuf { buf_id } => {
+                if let Some(importer) = &mut self.dmabuf {
+                    importer.remove(buf_id);
+                }
+            }
+            BridgeEvent::Present {
+                scanout_id,
+                buf_id,
+                timestamp_ns,
+            } => {
+                let importer = self
+                    .dmabuf
+                    .as_ref()
+                    .context("received DMA-BUF present in --shm mode")?;
+                let imported = importer.get(buf_id).context("unknown DMA-BUF present")?;
+                imported.wait_ready();
+                self.screen.commit(
+                    scanout_id,
+                    DmabufBuffer::from_dmabuf(imported),
+                    Duration::from_nanos(timestamp_ns),
+                );
+            }
+            BridgeEvent::ScanoutRemoved { scanout_id } => {
+                self.screen.remove_scanout(scanout_id);
+            }
+            BridgeEvent::CursorDmabuf { buf_id, x, y } => {
+                let importer = self
+                    .dmabuf
+                    .as_ref()
+                    .context("received DMA-BUF cursor in --shm mode")?;
+                let imported = importer.get(buf_id).context("unknown cursor DMA-BUF")?;
+                imported.wait_ready();
+                let pixels = imported
+                    .read_bgra()
+                    .context("DMA-BUF cursor readback failed")?;
+                self.cursor(imported.width, imported.height, &pixels, x, y);
+            }
+            BridgeEvent::CursorShm {
+                width,
+                height,
+                x,
+                y,
+                pixels,
+            } => {
+                self.cursor(width, height, &pixels, x, y);
+            }
+            BridgeEvent::CursorHide => {
+                self.cursor(0, 0, &[], 0, 0);
+            }
+            BridgeEvent::ShmFrame {
+                scanout_id,
+                width,
+                height,
+                timestamp_ns,
+                pixels,
+            } => {
+                if self.dmabuf.is_some() {
+                    bail!(
+                        "received SHM scanout while DMA-BUF capture is required; pass --shm to allow CPU frame copies"
+                    );
+                }
+                if let Ok(buffer) = DmabufBuffer::from_bgrx(width, height, pixels) {
+                    self.screen
+                        .commit(scanout_id, buffer, Duration::from_nanos(timestamp_ns));
+                }
+            }
         }
         Ok(())
     }
-    fn frame_dmabuf(
-        &mut self,
-        display: u32,
-        id: u64,
-        _dmabuf: &wayland_capture::Dmabuf,
-        fd: BorrowedFd<'_>,
-    ) -> io::Result<()> {
-        let importer = self
-            .dmabuf
-            .as_ref()
-            .ok_or_else(|| io::Error::other("DMA-BUF importer not initialized"))?;
-        let frame = importer
-            .capture_buffer(id, fd.as_raw_fd())
-            .map_err(|e| io::Error::other(format!("DMA-BUF frame capture failed: {e:#}")))?;
-        self.screen.commit(display, frame);
-        Ok(())
-    }
-    fn cursor_dmabuf(
-        &mut self,
-        id: u64,
-        dmabuf: &wayland_capture::Dmabuf,
-        fd: BorrowedFd<'_>,
-        x: i32,
-        y: i32,
-    ) -> io::Result<()> {
-        let importer = self
-            .dmabuf
-            .as_ref()
-            .ok_or_else(|| io::Error::other("DMA-BUF importer not initialized"))?;
-        let pixels = importer
-            .capture_buffer(id, fd.as_raw_fd())
-            .and_then(|f| f.with_read(|view| view.bytes().to_vec()))
-            .map_err(|e| io::Error::other(format!("DMA-BUF cursor capture failed: {e:#}")))?;
-        self.cursor(dmabuf.width, dmabuf.height, &pixels, x, y);
-        Ok(())
-    }
-    fn destroy_dmabuf(&mut self, id: u64) {
-        if let Some(importer) = &mut self.dmabuf {
-            importer.remove(id);
-        }
-    }
+
     fn cursor(&mut self, w: u32, h: u32, pixels: &[u8], x: i32, y: i32) {
         let pointer = *self.screen.pointer_position.lock().unwrap();
         #[cfg(feature = "combined")]
@@ -122,8 +143,12 @@ impl wayland_capture::CaptureSink for GuestCapture {
             self.screen.notify_observers();
         }
     }
-    fn stopped(&self) -> bool {
-        self.stop.load(Ordering::Acquire)
+}
+
+struct DetachInput(InputSender);
+impl Drop for DetachInput {
+    fn drop(&mut self) {
+        self.0.detach();
     }
 }
 
@@ -132,32 +157,69 @@ impl Capture {
         path: PathBuf,
         shm: bool,
         screen: Arc<Screen>,
+        input: InputSender,
     ) -> Result<(Self, tokio::sync::oneshot::Receiver<String>)> {
         let stop = Arc::new(AtomicBool::new(false));
-        let (mode, dmabuf) = if shm {
+        let dmabuf = if shm {
             tracing::info!("Wayland SHM scanout enabled (--shm)");
-            (wayland_capture::CaptureMode::Shm, None)
+            None
         } else {
             let importer = DmabufImporter::new()
                 .context("GPU DMA-BUF capture unavailable; pass --shm to allow CPU frame copies")?;
-            (wayland_capture::CaptureMode::Dmabuf, Some(importer))
+            Some(importer)
         };
-        let sink = GuestCapture {
-            hotspots: Default::default(),
+        let mut guest = GuestCapture {
+            hotspots: HashMap::new(),
             dmabuf,
             dmabuf_logged: false,
             screen,
-            stop: stop.clone(),
         };
         let (tx, rx) = tokio::sync::oneshot::channel();
+        let stop_flag = stop.clone();
         let thread = std::thread::Builder::new()
             .name("guest-capture".into())
             .spawn(move || {
-                let result = wayland_capture::run(path, mode, sink);
+                let result = (|| -> Result<()> {
+                    let mut logged_wait = false;
+                    let mut client = loop {
+                        if stop_flag.load(Ordering::Acquire) {
+                            return Ok(());
+                        }
+                        match BridgeClient::connect(&path) {
+                            Ok(client) => break client,
+                            Err(err)
+                                if matches!(
+                                    err.kind(),
+                                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                                ) =>
+                            {
+                                if !logged_wait {
+                                    tracing::info!(socket = %path.display(), "waiting for guest bridge");
+                                    logged_wait = true;
+                                }
+                                std::thread::sleep(Duration::from_millis(100));
+                            }
+                            Err(err) => return Err(err.into()),
+                        }
+                    };
+                    input.attach(client.try_clone_stream()?);
+                    let _detach = DetachInput(input);
+                    while !stop_flag.load(Ordering::Acquire) {
+                        match client.recv_timeout(100) {
+                            Ok(Some(event)) => guest.handle(event)?,
+                            Ok(None) => {}
+                            Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => {
+                                bail!("bridge connection closed");
+                            }
+                            Err(err) => return Err(err.into()),
+                        }
+                    }
+                    Ok(())
+                })();
                 let _ = tx.send(
                     result
                         .err()
-                        .map_or_else(|| "capture stopped".into(), |e| e.to_string()),
+                        .map_or_else(|| "capture stopped".into(), |e| format!("{e:#}")),
                 );
             })?;
         Ok((

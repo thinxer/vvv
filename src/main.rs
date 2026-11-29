@@ -8,7 +8,7 @@ use std::process::Command;
 
 const USAGE: &str =
     "vvv serve --protocol rdp|apple|both --session NAME [--dev-login] [--shm] [--avg-bitrate BPS] [-- RECEIVER_OPTIONS...]
-vvv guest --session NAME [--kernel PATH --disk PATH [--initrd PATH] | --example kde]
+vvv guest --session NAME [--shm] [--kernel PATH --disk PATH [--initrd PATH] | --example kde]
 vvv set-password --session NAME -- --user USER [--password-file PATH]";
 
 fn workspace() -> Result<PathBuf, Box<dyn Error>> {
@@ -58,7 +58,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 example = Some(args.next().ok_or("missing example name")?)
             }
             "--session" => session = Some(args.next().ok_or("missing session name")?),
-            "--shm" if action == "serve" => shm = true,
+            "--shm" if matches!(action.as_str(), "serve" | "guest") => shm = true,
             "--avg-bitrate" if action == "serve" => {
                 let bitrate = args
                     .next()
@@ -86,28 +86,34 @@ fn main() -> Result<(), Box<dyn Error>> {
     let state = root.join(".local/sessions").join(name);
     let receiver = root.join("target/release/vvv-combined");
     let mut cmd = match (action.as_str(), protocol.as_deref()) {
-        ("guest", None) if options.is_empty() => match (example.as_deref(), kernel, disk, initrd) {
-            (None, Some(kernel), Some(disk), initrd) => vvv::GuestConfig {
-                kernel,
-                disk,
-                initrd,
+        ("guest", None) if options.is_empty() => {
+            let mut cmd = match (example.as_deref(), kernel, disk, initrd) {
+                (None, Some(kernel), Some(disk), initrd) => vvv::GuestConfig {
+                    kernel,
+                    disk,
+                    initrd,
+                }
+                .command(&root, &state)?,
+                (profile @ (None | Some("kde")), None, None, None)
+                    if profile.is_some() || state.join("kde.img").is_file() =>
+                {
+                    let mut cmd = Command::new(root.join("guest/start-session.sh"));
+                    cmd.arg(&state)
+                        .env_remove("VVV_GUEST_DISK")
+                        .env_remove("VVV_GUEST_KERNEL");
+                    cmd
+                }
+                _ => {
+                    return Err(
+                        "supply --kernel and --disk (optional --initrd), or --example kde".into(),
+                    );
+                }
+            };
+            if shm {
+                cmd.env("VVV_BRIDGE_SHM", "1");
             }
-            .command(&root, &state)?,
-            (profile @ (None | Some("kde")), None, None, None)
-                if profile.is_some() || state.join("kde.img").is_file() =>
-            {
-                let mut cmd = Command::new(root.join("guest/start-session.sh"));
-                cmd.arg(&state)
-                    .env_remove("VVV_GUEST_DISK")
-                    .env_remove("VVV_GUEST_KERNEL");
-                cmd
-            }
-            _ => {
-                return Err(
-                    "supply --kernel and --disk (optional --initrd), or --example kde".into(),
-                );
-            }
-        },
+            cmd
+        }
         ("serve", Some(mode @ ("rdp" | "apple" | "both"))) => {
             if !receiver.is_file() {
                 return Err("missing combined receiver; run ./build.sh".into());
@@ -116,7 +122,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             cmd.arg("--protocol")
                 .arg(mode)
                 .arg("--socket")
-                .arg(state.join("frames.sock"));
+                .arg(state.join("streamer.sock"));
             if mode == "rdp"
                 && !options
                     .iter()

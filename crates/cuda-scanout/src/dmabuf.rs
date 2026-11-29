@@ -1,21 +1,20 @@
 //! Zero-copy Linux DMA-BUF import via NVIDIA EGL and CUDA EGL interop.
-use crate::{Frame, driver::*};
+use crate::{GpuSource, driver::*};
 use anyhow::{Context, Result, bail, ensure};
 use libloading::Library;
 use std::{
     collections::HashMap,
     ffi::{CStr, c_char, c_int, c_short, c_uint, c_ulong, c_void},
-    os::fd::RawFd,
+    fs::File,
+    os::fd::{AsRawFd, RawFd},
     ptr,
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
 };
 
 const AB24: u32 = u32::from_le_bytes(*b"AB24");
 const XB24: u32 = u32::from_le_bytes(*b"XB24");
-const AB30: u32 = u32::from_le_bytes(*b"AB30");
-const XB30: u32 = u32::from_le_bytes(*b"XB30");
-const AR30: u32 = u32::from_le_bytes(*b"AR30");
-const XR30: u32 = u32::from_le_bytes(*b"XR30");
+const AR24: u32 = u32::from_le_bytes(*b"AR24");
+const XR24: u32 = u32::from_le_bytes(*b"XR24");
 const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 
 const EGL_NONE: c_int = 0x3038;
@@ -161,19 +160,121 @@ fn wait_dmabuf_read(fd: RawFd) {
     }
 }
 
-struct Imported {
-    fourcc: u32,
-    egl_image: usize,
-    resource: usize,
-    width: u32,
-    height: u32,
+enum DmabufSource {
+    Linear { ptr: u64, pitch: u32 },
+    Texture { tex_obj: u64, array: usize },
 }
 
-/// Caches `EGLImageKHR` and CUDA graphics registrations per Wayland DMA-BUF buffer ID.
+/// Persistent zero-copy CUDA view of a Linux DMA-BUF `wl_buffer`.
+pub struct ImportedDmabuf {
+    egl: &'static Egl,
+    cuda: &'static Driver,
+    fd: File,
+    egl_image: usize,
+    resource: usize,
+    source: DmabufSource,
+    pub width: u32,
+    pub height: u32,
+    pub fourcc: u32,
+}
+
+unsafe impl Send for ImportedDmabuf {}
+unsafe impl Sync for ImportedDmabuf {}
+
+impl ImportedDmabuf {
+    pub fn wait_ready(&self) {
+        wait_dmabuf_read(self.fd.as_raw_fd());
+    }
+
+    pub fn is_bgra(&self) -> bool {
+        matches!(self.fourcc, AR24 | XR24)
+    }
+
+    pub fn gpu_source(&self) -> GpuSource {
+        let bgra = self.is_bgra();
+        match self.source {
+            DmabufSource::Linear { ptr, pitch } => GpuSource::Linear {
+                ptr,
+                pitch,
+                width: self.width,
+                height: self.height,
+                bgra,
+            },
+            DmabufSource::Texture { tex_obj, .. } => GpuSource::Texture {
+                tex_obj,
+                width: self.width,
+                height: self.height,
+                bgra,
+            },
+        }
+    }
+
+    /// Direct 1-copy readback from the DMA-BUF's CUDA mapping into tightly packed BGRA host memory.
+    pub fn read_bgra(&self) -> Result<Vec<u8>> {
+        let row = self.width as usize * 4;
+        let mut data = vec![0u8; row * self.height as usize];
+        let _ctx = self.cuda.enter()?;
+        let src = match self.source {
+            DmabufSource::Linear { ptr, pitch } => CopySide {
+                kind: 2,
+                device: ptr,
+                pitch: pitch as usize,
+                ..Default::default()
+            },
+            DmabufSource::Texture { array, .. } => CopySide {
+                kind: 3,
+                array,
+                ..Default::default()
+            },
+        };
+        let copy = Copy2D {
+            src,
+            dst: CopySide {
+                kind: 1,
+                host: data.as_mut_ptr() as usize,
+                pitch: row,
+                ..Default::default()
+            },
+            width: row,
+            height: self.height as usize,
+        };
+        unsafe {
+            ok((self.cuda.copy)(&copy), "DMA-BUF host readback")?;
+            ok((self.cuda.sync)(), "DMA-BUF host readback sync")?;
+        }
+        if !self.is_bgra() {
+            for px in data.chunks_exact_mut(4) {
+                px.swap(0, 2);
+            }
+        }
+        Ok(data)
+    }
+}
+
+impl Drop for ImportedDmabuf {
+    fn drop(&mut self) {
+        if let Ok(_ctx) = self.cuda.enter() {
+            unsafe {
+                if let DmabufSource::Texture { tex_obj, .. } = self.source {
+                    (self.cuda.tex_destroy)(tex_obj);
+                }
+                (self.cuda.unregister)(self.resource);
+            }
+        }
+        unsafe {
+            (self.egl.destroy_image)(
+                self.egl.display as *mut c_void,
+                self.egl_image as *mut c_void,
+            );
+        }
+    }
+}
+
+/// Caches `EGLImageKHR`, CUDA graphics registrations, and texture objects per buffer ID.
 pub struct DmabufImporter {
     egl: &'static Egl,
     cuda: &'static Driver,
-    buffers: HashMap<u64, Imported>,
+    buffers: HashMap<u64, Arc<ImportedDmabuf>>,
 }
 
 impl DmabufImporter {
@@ -188,19 +289,16 @@ impl DmabufImporter {
     pub fn import(
         &mut self,
         id: u64,
-        fd: RawFd,
+        fd: File,
         width: u32,
         height: u32,
         fourcc: u32,
         stride: u32,
         offset: u32,
         modifier: u64,
-    ) -> Result<()> {
+    ) -> Result<Arc<ImportedDmabuf>> {
         ensure!(
-            matches!(fourcc, AB24 | XB24)
-                || (std::env::var_os("VVV_CUDA_P3_PQ").as_deref()
-                    == Some(std::ffi::OsStr::new("1"))
-                    && matches!(fourcc, AB30 | XB30 | AR30 | XR30)),
+            matches!(fourcc, AB24 | XB24 | AR24 | XR24),
             "unsupported DMA-BUF fourcc {fourcc:#x}"
         );
         ensure!(
@@ -217,7 +315,7 @@ impl DmabufImporter {
             EGL_LINUX_DRM_FOURCC_EXT,
             fourcc as c_int,
             EGL_DMA_BUF_PLANE0_FD_EXT,
-            fd,
+            fd.as_raw_fd(),
             EGL_DMA_BUF_PLANE0_OFFSET_EXT,
             offset as c_int,
             EGL_DMA_BUF_PLANE0_PITCH_EXT,
@@ -247,144 +345,116 @@ impl DmabufImporter {
             bail!("eglCreateImageKHR(EGL_LINUX_DMA_BUF_EXT) failed ({err:#x})");
         }
 
-        let _ctx = self.cuda.enter()?;
-        let mut resource = 0;
-        let reg = unsafe {
-            ok(
-                (self.cuda.egl_register)(
-                    &mut resource,
-                    egl_image,
-                    CU_GRAPHICS_REGISTER_FLAGS_READ_ONLY,
-                ),
-                "register EGL DMA-BUF image",
-            )
-        };
-        if let Err(err) = reg {
-            unsafe {
-                (self.egl.destroy_image)(self.egl.display as *mut c_void, egl_image);
-            }
-            return Err(err);
-        }
-
-        if let Some(old) = self.buffers.insert(
-            id,
-            Imported {
-                fourcc,
-                egl_image: egl_image as usize,
-                resource,
-                width,
-                height,
-            },
-        ) {
-            self.release(old);
-        }
-        Ok(())
-    }
-
-    pub fn capture(&self, id: u64, fd: RawFd) -> Result<Frame> {
-        let imported = self
-            .buffers
-            .get(&id)
-            .context("unknown imported DMA-BUF buffer")?;
-        ensure!(
-            matches!(imported.fourcc, AB24 | XB24),
-            "RGBA8 capture requires an 8-bit scanout"
-        );
-        self.copy_frame(imported, fd)
-    }
-
-    pub fn capture_buffer(&self, id: u64, fd: RawFd) -> Result<crate::buffer::DmabufBuffer> {
-        let imported = self
-            .buffers
-            .get(&id)
-            .context("unknown imported DMA-BUF buffer")?;
-        let frame = self.copy_frame(imported, fd)?;
-        use crate::buffer::DmabufBuffer;
-        if matches!(imported.fourcc, AB24 | XB24) {
-            return Ok(DmabufBuffer::from_cuda(frame));
-        }
-        let pixels = frame
-            .read_pixels()?
-            .chunks_exact(4)
-            .map(|bytes| {
-                let p = u32::from_le_bytes(bytes.try_into().unwrap());
-                if matches!(imported.fourcc, AR30 | XR30) {
-                    (p & 0xc00ffc00) | ((p & 0x3ff) << 20) | ((p >> 20) & 0x3ff)
-                } else {
-                    p
+        let source = {
+            let _ctx = self.cuda.enter()?;
+            let mut resource = 0;
+            let reg = unsafe {
+                ok(
+                    (self.cuda.egl_register)(
+                        &mut resource,
+                        egl_image,
+                        CU_GRAPHICS_REGISTER_FLAGS_READ_ONLY,
+                    ),
+                    "register EGL DMA-BUF image",
+                )
+            };
+            if let Err(err) = reg {
+                drop(_ctx);
+                unsafe {
+                    (self.egl.destroy_image)(self.egl.display as *mut c_void, egl_image);
                 }
-            })
-            .collect();
-        DmabufBuffer::from_p3_pq10(imported.width, imported.height, pixels)
+                return Err(err);
+            }
+
+            let mut mapped = EglFrame::default();
+            let map_res = unsafe {
+                ok(
+                    (self.cuda.egl_frame)(&mut mapped, resource, 0, 0),
+                    "map EGL DMA-BUF frame",
+                )
+            };
+            if let Err(err) = map_res {
+                unsafe { (self.cuda.unregister)(resource) };
+                drop(_ctx);
+                unsafe {
+                    (self.egl.destroy_image)(self.egl.display as *mut c_void, egl_image);
+                }
+                return Err(err);
+            }
+
+            let source = match mapped.frame_type {
+                CU_EGL_FRAME_TYPE_ARRAY => {
+                    let mut res_desc = ResourceDesc {
+                        res_type: CU_RESOURCE_TYPE_ARRAY,
+                        res: [0; 16],
+                        flags: 0,
+                    };
+                    res_desc.res[0] = mapped.array[0];
+                    let tex_desc = TextureDesc {
+                        address_mode: [CU_TR_ADDRESS_MODE_CLAMP; 3],
+                        filter_mode: CU_TR_FILTER_MODE_POINT,
+                        flags: CU_TRSF_READ_AS_INTEGER,
+                        ..Default::default()
+                    };
+                    let mut tex_obj = 0u64;
+                    if let Err(err) = unsafe {
+                        ok(
+                            (self.cuda.tex_create)(&mut tex_obj, &res_desc, &tex_desc, ptr::null()),
+                            "create CUDA texture object for EGL array",
+                        )
+                    } {
+                        unsafe { (self.cuda.unregister)(resource) };
+                        drop(_ctx);
+                        unsafe {
+                            (self.egl.destroy_image)(self.egl.display as *mut c_void, egl_image);
+                        }
+                        return Err(err);
+                    }
+                    DmabufSource::Texture {
+                        tex_obj,
+                        array: mapped.array[0],
+                    }
+                }
+                CU_EGL_FRAME_TYPE_PITCH => DmabufSource::Linear {
+                    ptr: mapped.array[0] as u64,
+                    pitch: if mapped.pitch != 0 {
+                        mapped.pitch
+                    } else {
+                        stride
+                    },
+                },
+                other => {
+                    unsafe { (self.cuda.unregister)(resource) };
+                    drop(_ctx);
+                    unsafe {
+                        (self.egl.destroy_image)(self.egl.display as *mut c_void, egl_image);
+                    }
+                    bail!("unsupported EGL CUDA frame type {other}");
+                }
+            };
+            (resource, source)
+        };
+
+        let imported = Arc::new(ImportedDmabuf {
+            egl: self.egl,
+            cuda: self.cuda,
+            fd,
+            egl_image: egl_image as usize,
+            resource: source.0,
+            source: source.1,
+            width,
+            height,
+            fourcc,
+        });
+        self.buffers.insert(id, imported.clone());
+        Ok(imported)
     }
 
-    fn copy_frame(&self, imported: &Imported, fd: RawFd) -> Result<Frame> {
-        wait_dmabuf_read(fd);
-        let frame = Frame::allocate(imported.width, imported.height)?;
-        let _ctx = self.cuda.enter()?;
-        let mut mapped = EglFrame::default();
-        unsafe {
-            ok(
-                (self.cuda.egl_frame)(&mut mapped, imported.resource, 0, 0),
-                "map EGL DMA-BUF frame",
-            )?;
-            let src = match mapped.frame_type {
-                CU_EGL_FRAME_TYPE_ARRAY => CopySide {
-                    kind: 3,
-                    array: mapped.array[0],
-                    ..Default::default()
-                },
-                CU_EGL_FRAME_TYPE_PITCH => CopySide {
-                    kind: 2,
-                    device: mapped.array[0] as u64,
-                    pitch: mapped.pitch as usize,
-                    ..Default::default()
-                },
-                other => bail!("unsupported EGL CUDA frame type {other}"),
-            };
-            let copy = Copy2D {
-                src,
-                dst: CopySide {
-                    kind: 2,
-                    device: frame.ptr,
-                    pitch: frame.pitch,
-                    ..Default::default()
-                },
-                width: imported.width as usize * 4,
-                height: imported.height as usize,
-            };
-            ok((self.cuda.copy)(&copy), "DMA-BUF scanout blit")?;
-            ok((self.cuda.sync)(), "DMA-BUF blit completion")?;
-        }
-        Ok(frame)
+    pub fn get(&self, id: u64) -> Option<Arc<ImportedDmabuf>> {
+        self.buffers.get(&id).cloned()
     }
 
     pub fn remove(&mut self, id: u64) {
-        if let Some(imported) = self.buffers.remove(&id) {
-            self.release(imported);
-        }
-    }
-
-    fn release(&self, imported: Imported) {
-        if let Ok(_ctx) = self.cuda.enter() {
-            unsafe {
-                (self.cuda.unregister)(imported.resource);
-            }
-        }
-        unsafe {
-            (self.egl.destroy_image)(
-                self.egl.display as *mut c_void,
-                imported.egl_image as *mut c_void,
-            );
-        }
-    }
-}
-
-impl Drop for DmabufImporter {
-    fn drop(&mut self) {
-        let entries: Vec<_> = self.buffers.drain().map(|(_, v)| v).collect();
-        for imported in entries {
-            self.release(imported);
-        }
+        self.buffers.remove(&id);
     }
 }

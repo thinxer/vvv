@@ -66,6 +66,16 @@ fn remove(path: &std::path::Path, id: u32) -> Result<()> {
     update(path, json!({"RemoveDisplays":{"display_ids":[id]}}))
 }
 
+fn active_dpi(path: &std::path::Path, active: Option<u32>) -> Option<u32> {
+    let value = gpu(path, json!("ListDisplays")).ok()?;
+    let displays = value["DisplayList"]["displays"].as_object()?;
+    let entry = active
+        .and_then(|id| displays.get(&id.to_string()))
+        .or_else(|| displays.values().next())?;
+    let dpi = entry["dpi"].get(0)?.as_u64()?;
+    u32::try_from(dpi).ok().filter(|d| (48..=768).contains(d))
+}
+
 pub struct GuestDisplay {
     pub(super) screen: Arc<Screen>,
     control: std::path::PathBuf,
@@ -77,11 +87,16 @@ pub struct GuestDisplay {
 
 impl GuestDisplay {
     pub fn new(screen: Arc<Screen>, control: std::path::PathBuf) -> Self {
+        let active = screen.displays.lock().unwrap().active;
+        let seeded = active_dpi(&control, active);
+        if let Some(dpi) = seeded {
+            tracing::info!(dpi, "synced guest display DPI from crosvm");
+        }
         Self {
             screen,
             control,
             owner: Mutex::new(None),
-            dpi: Mutex::new(96),
+            dpi: Mutex::new(seeded.unwrap_or(96)),
             #[cfg(feature = "combined")]
             viewer: Default::default(),
         }

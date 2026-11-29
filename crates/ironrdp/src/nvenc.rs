@@ -26,6 +26,8 @@ const P4: GUID = GUID {
 pub struct Nvenc {
     input: Handle,
     output: Handle,
+    gpu_surface: Option<cuda_scanout::Nv12Surface>,
+    gpu_registered: Handle,
     locked: bool,
     visible: (usize, usize),
     coded: (u32, u32),
@@ -48,15 +50,6 @@ macro_rules! call {
 
 impl Nvenc {
     pub fn new(width: u16, height: u16, avg_bitrate: std::num::NonZeroU32) -> Result<Self> {
-        Self::with_picture_rate(width, height, avg_bitrate, 60)
-    }
-
-    pub fn with_picture_rate(
-        width: u16,
-        height: u16,
-        avg_bitrate: std::num::NonZeroU32,
-        fps: u32,
-    ) -> Result<Self> {
         ensure!(
             width > 0 && height > 0 && width % 2 == 0 && height % 2 == 0,
             "NV12 requires even dimensions"
@@ -65,6 +58,8 @@ impl Nvenc {
             driver: Session::open()?,
             input: ptr::null_mut(),
             output: ptr::null_mut(),
+            gpu_surface: None,
+            gpu_registered: ptr::null_mut(),
             locked: false,
             visible: (width.into(), height.into()),
             coded: (
@@ -76,10 +71,10 @@ impl Nvenc {
             params: Default::default(),
             attempted_rate: avg_bitrate.get(),
         };
-        enc.initialize(avg_bitrate.get(), fps)?;
+        enc.initialize(avg_bitrate.get())?;
         Ok(enc)
     }
-    fn initialize(&mut self, avg_bitrate: u32, fps: u32) -> Result<()> {
+    fn initialize(&mut self, avg_bitrate: u32) -> Result<()> {
         let (w, h) = self.coded;
         let mut preset = NV_ENC_PRESET_CONFIG {
             version: RUST_NV_ENC_PRESET_CONFIG_VER,
@@ -99,9 +94,10 @@ impl Nvenc {
         cfg.profileGUID = HIGH;
         cfg.gopLength = 600;
         cfg.frameIntervalP = 1;
+        const FPS: u32 = 60;
         cfg.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
         cfg.rcParams.averageBitRate = avg_bitrate;
-        cfg.rcParams.vbvBufferSize = avg_bitrate.div_ceil(fps);
+        cfg.rcParams.vbvBufferSize = avg_bitrate.div_ceil(FPS);
         cfg.rcParams.set_enableLookahead(0);
         cfg.rcParams.set_zeroReorderDelay(1);
         let h264 = unsafe { &mut cfg.encodeCodecConfig.h264Config };
@@ -119,7 +115,7 @@ impl Nvenc {
             encodeHeight: h,
             darWidth: w,
             darHeight: h,
-            frameRateNum: fps,
+            frameRateNum: FPS,
             frameRateDen: 1,
             enablePTD: 1,
             encodeConfig: cfg,
@@ -249,7 +245,11 @@ impl Nvenc {
         self.bitstream(bits)
     }
 
-    pub fn encode_gpu(&mut self, frame: &cuda_scanout::Frame) -> Result<&[u8]> {
+    pub fn encode_gpu(
+        &mut self,
+        src: cuda_scanout::GpuSource,
+        badge: Option<&cuda_scanout::overlay::Stamp>,
+    ) -> Result<&[u8]> {
         let (w, h) = self.coded;
         if self.locked {
             call!(
@@ -260,48 +260,46 @@ impl Nvenc {
             );
             self.locked = false;
         }
-        let mut registration = NV_ENC_REGISTER_RESOURCE {
-            version: RUST_NV_ENC_REGISTER_RESOURCE_VER,
-            resourceType: NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR,
-            width: w,
-            height: h,
-            pitch: frame.pitch as u32,
-            resourceToRegister: frame.device_ptr() as Handle,
-            bufferFormat: NV_ENC_BUFFER_FORMAT_ABGR,
-            ..Default::default()
-        };
-        call!(
-            self,
-            nvEncRegisterResource,
-            self.driver.handle(),
-            &mut registration
-        );
-        let registered = registration.registeredResource;
-        let mut map = NV_ENC_MAP_INPUT_RESOURCE {
-            version: RUST_NV_ENC_MAP_INPUT_RESOURCE_VER,
-            registeredResource: registered,
-            ..Default::default()
-        };
-        let result = (|| -> Result<NV_ENC_LOCK_BITSTREAM> {
-            call!(self, nvEncMapInputResource, self.driver.handle(), &mut map);
-            let encoded = self
-                .picture(map.mappedResource, map.mappedBufferFmt, frame.pitch as u32)
-                .and_then(|_| self.lock_packet());
+        if self.gpu_surface.is_none() {
+            let surface = cuda_scanout::Nv12Surface::new(w, h)?;
+            let mut registration = NV_ENC_REGISTER_RESOURCE {
+                version: RUST_NV_ENC_REGISTER_RESOURCE_VER,
+                resourceType: NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR,
+                width: w,
+                height: h,
+                pitch: surface.pitch(),
+                resourceToRegister: surface.device_ptr() as Handle,
+                bufferFormat: NV_ENC_BUFFER_FORMAT_NV12,
+                ..Default::default()
+            };
             call!(
                 self,
-                nvEncUnmapInputResource,
+                nvEncRegisterResource,
                 self.driver.handle(),
-                map.mappedResource
+                &mut registration
             );
-            encoded
-        })();
+            self.gpu_registered = registration.registeredResource;
+            self.gpu_surface = Some(surface);
+        }
+        let surface = self.gpu_surface.as_mut().unwrap();
+        surface.convert(src, 0, cuda_scanout::ColorSpace::Bt601Limited, badge)?;
+        let pitch = surface.pitch();
+        let mut map = NV_ENC_MAP_INPUT_RESOURCE {
+            version: RUST_NV_ENC_MAP_INPUT_RESOURCE_VER,
+            registeredResource: self.gpu_registered,
+            ..Default::default()
+        };
+        call!(self, nvEncMapInputResource, self.driver.handle(), &mut map);
+        let encoded = self
+            .picture(map.mappedResource, map.mappedBufferFmt, pitch)
+            .and_then(|_| self.lock_packet());
         call!(
             self,
-            nvEncUnregisterResource,
+            nvEncUnmapInputResource,
             self.driver.handle(),
-            registered
+            map.mappedResource
         );
-        let bits = result?;
+        let bits = encoded?;
         self.bitstream(bits)
     }
 
@@ -375,6 +373,11 @@ impl Drop for Nvenc {
                     f(self.driver.handle(), self.output);
                 }
             }
+            if !self.gpu_registered.is_null() {
+                if let Some(f) = self.driver.api().nvEncUnregisterResource {
+                    f(self.driver.handle(), self.gpu_registered);
+                }
+            }
             self.driver.destroy_bitstream(self.output);
             self.driver.destroy_input(self.input);
         }
@@ -394,6 +397,41 @@ mod tests {
         for rate in [2_000_000, 700_000, 2_000_000] {
             encoder.reconfigure(rate)?;
             assert!(!encoder.encode(&y, &uv)?.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires an NVIDIA GPU with NVENC"]
+    fn encode_gpu_frame_zero_realloc() -> Result<()> {
+        let frame = cuda_scanout::Frame::allocate(640, 360)?;
+        let mut encoder = Nvenc::new(640, 360, 2_000_000u32.try_into()?)?;
+        let first = encoder.encode_gpu(frame.gpu_source(), None)?;
+        assert!(!first.is_empty());
+        let (allocs_before, frees_before) = cuda_scanout::alloc_stats();
+        for _ in 0..3 {
+            let pkt = encoder.encode_gpu(frame.gpu_source(), None)?;
+            assert!(!pkt.is_empty());
+        }
+        let (allocs_after, frees_after) = cuda_scanout::alloc_stats();
+        assert_eq!((allocs_after, frees_after), (allocs_before, frees_before));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires an NVIDIA GPU with NVENC"]
+    fn two_picture_sizes_emit_level_42_sps() -> Result<()> {
+        for (w, h) in [(1296u16, 992u16), (1488u16, 848u16)] {
+            let y = vec![100; usize::from(w) * usize::from(h)];
+            let uv = vec![128; usize::from(w) * usize::from(h) / 2];
+            let mut encoder = Nvenc::new(w, h, 4_000_000u32.try_into()?)?;
+
+            let pic0 = encoder.encode(&y, &uv)?;
+            assert!(!pic0.is_empty());
+            assert_eq!(crate::h264::sps_profile_level(pic0), Some((100, 42)));
+
+            let pic1 = encoder.encode(&y, &uv)?;
+            assert!(!pic1.is_empty());
         }
         Ok(())
     }

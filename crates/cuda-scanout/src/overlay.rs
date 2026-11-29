@@ -1,11 +1,13 @@
 //! Shared geometry and pixels for the GPU and bitmap display paths.
-use super::{Frame, driver::*};
+use super::{Frame, GpuSource, driver::*};
 use anyhow::Result;
-use std::{ffi::c_void, sync::OnceLock};
+use std::{
+    ffi::c_void,
+    sync::{Arc, Mutex, OnceLock},
+};
 
 pub use vvv_desktop::take_control::{BUTTON_X, BUTTON_Y};
 use vvv_desktop::take_control::{HEIGHT, LABEL, label_width};
-pub(crate) const SHADOW_BYTES: usize = 512 * HEIGHT * 4;
 
 #[derive(Clone, Copy)]
 enum Corner {
@@ -26,11 +28,30 @@ impl Corner {
     }
 }
 
+struct GpuBitmap {
+    ptr: u64,
+}
+
+impl Drop for GpuBitmap {
+    fn drop(&mut self) {
+        if let Ok(d) = driver()
+            && let Ok(_ctx) = d.enter()
+        {
+            d.free_mem(self.ptr);
+        }
+    }
+}
+
+struct StampPixels {
+    width: usize,
+    pixels: Arc<[u8]>,
+    gpu: OnceLock<Result<GpuBitmap, String>>,
+}
+
 #[derive(Clone)]
 pub struct Stamp {
     corner: Corner,
-    width: usize,
-    pixels: std::sync::Arc<[u8]>,
+    data: Arc<StampPixels>,
 }
 
 impl Stamp {
@@ -51,11 +72,15 @@ impl Stamp {
             }
         }
         Self {
-            width,
-            pixels: pixels.into(),
             corner: Corner::LowerLeft,
+            data: Arc::new(StampPixels {
+                width,
+                pixels: pixels.into(),
+                gpu: OnceLock::new(),
+            }),
         }
     }
+
     pub fn status(protocol: &str, count: usize) -> Self {
         Self::label(
             &format!(
@@ -66,13 +91,16 @@ impl Stamp {
             [38, 46, 58, 184],
         )
     }
+
     pub fn button() -> &'static Self {
         static BUTTON: OnceLock<Stamp> = OnceLock::new();
         BUTTON.get_or_init(|| Self::label(LABEL, [25, 94, 177, 255]))
     }
+
     pub fn hit(x: i32, y: i32) -> bool {
         vvv_desktop::take_control::hit(x, y)
     }
+
     pub fn avoids(&self, w: usize, h: usize, pointer: Option<(i32, i32)>) -> bool {
         let Some((px, py)) = pointer else { return true };
         let (x, y, rw, rh) = self.rect(w, h, true);
@@ -82,6 +110,7 @@ impl Stamp {
             && py >= y as i32 - margin
             && py < (y + rh) as i32 + margin)
     }
+
     pub fn next_clear_corner(&self, w: usize, h: usize, pointer: Option<(i32, i32)>) -> Self {
         let mut next = self.clone();
         for _ in 0..3 {
@@ -92,10 +121,15 @@ impl Stamp {
         }
         self.clone()
     }
-    fn rect(&self, w: usize, h: usize, status: bool) -> (usize, usize, usize, usize) {
+
+    pub(crate) fn width(&self) -> usize {
+        self.data.width
+    }
+
+    pub(crate) fn rect(&self, w: usize, h: usize, status: bool) -> (usize, usize, usize, usize) {
         let left = BUTTON_X.min(w);
         let top = BUTTON_Y.min(h);
-        let right = w.saturating_sub(self.width + 12);
+        let right = w.saturating_sub(self.data.width + 12);
         let bottom = h.saturating_sub(HEIGHT + 12);
         let (x, y) = if status {
             match self.corner {
@@ -107,18 +141,46 @@ impl Stamp {
         } else {
             (left, top)
         };
-        (x, y, self.width.min(w - x), HEIGHT.min(h - y))
+        (x, y, self.data.width.min(w - x), HEIGHT.min(h - y))
     }
-    pub fn draw_bitmap(&self, data: &mut Vec<u8>, w: usize, h: usize, status: bool) {
+
+    pub(crate) fn gpu_ptr(&self) -> Result<u64> {
+        let res = self.data.gpu.get_or_init(|| {
+            (|| -> Result<GpuBitmap> {
+                let d = driver()?;
+                let _ctx = d.enter()?;
+                let ptr = d.alloc_mem(self.data.pixels.len())?;
+                let upload = unsafe {
+                    ok(
+                        (d.htod)(
+                            ptr,
+                            self.data.pixels.as_ptr().cast(),
+                            self.data.pixels.len(),
+                        ),
+                        "upload stamp bitmap",
+                    )
+                    .and_then(|_| ok((d.sync)(), "finish stamp upload"))
+                };
+                if let Err(err) = upload {
+                    d.free_mem(ptr);
+                    return Err(err);
+                }
+                Ok(GpuBitmap { ptr })
+            })()
+            .map_err(|e| format!("{e:#}"))
+        });
+        res.as_ref()
+            .map(|b| b.ptr)
+            .map_err(|e| anyhow::anyhow!("{e}"))
+    }
+
+    pub fn draw_bitmap(&self, data: &mut [u8], w: usize, h: usize, status: bool) {
         let (x, y, rw, rh) = self.rect(w, h, status);
         for row in 0..rh {
             let start = ((y + row) * w + x) * 4;
-            if status {
-                data.extend_from_within(start..start + rw * 4);
-            }
             for (dst, src) in data[start..start + rw * 4]
                 .chunks_exact_mut(4)
-                .zip(self.pixels[row * self.width * 4..].chunks_exact(4))
+                .zip(self.data.pixels[row * self.data.width * 4..].chunks_exact(4))
             {
                 let a = u32::from(src[3]);
                 for k in 0..3 {
@@ -128,14 +190,6 @@ impl Stamp {
                 dst[3] = 255;
             }
         }
-    }
-    pub fn restore_bitmap(&self, data: &mut Vec<u8>, w: usize, h: usize) {
-        let (x, y, rw, rh) = self.rect(w, h, true);
-        for row in 0..rh {
-            let start = w * h * 4 + row * rw * 4;
-            data.copy_within(start..start + rw * 4, ((y + row) * w + x) * 4);
-        }
-        data.truncate(w * h * 4);
     }
 }
 
@@ -222,219 +276,279 @@ pub fn fit_bitmap_with_cursor(
     dst
 }
 
-fn device(ptr: u64, pitch: usize) -> CopySide {
-    CopySide {
-        kind: 2,
-        device: ptr,
-        pitch,
-        ..Default::default()
-    }
-}
-fn copy(src: CopySide, dst: CopySide, width: usize, height: usize) -> Result<()> {
-    if width == 0 || height == 0 {
-        return Ok(());
-    }
-    unsafe {
-        ok(
-            (driver()?.copy)(&Copy2D {
-                src,
-                dst,
-                width,
-                height,
-            }),
-            "presentation copy",
-        )
-    }
-}
 fn kernels() -> Result<&'static (usize, usize)> {
     static PAIR: OnceLock<Result<(usize, usize), String>> = OnceLock::new();
     PAIR.get_or_init(|| {
         (|| -> Result<_> {
             let d = driver()?;
+            let _ctx = d.enter()?;
             let mut module = 0;
-            let (mut fit, mut blend) = (0, 0);
+            let (mut linear, mut tex) = (0, 0);
             unsafe {
                 ok(
                     (d.load_module)(&mut module, concat!(include_str!("fit.ptx"), "\0").as_ptr()),
                     "load presentation kernels",
                 )?;
                 ok(
-                    (d.function)(&mut fit, module, c"fit".as_ptr().cast()),
-                    "find fit kernel",
+                    (d.function)(&mut linear, module, c"fit_linear".as_ptr().cast()),
+                    "find fit_linear kernel",
                 )?;
                 ok(
-                    (d.function)(&mut blend, module, c"blend_label".as_ptr().cast()),
-                    "find blend kernel",
+                    (d.function)(&mut tex, module, c"fit_tex".as_ptr().cast()),
+                    "find fit_tex kernel",
                 )?;
             }
-            Ok((fit, blend))
+            Ok((linear, tex))
         })()
         .map_err(|e| e.to_string())
     })
     .as_ref()
     .map_err(|e| anyhow::anyhow!("{e}"))
 }
-impl Frame {
-    fn shadow(&self) -> u64 {
-        self.ptr + (self.pitch * (self.height as usize).next_multiple_of(16)) as u64
+
+/// Persistent reusable GPU canvas for observer composition (zero per-frame CUDA allocation).
+pub struct ObserverCanvas {
+    frame: Arc<Mutex<Frame>>,
+    cursor_ptr: u64,
+    cursor_cap: usize,
+    cursor_serial: Option<u64>,
+}
+
+impl ObserverCanvas {
+    pub fn new(w: u16, h: u16) -> Result<Self> {
+        Ok(Self {
+            frame: Arc::new(Mutex::new(Frame::allocate(w.into(), h.into())?)),
+            cursor_ptr: 0,
+            cursor_cap: 0,
+            cursor_serial: None,
+        })
     }
-    pub fn stamp(&mut self, image: &Stamp, status: bool) -> Result<()> {
-        let d = driver()?;
-        let _ctx = d.enter()?;
-        let (x, y, w, h) = image.rect(self.width.into(), self.height.into(), status);
-        let dest = self.ptr + (y * self.pitch + x * 4) as u64;
-        if status {
-            anyhow::ensure!(
-                w * h * 4 <= SHADOW_BYTES,
-                "status label exceeds saved region"
-            );
-            copy(
-                device(dest, self.pitch),
-                device(self.shadow(), w * 4),
-                w * 4,
-                h,
-            )?;
-        }
-        copy(
-            CopySide {
-                kind: 1,
-                host: image.pixels.as_ptr() as usize,
-                pitch: image.width * 4,
-                ..Default::default()
-            },
-            device(dest, self.pitch),
-            w * 4,
-            h,
-        )?;
-        if status && w > 0 && h > 0 {
-            let mut dims = [(self.pitch / 4) as i32, w as i32, h as i32];
-            let shadow = self.shadow();
-            let mut args = [
-                (&raw const dest).cast_mut().cast(),
-                (&raw mut dims[0]).cast(),
-                (&raw const shadow).cast_mut().cast(),
-                (&raw mut dims[1]).cast(),
-                (&raw mut dims[2]).cast(),
-            ];
-            unsafe {
-                ok(
-                    (d.launch)(
-                        kernels()?.1,
-                        (w as u32).div_ceil(16),
-                        (h as u32).div_ceil(16),
-                        1,
-                        16,
-                        16,
-                        1,
-                        0,
-                        0,
-                        args.as_mut_ptr(),
-                        std::ptr::null_mut(),
-                    ),
-                    "blend status label",
-                )?;
-            }
-        }
-        unsafe { ok((d.sync)(), "finish presentation label") }
+
+    pub fn size(&self) -> (u16, u16) {
+        let frame = self.frame.lock().unwrap();
+        (frame.width, frame.height)
     }
-    pub fn clean_copy(&self, status: Option<&Stamp>) -> Result<Frame> {
-        let d = driver()?;
-        let _ctx = d.enter()?;
-        let dst = Frame::allocate(self.width.into(), self.height.into())?;
-        copy(
-            device(self.ptr, self.pitch),
-            device(dst.ptr, dst.pitch),
-            self.width as usize * 4,
-            self.height.into(),
-        )?;
-        if let Some(image) = status {
-            let (x, y, w, h) = image.rect(self.width.into(), self.height.into(), true);
-            copy(
-                device(self.shadow(), w * 4),
-                device(dst.ptr + (y * dst.pitch + x * 4) as u64, dst.pitch),
-                w * 4,
-                h,
-            )?;
-        }
-        unsafe { ok((d.sync)(), "finish presentation copy")? }
-        Ok(dst)
+
+    pub fn frame(&self) -> &Arc<Mutex<Frame>> {
+        &self.frame
     }
-    pub fn fitted(&self, w: u16, h: u16) -> Result<Frame> {
-        self.fitted_with_cursor(w, h, None)
+
+    pub fn with_gpu_source<T>(&self, f: impl FnOnce(GpuSource) -> Result<T>) -> Result<T> {
+        let frame = self.frame.lock().unwrap();
+        f(frame.gpu_source())
     }
-    pub fn fitted_with_cursor(
-        &self,
-        w: u16,
-        h: u16,
+
+    pub fn read_bgra(&self) -> Result<Vec<u8>> {
+        self.frame.lock().unwrap().bgra()
+    }
+
+    pub fn fit(
+        &mut self,
+        src: GpuSource,
+        badge: Option<&Stamp>,
         cursor: Option<&ObserverCursor>,
-    ) -> Result<Frame> {
+    ) -> Result<()> {
         let d = driver()?;
         let _ctx = d.enter()?;
         let cursor = cursor.filter(|c| c.valid() && !c.pixels.is_empty());
-        let bytes = cursor.map_or(0, |c| c.pixels.len() * 4);
-        let mut dst = Frame::allocate_with_scratch(w.into(), h.into(), bytes)?;
-        let mut shape = 0u64;
-        let mut rect = [0i32; 4];
+        let (mut shape, mut cx, mut cy, mut cw, mut ch) = (0u64, 0i32, 0i32, 0i32, 0i32);
         if let Some(c) = cursor {
-            shape = dst.shadow();
-            let pitch = usize::from(c.width) * 4;
-            copy(
-                CopySide {
-                    kind: 1,
-                    host: c.pixels.as_ptr() as usize,
-                    pitch,
-                    ..Default::default()
-                },
-                device(shape, pitch),
-                pitch,
-                c.height.into(),
-            )?;
-            rect = [
-                c.position.0.saturating_sub(c.hotspot.0.into()),
-                c.position.1.saturating_sub(c.hotspot.1.into()),
-                c.width.into(),
-                c.height.into(),
-            ];
+            let need = c.pixels.len() * 4;
+            if need > self.cursor_cap {
+                if self.cursor_ptr != 0 {
+                    d.free_mem(self.cursor_ptr);
+                    self.cursor_ptr = 0;
+                    self.cursor_cap = 0;
+                    self.cursor_serial = None;
+                }
+                self.cursor_ptr = d.alloc_mem(need)?;
+                self.cursor_cap = need;
+            }
+            if self.cursor_serial != Some(c.serial) {
+                unsafe {
+                    ok(
+                        (d.htod)(self.cursor_ptr, c.pixels.as_ptr().cast(), need),
+                        "upload observer cursor",
+                    )?;
+                }
+                self.cursor_serial = Some(c.serial);
+            }
+            shape = self.cursor_ptr;
+            cx = c.position.0.saturating_sub(c.hotspot.0.into());
+            cy = c.position.1.saturating_sub(c.hotspot.1.into());
+            cw = c.width.into();
+            ch = c.height.into();
         }
-        let kernel = kernels()?.0;
-        let (x, y, fw, fh) = viewport(self.width.into(), self.height.into(), w.into(), h.into());
-        let mut dims = [
-            self.pitch as i32 / 4,
-            self.width.into(),
-            self.height.into(),
-            dst.pitch as i32 / 4,
-            w.into(),
-            h.into(),
-            x as i32,
-            y as i32,
-            fw as i32,
-            fh as i32,
-        ];
-        let mut args: Vec<*mut c_void> = dims.iter_mut().map(|v| (v as *mut i32).cast()).collect();
-        args.insert(0, (&raw const self.ptr).cast_mut().cast());
-        args.insert(4, (&raw const dst.ptr).cast_mut().cast());
-        args.push((&raw const shape).cast_mut().cast());
-        args.extend(rect.iter_mut().map(|v| (v as *mut i32).cast::<c_void>()));
-        unsafe {
-            ok(
-                (d.launch)(
-                    kernel,
-                    u32::from(w).div_ceil(16),
-                    u32::from(h).div_ceil(16),
-                    1,
-                    16,
-                    16,
-                    1,
-                    0,
-                    0,
-                    args.as_mut_ptr(),
-                    std::ptr::null_mut(),
-                ),
-                "fit view",
-            )?;
+
+        let (sw, sh) = (src.width() as usize, src.height() as usize);
+        let (mut badge_ptr, mut bx, mut by, mut bw, mut bh, mut badge_stride) =
+            (0u64, 0i32, 0i32, 0i32, 0i32, 0i32);
+        if let Some(stamp) = badge {
+            let (rx, ry, rw, rh) = stamp.rect(sw, sh, true);
+            if rw > 0 && rh > 0 {
+                badge_ptr = stamp.gpu_ptr()?;
+                bx = rx as i32;
+                by = ry as i32;
+                bw = rw as i32;
+                bh = rh as i32;
+                badge_stride = stamp.width() as i32;
+            }
         }
-        dst.stamp(Stamp::button(), false)?;
-        Ok(dst)
+
+        let frame = self.frame.lock().unwrap();
+        let (w, h) = (usize::from(frame.width), usize::from(frame.height));
+        let button = Stamp::button();
+        let (btn_x, btn_y, btn_w, btn_h) = button.rect(w, h, false);
+        let btn_ptr = if btn_w > 0 && btn_h > 0 {
+            button.gpu_ptr()?
+        } else {
+            0
+        };
+        let mut btn_x = btn_x as i32;
+        let mut btn_y = btn_y as i32;
+        let mut btn_w = btn_w as i32;
+        let mut btn_h = btn_h as i32;
+        let mut btn_stride = button.width() as i32;
+
+        let (left, top, fw, fh) = viewport(sw, sh, w, h);
+        let mut sw_i = sw as i32;
+        let mut sh_i = sh as i32;
+        let mut src_bgra = i32::from(src.is_bgra());
+        let mut dst_ptr = frame.device_ptr();
+        let mut dst_pitch_px = (frame.pitch / 4) as i32;
+        let mut w_i = w as i32;
+        let mut h_i = h as i32;
+        let mut left_i = left as i32;
+        let mut top_i = top as i32;
+        let mut fw_i = fw as i32;
+        let mut fh_i = fh as i32;
+        let mut btn_ptr = btn_ptr;
+
+        let &(k_linear, k_tex) = kernels()?;
+        let arg = |p: *const c_void| p.cast_mut();
+        match src {
+            GpuSource::Linear {
+                ptr: src_ptr,
+                pitch: src_stride,
+                ..
+            } => {
+                let mut src_stride_i = src_stride as i32;
+                let mut args = [
+                    arg((&raw const src_ptr).cast()),
+                    arg((&raw mut src_stride_i).cast()),
+                    arg((&raw mut sw_i).cast()),
+                    arg((&raw mut sh_i).cast()),
+                    arg((&raw mut src_bgra).cast()),
+                    arg((&raw mut dst_ptr).cast()),
+                    arg((&raw mut dst_pitch_px).cast()),
+                    arg((&raw mut w_i).cast()),
+                    arg((&raw mut h_i).cast()),
+                    arg((&raw mut left_i).cast()),
+                    arg((&raw mut top_i).cast()),
+                    arg((&raw mut fw_i).cast()),
+                    arg((&raw mut fh_i).cast()),
+                    arg((&raw mut badge_ptr).cast()),
+                    arg((&raw mut bx).cast()),
+                    arg((&raw mut by).cast()),
+                    arg((&raw mut bw).cast()),
+                    arg((&raw mut bh).cast()),
+                    arg((&raw mut badge_stride).cast()),
+                    arg((&raw mut shape).cast()),
+                    arg((&raw mut cx).cast()),
+                    arg((&raw mut cy).cast()),
+                    arg((&raw mut cw).cast()),
+                    arg((&raw mut ch).cast()),
+                    arg((&raw mut btn_ptr).cast()),
+                    arg((&raw mut btn_x).cast()),
+                    arg((&raw mut btn_y).cast()),
+                    arg((&raw mut btn_w).cast()),
+                    arg((&raw mut btn_h).cast()),
+                    arg((&raw mut btn_stride).cast()),
+                ];
+                unsafe {
+                    ok(
+                        (d.launch)(
+                            k_linear,
+                            (w as u32).div_ceil(16),
+                            (h as u32).div_ceil(16),
+                            1,
+                            16,
+                            16,
+                            1,
+                            0,
+                            0,
+                            args.as_mut_ptr(),
+                            std::ptr::null_mut(),
+                        ),
+                        "fit linear view",
+                    )?;
+                }
+            }
+            GpuSource::Texture { tex_obj, .. } => {
+                let mut tex = tex_obj;
+                let mut args = [
+                    arg((&raw mut tex).cast()),
+                    arg((&raw mut sw_i).cast()),
+                    arg((&raw mut sh_i).cast()),
+                    arg((&raw mut src_bgra).cast()),
+                    arg((&raw mut dst_ptr).cast()),
+                    arg((&raw mut dst_pitch_px).cast()),
+                    arg((&raw mut w_i).cast()),
+                    arg((&raw mut h_i).cast()),
+                    arg((&raw mut left_i).cast()),
+                    arg((&raw mut top_i).cast()),
+                    arg((&raw mut fw_i).cast()),
+                    arg((&raw mut fh_i).cast()),
+                    arg((&raw mut badge_ptr).cast()),
+                    arg((&raw mut bx).cast()),
+                    arg((&raw mut by).cast()),
+                    arg((&raw mut bw).cast()),
+                    arg((&raw mut bh).cast()),
+                    arg((&raw mut badge_stride).cast()),
+                    arg((&raw mut shape).cast()),
+                    arg((&raw mut cx).cast()),
+                    arg((&raw mut cy).cast()),
+                    arg((&raw mut cw).cast()),
+                    arg((&raw mut ch).cast()),
+                    arg((&raw mut btn_ptr).cast()),
+                    arg((&raw mut btn_x).cast()),
+                    arg((&raw mut btn_y).cast()),
+                    arg((&raw mut btn_w).cast()),
+                    arg((&raw mut btn_h).cast()),
+                    arg((&raw mut btn_stride).cast()),
+                ];
+                unsafe {
+                    ok(
+                        (d.launch)(
+                            k_tex,
+                            (w as u32).div_ceil(16),
+                            (h as u32).div_ceil(16),
+                            1,
+                            16,
+                            16,
+                            1,
+                            0,
+                            0,
+                            args.as_mut_ptr(),
+                            std::ptr::null_mut(),
+                        ),
+                        "fit texture view",
+                    )?;
+                }
+            }
+        }
+        unsafe { ok((d.sync)(), "finish fit view") }
+    }
+}
+
+impl Drop for ObserverCanvas {
+    fn drop(&mut self) {
+        if self.cursor_ptr != 0
+            && let Ok(d) = driver()
+            && let Ok(_ctx) = d.enter()
+        {
+            d.free_mem(self.cursor_ptr);
+        }
     }
 }
 
@@ -501,24 +615,57 @@ mod tests {
 
     #[test]
     #[ignore = "requires CUDA"]
-    fn device_badge_restore_and_fit_match_bitmap() -> Result<()> {
-        let (w, h) = (640, 360);
-        let mut frame = Frame::allocate(w, h)?;
-        let original = frame.bgra()?;
+    fn observer_canvas_fits_badge_cursor_button_with_zero_reallocation() -> Result<()> {
+        let (w, h) = (640u32, 360u32);
+        let src = Frame::allocate(w, h)?;
+        let d = driver()?;
+        let _ctx = d.enter()?;
+        let zeros = vec![0u8; src.pitch * h as usize];
+        unsafe {
+            ok(
+                (d.htod)(src.device_ptr(), zeros.as_ptr().cast(), zeros.len()),
+                "clear src frame",
+            )?;
+        }
         let status = Stamp::status("Apple", 2);
-        frame.stamp(&status, true)?;
-        let mut marked = original.clone();
-        status.draw_bitmap(&mut marked, w as usize, h as usize, true);
-        assert_eq!(frame.bgra()?, marked[..original.len()]);
-        let fitted = frame
-            .fitted_with_cursor(320, 480, Some(&observer_marker()))?
-            .bgra()?;
-        let at = |x: usize, y: usize| &fitted[(y * 320 + x) * 4..(y * 320 + x) * 4 + 3];
-        assert_eq!(at(12, 12), [177, 94, 25]);
-        assert_eq!(at(5, 161), [0, 0, 128]);
-        assert_eq!(at(160, 140), [24, 19, 16]);
-        assert_eq!(at(160, 220), [0, 0, 0]);
-        assert_eq!(frame.clean_copy(Some(&status))?.bgra()?, original);
+        let mut cursor = observer_marker();
+        let mut canvas = ObserverCanvas::new(320, 480)?;
+        // First fit allocates button and cursor GPU buffers.
+        canvas.fit(src.gpu_source(), Some(&status), Some(&cursor))?;
+
+        let (allocs_before, frees_before) = crate::alloc_stats();
+        cursor.position = (12, 24);
+        canvas.fit(src.gpu_source(), Some(&status), Some(&cursor))?;
+        // Moving the badge corner or cursor position must perform zero CUDA allocations.
+        let moved_badge = status.next_clear_corner(w as usize, h as usize, Some((20, 340)));
+        canvas.fit(src.gpu_source(), Some(&moved_badge), Some(&cursor))?;
+        let (allocs_after, frees_after) = crate::alloc_stats();
+        assert_eq!((allocs_after, frees_after), (allocs_before, frees_before));
+
+        let fitted = canvas.read_bgra()?;
+        let mut expected_src = vec![0u8; (w * h * 4) as usize];
+        moved_badge.draw_bitmap(&mut expected_src, w as usize, h as usize, true);
+        let expected = fit_bitmap_with_cursor(
+            &expected_src,
+            w as usize * 4,
+            w as usize,
+            h as usize,
+            320,
+            480,
+            Some(&cursor),
+        );
+        let at = |buf: &[u8], x: usize, y: usize| -> [u8; 3] {
+            buf[(y * 320 + x) * 4..(y * 320 + x) * 4 + 3]
+                .try_into()
+                .unwrap()
+        };
+        assert_eq!(at(&fitted, 12, 12), [177, 94, 25]);
+        assert_eq!(at(&fitted, 5, 161), [0, 0, 128]);
+        assert_eq!(at(&fitted, 160, 140), [24, 19, 16]);
+        assert_eq!(at(&fitted, 160, 220), [0, 0, 0]);
+        assert_eq!(at(&fitted, 12, 12), at(&expected, 12, 12));
+        assert_eq!(at(&fitted, 5, 161), at(&expected, 5, 161));
+        assert_eq!(at(&fitted, 160, 140), at(&expected, 160, 140));
         Ok(())
     }
 }

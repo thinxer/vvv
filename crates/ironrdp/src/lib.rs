@@ -16,7 +16,10 @@ use std::{
     ffi::c_void,
     net::SocketAddr,
     num::{NonZeroU16, NonZeroUsize},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     thread,
 };
 use tokio::{
@@ -197,65 +200,63 @@ impl RdpServerInputHandler for Session {
 
 #[derive(Clone)]
 enum Frame {
-    Bitmap(BitmapUpdate),
-    Gpu(Arc<cuda_scanout::Frame>),
+    Bitmap(u64, BitmapUpdate),
+    Gpu(u64, Arc<cuda_scanout::buffer::DmabufBuffer>),
 }
 impl Frame {
+    fn seq(&self) -> u64 {
+        match self {
+            Self::Bitmap(seq, _) | Self::Gpu(seq, _) => *seq,
+        }
+    }
     fn dimensions(&self) -> (u16, u16) {
         match self {
-            Self::Bitmap(f) => (f.width.get(), f.height.get()),
-            Self::Gpu(f) => (f.width, f.height),
+            Self::Bitmap(_, f) => (f.width.get(), f.height.get()),
+            Self::Gpu(_, f) => (f.width as u16, f.height as u16),
         }
     }
-    fn unchanged(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Gpu(a), Self::Gpu(b)) => Arc::ptr_eq(a, b),
-            (Self::Bitmap(a), Self::Bitmap(b)) => {
-                a.width == b.width
-                    && a.height == b.height
-                    && a.stride == b.stride
-                    && a.data == b.data
-            }
-            _ => false,
-        }
-    }
-    fn fitted(&self, (w, h): (u16, u16), cursor: Option<&cuda_scanout::overlay::ObserverCursor>) -> Result<Frame> {
+}
+
+pub(crate) enum SubmitFrame<'a> {
+    Gpu(&'a cuda_scanout::buffer::DmabufBuffer),
+    Observer(&'a cuda_scanout::overlay::ObserverCanvas),
+    Bitmap(&'a BitmapUpdate),
+}
+impl SubmitFrame<'_> {
+    fn dimensions(&self) -> (u16, u16) {
         match self {
-            Self::Gpu(f) => Ok(Self::Gpu(Arc::new(f.fitted_with_cursor(w, h, cursor)?))),
-            Self::Bitmap(f) => {
-                let pixels = cuda_scanout::overlay::fit_bitmap_with_cursor(
-                    &f.data,
-                    f.stride.get(),
-                    f.width.get().into(),
-                    f.height.get().into(),
-                    w.into(),
-                    h.into(),
-                    cursor,
-                );
-                Ok(Self::Bitmap(BitmapUpdate {
-                    x: 0,
-                    y: 0,
-                    width: w.try_into()?,
-                    height: h.try_into()?,
-                    stride: (usize::from(w) * 4).try_into()?,
-                    data: pixels.into(),
-                    format: PixelFormat::BgrX32,
-                }))
-            }
+            Self::Gpu(b) => (b.width as u16, b.height as u16),
+            Self::Observer(c) => c.size(),
+            Self::Bitmap(b) => (b.width.get(), b.height.get()),
         }
     }
-    fn bitmap(&self) -> Result<BitmapUpdate> {
+    pub(crate) fn is_gpu(&self) -> bool {
+        matches!(self, Self::Gpu(_) | Self::Observer(_))
+    }
+    pub(crate) fn bitmap(&self) -> Result<BitmapUpdate> {
         match self {
-            Self::Bitmap(f) => Ok(f.clone()),
-            Self::Gpu(f) => Ok(BitmapUpdate {
+            Self::Bitmap(f) => Ok((*f).clone()),
+            Self::Gpu(b) => b.with_read(|g| BitmapUpdate {
                 x: 0,
                 y: 0,
-                width: NonZeroU16::new(f.width).unwrap(),
-                height: NonZeroU16::new(f.height).unwrap(),
-                stride: NonZeroUsize::new(usize::from(f.width) * 4).unwrap(),
+                width: NonZeroU16::new(b.width as u16).unwrap(),
+                height: NonZeroU16::new(b.height as u16).unwrap(),
+                stride: NonZeroUsize::new(g.stride).unwrap(),
                 format: PixelFormat::BgrX32,
-                data: f.bgra()?.into(),
+                data: bytes::Bytes::copy_from_slice(g.bytes()),
             }),
+            Self::Observer(c) => {
+                let (w, h) = c.size();
+                Ok(BitmapUpdate {
+                    x: 0,
+                    y: 0,
+                    width: NonZeroU16::new(w).unwrap(),
+                    height: NonZeroU16::new(h).unwrap(),
+                    stride: NonZeroUsize::new(usize::from(w) * 4).unwrap(),
+                    format: PixelFormat::BgrX32,
+                    data: c.read_bgra()?.into(),
+                })
+            }
         }
     }
 }
@@ -294,15 +295,32 @@ impl Display {
         }
     }
 }
+type SentKey = (u64, Option<((u16, u16), Option<(u64, (i32, i32))>)>);
+
+fn make_bitmap(w: u16, h: u16, stride: usize, data: bytes::Bytes) -> Result<BitmapUpdate> {
+    Ok(BitmapUpdate {
+        x: 0,
+        y: 0,
+        width: w.try_into()?,
+        height: h.try_into()?,
+        stride: stride.try_into()?,
+        data,
+        format: PixelFormat::BgrX32,
+    })
+}
+
 struct Updates {
     session: Session,
-    fitted: Option<(Frame, (u16, u16), Option<(u64, (i32, i32))>, Frame)>,
+    observer_canvas: Option<cuda_scanout::overlay::ObserverCanvas>,
+    observer_bitmap: Option<(SentKey, BitmapUpdate)>,
+    observer_fitted_key: Option<SentKey>,
     observing: bool,
     gfx: Graphics,
     gfx_ready: bool,
     retry_frame: bool,
     startup_resize_deadline: Option<tokio::time::Instant>,
-    last_gfx_frame: Option<Frame>,
+    last_sent_key: Option<SentKey>,
+    last_clearcodec_bitmap: Option<BitmapUpdate>,
     select_cursor: bool,
     frames: Frames,
     cursor: Cursor,
@@ -339,7 +357,10 @@ impl RdpServerDisplayUpdates for Updates {
                 _ = self.gfx.wake.notified() => {
                     let ready = self.gfx.ready();
                     if ready { self.startup_resize_deadline = None; }
-                    if ready != self.gfx_ready { self.last_gfx_frame = None; }
+                    if ready != self.gfx_ready {
+                        self.last_sent_key = None;
+                        self.last_clearcodec_bitmap = None;
+                    }
                     if ready != self.gfx_ready || self.retry_frame {
                         self.frames.mark_changed();
                     }
@@ -348,33 +369,117 @@ impl RdpServerDisplayUpdates for Updates {
                 changed = self.frames.changed() => {
                     if changed.is_err() { return Ok(None); }
                     let latest = self.frames.borrow_and_update().clone();
-                    if let Some(mut frame) = latest {
+                    if let Some(frame) = latest {
                         let observing = self.session.viewer.get().is_some_and(Viewer::observing);
                         if self.observing != observing {
                             self.observing = observing;
                             self.cursor.mark_changed();
                         }
-                        if let Some(canvas) = self.session.viewer.get().and_then(|v|v.canvas(frame.dimensions())) {
-                            let cursor = self.session.seat.as_ref().filter(|_| observing)
-                                .and_then(|s| s.observer_cursor.lock().unwrap().clone());
-                            let key = cursor.as_ref().map(|c| c.key());
-                            if let Some((src,size,previous,cached))=&self.fitted
-                                && *size==canvas && *previous==key && src.unchanged(&frame) { frame=cached.clone(); }
-                            else {
-                                let composed=frame.fitted(canvas, cursor.as_ref()).map_err(|e| ServerError::custom("fit observer frame",std::io::Error::other(e)))?;
-                                self.fitted=Some((frame,canvas,key,composed.clone()));
-                                frame=composed;
-                            }
-                        } else { self.fitted=None; }
-                        if self.last_gfx_frame.as_ref().is_some_and(|last|last.unchanged(&frame)) {
+                        let canvas = self.session.viewer.get().and_then(|v| v.canvas(frame.dimensions()));
+                        let cursor = if canvas.is_some() {
+                            self.session.seat.as_ref().filter(|_| observing)
+                                .and_then(|s| s.observer_cursor.lock().unwrap().clone())
+                        } else {
+                            None
+                        };
+                        let key: SentKey = (
+                            frame.seq(),
+                            canvas.map(|c| (c, cursor.as_ref().map(|cur| cur.key()))),
+                        );
+                        if self.last_sent_key.as_ref() == Some(&key) {
                             self.retry_frame = false;
                             continue;
                         }
-                        match self.gfx.submit(&frame, self.last_gfx_frame.as_ref()).map_err(|e| ServerError::custom("submit frame", std::io::Error::other(e)))? {
-                            Submission::Bitmap => {
+                        let mut fallback_bitmap: Option<BitmapUpdate> = None;
+                        let submit = if let Some(canvas_size) = canvas {
+                            match &frame {
+                                Frame::Gpu(_, buf) if buf.is_gpu() => {
+                                    self.observer_bitmap = None;
+                                    if self.observer_canvas.as_ref().is_none_or(|c| c.size() != canvas_size) {
+                                        self.observer_canvas = Some(
+                                            cuda_scanout::overlay::ObserverCanvas::new(canvas_size.0, canvas_size.1)
+                                                .map_err(|e| ServerError::custom("allocate observer canvas", std::io::Error::other(e)))?,
+                                        );
+                                        self.observer_fitted_key = None;
+                                    }
+                                    let oc = self.observer_canvas.as_mut().unwrap();
+                                    if self.observer_fitted_key.as_ref() != Some(&key) {
+                                        buf.with_gpu_source(|src, badge| oc.fit(src, badge, cursor.as_ref()))
+                                            .unwrap()
+                                            .map_err(|e| ServerError::custom("fit observer frame", std::io::Error::other(e)))?;
+                                        self.observer_fitted_key = Some(key.clone());
+                                    }
+                                    SubmitFrame::Observer(oc)
+                                }
+                                other => {
+                                    self.observer_canvas = None;
+                                    self.observer_fitted_key = None;
+                                    let cached = self.observer_bitmap.as_ref().filter(|(k, _)| k == &key).map(|(_, b)| b.clone());
+                                    let bmp = if let Some(b) = cached {
+                                        b
+                                    } else {
+                                        let fitted = match other {
+                                            Frame::Bitmap(_, b) => {
+                                                let pixels = cuda_scanout::overlay::fit_bitmap_with_cursor(
+                                                    &b.data,
+                                                    b.stride.get(),
+                                                    b.width.get().into(),
+                                                    b.height.get().into(),
+                                                    canvas_size.0.into(),
+                                                    canvas_size.1.into(),
+                                                    cursor.as_ref(),
+                                                );
+                                                make_bitmap(canvas_size.0, canvas_size.1, usize::from(canvas_size.0) * 4, pixels.into())
+                                            }
+                                            Frame::Gpu(_, buf) => buf
+                                                .fitted_cpu(canvas_size.0, canvas_size.1, cursor.as_ref())
+                                                .and_then(|fitted| {
+                                                    fitted.with_read(|g| {
+                                                        make_bitmap(
+                                                            canvas_size.0,
+                                                            canvas_size.1,
+                                                            g.stride,
+                                                            bytes::Bytes::copy_from_slice(g.bytes()),
+                                                        )
+                                                    })?
+                                                }),
+                                        }
+                                        .map_err(|e| ServerError::custom("fit observer frame", std::io::Error::other(e)))?;
+                                        self.observer_bitmap = Some((key.clone(), fitted.clone()));
+                                        fitted
+                                    };
+                                    SubmitFrame::Bitmap(fallback_bitmap.insert(bmp))
+                                }
+                            }
+                        } else {
+                            self.observer_canvas = None;
+                            self.observer_fitted_key = None;
+                            self.observer_bitmap = None;
+                            match &frame {
+                                Frame::Gpu(_, buf) if buf.is_gpu() => SubmitFrame::Gpu(buf),
+                                Frame::Gpu(_, buf) => {
+                                    let bmp = buf
+                                        .with_read(|g| {
+                                            make_bitmap(
+                                                buf.width as u16,
+                                                buf.height as u16,
+                                                g.stride,
+                                                bytes::Bytes::copy_from_slice(g.bytes()),
+                                            )
+                                        })
+                                        .and_then(|r| r)
+                                        .map_err(|e| ServerError::custom("read GPU buffer", std::io::Error::other(e)))?;
+                                    SubmitFrame::Bitmap(fallback_bitmap.insert(bmp))
+                                }
+                                Frame::Bitmap(_, b) => SubmitFrame::Bitmap(b),
+                            }
+                        };
+                        match self.gfx.submit(&submit, self.last_clearcodec_bitmap.as_ref()).map_err(|e| ServerError::custom("submit frame", std::io::Error::other(e)))? {
+                            (Submission::Bitmap, _) => {
                                 // EGFX resets its own output and surface. Only legacy
                                 // bitmap clients need a core RDP reactivation on resize.
-                                let actual = frame_size(&frame);
+                                let (w, h) = submit.dimensions();
+                                let actual = DesktopSize { width: w, height: h };
                                 let mut size = self.size.lock().unwrap();
                                 if (size.width, size.height) != (actual.width, actual.height) {
                                     // A core reactivation during DRDYNVC startup can prevent
@@ -383,12 +488,15 @@ impl RdpServerDisplayUpdates for Updates {
                                     *size = actual;
                                     return Ok(Some(DisplayUpdate::Resize(actual)));
                                 }
-                                return Ok(Some(DisplayUpdate::Bitmap(frame.bitmap().map_err(|e|ServerError::custom("bitmap readback",std::io::Error::other(e)))?)));
+                                return Ok(Some(DisplayUpdate::Bitmap(submit.bitmap().map_err(|e| ServerError::custom("bitmap readback", std::io::Error::other(e)))?)));
                             }
-                            Submission::Sent => { self.retry_frame = false; self.last_gfx_frame = Some(frame); },
-                            Submission::Busy => self.retry_frame = true,
+                            (Submission::Sent, rendered_bitmap) => {
+                                self.retry_frame = false;
+                                self.last_sent_key = Some(key);
+                                self.last_clearcodec_bitmap = rendered_bitmap;
+                            }
+                            (Submission::Busy, _) => self.retry_frame = true,
                         }
-
                     }
                 }
             }
@@ -442,7 +550,9 @@ impl RdpServerDisplay for Display {
         cursor.mark_changed();
         Ok(Box::new(Updates {
             session: self.session.clone(),
-            fitted: None,
+            observer_canvas: None,
+            observer_bitmap: None,
+            observer_fitted_key: None,
             observing: false,
             gfx: self.gfx.clone(),
             gfx_ready: self.gfx.ready(),
@@ -453,7 +563,8 @@ impl RdpServerDisplay for Display {
                 .as_ref()
                 .filter(|_| !self.gfx.ready())
                 .map(|_| tokio::time::Instant::now() + std::time::Duration::from_secs(5)),
-            last_gfx_frame: None,
+            last_sent_key: None,
+            last_clearcodec_bitmap: None,
             select_cursor: false,
             frames,
             cursor,
@@ -478,6 +589,7 @@ impl RdpServerDisplay for Display {
 pub type EventHandler = Arc<dyn Fn(Event, i32, i32) + Send + Sync>;
 pub struct Receiver {
     frames: watch::Sender<Option<Frame>>,
+    next_seq: AtomicU64,
     cursor: watch::Sender<DisplayUpdate>,
     stop: Option<oneshot::Sender<()>>,
     worker: Option<thread::JoinHandle<()>>,
@@ -634,6 +746,7 @@ pub fn start_on(
         })?;
     Ok(Receiver {
         frames,
+        next_seq: AtomicU64::new(1),
         cursor,
         stop: Some(stop),
         worker: Some(worker),
@@ -704,6 +817,7 @@ mod lifecycle_tests {
         let (done, completion) = watch::channel(None);
         let mut receiver = Receiver {
             frames: watch::channel(None).0,
+            next_seq: AtomicU64::new(1),
             cursor: watch::channel(DisplayUpdate::DefaultPointer).0,
             stop: None,
             worker: None,
@@ -746,11 +860,9 @@ unsafe extern "C" fn iron_frame(
     unsafe { &*server }.frame(w, h, stride, bytes);
 }
 impl Receiver {
-    pub fn gpu_frame(&self, frame: cuda_scanout::Frame) {
-        self.shared_gpu_frame(Arc::new(frame));
-    }
-    pub fn shared_gpu_frame(&self, frame: Arc<cuda_scanout::Frame>) {
-        self.frames.send_replace(Some(Frame::Gpu(frame)));
+    pub fn shared_gpu_frame(&self, buffer: Arc<cuda_scanout::buffer::DmabufBuffer>) {
+        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+        self.frames.send_replace(Some(Frame::Gpu(seq, buffer)));
     }
     pub fn frame(&self, w: u32, h: u32, stride: u32, bytes: Bytes) {
         if w == 0
@@ -762,15 +874,19 @@ impl Receiver {
         {
             return;
         }
-        self.frames.send_replace(Some(Frame::Bitmap(BitmapUpdate {
-            x: 0,
-            y: 0,
-            width: NonZeroU16::new(w as u16).unwrap(),
-            height: NonZeroU16::new(h as u16).unwrap(),
-            format: PixelFormat::BgrX32,
-            data: bytes,
-            stride: NonZeroUsize::new(stride as usize).unwrap(),
-        })));
+        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+        self.frames.send_replace(Some(Frame::Bitmap(
+            seq,
+            BitmapUpdate {
+                x: 0,
+                y: 0,
+                width: NonZeroU16::new(w as u16).unwrap(),
+                height: NonZeroU16::new(h as u16).unwrap(),
+                format: PixelFormat::BgrX32,
+                data: bytes,
+                stride: NonZeroUsize::new(stride as usize).unwrap(),
+            },
+        )));
     }
 }
 #[unsafe(no_mangle)]

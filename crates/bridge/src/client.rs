@@ -1,0 +1,245 @@
+//! Streamer-side client for `vvv-bridge`'s `streamer.sock`.
+use crate::protocol::{
+    self, InputDevice, TAG_CURSOR_DMABUF, TAG_CURSOR_HIDE, TAG_CURSOR_SHM, TAG_DESTROY_DMABUF,
+    TAG_IMPORT_DMABUF, TAG_PRESENT, TAG_SCANOUT_REMOVED, TAG_SHM_FRAME, decode_i32, decode_u32,
+    decode_u64,
+};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use std::{
+    io,
+    os::fd::{AsFd, OwnedFd},
+    os::unix::net::UnixStream,
+    path::Path,
+    sync::{Arc, Mutex},
+};
+use wayland_capture::Dmabuf;
+
+#[derive(Debug)]
+pub enum BridgeEvent {
+    ImportDmabuf {
+        buf_id: u64,
+        dmabuf: Dmabuf,
+        fd: OwnedFd,
+    },
+    DestroyDmabuf {
+        buf_id: u64,
+    },
+    Present {
+        scanout_id: u32,
+        buf_id: u64,
+        timestamp_ns: u64,
+    },
+    ScanoutRemoved {
+        scanout_id: u32,
+    },
+    CursorDmabuf {
+        buf_id: u64,
+        x: i32,
+        y: i32,
+    },
+    CursorShm {
+        width: u32,
+        height: u32,
+        x: i32,
+        y: i32,
+        pixels: Vec<u8>,
+    },
+    CursorHide,
+    ShmFrame {
+        scanout_id: u32,
+        width: u32,
+        height: u32,
+        timestamp_ns: u64,
+        pixels: Vec<u8>,
+    },
+}
+
+/// Thread-safe sender for forwarding keyboard and tablet input events to `vvv-bridge`.
+#[derive(Clone, Default)]
+pub struct InputSender {
+    stream: Arc<Mutex<Option<UnixStream>>>,
+}
+
+impl InputSender {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn attach(&self, stream: UnixStream) {
+        *self.stream.lock().unwrap() = Some(stream);
+    }
+
+    pub fn detach(&self) {
+        *self.stream.lock().unwrap() = None;
+    }
+
+    pub fn send(&self, device: InputDevice, payload: &[u8]) -> io::Result<()> {
+        if payload.is_empty()
+            || payload.len() % 8 != 0
+            || payload.len() > protocol::MAX_INPUT_PAYLOAD
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid virtio-input payload length",
+            ));
+        }
+        let mut guard = self.stream.lock().unwrap();
+        let Some(stream) = guard.as_ref() else {
+            return Ok(());
+        };
+        let msg = protocol::encode_input(device, payload);
+        if let Err(err) = protocol::send_msg_blocking(stream.as_fd(), msg) {
+            *guard = None;
+            return Err(err);
+        }
+        Ok(())
+    }
+}
+
+pub struct BridgeClient {
+    stream: UnixStream,
+}
+
+impl BridgeClient {
+    pub fn connect(path: &Path) -> io::Result<Self> {
+        let stream = UnixStream::connect(path)?;
+        Ok(Self { stream })
+    }
+
+    pub fn try_clone_stream(&self) -> io::Result<UnixStream> {
+        self.stream.try_clone()
+    }
+
+    /// Wait up to `timeout_ms` for the next bridge event.
+    /// Returns `Ok(None)` on timeout, `Err(UnexpectedEof)` when the bridge closes.
+    pub fn recv_timeout(&mut self, timeout_ms: i32) -> io::Result<Option<BridgeEvent>> {
+        let ts = (timeout_ms >= 0).then(|| Timespec {
+            tv_sec: i64::from(timeout_ms) / 1000,
+            tv_nsec: (i64::from(timeout_ms) % 1000) * 1_000_000,
+        });
+        let mut fds = [PollFd::new(&self.stream, PollFlags::IN)];
+        match poll(&mut fds, ts.as_ref()) {
+            Ok(0) => return Ok(None),
+            Ok(_) => {}
+            Err(rustix::io::Errno::INTR) => return Ok(None),
+            Err(err) => return Err(err.into()),
+        }
+        let Some((tag, _flags, payload, fd)) = protocol::read_frame(self.stream.as_fd())? else {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+        };
+        Ok(Some(decode_event(tag, payload, fd)?))
+    }
+}
+
+fn decode_event(tag: u8, payload: Vec<u8>, fd: Option<OwnedFd>) -> io::Result<BridgeEvent> {
+    let invalid = |msg: &str| io::Error::new(io::ErrorKind::InvalidData, msg);
+    match tag {
+        TAG_IMPORT_DMABUF => {
+            if payload.len() != 36 {
+                return Err(invalid("bad ImportDmabuf payload size"));
+            }
+            let fd = fd.ok_or_else(|| invalid("ImportDmabuf missing FD"))?;
+            Ok(BridgeEvent::ImportDmabuf {
+                buf_id: decode_u64(&payload[0..8]),
+                dmabuf: Dmabuf {
+                    width: decode_u32(&payload[8..12]),
+                    height: decode_u32(&payload[12..16]),
+                    fourcc: decode_u32(&payload[16..20]),
+                    stride: decode_u32(&payload[20..24]),
+                    offset: decode_u32(&payload[24..28]),
+                    modifier: decode_u64(&payload[28..36]),
+                },
+                fd,
+            })
+        }
+        TAG_DESTROY_DMABUF => {
+            if payload.len() != 8 {
+                return Err(invalid("bad DestroyDmabuf payload size"));
+            }
+            Ok(BridgeEvent::DestroyDmabuf {
+                buf_id: decode_u64(&payload[0..8]),
+            })
+        }
+        TAG_PRESENT => {
+            if payload.len() != 20 {
+                return Err(invalid("bad Present payload size"));
+            }
+            Ok(BridgeEvent::Present {
+                scanout_id: decode_u32(&payload[0..4]),
+                buf_id: decode_u64(&payload[4..12]),
+                timestamp_ns: decode_u64(&payload[12..20]),
+            })
+        }
+        TAG_SCANOUT_REMOVED => {
+            if payload.len() != 4 {
+                return Err(invalid("bad ScanoutRemoved payload size"));
+            }
+            Ok(BridgeEvent::ScanoutRemoved {
+                scanout_id: decode_u32(&payload[0..4]),
+            })
+        }
+        TAG_CURSOR_DMABUF => {
+            if payload.len() != 16 {
+                return Err(invalid("bad CursorDmabuf payload size"));
+            }
+            Ok(BridgeEvent::CursorDmabuf {
+                buf_id: decode_u64(&payload[0..8]),
+                x: decode_i32(&payload[8..12]),
+                y: decode_i32(&payload[12..16]),
+            })
+        }
+        TAG_CURSOR_SHM => {
+            if payload.len() < 16 {
+                return Err(invalid("bad CursorShm header"));
+            }
+            let width = decode_u32(&payload[0..4]);
+            let height = decode_u32(&payload[4..8]);
+            let x = decode_i32(&payload[8..12]);
+            let y = decode_i32(&payload[12..16]);
+            let expected = (width as usize)
+                .checked_mul(height as usize)
+                .and_then(|n| n.checked_mul(4))
+                .ok_or_else(|| invalid("CursorShm overflow"))?;
+            let pixels = payload[16..].to_vec();
+            if pixels.len() != expected {
+                return Err(invalid("CursorShm pixel length mismatch"));
+            }
+            Ok(BridgeEvent::CursorShm {
+                width,
+                height,
+                x,
+                y,
+                pixels,
+            })
+        }
+        TAG_CURSOR_HIDE => Ok(BridgeEvent::CursorHide),
+        TAG_SHM_FRAME => {
+            if payload.len() < 20 {
+                return Err(invalid("bad ShmFrame header"));
+            }
+            let scanout_id = decode_u32(&payload[0..4]);
+            let width = decode_u32(&payload[4..8]);
+            let height = decode_u32(&payload[8..12]);
+            let timestamp_ns = decode_u64(&payload[12..20]);
+            let expected = (width as usize)
+                .checked_mul(height as usize)
+                .and_then(|n| n.checked_mul(4))
+                .ok_or_else(|| invalid("ShmFrame overflow"))?;
+            let pixels = payload[20..].to_vec();
+            if pixels.len() != expected {
+                return Err(invalid("ShmFrame pixel length mismatch"));
+            }
+            Ok(BridgeEvent::ShmFrame {
+                scanout_id,
+                width,
+                height,
+                timestamp_ns,
+                pixels,
+            })
+        }
+        other => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("unexpected bridge tag {other}"),
+        )),
+    }
+}

@@ -3613,6 +3613,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "vvv-bridge"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rustix",
+ "wayland-capture",
+]
+
+[[package]]
 name = "vvv-desktop"
 version = "0.1.0"
 dependencies = [
@@ -3680,10 +3689,10 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "vvv-apple",
+ "vvv-bridge",
  "vvv-desktop",
  "vvv-rdp",
  "vvv-session",
- "wayland-capture",
 ]
 
 [[package]]

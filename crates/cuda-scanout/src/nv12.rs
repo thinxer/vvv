@@ -1,114 +1,224 @@
-//! Reusable device-local NV12 surface for one synchronous HEVC tile encoder.
-use crate::{Frame, driver::*};
+//! Reusable device-local NV12 surface and unified 1-pass RGBA/BGRA -> NV12 conversion.
+use crate::{GpuSource, driver::*, overlay::Stamp};
 use anyhow::{Result, ensure};
-use std::{ffi::c_void, ptr};
+use std::{ffi::c_void, ptr, sync::OnceLock};
 
-pub struct Nv12Tile {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub enum ColorSpace {
+    Bt709Limited = 0,
+    Bt709Full = 1,
+    Bt601Limited = 2,
+}
+
+fn kernels() -> Result<&'static (usize, usize)> {
+    static PAIR: OnceLock<Result<(usize, usize), String>> = OnceLock::new();
+    PAIR.get_or_init(|| {
+        (|| -> Result<_> {
+            let d = driver()?;
+            let _ctx = d.enter()?;
+            let mut module = 0;
+            let (mut linear, mut tex) = (0, 0);
+            unsafe {
+                ok(
+                    (d.load_module)(&mut module, concat!(include_str!("nv12.ptx"), "\0").as_ptr()),
+                    "load NV12 kernels",
+                )?;
+                ok(
+                    (d.function)(&mut linear, module, c"to_nv12_linear".as_ptr().cast()),
+                    "find to_nv12_linear kernel",
+                )?;
+                ok(
+                    (d.function)(&mut tex, module, c"to_nv12_tex".as_ptr().cast()),
+                    "find to_nv12_tex kernel",
+                )?;
+            }
+            Ok((linear, tex))
+        })()
+        .map_err(|e| e.to_string())
+    })
+    .as_ref()
+    .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+pub struct Nv12Surface {
     ptr: u64,
-    module: usize,
-    kernel: usize,
     width: u32,
     height: u32,
     pitch: u32,
 }
 
-impl Nv12Tile {
+pub type Nv12Tile = Nv12Surface;
+
+impl Nv12Surface {
     pub fn new(width: u32, height: u32) -> Result<Self> {
         ensure!(
             width > 0 && width <= 8192 && height > 0 && height <= 8192 && (width | height) % 2 == 0,
-            "invalid tile size"
+            "invalid NV12 surface size {width}x{height}"
         );
         let d = driver()?;
         let _ctx = d.enter()?;
-        let mut tile = Self {
-            ptr: 0,
-            module: 0,
-            kernel: 0,
+        let pitch = width.next_multiple_of(256);
+        let ptr = d.alloc_mem(pitch as usize * height as usize * 3 / 2)?;
+        Ok(Self {
+            ptr,
             width,
             height,
-            pitch: width.next_multiple_of(256),
-        };
-        let ptx = concat!(include_str!("nv12.ptx"), "\0");
-        unsafe {
-            ok(
-                (d.load_module)(&mut tile.module, ptx.as_ptr()),
-                "load NV12 kernel",
-            )?;
-            ok(
-                (d.function)(&mut tile.kernel, tile.module, c"to_nv12".as_ptr().cast()),
-                "find NV12 kernel",
-            )?;
-            ok(
-                (d.alloc)(&mut tile.ptr, tile.pitch as usize * height as usize * 3 / 2),
-                "allocate NV12 tile",
-            )?;
-        }
-        Ok(tile)
+            pitch,
+        })
     }
+
     pub fn device_ptr(&self) -> u64 {
         self.ptr
     }
+
     pub fn pitch(&self) -> u32 {
         self.pitch
     }
 
-    pub fn convert(&mut self, frame: &Frame, top: u32, full_range: bool) -> Result<()> {
+    pub fn convert(
+        &mut self,
+        src: GpuSource,
+        top: u32,
+        color: ColorSpace,
+        badge: Option<&Stamp>,
+    ) -> Result<()> {
+        let src_w = src.width();
+        let src_h = src.height();
         ensure!(
-            self.width == u32::from(frame.width) && top < u32::from(frame.height) && top % 2 == 0,
-            "invalid tile origin"
+            src_w > 0 && src_w <= self.width && top < src_h && top % 2 == 0,
+            "invalid NV12 conversion source {}x{} into {}x{} at top={top}",
+            src_w,
+            src_h,
+            self.width,
+            self.height
         );
-        let rows = (u32::from(frame.height) - top).min(self.height);
-        ensure!(rows % 2 == 0, "invalid NV12 tile height");
-        let src = frame.ptr + u64::from(top) * frame.pitch as u64;
-        let stride = frame.pitch as u32;
-        let full = u32::from(full_range);
-        let arg = |p: *const c_void| p.cast_mut();
-        let mut args = [
-            arg((&raw const src).cast()),
-            arg((&raw const stride).cast()),
-            arg((&raw const self.ptr).cast()),
-            arg((&raw const self.pitch).cast()),
-            arg((&raw const self.width).cast()),
-            arg((&raw const self.height).cast()),
-            arg((&raw const rows).cast()),
-            arg((&raw const full).cast()),
-        ];
+        let src_rows = (src_h - top).min(self.height);
+        ensure!(src_rows > 0, "empty NV12 slice");
+
+        let (mut badge_ptr, mut bx, mut by, mut bw, mut bh, mut badge_stride) =
+            (0u64, 0i32, 0i32, 0i32, 0i32, 0i32);
+        if let Some(stamp) = badge {
+            let (rx, ry, rw, rh) = stamp.rect(src_w as usize, src_h as usize, true);
+            if rw > 0 && rh > 0 {
+                badge_ptr = stamp.gpu_ptr()?;
+                bx = rx as i32;
+                by = ry as i32;
+                bw = rw as i32;
+                bh = rh as i32;
+                badge_stride = stamp.width() as i32;
+            }
+        }
+
+        let &(k_linear, k_tex) = kernels()?;
+        let mut dst_ptr = self.ptr;
+        let mut dst_pitch = self.pitch as i32;
+        let mut dst_width = self.width as i32;
+        let mut dst_height = self.height as i32;
+        let mut s_width = src_w as i32;
+        let mut s_top = top as i32;
+        let mut s_rows = src_rows as i32;
+        let mut is_bgra = i32::from(src.is_bgra());
+        let mut color_mode = color as i32;
+
         let d = driver()?;
         let _ctx = d.enter()?;
-        unsafe {
-            ok(
-                (d.launch)(
-                    self.kernel,
-                    self.width.div_ceil(32),
-                    self.height.div_ceil(16),
-                    1,
-                    16,
-                    8,
-                    1,
-                    0,
-                    0,
-                    args.as_mut_ptr(),
-                    ptr::null_mut(),
-                ),
-                "convert RGBA to NV12",
-            )?;
-            ok((d.sync)(), "finish NV12 tile")
+        let arg = |p: *const c_void| p.cast_mut();
+        match src {
+            GpuSource::Linear {
+                ptr: src_ptr,
+                pitch: src_pitch,
+                ..
+            } => {
+                let mut s_pitch = src_pitch as i32;
+                let mut args = [
+                    arg((&raw const src_ptr).cast()),
+                    arg((&raw mut s_pitch).cast()),
+                    arg((&raw mut dst_ptr).cast()),
+                    arg((&raw mut dst_pitch).cast()),
+                    arg((&raw mut dst_width).cast()),
+                    arg((&raw mut dst_height).cast()),
+                    arg((&raw mut s_width).cast()),
+                    arg((&raw mut s_top).cast()),
+                    arg((&raw mut s_rows).cast()),
+                    arg((&raw mut is_bgra).cast()),
+                    arg((&raw mut color_mode).cast()),
+                    arg((&raw mut badge_ptr).cast()),
+                    arg((&raw mut bx).cast()),
+                    arg((&raw mut by).cast()),
+                    arg((&raw mut bw).cast()),
+                    arg((&raw mut bh).cast()),
+                    arg((&raw mut badge_stride).cast()),
+                ];
+                unsafe {
+                    ok(
+                        (d.launch)(
+                            k_linear,
+                            self.width.div_ceil(32),
+                            self.height.div_ceil(16),
+                            1,
+                            16,
+                            8,
+                            1,
+                            0,
+                            0,
+                            args.as_mut_ptr(),
+                            ptr::null_mut(),
+                        ),
+                        "convert linear source to NV12",
+                    )?;
+                }
+            }
+            GpuSource::Texture { tex_obj, .. } => {
+                let mut tex = tex_obj;
+                let mut args = [
+                    arg((&raw mut tex).cast()),
+                    arg((&raw mut dst_ptr).cast()),
+                    arg((&raw mut dst_pitch).cast()),
+                    arg((&raw mut dst_width).cast()),
+                    arg((&raw mut dst_height).cast()),
+                    arg((&raw mut s_width).cast()),
+                    arg((&raw mut s_top).cast()),
+                    arg((&raw mut s_rows).cast()),
+                    arg((&raw mut is_bgra).cast()),
+                    arg((&raw mut color_mode).cast()),
+                    arg((&raw mut badge_ptr).cast()),
+                    arg((&raw mut bx).cast()),
+                    arg((&raw mut by).cast()),
+                    arg((&raw mut bw).cast()),
+                    arg((&raw mut bh).cast()),
+                    arg((&raw mut badge_stride).cast()),
+                ];
+                unsafe {
+                    ok(
+                        (d.launch)(
+                            k_tex,
+                            self.width.div_ceil(32),
+                            self.height.div_ceil(16),
+                            1,
+                            16,
+                            8,
+                            1,
+                            0,
+                            0,
+                            args.as_mut_ptr(),
+                            ptr::null_mut(),
+                        ),
+                        "convert texture source to NV12",
+                    )?;
+                }
+            }
         }
+        unsafe { ok((d.sync)(), "finish NV12 conversion") }
     }
 }
-impl Drop for Nv12Tile {
+
+impl Drop for Nv12Surface {
     fn drop(&mut self) {
         if let Ok(d) = driver()
             && let Ok(_ctx) = d.enter()
         {
-            unsafe {
-                if self.ptr != 0 {
-                    (d.free)(self.ptr);
-                }
-                if self.module != 0 {
-                    (d.unload_module)(self.module);
-                }
-            }
+            d.free_mem(self.ptr);
         }
     }
 }
@@ -116,14 +226,69 @@ impl Drop for Nv12Tile {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Frame;
+
+    fn upload_rgba(frame: &Frame, rgba: &[u8]) -> Result<()> {
+        let d = driver()?;
+        let _ctx = d.enter()?;
+        unsafe {
+            ok(
+                (d.copy)(&Copy2D {
+                    src: CopySide {
+                        kind: 1,
+                        host: rgba.as_ptr() as usize,
+                        pitch: usize::from(frame.width) * 4,
+                        ..Default::default()
+                    },
+                    dst: CopySide {
+                        kind: 2,
+                        device: frame.device_ptr(),
+                        pitch: frame.pitch,
+                        ..Default::default()
+                    },
+                    width: usize::from(frame.width) * 4,
+                    height: usize::from(frame.height),
+                }),
+                "upload color fixture",
+            )
+        }
+    }
+
+    fn download_nv12(surface: &Nv12Surface) -> Result<Vec<u8>> {
+        let d = driver()?;
+        let _ctx = d.enter()?;
+        let w = surface.width as usize;
+        let h = surface.height as usize * 3 / 2;
+        let mut actual = vec![0u8; w * h];
+        unsafe {
+            ok(
+                (d.copy)(&Copy2D {
+                    src: CopySide {
+                        kind: 2,
+                        device: surface.ptr,
+                        pitch: surface.pitch as usize,
+                        ..Default::default()
+                    },
+                    dst: CopySide {
+                        kind: 1,
+                        host: actual.as_mut_ptr() as usize,
+                        pitch: w,
+                        ..Default::default()
+                    },
+                    width: w,
+                    height: h,
+                }),
+                "read test surface",
+            )?;
+        }
+        Ok(actual)
+    }
 
     #[test]
     #[ignore = "requires an NVIDIA GPU and driver"]
     fn offset_and_padded_nv12_tile() -> Result<()> {
-        let d = driver()?;
-        let _ctx = d.enter()?;
         let frame = Frame::allocate(2, 4)?;
-        let mut tile = Nv12Tile::new(2, 4)?;
+        let mut tile = Nv12Surface::new(2, 4)?;
         // Two rows of green above the tile, then a red row and a blue row.
         let rgba = [
             [0, 255, 0, 255],
@@ -134,56 +299,49 @@ mod tests {
         .into_iter()
         .flat_map(|pixel: [u8; 4]| pixel.repeat(2))
         .collect::<Vec<_>>();
-        unsafe {
-            ok(
-                (d.copy)(&Copy2D {
-                    src: CopySide {
-                        kind: 1,
-                        host: rgba.as_ptr() as usize,
-                        pitch: 8,
-                        ..Default::default()
-                    },
-                    dst: CopySide {
-                        kind: 2,
-                        device: frame.ptr,
-                        pitch: frame.pitch,
-                        ..Default::default()
-                    },
-                    width: 8,
-                    height: 4,
-                }),
-                "upload color fixture",
-            )?;
-        }
-        for (full, red, blue, u, v) in [(true, 54, 18, 177, 186), (false, 63, 32, 171, 179)] {
-            tile.convert(&frame, 2, full)?;
-            let mut actual = [0u8; 12];
-            unsafe {
-                ok(
-                    (d.copy)(&Copy2D {
-                        src: CopySide {
-                            kind: 2,
-                            device: tile.ptr,
-                            pitch: tile.pitch as usize,
-                            ..Default::default()
-                        },
-                        dst: CopySide {
-                            kind: 1,
-                            host: actual.as_mut_ptr() as usize,
-                            pitch: 2,
-                            ..Default::default()
-                        },
-                        width: 2,
-                        height: 6,
-                    }),
-                    "read test tile",
-                )?;
-            }
+        upload_rgba(&frame, &rgba)?;
+        for (color, red, blue, u, v) in [
+            (ColorSpace::Bt709Full, 54, 18, 177, 186),
+            (ColorSpace::Bt709Limited, 63, 32, 171, 179),
+            (ColorSpace::Bt601Limited, 81, 41, 165, 175),
+        ] {
+            tile.convert(frame.gpu_source(), 2, color, None)?;
+            let actual = download_nv12(&tile)?;
             assert_eq!(
                 actual,
                 [red, red, blue, blue, blue, blue, blue, blue, u, v, u, v]
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires an NVIDIA GPU and driver"]
+    fn bgra_input_non_16_padding_and_status_badge_blend() -> Result<()> {
+        // Test 320x200 source into 320x208 (non-16-aligned height clamping) with BGRA source + badge.
+        let (w, h) = (320u32, 200u32);
+        let frame = Frame::allocate(w, h)?;
+        // Fill frame with BGRA red = [0, 0, 255, 255] so BGRX->RGB interprets [B=0, G=0, R=255].
+        let bgra = [0u8, 0, 255, 255].repeat((w * h) as usize);
+        upload_rgba(&frame, &bgra)?;
+        let src = GpuSource::Linear {
+            ptr: frame.device_ptr(),
+            pitch: frame.pitch as u32,
+            width: w,
+            height: h,
+            bgra: true,
+        };
+        let badge = Stamp::status("Apple", 2);
+        let mut surface = Nv12Surface::new(w, h.next_multiple_of(16))?;
+        surface.convert(src, 0, ColorSpace::Bt601Limited, Some(&badge))?;
+        let nv12 = download_nv12(&surface)?;
+        let y_plane = &nv12[..surface.width as usize * surface.height as usize];
+        // Pure red in BT.601 limited has Y = 81.
+        assert_eq!(y_plane[0], 81);
+        // Padded rows 200..208 clamp to bottom row 199 (pure red -> Y=81).
+        assert_eq!(y_plane[207 * w as usize], 81);
+        // LowerLeft badge sits at x=12, y=200-32-12=156; blended pixel differs from 81.
+        assert_ne!(y_plane[156 * w as usize + 12], 81);
         Ok(())
     }
 }

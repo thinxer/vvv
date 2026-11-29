@@ -1,5 +1,5 @@
 use crate::nvenc::Nvenc;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use ironrdp_server::BitmapUpdate;
 use yuv::{
     YuvBiPlanarImageMut, YuvChromaSubsampling, YuvConversionMode, YuvRange, YuvStandardMatrix,
@@ -10,6 +10,21 @@ use yuv::{
 pub enum Encoder {
     ClearCodec,
     Nvenc(std::num::NonZeroU32),
+    /// Opt-in two-picture AVC444/AVC444v2 (experimental; currently triggers 0x200d on macOS Windows App).
+    Nvenc444(std::num::NonZeroU32),
+}
+
+impl Encoder {
+    pub(crate) fn bitrate(self) -> Option<std::num::NonZeroU32> {
+        match self {
+            Self::ClearCodec => None,
+            Self::Nvenc(rate) | Self::Nvenc444(rate) => Some(rate),
+        }
+    }
+
+    pub(crate) fn allows_avc444(self) -> bool {
+        matches!(self, Self::Nvenc444(_))
+    }
 }
 
 pub struct H264 {
@@ -27,12 +42,15 @@ impl H264 {
         full_chroma: Option<bool>,
     ) -> Option<Self> {
         let encoder = match full_chroma {
-            Some(_) => Nvenc::with_picture_rate(
-                width.checked_next_multiple_of(16)?,
-                height.checked_next_multiple_of(16)?,
-                avg_bitrate,
-                120,
-            ),
+            Some(_) => {
+                let per_view_rate =
+                    std::num::NonZeroU32::new((avg_bitrate.get() / 2).max(1)).unwrap();
+                Nvenc::new(
+                    width.checked_next_multiple_of(16)?,
+                    height.checked_next_multiple_of(16)?,
+                    per_view_rate,
+                )
+            }
             None => Nvenc::new(width, height, avg_bitrate),
         }
         .inspect_err(|e| eprintln!("NVENC: {e}"))
@@ -51,7 +69,10 @@ impl H264 {
         self.views.as_ref().map(|v| v.v2)
     }
 
-    pub fn encode_frame(&mut self, frame: &crate::Frame) -> Result<(&[u8], Option<&[u8]>)> {
+    pub(crate) fn encode_frame(
+        &mut self,
+        frame: &crate::SubmitFrame<'_>,
+    ) -> Result<(&[u8], Option<&[u8]>)> {
         if let Some(views) = &mut self.views {
             let size = views.pack(&frame.bitmap()?)?;
             let (y, uv) = views.main.split_at(size);
@@ -62,18 +83,24 @@ impl H264 {
             return Ok((&self.main_packet, Some(self.encoder.encode(y, uv)?)));
         }
         let packet = match frame {
-            crate::Frame::Gpu(f) => self.encode_gpu(f)?,
-            crate::Frame::Bitmap(f) => self.encode(f)?,
+            crate::SubmitFrame::Gpu(buf) => buf
+                .with_gpu_source(|src, badge| self.encoder.encode_gpu(src, badge))
+                .context("missing CUDA source for GPU frame")??,
+            crate::SubmitFrame::Observer(canvas) => {
+                canvas.with_gpu_source(|src| self.encoder.encode_gpu(src, None))?
+            }
+            crate::SubmitFrame::Bitmap(f) => self.encode(f)?,
         };
         Ok((packet, None))
     }
 
     pub fn set_bitrate(&mut self, target: u32) {
-        self.encoder.set_bitrate(target);
-    }
-
-    pub fn encode_gpu(&mut self, frame: &cuda_scanout::Frame) -> Result<&[u8]> {
-        self.encoder.encode_gpu(frame)
+        let rate = if self.views.is_some() {
+            (target / 2).max(1)
+        } else {
+            target
+        };
+        self.encoder.set_bitrate(rate);
     }
 
     pub fn encode(&mut self, frame: &BitmapUpdate) -> Result<&[u8]> {
@@ -92,5 +119,89 @@ impl H264 {
         )?;
         self.encoder
             .encode(self.nv12.y_plane.borrow(), self.nv12.uv_plane.borrow())
+    }
+}
+
+#[cfg(test)]
+fn annex_b_nals(data: &[u8]) -> Vec<&[u8]> {
+    let mut nals = Vec::new();
+    let mut i = 0;
+    while i + 3 <= data.len() {
+        let start = if i + 4 <= data.len() && data[i..i + 4] == [0, 0, 0, 1] {
+            i + 4
+        } else if data[i..i + 3] == [0, 0, 1] {
+            i + 3
+        } else {
+            i += 1;
+            continue;
+        };
+        let mut end = data.len();
+        let mut j = start;
+        while j + 3 <= data.len() {
+            if data[j..j + 3] == [0, 0, 1] {
+                end = if j > start && data[j - 1] == 0 {
+                    j - 1
+                } else {
+                    j
+                };
+                break;
+            }
+            j += 1;
+        }
+        if start < end {
+            nals.push(&data[start..end]);
+        }
+        i = end;
+    }
+    nals
+}
+
+/// Extract `(profile_idc, level_idc)` from the first H.264 SPS NAL unit in an Annex B buffer.
+#[cfg(test)]
+pub(crate) fn sps_profile_level(data: &[u8]) -> Option<(u8, u8)> {
+    annex_b_nals(data)
+        .into_iter()
+        .find(|nal| nal.len() >= 4 && (nal[0] & 0x1f) == 7)
+        .map(|sps| (sps[1], sps[3]))
+}
+
+/// Summarize Annex B NAL unit types and any SPS profile/level for diagnostics.
+#[cfg(test)]
+pub(crate) fn describe_annex_b(data: &[u8]) -> String {
+    let nals = annex_b_nals(data);
+    let types: Vec<String> = nals.iter().map(|n| (n[0] & 0x1f).to_string()).collect();
+    match sps_profile_level(data) {
+        Some((profile, level)) => format!("nals=[{}] profile={profile} level={level}", types.join(",")),
+        None => format!("nals=[{}]", types.join(",")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_annex_b_4byte_and_3byte_nals_and_sps() {
+        let bitstream = [
+            0, 0, 0, 1, 0x67, 100, 0x00, 42, 0xac, // SPS (type 7), profile 100, level 42
+            0, 0, 1, 0x68, 0xeb, // PPS (type 8)
+            0, 0, 0, 1, 0x06, 0x05, // SEI (type 6)
+            0, 0, 1, 0x65, 0x88, // IDR (type 5)
+        ];
+        assert_eq!(sps_profile_level(&bitstream), Some((100, 42)));
+        assert_eq!(
+            describe_annex_b(&bitstream),
+            "nals=[7,8,6,5] profile=100 level=42"
+        );
+    }
+
+    #[test]
+    fn handles_non_sps_annex_b_packet() {
+        let p_frame = [
+            0, 0, 0, 1, 0x06, 0x01, // SEI (type 6)
+            0, 0, 0, 1, 0x41, 0x9a, // non-IDR slice (type 1)
+        ];
+        assert_eq!(sps_profile_level(&p_frame), None);
+        assert_eq!(describe_annex_b(&p_frame), "nals=[6,1]");
     }
 }

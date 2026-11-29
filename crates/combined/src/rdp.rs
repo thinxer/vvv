@@ -25,9 +25,9 @@ impl InputDevice for Device {
 }
 
 impl DesktopOutput for Receiver {
-    fn publish_frame(&self, buffer: &DmabufBuffer) {
-        if let Some(gpu) = buffer.cuda() {
-            self.shared_gpu_frame(gpu.clone());
+    fn publish_frame(&self, buffer: &Arc<DmabufBuffer>) {
+        if buffer.is_gpu() {
+            self.shared_gpu_frame(buffer.clone());
         } else {
             let _ = buffer.with_read(|g| {
                 self.frame(

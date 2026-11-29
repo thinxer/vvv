@@ -13,8 +13,8 @@ pub struct GuestConfig {
 }
 
 impl GuestConfig {
-    /// Construct the launch command for the receiver's session directory.
-    /// Start the receiver first. The caller owns the resulting child process.
+    /// Construct the launch command for the session directory.
+    /// `start-session.sh` supervises `vvv-bridge` alongside `crosvm`. The caller owns the resulting child process.
     pub fn command(&self, workspace: &Path, session_dir: &Path) -> io::Result<Command> {
         let mut cmd = Command::new(workspace.canonicalize()?.join("guest/start-session.sh"));
         cmd.arg(std::path::absolute(session_dir)?)

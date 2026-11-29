@@ -29,6 +29,6 @@ vvv-rdp = { path = "../ironrdp", optional = true }
 vvv-session = { path = "../session", optional = true }
 bytes = { version = "1", optional = true }
 cuda-scanout = { path = "../cuda-scanout" }
-wayland-capture = { path = "../wayland-capture" }
+vvv-bridge = { path = "../bridge" }
 libc = "0.2"
 tracing = "0.1"

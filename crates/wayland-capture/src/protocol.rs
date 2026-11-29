@@ -278,6 +278,9 @@ impl Dispatch<wl_surface::WlSurface, ()> for Capture {
         state.written.remove(&surface.id());
         if let Some(Some(id)) = state.scanouts.remove(&surface.id()) {
             println!("removed scanout {id}");
+            if let super::Output::Stream { sink, .. } = &mut state.output {
+                sink.scanout_removed(id);
+            }
         }
     }
 }

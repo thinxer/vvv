@@ -7,7 +7,9 @@ use std::{
     sync::{Arc, Condvar, Mutex},
     time::{Duration, Instant},
 };
-use vvv_desktop::{CursorImage, DisplayLayout, Frame, Rect, monotonic_now};
+use vvv_desktop::{CursorImage, DisplayLayout, Frame, Rect};
+#[cfg(feature = "combined")]
+use vvv_desktop::monotonic_now;
 #[cfg(feature = "combined")]
 use {anyhow::Result, vvv_session::ViewerSeat};
 #[cfg(feature = "combined")]
@@ -75,23 +77,30 @@ impl Screen {
         }
     }
 
-    fn commit(&self, id: u32, buffer: DmabufBuffer) {
+    fn commit(&self, id: u32, buffer: DmabufBuffer, captured: Duration) {
         let mut handoff = self.displays.lock().unwrap();
         if !handoff.accepts(id, buffer.width, buffer.height) {
             return;
         }
-        self.publish(buffer, monotonic_now());
+        self.publish(buffer, captured);
         if handoff.active != Some(id) {
             handoff.active = Some(id);
             handoff.pending = None;
             self.display_changed.notify_all();
         }
     }
+
+    pub(super) fn remove_scanout(&self, id: u32) {
+        let mut handoff = self.displays.lock().unwrap();
+        if handoff.active == Some(id) {
+            handoff.active = None;
+            handoff.pending = None;
+        }
+    }
     pub(super) fn publish(&self, buffer: DmabufBuffer, captured: Duration) {
         let mut latest = self.latest.lock().unwrap();
         #[cfg(feature = "combined")]
         let (buffer, badge) = {
-            let mut buffer = buffer;
             let desired = self.views.get().and_then(|r| r.borrow().status());
             let previous = latest.as_ref().and_then(|f| f.badge.as_ref());
             let badge = desired.map(|key| {
@@ -114,22 +123,19 @@ impl Screen {
                 };
                 (key, stamp)
             });
-            if let Some((_, stamp)) = &badge
-                && let Err(e) = buffer.stamp_status(stamp)
-            {
-                tracing::warn!("status composition failed: {e:#}");
-                return;
-            }
+            let buffer = Arc::new(buffer.with_badge(badge.as_ref().map(|(_, s)| s.clone())));
             if let Some(output) = self.output.get().and_then(|r| r.upgrade()) {
                 output.publish_frame(&buffer);
             }
             (buffer, badge)
         };
+        #[cfg(not(feature = "combined"))]
+        let buffer = Arc::new(buffer);
         let seq = latest.as_ref().map_or(1, |s| s.seq + 1);
         *latest = Some(Scanout {
             seq,
             captured,
-            buffer: Arc::new(buffer),
+            buffer,
             #[cfg(feature = "combined")]
             badge,
         });
@@ -191,7 +197,7 @@ impl Screen {
 
 #[cfg(feature = "combined")]
 pub(super) trait DesktopOutput: Send + Sync {
-    fn publish_frame(&self, buffer: &DmabufBuffer);
+    fn publish_frame(&self, buffer: &Arc<DmabufBuffer>);
     fn publish_cursor(
         &self,
         size: (u32, u32),
@@ -297,14 +303,9 @@ pub(super) fn start_view_updates(screen: &Arc<Screen>, seat: &Arc<ViewerSeat>) -
                 }
                 screen.changed.notify_all();
             } else {
-                let clean = last
-                    .buffer
-                    .clean_copy(last.badge.as_ref().map(|(_, stamp)| stamp.as_ref()));
+                let base = last.buffer.without_badge();
                 drop(latest);
-                match clean {
-                    Ok(buffer) => screen.publish(buffer, monotonic_now()),
-                    Err(e) => tracing::warn!("refreshing viewer status: {e:#}"),
-                }
+                screen.publish(base, monotonic_now());
             }
         }
     });

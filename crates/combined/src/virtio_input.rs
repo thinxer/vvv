@@ -1,25 +1,15 @@
 use anyhow::Result;
 use apple_screen_sharing::input::pointer::{Axis, PtrAction};
-use std::io::{ErrorKind, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use vvv_bridge::{InputDevice, InputSender};
 
 pub struct VirtioInput {
-    listener: UnixListener,
-    path: PathBuf,
-    stream: Mutex<Option<UnixStream>>,
+    sender: InputSender,
+    device: InputDevice,
 }
 
 impl VirtioInput {
-    pub fn bind(path: &Path) -> Result<Self> {
-        let listener = UnixListener::bind(path)?;
-        listener.set_nonblocking(true)?;
-        Ok(Self {
-            listener,
-            path: path.to_owned(),
-            stream: Mutex::new(None),
-        })
+    pub fn new(sender: InputSender, device: InputDevice) -> Self {
+        Self { sender, device }
     }
 
     pub fn key(&self, code: u32, down: bool) -> Result<()> {
@@ -75,25 +65,8 @@ impl VirtioInput {
 
     pub(super) fn report(&self, mut packet: Vec<u8>) -> Result<()> {
         packet.extend([0; 8]); // SYN_REPORT ends one virtio input report.
-        let mut stream = self.stream.lock().unwrap();
-        match self.listener.accept() {
-            Ok((new, _)) => *stream = Some(new),
-            Err(e) if e.kind() == ErrorKind::WouldBlock => (),
-            Err(e) => return Err(e.into()),
-        }
-        if let Some(client) = stream.as_mut() {
-            if let Err(e) = client.write_all(&packet) {
-                *stream = None;
-                return Err(e.into());
-            }
-        }
+        self.sender.send(self.device, &packet)?;
         Ok(())
-    }
-}
-
-impl Drop for VirtioInput {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
     }
 }
 
@@ -101,14 +74,16 @@ impl Drop for VirtioInput {
 mod tests {
     use super::*;
     use apple_screen_sharing::input::{ScrollEvent, pointer::PointerEngine};
-    use std::io::Read;
+    use std::os::fd::AsFd;
+    use std::os::unix::net::UnixStream;
 
     #[test]
     fn one_point_trackpad_motion_reaches_the_tablet_without_a_detent() -> Result<()> {
-        let path = std::env::temp_dir().join(format!("vvv-wheel-{}.sock", std::process::id()));
-        let tablet = VirtioInput::bind(&path)?;
-        let mut guest = UnixStream::connect(&path)?;
-        guest.set_read_timeout(Some(std::time::Duration::from_secs(1)))?;
+        let (tx, rx) = UnixStream::pair()?;
+        rx.set_read_timeout(Some(std::time::Duration::from_secs(1)))?;
+        let sender = InputSender::new();
+        sender.attach(tx);
+        let tablet = VirtioInput::new(sender, InputDevice::Tablet);
         let mut pointer = PointerEngine::new(Default::default(), 800, 600);
         let actions = pointer.scroll(&ScrollEvent {
             flags: 2,
@@ -117,8 +92,11 @@ mod tests {
             ..Default::default()
         });
         tablet.pointer(&mut Default::default(), actions)?;
-        let mut report = [0; 24];
-        guest.read_exact(&mut report)?;
+        let (tag, flags, report, fd) = vvv_bridge::protocol::read_frame(rx.as_fd())?.unwrap();
+        assert_eq!(tag, vvv_bridge::protocol::TAG_INPUT);
+        assert_eq!(flags, InputDevice::Tablet as u8);
+        assert!(fd.is_none());
+        assert_eq!(report.len(), 24);
         assert_eq!(&report[..8], &[2, 0, 11, 0, 8, 0, 0, 0]);
         assert_eq!(&report[8..16], &[2, 0, 12, 0, 248, 255, 255, 255]);
         assert_eq!(&report[16..], &[0; 8]);
