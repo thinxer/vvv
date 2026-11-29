@@ -600,7 +600,11 @@ impl Session {
             .encoder
             .update_rects(self.source.frame(), &self.pf, self.encoding, rects)?;
         self.stats.encode += t0.elapsed();
+        let send_start = std::time::Instant::now();
         self.out.send(&msg).await?;
+        if self.encoding == super::encode::ENC_MVS {
+            self.encoder.observe_mvs_write(msg.len(), send_start.elapsed());
+        }
         self.stats.updates += 1;
         self.stats.bytes += msg.len() as u64;
         self.stats.rects += rects.len() as u64;

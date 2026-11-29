@@ -118,7 +118,7 @@ static BASIS: LazyLock<[[f32; 8]; 8]> = LazyLock::new(|| {
     })
 });
 
-fn dct(bits: &mut Bits, tile: &[u32; 64], previous: &mut [i32; 3]) {
+fn dct(bits: &mut Bits, tile: &[u32; 64], previous: &mut [i32; 3], coefficients: usize) {
     let mut rows = [[0.; 8]; 8];
     let mut sums = [0; 3];
     for (row, pixels) in tile.chunks_exact(8).enumerate() {
@@ -146,7 +146,7 @@ fn dct(bits: &mut Bits, tile: &[u32; 64], previous: &mut [i32; 3]) {
     }
     *previous = dc;
     let mut ac = [0; 64];
-    for (k, &pos) in ZIGZAG.iter().enumerate().skip(1) {
+    for (k, &pos) in ZIGZAG.iter().take(coefficients).enumerate().skip(1) {
         let (u, v) = (pos % 8, pos / 8);
         let q = f32::from(LUMA_QUANT[pos]);
         let coeff: f32 = rows.iter().zip(&BASIS[v]).map(|(r, b)| r[u] * b).sum();
@@ -161,7 +161,12 @@ fn dct(bits: &mut Bits, tile: &[u32; 64], previous: &mut [i32; 3]) {
     } // end of block
 }
 
-fn encode_tile(tile: &[u32; 64], body: &mut Bits, predictor: &mut [i32; 3]) -> u32 {
+fn encode_tile(
+    tile: &[u32; 64],
+    body: &mut Bits,
+    predictor: &mut [i32; 3],
+    coefficients: usize,
+) -> u32 {
     let a = tile[0];
     let Some(&b) = tile.iter().find(|&&p| p != a) else {
         if a == 0xffffff {
@@ -172,7 +177,7 @@ fn encode_tile(tile: &[u32; 64], body: &mut Bits, predictor: &mut [i32; 3]) -> u
         return 4;
     };
     if tile.iter().any(|&p| p != a && p != b) {
-        dct(body, tile, predictor);
+        dct(body, tile, predictor, coefficients);
         return 5;
     }
     body.put(2, 2);
@@ -204,7 +209,12 @@ fn command(bits: &mut Bits, opcode: u32, count: u32) {
     }
 }
 
-pub(super) fn encode(out: &mut Vec<u8>, frame: &Frame, (x, y, w, h): (u16, u16, u16, u16)) {
+pub(super) fn encode(
+    out: &mut Vec<u8>,
+    frame: &Frame,
+    (x, y, w, h): (u16, u16, u16, u16),
+    coefficients: usize,
+) {
     let mut header = Bits::default();
     let mut body = Bits::default();
     header.put(0, 1);
@@ -236,7 +246,7 @@ pub(super) fn encode(out: &mut Vec<u8>, frame: &Frame, (x, y, w, h): (u16, u16, 
             {
                 2
             } else {
-                encode_tile(&tile, &mut body, &mut predictor)
+                encode_tile(&tile, &mut body, &mut predictor, coefficients)
             };
             if run > 0 && (op != opcode || run == 16) {
                 command(&mut header, opcode, run);
@@ -278,7 +288,10 @@ mod tests {
                 .collect(),
         };
         let mut output = Vec::new();
-        encode(&mut output, &frame, (0, 0, 8, 8));
+        encode(&mut output, &frame, (0, 0, 8, 8), 64);
+        let mut reduced = Vec::new();
+        encode(&mut reduced, &frame, (0, 0, 8, 8), 6);
+        assert!(reduced.len() < output.len());
         assert_eq!(
             output,
             [
