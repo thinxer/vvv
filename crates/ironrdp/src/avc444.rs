@@ -1,0 +1,76 @@
+//! MS-RDPEGFX 3.3.8.3: split a full chroma image into two 4:2:0 pictures.
+use anyhow::Result;
+use ironrdp_server::BitmapUpdate;
+use yuv::{
+    YuvChromaSubsampling, YuvConversionMode, YuvPlanarImageMut, YuvRange, YuvStandardMatrix,
+    bgra_to_yuv444,
+};
+
+pub struct Views {
+    pub v2: bool,
+    source: YuvPlanarImageMut<'static, u8>,
+    pub main: Vec<u8>,
+    pub auxiliary: Vec<u8>,
+}
+
+impl Views {
+    pub fn new(w: u16, h: u16, v2: bool) -> Self {
+        let size = usize::from(w).next_multiple_of(16) * usize::from(h).next_multiple_of(16);
+        Self {
+            v2,
+            source: YuvPlanarImageMut::alloc(w.into(), h.into(), YuvChromaSubsampling::Yuv444),
+            main: vec![0; size * 3 / 2],
+            auxiliary: vec![0; size * 3 / 2],
+        }
+    }
+
+    pub fn pack(&mut self, frame: &BitmapUpdate) -> Result<usize> {
+        bgra_to_yuv444(
+            &mut self.source,
+            &frame.data,
+            frame.stride.get().try_into()?,
+            YuvRange::Limited,
+            YuvStandardMatrix::Bt601,
+            YuvConversionMode::Balanced,
+        )?;
+        let w = self.source.width as usize;
+        let h = self.source.height as usize;
+        let pitch = w.next_multiple_of(16);
+        let rows = h.next_multiple_of(16);
+        let size = pitch * rows;
+        let (main_y, main_uv) = self.main.split_at_mut(size);
+        let (aux_y, aux_uv) = self.auxiliary.split_at_mut(size);
+        let luma = self.source.y_plane.borrow();
+        for (y, dst) in main_y.chunks_exact_mut(pitch).enumerate() {
+            let start = y.min(h - 1) * w;
+            dst[..w].copy_from_slice(&luma[start..start + w]);
+            dst[w..].fill(luma[start + w - 1]);
+        }
+        for (component, src) in [self.source.u_plane.borrow(), self.source.v_plane.borrow()]
+            .into_iter()
+            .enumerate()
+        {
+            for y in (0..rows).step_by(2) {
+                for x in (0..pitch).step_by(2) {
+                    let pos = y.min(h - 2) * w + x.min(w - 2);
+                    let [a, b, c, d] = [src[pos], src[pos + 1], src[pos + w], src[pos + w + 1]];
+                    let uv = y / 2 * pitch + x;
+                    main_uv[uv + component] =
+                        ((u16::from(a) + u16::from(b) + u16::from(c) + u16::from(d)) / 4) as u8;
+                    if self.v2 {
+                        let column = x / 2 + component * pitch / 2;
+                        aux_y[y * pitch + column] = b;
+                        aux_y[(y + 1) * pitch + column] = d;
+                        let chroma_column = x / 4 + component * pitch / 4;
+                        aux_uv[y / 2 * pitch + 2 * chroma_column + (x / 2) % 2] = c;
+                    } else {
+                        let row = y / 16 * 16 + (y % 16) / 2 + component * 8;
+                        aux_y[row * pitch + x..row * pitch + x + 2].copy_from_slice(&[c, d]);
+                        aux_uv[uv + component] = b;
+                    }
+                }
+            }
+        }
+        Ok(size)
+    }
+}
