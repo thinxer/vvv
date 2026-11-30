@@ -5,7 +5,7 @@ use std::{
     os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd},
     ptr,
 };
-use wayland_capture::Dmabuf;
+use crate::Dmabuf;
 
 pub const HEADER_LEN: usize = 8;
 pub const MAX_PAYLOAD_LEN: usize = 256 * 1024 * 1024;

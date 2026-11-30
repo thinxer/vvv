@@ -17,23 +17,16 @@ KEYBOARD_ARGS=(--display-window-keyboard)
 if [ -n "${CROSVM_KEYBOARD_SOCK:-}" ]; then
   KEYBOARD_ARGS=(--input "keyboard[path=$CROSVM_KEYBOARD_SOCK]")
 fi
-GPU_ARGS=()
-if [ -n "${CROSVM_VHOST_GPU_SOCK:-}" ]; then
-  GPU_ARGS=(--vhost-user "type=gpu,socket=$CROSVM_VHOST_GPU_SOCK,max-queue-size=256")
-  case "$CMDLINE" in
-    *MESA_LOADER_DRIVER_OVERRIDE=*) ;;
-    *) CMDLINE="$CMDLINE systemd.setenv=MESA_LOADER_DRIVER_OVERRIDE=zink" ;;
-  esac
-  case "$CMDLINE" in
-    *LIBGL_KOPPER_DISABLE=*) ;;
-    *) CMDLINE="$CMDLINE systemd.setenv=LIBGL_KOPPER_DISABLE=1" ;;
-  esac
-else
-  GPU_ARGS=(
-    --gpu "${CROSVM_GPU_ARGS:-backend=2d,displays=[[mode=windowed[1280,720],dpi=[96,96]]]}"
-    --wayland-sock "${CROSVM_WAYLAND_SOCK:-$ROOT/guest/frames.sock}"
-  )
-fi
+: "${CROSVM_VHOST_GPU_SOCK:?set CROSVM_VHOST_GPU_SOCK (launch via guest/start-session.sh)}"
+GPU_ARGS=(--vhost-user "type=gpu,socket=$CROSVM_VHOST_GPU_SOCK,max-queue-size=256")
+case "$CMDLINE" in
+  *MESA_LOADER_DRIVER_OVERRIDE=*) ;;
+  *) CMDLINE="$CMDLINE systemd.setenv=MESA_LOADER_DRIVER_OVERRIDE=zink" ;;
+esac
+case "$CMDLINE" in
+  *LIBGL_KOPPER_DISABLE=*) ;;
+  *) CMDLINE="$CMDLINE systemd.setenv=LIBGL_KOPPER_DISABLE=1" ;;
+esac
 initrd_args=()
 if [[ -n ${CROSVM_INITRD-"$ROOT/guest/initramfs-arm64.img"} ]]; then
     initrd_args+=(--initrd "${CROSVM_INITRD-"$ROOT/guest/initramfs-arm64.img"}")

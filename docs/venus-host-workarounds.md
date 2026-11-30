@@ -18,8 +18,7 @@ Tested reference stack:
 
 - **Host:** AArch64 Linux, NVIDIA GB10, driver `580.178.04` (`nvidia-drm.modeset=1`).
 - **Guest (unmodified image):** Vanilla Arch Linux KDE arm64 (`Linux 7.3.4`, `Mesa 26.2.7`, `KWin 6.8.3`, `Qt 6.12.0`).
-- **Phase 1 `virglrenderer` fallback:** Base commit `29a4b623a8a15416fa12ab21a1982f75bb6b67e4`, patched with [`patches/virglrenderer-venus-nvidia.patch`](../patches/virglrenderer-venus-nvidia.patch) and built with:
-  `-Dbuildtype=release -Dvrend=false -Dplatforms=[] -Dvenus=true -Drender-server-mode=thread -Drender-server-worker=thread -Dtests=false`.
+- **Phase 1 `virglrenderer` fallback:** Base commit `29a4b623a8a15416fa12ab21a1982f75bb6b67e4`. Its Phase 1 NVIDIA patch was retired once all workarounds were migrated into [`crates/venus-renderer/src/nvidia_quirks.rs`](../crates/venus-renderer/src/nvidia_quirks.rs).
 
 Every host-side change sits at a contract mismatch between adjacent layers. They divide into **structurally necessary adapters**, **capability shims**, and **pure policy/driver workarounds**.
 
@@ -118,27 +117,6 @@ Setting `systemd.setenv=LIBGL_KOPPER_DISABLE=1` on the guest kernel command line
 Mesa `26.2.7` `vn_wsi_init()` checks `renderer_driver_version <= 0x938c003f` (`590.48.0.63`) on NVIDIA physical devices (`VK_DRIVER_ID_NVIDIA_PROPRIETARY`) and forces `wsi_device_options.sw_device = true`. On host NVIDIA `580.178.04`, that forces native Vulkan apps onto CPU readback `wl_shm` (under Wayland) or unthrottled `MIT-SHM` / `XPutImage` (under XWayland): Wayland `VK_PRESENT_MODE_FIFO_KHR` (`vkgears`) misses the 60 Hz frame budget (`30–41 FPS`), while XWayland Vulkan/GLX skips DRI3 `PresentPixmap` vsync (`~80–89 FPS`).
 
 When `is_nvidia` (`0x10de` prior to `#3` remap) and `nv_linear_color_attachment` quirks are active, [`floor_driver_version_for_dmabuf_wsi()`](../crates/venus-renderer/src/nvidia_quirks.rs) raises `VkPhysicalDeviceProperties::driverVersion` to `0x938c0040` (`590.48.01`) in both `GetPhysicalDeviceProperties` and `GetPhysicalDeviceProperties2`. This enables zero-copy `zwp_linux_dmabuf_v1` Wayland WSI and DRI3 `PresentPixmap` vsync (`~58–59 FPS` locked to the virtual monitor's 60 Hz EDID), while Mesa Venus continues overwriting the application-visible `driverVersion` with `26.2.7`.
-
----
-
-## Reproducing the Patched `virglrenderer` Build
-
-With the upstream `virglrenderer` checkout at commit `29a4b623a8a15416fa12ab21a1982f75bb6b67e4` and the [`localhost/vvv-crosvm-venus`](../containers/Dockerfile) Podman image:
-
-```sh
-git -C virglrenderer apply patches/virglrenderer-venus-nvidia.patch
-./tools/podman run --rm --userns keep-id -v "$PWD:/workspace" -w /workspace/virglrenderer \
-  localhost/vvv-crosvm-venus sh -c '
-    rm -rf build-venus-only &&
-    meson setup build-venus-only -Dbuildtype=release -Dvrend=false -Dplatforms=[] \
-      -Dvenus=true -Drender-server-mode=thread -Drender-server-worker=thread -Dtests=false &&
-    ninja -C build-venus-only
-  '
-cp virglrenderer/build-venus-only/src/libvirglrenderer.so.1.11.0 runtime/lib/
-ln -sf libvirglrenderer.so.1.11.0 runtime/lib/libvirglrenderer.so.1
-```
-
-The resulting `runtime/lib/libvirglrenderer.so.1` links only against `linux-vdso.so.1`, `libc.so.6`, and `/lib/ld-linux-aarch64.so.1`.
 
 ---
 

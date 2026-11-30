@@ -16,6 +16,5 @@ path = "src/main.rs"
 [dependencies]
 vhost-gpu = { path = "../vhost-gpu" }
 venus-renderer = { path = "../venus-renderer" }
-wayland-capture = { path = "../wayland-capture" }
 libc = "0.2"
 rustix = { version = "1", features = ["event"] }

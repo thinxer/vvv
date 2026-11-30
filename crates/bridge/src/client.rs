@@ -12,7 +12,7 @@ use std::{
     path::Path,
     sync::{Arc, Mutex},
 };
-use wayland_capture::Dmabuf;
+use crate::Dmabuf;
 
 #[derive(Debug)]
 pub enum BridgeEvent {

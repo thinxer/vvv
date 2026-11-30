@@ -17,7 +17,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 use vhost_gpu::{DisplaySink, DmabufInfo, VenusBackend, VhostGpuServer};
-use wayland_capture::Dmabuf;
+use crate::Dmabuf;
 
 const MAX_CONTROL_QUEUE: usize = 256;
 
@@ -523,15 +523,7 @@ impl DisplaySink for BridgeSink {
     }
 
     fn import_dmabuf(&mut self, id: u64, dmabuf: &DmabufInfo, fd: BorrowedFd<'_>) -> io::Result<()> {
-        let converted = Dmabuf {
-            width: dmabuf.width,
-            height: dmabuf.height,
-            fourcc: dmabuf.fourcc,
-            stride: dmabuf.stride,
-            offset: dmabuf.offset,
-            modifier: dmabuf.modifier,
-        };
-        self.state.borrow_mut().import_dmabuf(id, &converted, fd)
+        self.state.borrow_mut().import_dmabuf(id, dmabuf, fd)
     }
 
     fn frame_dmabuf(&mut self, display: u32, id: u64) -> io::Result<()> {
