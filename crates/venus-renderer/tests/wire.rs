@@ -1,0 +1,519 @@
+use core::ffi::{c_char, c_void, CStr};
+use std::ptr;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+
+use venus_renderer::cs::{CsDecoder, CsEncoder, HandleLookup, NoopHandleLookup};
+use venus_renderer::generated::vk_sys::*;
+use venus_renderer::generated::wire_commands::{
+    vn_dispatch_command, Cmd_vkEnumeratePhysicalDevices, Cmd_vkGetPipelineCacheData, VenusDispatch,
+    VK_COMMAND_GENERATE_REPLY_BIT_EXT,
+};
+use venus_renderer::generated::wire_structs::*;
+
+fn make_encoder_decoder() -> (Arc<AtomicBool>, CsEncoder, CsDecoder) {
+    let fatal = Arc::new(AtomicBool::new(false));
+    let enc = CsEncoder::new(fatal.clone());
+    let dec = CsDecoder::new(fatal.clone());
+    (fatal, enc, dec)
+}
+
+#[test]
+fn temp_pool_growth_reset_gc_and_saved_state() {
+    let (_fatal, _enc, mut dec) = make_encoder_decoder();
+
+    // Small allocs inside initial 4 KiB chunk.
+    let p1 = dec.alloc_raw(64);
+    assert!(!p1.is_null());
+    assert_eq!(p1 as usize % 8, 0);
+
+    // Save state before simulating nested vkExecuteCommandStreamsMESA.
+    let outer_stream = [1u8; 16];
+    unsafe { dec.set_stream(outer_stream.as_ptr(), outer_stream.len()) };
+    assert_eq!(dec.remaining(), 16);
+    assert!(!dec.has_saved_state());
+    dec.save_state();
+    assert!(dec.has_saved_state());
+
+    let inner_stream = [2u8; 8];
+    unsafe { dec.set_stream(inner_stream.as_ptr(), inner_stream.len()) };
+    assert_eq!(dec.remaining(), 8);
+
+    // Grow across >4 KiB chunks.
+    let big1 = dec.alloc_raw(3000);
+    let big2 = dec.alloc_raw(6000);
+    let big3 = dec.alloc_blob(0);
+    assert!(!big1.is_null());
+    assert!(!big2.is_null());
+    assert!(!big3.is_null());
+
+    // Zero-initialized by TempPool.
+    unsafe {
+        assert_eq!(*big2, 0);
+        *big2.add(100) = 0x5a;
+    }
+
+    dec.reset_temp_pool();
+    dec.restore_state();
+    assert!(!dec.has_saved_state());
+    assert_eq!(dec.remaining(), 16);
+
+    dec.reset();
+    assert_eq!(dec.remaining(), 0);
+    let after_gc = dec.alloc_raw(4096);
+    assert!(!after_gc.is_null());
+    assert!(!dec.get_fatal());
+}
+
+#[test]
+fn scalar_padding_packed_arrays_size_t_strings_and_c_arrays() {
+    let (_fatal, enc, mut dec) = make_encoder_decoder();
+    let mut buf = vec![0u8; 4096];
+    unsafe { enc.set_stream(1, buf.as_mut_ptr(), buf.len(), 0, buf.len()) };
+
+    {
+        let mut g = enc.acquire().unwrap();
+        // u8 / u16 scalars occupy 4 bytes on the wire.
+        g.write_u8(0xab);
+        g.write_u16(0xcdef);
+        // Packed u8 array: 5 bytes -> 8 bytes aligned.
+        let bytes = [1u8, 2, 3, 4, 5];
+        g.write_u8_array(bytes.as_ptr(), bytes.len());
+        // Packed u16 array: 3 * 2 = 6 bytes -> 8 bytes aligned.
+        let shorts = [0x1111u16, 0x2222, 0x3333];
+        g.write_u16_array(shorts.as_ptr(), shorts.len());
+        // size_t on wire is u64.
+        g.write_u64(0x1234_5678_9abc_def0);
+    }
+
+    unsafe { dec.set_stream(buf.as_ptr(), 4 + 4 + 8 + 8 + 8) };
+    assert_eq!(dec.read_u8(), 0xab);
+    assert_eq!(dec.read_u16(), 0xcdef);
+    let mut out_b = [0u8; 5];
+    dec.read_u8_array(out_b.as_mut_ptr(), 5);
+    assert_eq!(out_b, [1, 2, 3, 4, 5]);
+    let mut out_s = [0u16; 3];
+    dec.read_u16_array(out_s.as_mut_ptr(), 3);
+    assert_eq!(out_s, [0x1111, 0x2222, 0x3333]);
+    assert_eq!(dec.read_u64(), 0x1234_5678_9abc_def0);
+    assert_eq!(dec.remaining(), 0);
+    assert!(!dec.get_fatal());
+
+    // VkInstanceCreateInfo: strings (`const char*`), string arrays (`const char* const*`), `VkApplicationInfo`.
+    enc.seek_stream(0);
+    let app_name = c"vvv-app";
+    let engine_name = c"zink";
+    let ext0 = c"VK_EXT_command_serialization";
+    let ext1 = c"VK_MESA_venus_protocol";
+    let ext_ptrs = [ext0.as_ptr(), ext1.as_ptr()];
+    let app = VkApplicationInfo {
+        sType: VK_STRUCTURE_TYPE_APPLICATION_INFO,
+        pNext: ptr::null(),
+        pApplicationName: app_name.as_ptr(),
+        applicationVersion: 1,
+        pEngineName: engine_name.as_ptr(),
+        engineVersion: 2,
+        apiVersion: VK_API_VERSION_1_3,
+    };
+    let ci = VkInstanceCreateInfo {
+        sType: VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+        pNext: ptr::null(),
+        flags: 0,
+        pApplicationInfo: &app,
+        enabledLayerCount: 0,
+        ppEnabledLayerNames: ptr::null(),
+        enabledExtensionCount: 2,
+        ppEnabledExtensionNames: ext_ptrs.as_ptr(),
+    };
+    {
+        let mut g = enc.acquire().unwrap();
+        unsafe { vn_encode_VkInstanceCreateInfo(&mut g, &ci) };
+    }
+
+    unsafe { dec.set_stream(buf.as_ptr(), buf.len()) };
+    let mut out_ci = VkInstanceCreateInfo::default();
+    unsafe { vn_decode_VkInstanceCreateInfo_temp(&mut dec, &NoopHandleLookup, &mut out_ci) };
+    assert!(!dec.get_fatal());
+    assert!(!out_ci.pApplicationInfo.is_null());
+    unsafe {
+        let ai = &*out_ci.pApplicationInfo;
+        assert_eq!(CStr::from_ptr(ai.pApplicationName), app_name);
+        assert_eq!(CStr::from_ptr(ai.pEngineName), engine_name);
+        assert_eq!(ai.apiVersion, VK_API_VERSION_1_3);
+        assert_eq!(out_ci.enabledExtensionCount, 2);
+        let e0 = *out_ci.ppEnabledExtensionNames.add(0);
+        let e1 = *out_ci.ppEnabledExtensionNames.add(1);
+        assert_eq!(CStr::from_ptr(e0), ext0);
+        assert_eq!(CStr::from_ptr(e1), ext1);
+    }
+
+    // Fixed char[N] via VkExtensionProperties (static size VK_MAX_EXTENSION_NAME_SIZE).
+    enc.seek_stream(0);
+    let mut ep = VkExtensionProperties::default();
+    let msg = b"VK_KHR_timeline_semaphore\0";
+    for (i, &b) in msg.iter().enumerate() {
+        ep.extensionName[i] = b as c_char;
+    }
+    ep.specVersion = 2;
+    {
+        let mut g = enc.acquire().unwrap();
+        unsafe { vn_encode_VkExtensionProperties(&mut g, &ep) };
+    }
+    unsafe { dec.set_stream(buf.as_ptr(), buf.len()) };
+    let mut out_ep = VkExtensionProperties::default();
+    unsafe { vn_decode_VkExtensionProperties_temp(&mut dec, &NoopHandleLookup, &mut out_ep) };
+    assert!(!dec.get_fatal());
+    assert_eq!(out_ep.specVersion, 2);
+    unsafe {
+        assert_eq!(
+            CStr::from_ptr(out_ep.extensionName.as_ptr()),
+            c"VK_KHR_timeline_semaphore"
+        );
+    }
+}
+
+#[test]
+fn pnext_chain_preorder_and_postorder_roundtrip() {
+    let (_fatal, enc, mut dec) = make_encoder_decoder();
+    let mut buf = vec![0u8; 8192];
+    unsafe { enc.set_stream(1, buf.as_mut_ptr(), buf.len(), 0, buf.len()) };
+
+    let mut id_props = VkPhysicalDeviceIDProperties {
+        sType: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES,
+        pNext: ptr::null_mut(),
+        deviceUUID: [0x11; 16],
+        driverUUID: [0x22; 16],
+        deviceLUID: [0x33; 8],
+        deviceNodeMask: 0x04,
+        deviceLUIDValid: VK_TRUE,
+    };
+    let mut props2 = VkPhysicalDeviceProperties2 {
+        sType: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+        pNext: (&mut id_props as *mut VkPhysicalDeviceIDProperties).cast::<c_void>(),
+        properties: VkPhysicalDeviceProperties::default(),
+    };
+    props2.properties.vendorID = 0x1af4;
+    props2.properties.deviceID = 0x1050;
+
+    {
+        let mut g = enc.acquire().unwrap();
+        unsafe { vn_encode_VkPhysicalDeviceProperties2(&mut g, &props2) };
+    }
+
+    unsafe { dec.set_stream(buf.as_ptr(), buf.len()) };
+    let mut out = VkPhysicalDeviceProperties2::default();
+    unsafe { vn_decode_VkPhysicalDeviceProperties2_temp(&mut dec, &NoopHandleLookup, &mut out) };
+    assert!(!dec.get_fatal());
+    assert_eq!(out.properties.vendorID, 0x1af4);
+    assert_eq!(out.properties.deviceID, 0x1050);
+    assert!(!out.pNext.is_null());
+    unsafe {
+        let out_id = &*out.pNext.cast::<VkPhysicalDeviceIDProperties>();
+        assert_eq!(out_id.sType, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES);
+        assert!(out_id.pNext.is_null());
+        assert_eq!(out_id.deviceUUID, [0x11; 16]);
+        assert_eq!(out_id.driverUUID, [0x22; 16]);
+        assert_eq!(out_id.deviceLUID, [0x33; 8]);
+        assert_eq!(out_id.deviceNodeMask, 0x04);
+        assert_eq!(out_id.deviceLUIDValid, VK_TRUE);
+    }
+}
+
+#[test]
+fn partial_structs_and_host_address_range_order() {
+    let (_fatal, enc, mut dec) = make_encoder_decoder();
+    let mut buf = vec![0u8; 4096];
+    unsafe { enc.set_stream(1, buf.as_mut_ptr(), buf.len(), 0, buf.len()) };
+
+    // 1. VkPhysicalDeviceMemoryProperties partial wire writes 32u64 + 16u64 array prefixes.
+    {
+        let mut g = enc.acquire().unwrap();
+        g.write_array_size(VK_MAX_MEMORY_TYPES as u64);
+        g.write_array_size(VK_MAX_MEMORY_HEAPS as u64);
+    }
+    unsafe { dec.set_stream(buf.as_ptr(), 16) };
+    let mut mem_props = VkPhysicalDeviceMemoryProperties::default();
+    unsafe {
+        vn_decode_VkPhysicalDeviceMemoryProperties_partial_temp(
+            &mut dec,
+            &NoopHandleLookup,
+            &mut mem_props,
+        )
+    };
+    assert!(!dec.get_fatal());
+    assert_eq!(dec.remaining(), 0);
+
+    // 2. VkPhysicalDeviceGroupProperties partial wire: sType, pNext=null, array_size(32), 32 u64s.
+    enc.seek_stream(0);
+    {
+        let mut g = enc.acquire().unwrap();
+        g.write_i32(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GROUP_PROPERTIES);
+        g.write_simple_pointer(false);
+        g.write_array_size(VK_MAX_DEVICE_GROUP_SIZE as u64);
+        for i in 0..(VK_MAX_DEVICE_GROUP_SIZE as u64) {
+            g.write_u64(100 + i);
+        }
+    }
+    unsafe { dec.set_stream(buf.as_ptr(), 4 + 8 + 8 + 32 * 8) };
+    let mut grp = VkPhysicalDeviceGroupProperties::default();
+    unsafe {
+        vn_decode_VkPhysicalDeviceGroupProperties_partial_temp(&mut dec, &NoopHandleLookup, &mut grp)
+    };
+    assert!(!dec.get_fatal());
+    assert_eq!(dec.remaining(), 0);
+    assert_eq!(grp.physicalDevices[0] as usize as u64, 100);
+    assert_eq!(grp.physicalDevices[31] as usize as u64, 131);
+
+    // 3. VkDrmFormatModifierPropertiesListEXT full & partial roundtrip.
+    enc.seek_stream(0);
+    let mut mods = [
+        VkDrmFormatModifierPropertiesEXT {
+            drmFormatModifier: 0,
+            drmFormatModifierPlaneCount: 1,
+            drmFormatModifierTilingFeatures: 0x0f,
+        },
+        VkDrmFormatModifierPropertiesEXT {
+            drmFormatModifier: 0x0300_0000_00e0_8014,
+            drmFormatModifierPlaneCount: 2,
+            drmFormatModifierTilingFeatures: 0xff,
+        },
+    ];
+    let list = VkDrmFormatModifierPropertiesListEXT {
+        sType: VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT,
+        pNext: ptr::null_mut(),
+        drmFormatModifierCount: 2,
+        pDrmFormatModifierProperties: mods.as_mut_ptr(),
+    };
+    {
+        let mut g = enc.acquire().unwrap();
+        unsafe { vn_encode_VkDrmFormatModifierPropertiesListEXT(&mut g, &list) };
+    }
+    unsafe { dec.set_stream(buf.as_ptr(), buf.len()) };
+    let mut out_list = VkDrmFormatModifierPropertiesListEXT::default();
+    unsafe {
+        vn_decode_VkDrmFormatModifierPropertiesListEXT_temp(
+            &mut dec,
+            &NoopHandleLookup,
+            &mut out_list,
+        )
+    };
+    assert!(!dec.get_fatal());
+    assert_eq!(out_list.drmFormatModifierCount, 2);
+    unsafe {
+        assert_eq!((*out_list.pDrmFormatModifierProperties.add(1)).drmFormatModifier, 0x0300_0000_00e0_8014);
+        assert_eq!((*out_list.pDrmFormatModifierProperties.add(1)).drmFormatModifierPlaneCount, 2);
+    }
+
+    // 4. VkHostAddressRangeEXT: C struct is (address, size), wire is (size, blob).
+    enc.seek_stream(0);
+    let mut payload = [0xdeu8, 0xad, 0xbe, 0xef, 0x42];
+    let range = VkHostAddressRangeEXT {
+        address: payload.as_mut_ptr().cast::<c_void>(),
+        size: payload.len(),
+    };
+    {
+        let mut g = enc.acquire().unwrap();
+        unsafe { vn_encode_VkHostAddressRangeEXT(&mut g, &range) };
+    }
+    // Check wire order explicitly: first 8 bytes = size (5), next 8 bytes = array_size (5), next 8 bytes = padded payload.
+    assert_eq!(u64::from_le_bytes(buf[0..8].try_into().unwrap()), 5);
+    assert_eq!(u64::from_le_bytes(buf[8..16].try_into().unwrap()), 5);
+    assert_eq!(&buf[16..24], &[0xde, 0xad, 0xbe, 0xef, 0x42, 0, 0, 0]);
+
+    unsafe { dec.set_stream(buf.as_ptr(), 24) };
+    let mut out_range = VkHostAddressRangeEXT::default();
+    unsafe { vn_decode_VkHostAddressRangeEXT_temp(&mut dec, &NoopHandleLookup, &mut out_range) };
+    assert!(!dec.get_fatal());
+    assert_eq!(dec.remaining(), 0);
+    assert_eq!(out_range.size, 5);
+    unsafe {
+        let s = std::slice::from_raw_parts(out_range.address.cast::<u8>(), 5);
+        assert_eq!(s, &[0xde, 0xad, 0xbe, 0xef, 0x42]);
+    }
+}
+
+#[test]
+fn unions_clear_value_and_clear_color_value() {
+    let (_fatal, enc, mut dec) = make_encoder_decoder();
+    let mut buf = vec![0u8; 256];
+    unsafe { enc.set_stream(1, buf.as_mut_ptr(), buf.len(), 0, buf.len()) };
+
+    // VkClearColorValue wire = 4B tag + 8B array_size(4) + 16B = 28 bytes.
+    let color = VkClearColorValue {
+        uint32: [10, 20, 30, 40],
+    };
+    {
+        let mut g = enc.acquire().unwrap();
+        unsafe { vn_encode_VkClearColorValue(&mut g, &color) };
+    }
+    unsafe { dec.set_stream(buf.as_ptr(), 28) };
+    let mut out_color = VkClearColorValue::default();
+    unsafe { vn_decode_VkClearColorValue_temp(&mut dec, &NoopHandleLookup, &mut out_color) };
+    assert!(!dec.get_fatal());
+    assert_eq!(dec.remaining(), 0);
+    unsafe { assert_eq!(out_color.uint32, [10, 20, 30, 40]) };
+
+    // VkClearValue wire = 4B tag + 28B VkClearColorValue = 32 bytes.
+    enc.seek_stream(0);
+    let val = VkClearValue { color };
+    {
+        let mut g = enc.acquire().unwrap();
+        unsafe { vn_encode_VkClearValue(&mut g, &val) };
+    }
+    unsafe { dec.set_stream(buf.as_ptr(), 32) };
+    let mut out_val = VkClearValue::default();
+    unsafe { vn_decode_VkClearValue_temp(&mut dec, &NoopHandleLookup, &mut out_val) };
+    assert!(!dec.get_fatal());
+    assert_eq!(dec.remaining(), 0);
+    unsafe { assert_eq!(out_val.color.uint32, [10, 20, 30, 40]) };
+}
+
+struct MockDispatch {
+    fatal: Arc<AtomicBool>,
+    lookup: MockLookup,
+    cache_bytes: Vec<u8>,
+}
+
+struct MockLookup;
+
+impl HandleLookup for MockLookup {
+    fn validate_handle(&self, id: u64, _obj_type: i32) -> bool {
+        id != 0
+    }
+    fn resolve_handle(&self, id: u64, _obj_type: i32) -> u64 {
+        id
+    }
+}
+
+impl VenusDispatch for MockDispatch {
+    fn handle_lookup(&self) -> &dyn HandleLookup {
+        &self.lookup
+    }
+    fn set_fatal(&self) {
+        self.fatal.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    fn dispatch_vkEnumeratePhysicalDevices(&mut self, args: &mut Cmd_vkEnumeratePhysicalDevices) {
+        assert_eq!(args.instance as usize as u64, 10);
+        if args.pPhysicalDevices.is_null() {
+            unsafe { *args.pPhysicalDeviceCount = 2 };
+            args.ret = VK_SUCCESS;
+        } else {
+            // Confirm guest-provided physical device object IDs arrived before we return handles/IDs.
+            unsafe {
+                let cnt = (*args.pPhysicalDeviceCount).min(2);
+                assert_eq!(cnt, 2);
+                assert_eq!(*args.pPhysicalDevices.add(0) as usize as u64, 101);
+                assert_eq!(*args.pPhysicalDevices.add(1) as usize as u64, 102);
+                *args.pPhysicalDeviceCount = 2;
+            }
+            args.ret = VK_SUCCESS;
+        }
+    }
+    fn dispatch_vkGetPipelineCacheData(&mut self, args: &mut Cmd_vkGetPipelineCacheData) {
+        assert_eq!(args.device as usize as u64, 20);
+        assert_eq!(args.pipelineCache, 30);
+        assert!(!args.pData.is_null());
+        unsafe {
+            let cap = *args.pDataSize;
+            assert_eq!(cap, self.cache_bytes.len());
+            ptr::copy_nonoverlapping(self.cache_bytes.as_ptr(), args.pData.cast::<u8>(), cap);
+            *args.pDataSize = cap;
+        }
+        args.ret = VK_SUCCESS;
+    }
+}
+
+#[test]
+fn in_out_count_array_query_and_zero_copy_reply_blob() {
+    let fatal = Arc::new(AtomicBool::new(false));
+    let enc = CsEncoder::new(fatal.clone());
+    let mut dec = CsDecoder::new(fatal.clone());
+
+    let mut req = vec![0u8; 1024];
+    let mut rep = vec![0u8; 1024];
+
+    // 1. vkEnumeratePhysicalDevices count-only query through vn_dispatch_command.
+    unsafe { enc.set_stream(1, req.as_mut_ptr(), req.len(), 0, req.len()) };
+    {
+        let mut g = enc.acquire().unwrap();
+        g.write_i32(VK_COMMAND_TYPE_vkEnumeratePhysicalDevices_EXT);
+        g.write_i32(VK_COMMAND_GENERATE_REPLY_BIT_EXT as i32);
+        g.write_u64(10); // instance
+        g.write_simple_pointer(true);
+        g.write_u32(0); // count = 0
+        g.write_array_size(0); // pPhysicalDevices = null
+    }
+    unsafe {
+        dec.set_stream(req.as_ptr(), 4 + 4 + 8 + 8 + 4 + 8);
+        enc.set_stream(2, rep.as_mut_ptr(), rep.len(), 0, rep.len());
+    }
+    let mut ctx = MockDispatch {
+        fatal: fatal.clone(),
+        lookup: MockLookup,
+        cache_bytes: b"PIPELINE-BLOB-OK!".to_vec(),
+    };
+    unsafe { vn_dispatch_command(&mut ctx, &mut dec, &enc) };
+    assert!(!fatal.load(std::sync::atomic::Ordering::Relaxed));
+    assert_eq!(dec.remaining(), 0);
+    // Reply: cmd(4), ret(4), ptr(8)=1, count(4)=2, array_size(8)=0.
+    assert_eq!(i32::from_le_bytes(rep[0..4].try_into().unwrap()), VK_COMMAND_TYPE_vkEnumeratePhysicalDevices_EXT);
+    assert_eq!(i32::from_le_bytes(rep[4..8].try_into().unwrap()), VK_SUCCESS);
+    assert_eq!(u64::from_le_bytes(rep[8..16].try_into().unwrap()), 1);
+    assert_eq!(u32::from_le_bytes(rep[16..20].try_into().unwrap()), 2);
+    assert_eq!(u64::from_le_bytes(rep[20..28].try_into().unwrap()), 0);
+
+    // 2. vkEnumeratePhysicalDevices array query.
+    unsafe { enc.set_stream(1, req.as_mut_ptr(), req.len(), 0, req.len()) };
+    {
+        let mut g = enc.acquire().unwrap();
+        g.write_i32(VK_COMMAND_TYPE_vkEnumeratePhysicalDevices_EXT);
+        g.write_i32(VK_COMMAND_GENERATE_REPLY_BIT_EXT as i32);
+        g.write_u64(10);
+        g.write_simple_pointer(true);
+        g.write_u32(2);
+        g.write_array_size(2);
+        g.write_u64(101);
+        g.write_u64(102);
+    }
+    rep.fill(0);
+    unsafe {
+        dec.set_stream(req.as_ptr(), 4 + 4 + 8 + 8 + 4 + 8 + 16);
+        enc.set_stream(2, rep.as_mut_ptr(), rep.len(), 0, rep.len());
+    }
+    unsafe { vn_dispatch_command(&mut ctx, &mut dec, &enc) };
+    assert!(!fatal.load(std::sync::atomic::Ordering::Relaxed));
+    assert_eq!(u32::from_le_bytes(rep[16..20].try_into().unwrap()), 2);
+    assert_eq!(u64::from_le_bytes(rep[20..28].try_into().unwrap()), 2);
+    assert_eq!(u64::from_le_bytes(rep[28..36].try_into().unwrap()), 101);
+    assert_eq!(u64::from_le_bytes(rep[36..44].try_into().unwrap()), 102);
+
+    // 3. vkGetPipelineCacheData zero-copy blob storage check:
+    // Verify reply header + pDataSize + pData array offset matches vn_decode_vkGetPipelineCacheData_args_temp's offset calculation (offset = 4+4+8+8+8 = 32 bytes).
+    let n = ctx.cache_bytes.len();
+    unsafe { enc.set_stream(1, req.as_mut_ptr(), req.len(), 0, req.len()) };
+    {
+        let mut g = enc.acquire().unwrap();
+        g.write_i32(VK_COMMAND_TYPE_vkGetPipelineCacheData_EXT);
+        g.write_i32(VK_COMMAND_GENERATE_REPLY_BIT_EXT as i32);
+        g.write_u64(20); // device
+        g.write_u64(30); // pipelineCache
+        g.write_simple_pointer(true);
+        g.write_u64(n as u64);
+        g.write_array_size(n as u64);
+    }
+    rep.fill(0);
+    unsafe {
+        dec.set_stream(req.as_ptr(), 4 + 4 + 8 + 8 + 8 + 8 + 8);
+        enc.set_stream(2, rep.as_mut_ptr(), rep.len(), 0, rep.len());
+    }
+    unsafe { vn_dispatch_command(&mut ctx, &mut dec, &enc) };
+    assert!(!fatal.load(std::sync::atomic::Ordering::Relaxed));
+    assert_eq!(dec.remaining(), 0);
+    // Reply framing: [0..4]=cmd, [4..8]=ret, [8..16]=ptr(1), [16..24]=pDataSize(n), [24..32]=array_size(n), [32..32+n]=payload.
+    assert_eq!(i32::from_le_bytes(rep[0..4].try_into().unwrap()), VK_COMMAND_TYPE_vkGetPipelineCacheData_EXT);
+    assert_eq!(i32::from_le_bytes(rep[4..8].try_into().unwrap()), VK_SUCCESS);
+    assert_eq!(u64::from_le_bytes(rep[8..16].try_into().unwrap()), 1);
+    assert_eq!(u64::from_le_bytes(rep[16..24].try_into().unwrap()) as usize, n);
+    assert_eq!(u64::from_le_bytes(rep[24..32].try_into().unwrap()) as usize, n);
+    assert_eq!(&rep[32..32 + n], ctx.cache_bytes.as_slice());
+}

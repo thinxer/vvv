@@ -610,3 +610,110 @@ impl VenusBackend for VirglVenusBackend {
         let _ = self.fences.drain();
     }
 }
+
+impl VenusBackend for Box<dyn VenusBackend + Send> {
+    fn fence_fd(&self) -> Option<&OwnedFd> {
+        (**self).fence_fd()
+    }
+
+    fn take_retired_fences(&mut self) -> Vec<RetiredFence> {
+        (**self).take_retired_fences()
+    }
+
+    fn get_capset_info(&self, capset_id: u32) -> (u32, u32) {
+        (**self).get_capset_info(capset_id)
+    }
+
+    fn fill_caps(&self, capset_id: u32, version: u32, out: &mut [u8]) {
+        (**self).fill_caps(capset_id, version, out)
+    }
+
+    fn ctx_create(&mut self, ctx_id: u32, ctx_flags: u32, name: &[u8]) -> Result<(), i32> {
+        (**self).ctx_create(ctx_id, ctx_flags, name)
+    }
+
+    fn ctx_destroy(&mut self, ctx_id: u32) {
+        (**self).ctx_destroy(ctx_id)
+    }
+
+    fn ctx_attach_resource(&mut self, ctx_id: u32, res_id: u32) {
+        (**self).ctx_attach_resource(ctx_id, res_id)
+    }
+
+    fn ctx_detach_resource(&mut self, ctx_id: u32, res_id: u32) {
+        (**self).ctx_detach_resource(ctx_id, res_id)
+    }
+
+    fn submit_cmd(&mut self, ctx_id: u32, cmd_words: &[u32], in_fences: &[u64]) -> Result<(), i32> {
+        (**self).submit_cmd(ctx_id, cmd_words, in_fences)
+    }
+
+    fn create_blob(&mut self, args: &CreateBlobArgs) -> Result<(), i32> {
+        (**self).create_blob(args)
+    }
+
+    fn resource_unref(&mut self, res_id: u32) {
+        (**self).resource_unref(res_id)
+    }
+
+    fn attach_backing(
+        &mut self,
+        res_id: u32,
+        iovecs: *const iovec,
+        num_iovs: u32,
+    ) -> Result<(), i32> {
+        (**self).attach_backing(res_id, iovecs, num_iovs)
+    }
+
+    fn detach_backing(&mut self, res_id: u32) {
+        (**self).detach_backing(res_id)
+    }
+
+    fn transfer_write(
+        &mut self,
+        ctx_id: u32,
+        res_id: u32,
+        box_: &VirglBox,
+        level: u32,
+        stride: u32,
+        layer_stride: u32,
+        offset: u64,
+    ) -> Result<(), i32> {
+        (**self).transfer_write(ctx_id, res_id, box_, level, stride, layer_stride, offset)
+    }
+
+    fn transfer_read(
+        &mut self,
+        ctx_id: u32,
+        res_id: u32,
+        box_: &VirglBox,
+        level: u32,
+        stride: u32,
+        layer_stride: u32,
+        offset: u64,
+    ) -> Result<(), i32> {
+        (**self).transfer_read(ctx_id, res_id, box_, level, stride, layer_stride, offset)
+    }
+
+    fn export_blob(&mut self, res_id: u32) -> Result<(BlobFdType, OwnedFd), i32> {
+        (**self).export_blob(res_id)
+    }
+
+    fn get_map_info(&self, res_id: u32) -> Result<u32, i32> {
+        (**self).get_map_info(res_id)
+    }
+
+    fn create_context_fence(
+        &mut self,
+        ctx_id: u32,
+        flags: u32,
+        ring_idx: u32,
+        fence_id: u64,
+    ) -> Result<(), i32> {
+        (**self).create_context_fence(ctx_id, flags, ring_idx, fence_id)
+    }
+
+    fn reset(&mut self) {
+        (**self).reset()
+    }
+}

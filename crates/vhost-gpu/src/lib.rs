@@ -16,18 +16,27 @@ use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use vhost::VhostState;
 
-pub struct VhostGpuServer {
+pub struct VhostGpuServer<B: VenusBackend = VirglVenusBackend> {
     sock_path: PathBuf,
     listener: UnixListener,
     conn: Option<VhostState>,
-    device: VirtioGpuDevice<VirglVenusBackend>,
+    device: VirtioGpuDevice<B>,
     guest_exited: bool,
 }
 
-impl VhostGpuServer {
+impl VhostGpuServer<VirglVenusBackend> {
     pub fn bind(sock_path: PathBuf, shm_fallback: bool) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::bind_with_backend(sock_path, VirglVenusBackend::new()?, shm_fallback)
+    }
+}
+
+impl<B: VenusBackend> VhostGpuServer<B> {
+    pub fn bind_with_backend(
+        sock_path: PathBuf,
+        backend: B,
+        shm_fallback: bool,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let _ = fs::remove_file(&sock_path);
-        let backend = VirglVenusBackend::new()?;
         let listener = UnixListener::bind(&sock_path)?;
         listener.set_nonblocking(true)?;
         Ok(Self {
@@ -137,7 +146,7 @@ impl VhostGpuServer {
     }
 }
 
-impl Drop for VhostGpuServer {
+impl<B: VenusBackend> Drop for VhostGpuServer<B> {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.sock_path);
     }

@@ -1,0 +1,10 @@
+[package]
+name = "venus-renderer"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+libc = "0.2"
+vhost-gpu = { path = "../vhost-gpu" }

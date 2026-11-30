@@ -1,0 +1,1279 @@
+//! Vulkan device lifecycle, image/shader/pool objects, memory-requirements spoofing,
+//! and host-copy/descriptor-heap helpers.
+
+use core::ffi::{c_char, c_void};
+use std::collections::HashSet;
+use std::ffi::CStr;
+use std::ptr;
+use std::sync::{Arc, Mutex};
+
+use crate::generated::info::ExtensionTable;
+use crate::generated::vk_sys::*;
+use crate::generated::wire_commands::*;
+use crate::nvidia_quirks;
+use crate::object::{ObjectPayload, ObjectTable};
+use crate::physical_device::VenusPhysicalDevice;
+use crate::queue::{FenceChannel, VenusQueue};
+
+pub struct VenusDescriptorPool {
+    pub id: u64,
+    pub dev_id: u64,
+    pub handle: VkDescriptorPool,
+    pub flags: VkDescriptorPoolCreateFlags,
+    pub sets: Mutex<HashSet<u64>>,
+}
+
+impl VenusDescriptorPool {
+    pub fn release_children(&self, objects: &ObjectTable) {
+        let ids: Vec<u64> = self.sets.lock().unwrap().drain().collect();
+        objects.remove_ids(&ids);
+    }
+}
+
+pub struct VenusCommandPool {
+    pub id: u64,
+    pub dev_id: u64,
+    pub handle: VkCommandPool,
+    pub cmdbufs: Mutex<HashSet<u64>>,
+}
+
+impl VenusCommandPool {
+    pub fn release_children(&self, objects: &ObjectTable) {
+        let ids: Vec<u64> = self.cmdbufs.lock().unwrap().drain().collect();
+        objects.remove_ids(&ids);
+    }
+}
+
+pub struct VenusDevice {
+    pub id: u64,
+    pub handle: VkDevice,
+    pub physical_device: Arc<VenusPhysicalDevice>,
+    pub proc_table: DeviceProcTable,
+    pub queues: Mutex<Vec<Arc<VenusQueue>>>,
+    pub free_syncs: Mutex<Vec<VkFence>>,
+    pub objects: Mutex<HashSet<u64>>,
+}
+
+unsafe impl Send for VenusDevice {}
+unsafe impl Sync for VenusDevice {}
+
+impl VenusDevice {
+    #[inline]
+    pub fn track_object(&self, id: u64) {
+        self.objects.lock().unwrap().insert(id);
+    }
+
+    #[inline]
+    pub fn untrack_object(&self, id: u64) {
+        self.objects.lock().unwrap().remove(&id);
+    }
+
+    pub fn lookup_queue(
+        &self,
+        flags: VkDeviceQueueCreateFlags,
+        family: u32,
+        index: u32,
+    ) -> Option<Arc<VenusQueue>> {
+        self.queues
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|q| q.flags == flags && q.family == family && q.index == index)
+            .cloned()
+    }
+
+    pub fn alloc_sync_fence(&self) -> Option<VkFence> {
+        if let Some(fence) = self.free_syncs.lock().unwrap().pop() {
+            if let Some(reset_fn) = self.proc_table.ResetFences {
+                unsafe { reset_fn(self.handle, 1, &fence) };
+            }
+            return Some(fence);
+        }
+        let Some(create_fn) = self.proc_table.CreateFence else { return None };
+        let export_info = VkExportFenceCreateInfo {
+            sType: VK_STRUCTURE_TYPE_EXPORT_FENCE_CREATE_INFO,
+            pNext: ptr::null(),
+            handleTypes: VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT as u32,
+        };
+        let pnext = if self.physical_device.khr_external_fence_fd {
+            (&export_info as *const VkExportFenceCreateInfo).cast()
+        } else {
+            ptr::null()
+        };
+        let ci = VkFenceCreateInfo {
+            sType: VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+            pNext: pnext,
+            flags: 0,
+        };
+        let mut fence: VkFence = 0;
+        if unsafe { create_fn(self.handle, &ci, ptr::null(), &mut fence) } != VK_SUCCESS {
+            return None;
+        }
+        Some(fence)
+    }
+
+    pub fn free_sync_fence(&self, fence: VkFence) {
+        self.free_syncs.lock().unwrap().push(fence);
+    }
+
+    pub fn destroy_child_object(&self, obj_type: VkObjectType, handle: u64, payload: ObjectPayload, objects: &ObjectTable) {
+        let vk = &self.proc_table;
+        let d = self.handle;
+        unsafe {
+            match obj_type {
+                VK_OBJECT_TYPE_SEMAPHORE => if let Some(f) = vk.DestroySemaphore { f(d, handle, ptr::null()); },
+                VK_OBJECT_TYPE_FENCE => if let Some(f) = vk.DestroyFence { f(d, handle, ptr::null()); },
+                VK_OBJECT_TYPE_DEVICE_MEMORY => {
+                    if let Some(f) = vk.FreeMemory { f(d, handle, ptr::null()); }
+                    if let ObjectPayload::DeviceMemory(mem) = payload {
+                        mem.release_backing();
+                    }
+                }
+                VK_OBJECT_TYPE_BUFFER => if let Some(f) = vk.DestroyBuffer { f(d, handle, ptr::null()); },
+                VK_OBJECT_TYPE_IMAGE => if let Some(f) = vk.DestroyImage { f(d, handle, ptr::null()); },
+                VK_OBJECT_TYPE_EVENT => if let Some(f) = vk.DestroyEvent { f(d, handle, ptr::null()); },
+                VK_OBJECT_TYPE_QUERY_POOL => if let Some(f) = vk.DestroyQueryPool { f(d, handle, ptr::null()); },
+                VK_OBJECT_TYPE_BUFFER_VIEW => if let Some(f) = vk.DestroyBufferView { f(d, handle, ptr::null()); },
+                VK_OBJECT_TYPE_IMAGE_VIEW => if let Some(f) = vk.DestroyImageView { f(d, handle, ptr::null()); },
+                VK_OBJECT_TYPE_SHADER_MODULE => if let Some(f) = vk.DestroyShaderModule { f(d, handle, ptr::null()); },
+                VK_OBJECT_TYPE_PIPELINE_CACHE => if let Some(f) = vk.DestroyPipelineCache { f(d, handle, ptr::null()); },
+                VK_OBJECT_TYPE_PIPELINE_LAYOUT => if let Some(f) = vk.DestroyPipelineLayout { f(d, handle, ptr::null()); },
+                VK_OBJECT_TYPE_RENDER_PASS => if let Some(f) = vk.DestroyRenderPass { f(d, handle, ptr::null()); },
+                VK_OBJECT_TYPE_PIPELINE => if let Some(f) = vk.DestroyPipeline { f(d, handle, ptr::null()); },
+                VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT => if let Some(f) = vk.DestroyDescriptorSetLayout { f(d, handle, ptr::null()); },
+                VK_OBJECT_TYPE_SAMPLER => if let Some(f) = vk.DestroySampler { f(d, handle, ptr::null()); },
+                VK_OBJECT_TYPE_DESCRIPTOR_POOL => {
+                    if let ObjectPayload::DescriptorPool(p) = &payload {
+                        p.release_children(objects);
+                    }
+                    if let Some(f) = vk.DestroyDescriptorPool { f(d, handle, ptr::null()); }
+                }
+                VK_OBJECT_TYPE_FRAMEBUFFER => if let Some(f) = vk.DestroyFramebuffer { f(d, handle, ptr::null()); },
+                VK_OBJECT_TYPE_COMMAND_POOL => {
+                    if let ObjectPayload::CommandPool(p) = &payload {
+                        p.release_children(objects);
+                    }
+                    if let Some(f) = vk.DestroyCommandPool { f(d, handle, ptr::null()); }
+                }
+                VK_OBJECT_TYPE_SAMPLER_YCBCR_CONVERSION => {
+                    if let Some(f) = vk.DestroySamplerYcbcrConversion { f(d, handle, ptr::null()); }
+                }
+                VK_OBJECT_TYPE_DESCRIPTOR_UPDATE_TEMPLATE => {
+                    if let Some(f) = vk.DestroyDescriptorUpdateTemplate { f(d, handle, ptr::null()); }
+                }
+                VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR => {
+                    if let Some(f) = vk.DestroyAccelerationStructureKHR { f(d, handle, ptr::null()); }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    pub fn destroy(
+        &self,
+        objects: &ObjectTable,
+        sync_queues: &Mutex<[Option<Arc<VenusQueue>>; 64]>,
+    ) {
+        if let Some(wait_idle) = self.proc_table.DeviceWaitIdle {
+            unsafe { wait_idle(self.handle) };
+        }
+        let leaked_ids: Vec<u64> = self.objects.lock().unwrap().drain().collect();
+        for id in leaked_ids {
+            if let Some(entry) = objects.remove_any(id) {
+                self.destroy_child_object(entry.obj_type, entry.handle, entry.payload, objects);
+            }
+        }
+        let queues: Vec<Arc<VenusQueue>> = self.queues.lock().unwrap().drain(..).collect();
+        for q in queues {
+            q.destroy(objects, sync_queues);
+        }
+        let syncs: Vec<VkFence> = self.free_syncs.lock().unwrap().drain(..).collect();
+        if let Some(destroy_fence) = self.proc_table.DestroyFence {
+            for f in syncs {
+                unsafe { destroy_fence(self.handle, f, ptr::null()) };
+            }
+        }
+        if let Some(destroy_dev) = self.proc_table.DestroyDevice {
+            unsafe { destroy_dev(self.handle, ptr::null()) };
+        }
+        let _ = objects.remove_typed(VK_OBJECT_TYPE_DEVICE, self.id);
+    }
+}
+
+pub fn dispatch_create_device(
+    ctx_id: u32,
+    objects: &ObjectTable,
+    sync_queues: &Mutex<[Option<Arc<VenusQueue>>; 64]>,
+    fences: &Arc<FenceChannel>,
+    args: &mut Cmd_vkCreateDevice,
+) -> Result<(), ()> {
+    let pd_id = args.physicalDevice as usize as u64;
+    let Some(pd) = objects.get_physical_device(pd_id) else {
+        return Err(());
+    };
+    let (queue_create_infos, mut ext_ptrs) = {
+        let ci_ref = unsafe { &*args.pCreateInfo };
+
+        // Validate queue counts per family matching vkr_device.c:94-128.
+        let mut counts = vec![0u32; pd.queue_family_properties.len()];
+        let mut qcis = Vec::with_capacity(ci_ref.queueCreateInfoCount as usize);
+        for i in 0..ci_ref.queueCreateInfoCount as usize {
+            let qci = unsafe { *ci_ref.pQueueCreateInfos.add(i) };
+            let fam = qci.queueFamilyIndex as usize;
+            if fam >= pd.queue_family_properties.len() {
+                args.ret = VK_ERROR_UNKNOWN;
+                return Ok(());
+            }
+            if pd.queue_family_properties[fam].queueCount - counts[fam] < qci.queueCount {
+                args.ret = VK_ERROR_UNKNOWN;
+                return Ok(());
+            }
+            counts[fam] += qci.queueCount;
+            qcis.push(qci);
+        }
+
+        let mut exts = Vec::with_capacity(ci_ref.enabledExtensionCount as usize + 6);
+        for i in 0..ci_ref.enabledExtensionCount as usize {
+            exts.push(unsafe { *ci_ref.ppEnabledExtensionNames.add(i) });
+        }
+        (qcis, exts)
+    };
+
+    let guest_id = unsafe { *args.pDevice as usize as u64 };
+    if !objects.reserve_check(guest_id) {
+        return Err(());
+    }
+
+    let has_ext = |list: &[*const c_char], target: &CStr| -> bool {
+        list.iter()
+            .any(|&p| !p.is_null() && unsafe { CStr::from_ptr(p) } == target)
+    };
+    if pd.ext_external_memory_host && !has_ext(&ext_ptrs, c"VK_EXT_external_memory_host") {
+        ext_ptrs.push(c"VK_EXT_external_memory_host".as_ptr());
+    }
+    if pd.khr_portability_subset && !has_ext(&ext_ptrs, c"VK_KHR_portability_subset") {
+        ext_ptrs.push(c"VK_KHR_portability_subset".as_ptr());
+    }
+    if pd.khr_external_memory_fd && !has_ext(&ext_ptrs, c"VK_KHR_external_memory_fd") {
+        ext_ptrs.push(c"VK_KHR_external_memory_fd".as_ptr());
+    }
+    if pd.ext_external_memory_dma_buf && !has_ext(&ext_ptrs, c"VK_EXT_external_memory_dma_buf") {
+        ext_ptrs.push(c"VK_EXT_external_memory_dma_buf".as_ptr());
+    }
+    if pd.khr_external_fence_fd && !has_ext(&ext_ptrs, c"VK_KHR_external_fence_fd") {
+        ext_ptrs.push(c"VK_KHR_external_fence_fd".as_ptr());
+    }
+    if pd.nv_linear_color_attachment
+        && !has_ext(&ext_ptrs, c"VK_NV_linear_color_attachment")
+    {
+        ext_ptrs.push(c"VK_NV_linear_color_attachment".as_ptr());
+    }
+
+    let ci_mut = unsafe { &mut *(args.pCreateInfo as *mut VkDeviceCreateInfo) };
+    let orig_ext_count = ci_mut.enabledExtensionCount;
+    let orig_ext_names = ci_mut.ppEnabledExtensionNames;
+    ci_mut.enabledExtensionCount = ext_ptrs.len() as u32;
+    ci_mut.ppEnabledExtensionNames = ext_ptrs.as_ptr();
+
+    let orig_pnext = ci_mut.pNext;
+    let lin_feat = VkPhysicalDeviceLinearColorAttachmentFeaturesNV {
+        sType: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINEAR_COLOR_ATTACHMENT_FEATURES_NV,
+        pNext: orig_pnext as *mut c_void,
+        linearColorAttachment: VK_TRUE,
+    };
+    if pd.nv_linear_color_attachment {
+        ci_mut.pNext = (&lin_feat as *const VkPhysicalDeviceLinearColorAttachmentFeaturesNV).cast();
+    }
+
+    let Some(create_fn) = pd.proc_table.CreateDevice else {
+        return Err(());
+    };
+    unsafe { vn_replace_vkCreateDevice_args_handle(args, objects) };
+    let mut host_handle: VkDevice = ptr::null_mut();
+    args.ret = unsafe { create_fn(args.physicalDevice, args.pCreateInfo, ptr::null(), &mut host_handle) };
+    ci_mut.pNext = orig_pnext;
+    ci_mut.enabledExtensionCount = orig_ext_count;
+    ci_mut.ppEnabledExtensionNames = orig_ext_names;
+    if args.ret != VK_SUCCESS {
+        return Ok(());
+    }
+
+    let ext_table = ExtensionTable::from_cstrs(&ext_ptrs);
+    let proc_table = unsafe {
+        init_device_proc_table(host_handle, pd.proc_table.GetDeviceProcAddr, pd.api_version, &ext_table)
+    };
+
+    let dev = Arc::new(VenusDevice {
+        id: guest_id,
+        handle: host_handle,
+        physical_device: pd.clone(),
+        proc_table,
+        queues: Mutex::new(Vec::new()),
+        free_syncs: Mutex::new(Vec::new()),
+        objects: Mutex::new(HashSet::new()),
+    });
+
+    // Create queues (not inserted into ObjectTable until guest vkGetDeviceQueue2).
+    for qci in &queue_create_infos {
+        for j in 0..qci.queueCount {
+            let mut q_handle: VkQueue = ptr::null_mut();
+            if qci.flags != 0 {
+                let info2 = VkDeviceQueueInfo2 {
+                    sType: VK_STRUCTURE_TYPE_DEVICE_QUEUE_INFO_2,
+                    pNext: ptr::null(),
+                    flags: qci.flags,
+                    queueFamilyIndex: qci.queueFamilyIndex,
+                    queueIndex: j,
+                };
+                if let Some(f) = dev.proc_table.GetDeviceQueue2 {
+                    unsafe { f(dev.handle, &info2, &mut q_handle) };
+                }
+            } else if let Some(f) = dev.proc_table.GetDeviceQueue {
+                unsafe { f(dev.handle, qci.queueFamilyIndex, j, &mut q_handle) };
+            }
+            match VenusQueue::create(
+                ctx_id,
+                dev.clone(),
+                qci.flags,
+                qci.queueFamilyIndex,
+                j,
+                q_handle,
+                fences.clone(),
+            ) {
+                Ok(q) => dev.queues.lock().unwrap().push(q),
+                Err(vk_err) => {
+                    dev.destroy(objects, sync_queues);
+                    args.ret = vk_err;
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    if !objects.insert(
+        guest_id,
+        VK_OBJECT_TYPE_DEVICE,
+        host_handle as usize as u64,
+        ObjectPayload::Device(dev.clone()),
+    ) {
+        dev.destroy(objects, sync_queues);
+        return Err(());
+    }
+    pd.add_device(dev);
+    Ok(())
+}
+
+pub fn dispatch_destroy_device(
+    objects: &ObjectTable,
+    sync_queues: &Mutex<[Option<Arc<VenusQueue>>; 64]>,
+    args: &Cmd_vkDestroyDevice,
+) {
+    let dev_id = args.device as usize as u64;
+    if let Some(dev) = objects.get_device(dev_id) {
+        dev.physical_device.remove_device(dev_id);
+        dev.destroy(objects, sync_queues);
+    }
+}
+
+pub fn dispatch_create_image(objects: &ObjectTable, args: &mut Cmd_vkCreateImage) -> Result<(), ()> {
+    let dev_id = args.device as usize as u64;
+    let Some(dev) = objects.get_device(dev_id) else {
+        return Err(());
+    };
+    let guest_id = unsafe { *args.pImage };
+    if !objects.reserve_check(guest_id) {
+        return Err(());
+    }
+
+    let ci = unsafe { &mut *(args.pCreateInfo as *mut VkImageCreateInfo) };
+    let strip_usage = dev.physical_device.nv_linear_color_attachment
+        && unsafe { nvidia_quirks::image_create_info_is_linear_mod_only(ci) }
+        && (ci.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT as u32) != 0
+        && (ci.usage & nvidia_quirks::NV_LINEAR_UNSUPPORTED_USAGE_MASK) != 0;
+    let orig_usage = ci.usage;
+    if strip_usage {
+        ci.usage &= !nvidia_quirks::NV_LINEAR_UNSUPPORTED_USAGE_MASK;
+    }
+
+    let mut prev_mod_list: *mut c_void = ptr::null_mut();
+    let mut mod_list_ptr: *const VkImageDrmFormatModifierListCreateInfoEXT = ptr::null();
+    let mut replaced_mod_list = false;
+    let mut plane_layout = VkSubresourceLayout::default();
+    let mod_explicit;
+
+    if dev.physical_device.nv_linear_color_attachment
+        && ci.tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT
+        && (ci.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT as u32) != 0
+        && ci.imageType == VK_IMAGE_TYPE_2D
+        && ci.mipLevels == 1
+        && ci.arrayLayers == 1
+        && ci.samples == VK_SAMPLE_COUNT_1_BIT
+    {
+        prev_mod_list = unsafe {
+            nvidia_quirks::find_prev_struct(
+                (ci as *mut VkImageCreateInfo).cast(),
+                VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
+            )
+        };
+        if !prev_mod_list.is_null() {
+            mod_list_ptr = unsafe {
+                nvidia_quirks::pnext_get_next(prev_mod_list)
+                    as *const VkImageDrmFormatModifierListCreateInfoEXT
+            };
+            let ml = unsafe { &*mod_list_ptr };
+            if ml.drmFormatModifierCount == 1
+                && !ml.pDrmFormatModifiers.is_null()
+                && unsafe { *ml.pDrmFormatModifiers } == 0
+            {
+                if let Some(aligned_pitch) =
+                    nvidia_quirks::probe_linear_row_pitch(&dev.proc_table, dev.handle, ci)
+                {
+                    plane_layout.rowPitch = aligned_pitch;
+                    mod_explicit = VkImageDrmFormatModifierExplicitCreateInfoEXT {
+                        sType: VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
+                        pNext: ml.pNext,
+                        drmFormatModifier: 0,
+                        drmFormatModifierPlaneCount: 1,
+                        pPlaneLayouts: &plane_layout,
+                    };
+                    unsafe {
+                        nvidia_quirks::pnext_set_next(
+                            prev_mod_list,
+                            (&mod_explicit as *const VkImageDrmFormatModifierExplicitCreateInfoEXT).cast(),
+                        );
+                    }
+                    replaced_mod_list = true;
+                }
+            }
+        }
+    }
+
+    let Some(create_fn) = dev.proc_table.CreateImage else {
+        return Err(());
+    };
+    unsafe { vn_replace_vkCreateImage_args_handle(args, objects) };
+    let mut host_handle: VkImage = 0;
+    args.ret = unsafe { create_fn(args.device, args.pCreateInfo, ptr::null(), &mut host_handle) };
+
+    if replaced_mod_list {
+        unsafe { nvidia_quirks::pnext_set_next(prev_mod_list, mod_list_ptr.cast()) };
+    }
+    if strip_usage {
+        ci.usage = orig_usage;
+    }
+    if args.ret != VK_SUCCESS {
+        return Ok(());
+    }
+
+    if !objects.insert(
+        guest_id,
+        VK_OBJECT_TYPE_IMAGE,
+        host_handle,
+        ObjectPayload::Image {
+            dev_id,
+            stripped_nv_linear_usage: strip_usage,
+        },
+    ) {
+        if let Some(destroy_fn) = dev.proc_table.DestroyImage {
+            unsafe { destroy_fn(dev.handle, host_handle, ptr::null()) };
+        }
+        return Err(());
+    }
+    dev.track_object(guest_id);
+    Ok(())
+}
+
+pub fn dispatch_destroy_image(objects: &ObjectTable, args: &mut Cmd_vkDestroyImage) -> Result<(), ()> {
+    let img_id = args.image;
+    if img_id == 0 {
+        return Ok(());
+    }
+    if !objects.has_type(img_id, VK_OBJECT_TYPE_IMAGE) {
+        return Ok(());
+    }
+    let Some(dev) = objects.get_device(args.device as usize as u64) else {
+        return Err(());
+    };
+    let Some(destroy_fn) = dev.proc_table.DestroyImage else {
+        return Err(());
+    };
+    unsafe {
+        vn_replace_vkDestroyImage_args_handle(args, objects);
+        destroy_fn(args.device, args.image, ptr::null());
+    }
+    dev.untrack_object(img_id);
+    let _ = objects.remove_typed(VK_OBJECT_TYPE_IMAGE, img_id);
+    Ok(())
+}
+
+pub fn dispatch_create_image_view(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkCreateImageView,
+) -> Result<(), ()> {
+    let dev_id = args.device as usize as u64;
+    let Some(dev) = objects.get_device(dev_id) else {
+        return Err(());
+    };
+    let guest_id = unsafe { *args.pView };
+    if !objects.reserve_check(guest_id) {
+        return Err(());
+    }
+
+    let mut usage_info: *mut VkImageViewUsageCreateInfo = ptr::null_mut();
+    let mut orig_usage = 0u32;
+    if !args.pCreateInfo.is_null() {
+        let img_id = unsafe { (*args.pCreateInfo).image };
+        if objects.get_image_stripped(img_id) {
+            let ui = unsafe {
+                nvidia_quirks::find_struct(
+                    (*args.pCreateInfo).pNext,
+                    VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
+                ) as *mut VkImageViewUsageCreateInfo
+            };
+            if !ui.is_null()
+                && unsafe { ((*ui).usage & nvidia_quirks::NV_LINEAR_UNSUPPORTED_USAGE_MASK) != 0 }
+            {
+                orig_usage = unsafe { (*ui).usage };
+                unsafe { (*ui).usage &= !nvidia_quirks::NV_LINEAR_UNSUPPORTED_USAGE_MASK };
+                usage_info = ui;
+            }
+        }
+    }
+
+    let Some(create_fn) = dev.proc_table.CreateImageView else {
+        return Err(());
+    };
+    unsafe { vn_replace_vkCreateImageView_args_handle(args, objects) };
+    let mut host_handle: VkImageView = 0;
+    args.ret = unsafe { create_fn(args.device, args.pCreateInfo, ptr::null(), &mut host_handle) };
+    if !usage_info.is_null() {
+        unsafe { (*usage_info).usage = orig_usage };
+    }
+    if args.ret != VK_SUCCESS {
+        return Ok(());
+    }
+
+    if !objects.insert(
+        guest_id,
+        VK_OBJECT_TYPE_IMAGE_VIEW,
+        host_handle,
+        ObjectPayload::Simple { dev_id },
+    ) {
+        if let Some(destroy_fn) = dev.proc_table.DestroyImageView {
+            unsafe { destroy_fn(dev.handle, host_handle, ptr::null()) };
+        }
+        return Err(());
+    }
+    dev.track_object(guest_id);
+    Ok(())
+}
+
+pub fn dispatch_destroy_image_view(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkDestroyImageView,
+) -> Result<(), ()> {
+    let view_id = args.imageView;
+    if view_id == 0 || !objects.has_type(view_id, VK_OBJECT_TYPE_IMAGE_VIEW) {
+        return Ok(());
+    }
+    let Some(dev) = objects.get_device(args.device as usize as u64) else {
+        return Err(());
+    };
+    let Some(destroy_fn) = dev.proc_table.DestroyImageView else {
+        return Err(());
+    };
+    unsafe {
+        vn_replace_vkDestroyImageView_args_handle(args, objects);
+        destroy_fn(args.device, args.imageView, ptr::null());
+    }
+    dev.untrack_object(view_id);
+    let _ = objects.remove_typed(VK_OBJECT_TYPE_IMAGE_VIEW, view_id);
+    Ok(())
+}
+
+pub fn dispatch_create_shader_module(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkCreateShaderModule,
+) -> Result<(), ()> {
+    if unsafe { (*args.pCreateInfo).codeSize % 4 != 0 } {
+        return Err(());
+    }
+    let dev_id = args.device as usize as u64;
+    let Some(dev) = objects.get_device(dev_id) else {
+        return Err(());
+    };
+    let guest_id = unsafe { *args.pShaderModule };
+    if !objects.reserve_check(guest_id) {
+        return Err(());
+    }
+    let Some(create_fn) = dev.proc_table.CreateShaderModule else {
+        return Err(());
+    };
+    unsafe { vn_replace_vkCreateShaderModule_args_handle(args, objects) };
+    let mut host_handle: VkShaderModule = 0;
+    args.ret = unsafe { create_fn(args.device, args.pCreateInfo, ptr::null(), &mut host_handle) };
+    if args.ret != VK_SUCCESS {
+        return Ok(());
+    }
+    if !objects.insert(
+        guest_id,
+        VK_OBJECT_TYPE_SHADER_MODULE,
+        host_handle,
+        ObjectPayload::Simple { dev_id },
+    ) {
+        if let Some(destroy_fn) = dev.proc_table.DestroyShaderModule {
+            unsafe { destroy_fn(dev.handle, host_handle, ptr::null()) };
+        }
+        return Err(());
+    }
+    dev.track_object(guest_id);
+    Ok(())
+}
+
+pub fn dispatch_destroy_shader_module(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkDestroyShaderModule,
+) -> Result<(), ()> {
+    let mod_id = args.shaderModule;
+    if mod_id == 0 || !objects.has_type(mod_id, VK_OBJECT_TYPE_SHADER_MODULE) {
+        return Ok(());
+    }
+    let Some(dev) = objects.get_device(args.device as usize as u64) else {
+        return Err(());
+    };
+    let Some(destroy_fn) = dev.proc_table.DestroyShaderModule else {
+        return Err(());
+    };
+    unsafe {
+        vn_replace_vkDestroyShaderModule_args_handle(args, objects);
+        destroy_fn(args.device, args.shaderModule, ptr::null());
+    }
+    dev.untrack_object(mod_id);
+    let _ = objects.remove_typed(VK_OBJECT_TYPE_SHADER_MODULE, mod_id);
+    Ok(())
+}
+
+pub fn dispatch_create_descriptor_pool(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkCreateDescriptorPool,
+) -> Result<(), ()> {
+    let dev_id = args.device as usize as u64;
+    let Some(dev) = objects.get_device(dev_id) else {
+        return Err(());
+    };
+    let guest_id = unsafe { *args.pDescriptorPool };
+    if !objects.reserve_check(guest_id) {
+        return Err(());
+    }
+    let flags = unsafe { (*args.pCreateInfo).flags };
+    let Some(create_fn) = dev.proc_table.CreateDescriptorPool else {
+        return Err(());
+    };
+    unsafe { vn_replace_vkCreateDescriptorPool_args_handle(args, objects) };
+    let mut host_handle: VkDescriptorPool = 0;
+    args.ret = unsafe { create_fn(args.device, args.pCreateInfo, ptr::null(), &mut host_handle) };
+    if args.ret != VK_SUCCESS {
+        return Ok(());
+    }
+    let pool = Arc::new(VenusDescriptorPool {
+        id: guest_id,
+        dev_id,
+        handle: host_handle,
+        flags,
+        sets: Mutex::new(HashSet::new()),
+    });
+    if !objects.insert(
+        guest_id,
+        VK_OBJECT_TYPE_DESCRIPTOR_POOL,
+        host_handle,
+        ObjectPayload::DescriptorPool(pool),
+    ) {
+        if let Some(destroy_fn) = dev.proc_table.DestroyDescriptorPool {
+            unsafe { destroy_fn(dev.handle, host_handle, ptr::null()) };
+        }
+        return Err(());
+    }
+    dev.track_object(guest_id);
+    Ok(())
+}
+
+pub fn dispatch_destroy_descriptor_pool(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkDestroyDescriptorPool,
+) -> Result<(), ()> {
+    let pool_id = args.descriptorPool;
+    if pool_id == 0 {
+        return Ok(());
+    }
+    let Some(pool) = objects.get_descriptor_pool(pool_id) else {
+        return Ok(());
+    };
+    let Some(dev) = objects.get_device(args.device as usize as u64) else {
+        return Err(());
+    };
+    let Some(destroy_fn) = dev.proc_table.DestroyDescriptorPool else {
+        return Err(());
+    };
+    pool.release_children(objects);
+    unsafe {
+        vn_replace_vkDestroyDescriptorPool_args_handle(args, objects);
+        destroy_fn(args.device, args.descriptorPool, ptr::null());
+    }
+    dev.untrack_object(pool_id);
+    let _ = objects.remove_typed(VK_OBJECT_TYPE_DESCRIPTOR_POOL, pool_id);
+    Ok(())
+}
+
+pub fn dispatch_reset_descriptor_pool(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkResetDescriptorPool,
+) -> Result<(), ()> {
+    let Some(dev) = objects.get_device(args.device as usize as u64) else {
+        return Err(());
+    };
+    let Some(pool) = objects.get_descriptor_pool(args.descriptorPool) else {
+        return Err(());
+    };
+    let Some(reset_fn) = dev.proc_table.ResetDescriptorPool else {
+        return Err(());
+    };
+    unsafe {
+        vn_replace_vkResetDescriptorPool_args_handle(args, objects);
+        args.ret = reset_fn(args.device, args.descriptorPool, args.flags);
+    }
+    pool.release_children(objects);
+    Ok(())
+}
+
+pub fn dispatch_allocate_descriptor_sets(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkAllocateDescriptorSets,
+) -> Result<(), ()> {
+    let dev_id = args.device as usize as u64;
+    let Some(dev) = objects.get_device(dev_id) else {
+        return Err(());
+    };
+    let alloc_info = unsafe { &*args.pAllocateInfo };
+    let Some(pool) = objects.get_descriptor_pool(alloc_info.descriptorPool) else {
+        return Err(());
+    };
+    let count = alloc_info.descriptorSetCount as usize;
+    let mut guest_ids = Vec::with_capacity(count);
+    let mut seen = HashSet::with_capacity(count);
+    for i in 0..count {
+        let gid = unsafe { *args.pDescriptorSets.add(i) };
+        if !seen.insert(gid) || !objects.reserve_check(gid) {
+            return Err(());
+        }
+        guest_ids.push(gid);
+    }
+    let Some(alloc_fn) = dev.proc_table.AllocateDescriptorSets else {
+        return Err(());
+    };
+    unsafe { vn_replace_vkAllocateDescriptorSets_args_handle(args, objects) };
+    let mut host_handles = vec![0u64; count];
+    args.ret = unsafe { alloc_fn(args.device, args.pAllocateInfo, host_handles.as_mut_ptr()) };
+    if args.ret != VK_SUCCESS {
+        for i in 0..count {
+            unsafe { *args.pDescriptorSets.add(i) = 0 };
+        }
+        return Ok(());
+    }
+    let mut pool_sets = pool.sets.lock().unwrap();
+    for i in 0..count {
+        if !objects.insert(
+            guest_ids[i],
+            VK_OBJECT_TYPE_DESCRIPTOR_SET,
+            host_handles[i],
+            ObjectPayload::DescriptorSet {
+                dev_id,
+                pool_id: pool.id,
+            },
+        ) {
+            return Err(());
+        }
+        pool_sets.insert(guest_ids[i]);
+    }
+    Ok(())
+}
+
+pub fn dispatch_free_descriptor_sets(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkFreeDescriptorSets,
+) -> Result<(), ()> {
+    if args.descriptorSetCount != 0 && args.pDescriptorSets.is_null() {
+        return Err(());
+    }
+    let Some(dev) = objects.get_device(args.device as usize as u64) else {
+        return Err(());
+    };
+    let Some(free_fn) = dev.proc_table.FreeDescriptorSets else {
+        return Err(());
+    };
+    let count = args.descriptorSetCount as usize;
+    let mut to_remove = Vec::with_capacity(count);
+    for i in 0..count {
+        let sid = unsafe { *args.pDescriptorSets.add(i) };
+        if sid != 0 {
+            to_remove.push((sid, objects.get_descriptor_set_pool(sid)));
+        }
+    }
+    unsafe {
+        vn_replace_vkFreeDescriptorSets_args_handle(args, objects);
+        args.ret = free_fn(
+            args.device,
+            args.descriptorPool,
+            args.descriptorSetCount,
+            args.pDescriptorSets,
+        );
+    }
+    for (sid, pool_opt) in to_remove {
+        if let Some(pid) = pool_opt {
+            if let Some(pool) = objects.get_descriptor_pool(pid) {
+                pool.sets.lock().unwrap().remove(&sid);
+            }
+        }
+        let _ = objects.remove_typed(VK_OBJECT_TYPE_DESCRIPTOR_SET, sid);
+    }
+    args.ret = VK_SUCCESS;
+    Ok(())
+}
+
+pub fn dispatch_create_command_pool(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkCreateCommandPool,
+) -> Result<(), ()> {
+    let dev_id = args.device as usize as u64;
+    let Some(dev) = objects.get_device(dev_id) else {
+        return Err(());
+    };
+    let guest_id = unsafe { *args.pCommandPool };
+    if !objects.reserve_check(guest_id) {
+        return Err(());
+    }
+    let Some(create_fn) = dev.proc_table.CreateCommandPool else {
+        return Err(());
+    };
+    unsafe { vn_replace_vkCreateCommandPool_args_handle(args, objects) };
+    let mut host_handle: VkCommandPool = 0;
+    args.ret = unsafe { create_fn(args.device, args.pCreateInfo, ptr::null(), &mut host_handle) };
+    if args.ret != VK_SUCCESS {
+        return Ok(());
+    }
+    let pool = Arc::new(VenusCommandPool {
+        id: guest_id,
+        dev_id,
+        handle: host_handle,
+        cmdbufs: Mutex::new(HashSet::new()),
+    });
+    if !objects.insert(
+        guest_id,
+        VK_OBJECT_TYPE_COMMAND_POOL,
+        host_handle,
+        ObjectPayload::CommandPool(pool),
+    ) {
+        if let Some(destroy_fn) = dev.proc_table.DestroyCommandPool {
+            unsafe { destroy_fn(dev.handle, host_handle, ptr::null()) };
+        }
+        return Err(());
+    }
+    dev.track_object(guest_id);
+    Ok(())
+}
+
+pub fn dispatch_destroy_command_pool(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkDestroyCommandPool,
+) -> Result<(), ()> {
+    let pool_id = args.commandPool;
+    if pool_id == 0 {
+        return Ok(());
+    }
+    let Some(pool) = objects.get_command_pool(pool_id) else {
+        return Ok(());
+    };
+    let Some(dev) = objects.get_device(args.device as usize as u64) else {
+        return Err(());
+    };
+    let Some(destroy_fn) = dev.proc_table.DestroyCommandPool else {
+        return Err(());
+    };
+    pool.release_children(objects);
+    unsafe {
+        vn_replace_vkDestroyCommandPool_args_handle(args, objects);
+        destroy_fn(args.device, args.commandPool, ptr::null());
+    }
+    dev.untrack_object(pool_id);
+    let _ = objects.remove_typed(VK_OBJECT_TYPE_COMMAND_POOL, pool_id);
+    Ok(())
+}
+
+pub fn dispatch_allocate_command_buffers(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkAllocateCommandBuffers,
+) -> Result<(), ()> {
+    let dev_id = args.device as usize as u64;
+    let Some(dev) = objects.get_device(dev_id) else {
+        return Err(());
+    };
+    let alloc_info = unsafe { &*args.pAllocateInfo };
+    let Some(pool) = objects.get_command_pool(alloc_info.commandPool) else {
+        return Err(());
+    };
+    let count = alloc_info.commandBufferCount as usize;
+    let mut guest_ids = Vec::with_capacity(count);
+    let mut seen = HashSet::with_capacity(count);
+    for i in 0..count {
+        let gid = unsafe { *args.pCommandBuffers.add(i) as usize as u64 };
+        if !seen.insert(gid) || !objects.reserve_check(gid) {
+            return Err(());
+        }
+        guest_ids.push(gid);
+    }
+    let Some(alloc_fn) = dev.proc_table.AllocateCommandBuffers else {
+        return Err(());
+    };
+    unsafe { vn_replace_vkAllocateCommandBuffers_args_handle(args, objects) };
+    let mut host_handles: Vec<VkCommandBuffer> = vec![ptr::null_mut(); count];
+    args.ret = unsafe { alloc_fn(args.device, args.pAllocateInfo, host_handles.as_mut_ptr()) };
+    if args.ret != VK_SUCCESS {
+        for i in 0..count {
+            unsafe { *args.pCommandBuffers.add(i) = ptr::null_mut() };
+        }
+        return Ok(());
+    }
+    let mut pool_cbs = pool.cmdbufs.lock().unwrap();
+    for i in 0..count {
+        if !objects.insert(
+            guest_ids[i],
+            VK_OBJECT_TYPE_COMMAND_BUFFER,
+            host_handles[i] as usize as u64,
+            ObjectPayload::CommandBuffer {
+                dev_id,
+                pool_id: pool.id,
+            },
+        ) {
+            return Err(());
+        }
+        pool_cbs.insert(guest_ids[i]);
+    }
+    Ok(())
+}
+
+pub fn dispatch_free_command_buffers(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkFreeCommandBuffers,
+) -> Result<(), ()> {
+    if args.commandBufferCount != 0 && args.pCommandBuffers.is_null() {
+        return Err(());
+    }
+    let Some(dev) = objects.get_device(args.device as usize as u64) else {
+        return Err(());
+    };
+    let Some(free_fn) = dev.proc_table.FreeCommandBuffers else {
+        return Err(());
+    };
+    let count = args.commandBufferCount as usize;
+    let mut to_remove = Vec::with_capacity(count);
+    for i in 0..count {
+        let cid = unsafe { *args.pCommandBuffers.add(i) as usize as u64 };
+        if cid != 0 {
+            to_remove.push((cid, objects.get_command_buffer_info(cid)));
+        }
+    }
+    unsafe {
+        vn_replace_vkFreeCommandBuffers_args_handle(args, objects);
+        free_fn(
+            args.device,
+            args.commandPool,
+            args.commandBufferCount,
+            args.pCommandBuffers,
+        );
+    }
+    for (cid, info_opt) in to_remove {
+        if let Some((_, pid)) = info_opt {
+            if let Some(pool) = objects.get_command_pool(pid) {
+                pool.cmdbufs.lock().unwrap().remove(&cid);
+            }
+        }
+        let _ = objects.remove_typed(VK_OBJECT_TYPE_COMMAND_BUFFER, cid);
+    }
+    Ok(())
+}
+
+pub fn dispatch_get_buffer_memory_requirements(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkGetBufferMemoryRequirements,
+) -> Result<(), ()> {
+    let Some(dev) = objects.get_device(args.device as usize as u64) else {
+        return Err(());
+    };
+    let Some(f) = dev.proc_table.GetBufferMemoryRequirements else {
+        return Err(());
+    };
+    unsafe {
+        vn_replace_vkGetBufferMemoryRequirements_args_handle(args, objects);
+        f(args.device, args.buffer, args.pMemoryRequirements);
+        dev.physical_device
+            .mem_type_spoof_bits(&mut (*args.pMemoryRequirements).memoryTypeBits);
+    }
+    Ok(())
+}
+
+pub fn dispatch_get_buffer_memory_requirements2(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkGetBufferMemoryRequirements2,
+) -> Result<(), ()> {
+    let Some(dev) = objects.get_device(args.device as usize as u64) else {
+        return Err(());
+    };
+    let Some(f) = dev.proc_table.GetBufferMemoryRequirements2 else {
+        return Err(());
+    };
+    unsafe {
+        vn_replace_vkGetBufferMemoryRequirements2_args_handle(args, objects);
+        f(args.device, args.pInfo, args.pMemoryRequirements);
+        dev.physical_device
+            .mem_type_spoof_bits(&mut (*args.pMemoryRequirements).memoryRequirements.memoryTypeBits);
+    }
+    Ok(())
+}
+
+pub fn dispatch_get_device_buffer_memory_requirements(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkGetDeviceBufferMemoryRequirements,
+) -> Result<(), ()> {
+    let Some(dev) = objects.get_device(args.device as usize as u64) else {
+        return Err(());
+    };
+    let Some(f) = dev.proc_table.GetDeviceBufferMemoryRequirements else {
+        return Err(());
+    };
+    unsafe {
+        vn_replace_vkGetDeviceBufferMemoryRequirements_args_handle(args, objects);
+        f(args.device, args.pInfo, args.pMemoryRequirements);
+        dev.physical_device
+            .mem_type_spoof_bits(&mut (*args.pMemoryRequirements).memoryRequirements.memoryTypeBits);
+    }
+    Ok(())
+}
+
+pub fn dispatch_get_image_memory_requirements(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkGetImageMemoryRequirements,
+) -> Result<(), ()> {
+    let Some(dev) = objects.get_device(args.device as usize as u64) else {
+        return Err(());
+    };
+    let Some(f) = dev.proc_table.GetImageMemoryRequirements else {
+        return Err(());
+    };
+    unsafe {
+        vn_replace_vkGetImageMemoryRequirements_args_handle(args, objects);
+        f(args.device, args.image, args.pMemoryRequirements);
+        dev.physical_device
+            .mem_type_spoof_bits(&mut (*args.pMemoryRequirements).memoryTypeBits);
+    }
+    Ok(())
+}
+
+pub fn dispatch_get_image_memory_requirements2(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkGetImageMemoryRequirements2,
+) -> Result<(), ()> {
+    let Some(dev) = objects.get_device(args.device as usize as u64) else {
+        return Err(());
+    };
+    let Some(f) = dev.proc_table.GetImageMemoryRequirements2 else {
+        return Err(());
+    };
+    unsafe {
+        vn_replace_vkGetImageMemoryRequirements2_args_handle(args, objects);
+        f(args.device, args.pInfo, args.pMemoryRequirements);
+        dev.physical_device
+            .mem_type_spoof_bits(&mut (*args.pMemoryRequirements).memoryRequirements.memoryTypeBits);
+    }
+    Ok(())
+}
+
+pub fn dispatch_get_device_image_memory_requirements(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkGetDeviceImageMemoryRequirements,
+) -> Result<(), ()> {
+    let Some(dev) = objects.get_device(args.device as usize as u64) else {
+        return Err(());
+    };
+    let Some(f) = dev.proc_table.GetDeviceImageMemoryRequirements else {
+        return Err(());
+    };
+    unsafe {
+        vn_replace_vkGetDeviceImageMemoryRequirements_args_handle(args, objects);
+        f(args.device, args.pInfo, args.pMemoryRequirements);
+        dev.physical_device
+            .mem_type_spoof_bits(&mut (*args.pMemoryRequirements).memoryRequirements.memoryTypeBits);
+    }
+    Ok(())
+}
+
+pub fn dispatch_get_descriptor_set_layout_support(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkGetDescriptorSetLayoutSupport,
+) -> Result<(), ()> {
+    let Some(dev) = objects.get_device(args.device as usize as u64) else {
+        return Err(());
+    };
+    let Some(f) = dev.proc_table.GetDescriptorSetLayoutSupport else {
+        return Err(());
+    };
+    unsafe {
+        vn_replace_vkGetDescriptorSetLayoutSupport_args_handle(args, objects);
+        f(args.device, args.pCreateInfo, args.pSupport);
+    }
+    Ok(())
+}
+
+pub fn dispatch_copy_image_to_image(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkCopyImageToImage,
+) -> Result<(), ()> {
+    let Some(dev) = objects.get_device(args.device as usize as u64) else {
+        return Err(());
+    };
+    let Some(f) = dev.proc_table.CopyImageToImage else {
+        return Err(());
+    };
+    unsafe {
+        vn_replace_vkCopyImageToImage_args_handle(args, objects);
+        args.ret = f(args.device, args.pCopyImageToImageInfo);
+    }
+    Ok(())
+}
+
+pub fn dispatch_transition_image_layout(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkTransitionImageLayout,
+) -> Result<(), ()> {
+    let Some(dev) = objects.get_device(args.device as usize as u64) else {
+        return Err(());
+    };
+    let Some(f) = dev.proc_table.TransitionImageLayout else {
+        return Err(());
+    };
+    unsafe {
+        vn_replace_vkTransitionImageLayout_args_handle(args, objects);
+        args.ret = f(args.device, args.transitionCount, args.pTransitions);
+    }
+    Ok(())
+}
+
+pub fn dispatch_copy_image_to_memory_mesa(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkCopyImageToMemoryMESA,
+) -> Result<(), ()> {
+    let Some(dev) = objects.get_device(args.device as usize as u64) else {
+        return Err(());
+    };
+    let Some(f) = dev.proc_table.CopyImageToMemory else {
+        return Err(());
+    };
+    unsafe { vn_replace_vkCopyImageToMemoryMESA_args_handle(args, objects) };
+    let info = unsafe { &*args.pCopyImageToMemoryInfo };
+    let region = VkImageToMemoryCopy {
+        sType: VK_STRUCTURE_TYPE_IMAGE_TO_MEMORY_COPY,
+        pNext: ptr::null(),
+        pHostPointer: args.pData,
+        memoryRowLength: info.memoryRowLength,
+        memoryImageHeight: info.memoryImageHeight,
+        imageSubresource: info.imageSubresource,
+        imageOffset: info.imageOffset,
+        imageExtent: info.imageExtent,
+    };
+    let local_info = VkCopyImageToMemoryInfo {
+        sType: VK_STRUCTURE_TYPE_COPY_IMAGE_TO_MEMORY_INFO,
+        pNext: ptr::null(),
+        flags: info.flags,
+        srcImage: info.srcImage,
+        srcImageLayout: info.srcImageLayout,
+        regionCount: 1,
+        pRegions: &region,
+    };
+    args.ret = unsafe { f(args.device, &local_info) };
+    Ok(())
+}
+
+pub fn dispatch_copy_memory_to_image_mesa(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkCopyMemoryToImageMESA,
+) -> Result<(), ()> {
+    let Some(dev) = objects.get_device(args.device as usize as u64) else {
+        return Err(());
+    };
+    let Some(f) = dev.proc_table.CopyMemoryToImage else {
+        return Err(());
+    };
+    unsafe { vn_replace_vkCopyMemoryToImageMESA_args_handle(args, objects) };
+    let info = unsafe { &*args.pCopyMemoryToImageInfo };
+    let mut regions = Vec::with_capacity(info.regionCount as usize);
+    for i in 0..info.regionCount as usize {
+        let r = unsafe { &*info.pRegions.add(i) };
+        regions.push(VkMemoryToImageCopy {
+            sType: VK_STRUCTURE_TYPE_MEMORY_TO_IMAGE_COPY,
+            pNext: ptr::null(),
+            pHostPointer: r.pData,
+            memoryRowLength: r.memoryRowLength,
+            memoryImageHeight: r.memoryImageHeight,
+            imageSubresource: r.imageSubresource,
+            imageOffset: r.imageOffset,
+            imageExtent: r.imageExtent,
+        });
+    }
+    let local_info = VkCopyMemoryToImageInfo {
+        sType: VK_STRUCTURE_TYPE_COPY_MEMORY_TO_IMAGE_INFO,
+        pNext: ptr::null(),
+        flags: info.flags,
+        dstImage: info.dstImage,
+        dstImageLayout: info.dstImageLayout,
+        regionCount: info.regionCount,
+        pRegions: regions.as_ptr(),
+    };
+    args.ret = unsafe { f(args.device, &local_info) };
+    Ok(())
+}
+
+pub fn dispatch_write_sampler_descriptor_mesa(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkWriteSamplerDescriptorMESA,
+) -> Result<(), ()> {
+    let Some(dev) = objects.get_device(args.device as usize as u64) else {
+        return Err(());
+    };
+    let Some(f) = dev.proc_table.WriteSamplerDescriptorsEXT else {
+        return Err(());
+    };
+    unsafe { vn_replace_vkWriteSamplerDescriptorMESA_args_handle(args, objects) };
+    let desc = VkHostAddressRangeEXT {
+        address: args.pData,
+        size: args.dataSize,
+    };
+    args.ret = unsafe { f(args.device, 1, args.pSampler, &desc) };
+    Ok(())
+}
+
+pub fn dispatch_write_resource_descriptor_mesa(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkWriteResourceDescriptorMESA,
+) -> Result<(), ()> {
+    let Some(dev) = objects.get_device(args.device as usize as u64) else {
+        return Err(());
+    };
+    let Some(f) = dev.proc_table.WriteResourceDescriptorsEXT else {
+        return Err(());
+    };
+    unsafe { vn_replace_vkWriteResourceDescriptorMESA_args_handle(args, objects) };
+    let desc = VkHostAddressRangeEXT {
+        address: args.pData,
+        size: args.dataSize,
+    };
+    args.ret = unsafe { f(args.device, 1, args.pResource, &desc) };
+    Ok(())
+}

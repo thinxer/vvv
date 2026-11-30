@@ -16,7 +16,7 @@ use std::{
     rc::Rc,
     sync::atomic::{AtomicBool, Ordering},
 };
-use vhost_gpu::{DisplaySink, DmabufInfo, VhostGpuServer};
+use vhost_gpu::{DisplaySink, DmabufInfo, VenusBackend, VhostGpuServer};
 use wayland_capture::Dmabuf;
 
 const MAX_CONTROL_QUEUE: usize = 256;
@@ -582,10 +582,26 @@ fn accept_latest(listener: &UnixListener, slot: &mut Option<UnixStream>) -> io::
     }
 }
 
+fn open_venus_backend() -> Result<Box<dyn VenusBackend + Send>, Box<dyn Error>> {
+    match std::env::var("VVV_VENUS_BACKEND") {
+        Ok(val) if val == "virgl" => Ok(Box::new(vhost_gpu::VirglVenusBackend::new()?)),
+        Ok(val) if val != "rust" => Err(format!(
+            "unsupported VVV_VENUS_BACKEND={val:?} (expected \"rust\" or \"virgl\")"
+        )
+        .into()),
+        Ok(_) | Err(std::env::VarError::NotPresent) => Ok(Box::new(
+            venus_renderer::RustVenusBackend::new()
+                .map_err(|rc| format!("RustVenusBackend init failed: {rc}"))?,
+        )),
+        Err(err) => Err(format!("invalid VVV_VENUS_BACKEND: {err}").into()),
+    }
+}
+
 pub fn run(session_dir: &Path, shm: bool, stop: &AtomicBool) -> Result<(), Box<dyn Error>> {
     let dir = std::path::absolute(session_dir)?;
     let gpu_path = dir.join("gpu.sock");
-    let mut vhost_gpu = VhostGpuServer::bind(gpu_path.clone(), shm)?;
+    let backend = open_venus_backend()?;
+    let mut vhost_gpu = VhostGpuServer::bind_with_backend(gpu_path.clone(), backend, shm)?;
 
     let state = Rc::new(RefCell::new(BridgeState::new()));
     state.borrow_mut().display_config = vhost_gpu.display_config();
