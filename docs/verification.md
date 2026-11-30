@@ -27,24 +27,21 @@ Before a Venus upstream sync, run the CTS job locally or dispatch **Compare Venu
 
 ## Host prerequisites for zero-copy DMA-BUF capture
 
-Stock crosvm and unmodified virglrenderer export guest scanouts as Linux DMA-BUFs over Wayland `zwp_linux_dmabuf_v1`. On NVIDIA Linux hosts (including DGX Spark / GB10), host DMA-BUF export requires:
+`vvv-bridge` runs the embedded `vhost-user-gpu` device ([`crates/vhost-gpu`](../crates/vhost-gpu)) and pure-Rust Venus renderer ([`crates/venus-renderer`](../crates/venus-renderer)), delivering guest DMA-BUF scanouts directly over `streamer.sock` to the receiver. On NVIDIA Linux hosts (including DGX Spark / GB10), host DMA-BUF import requires:
 
 - `nvidia-drm.modeset=1` (`/sys/module/nvidia_drm/parameters/modeset` must be `Y`). On DGX Spark images that ship `nvidia-drm-options-modeset0` (`/etc/modprobe.d/zz-nvidia-drm-override.conf` forcing `modeset=0`), purge that package, run `sudo update-initramfs -u`, and reboot.
 - Read/write access to `/dev/dri/renderD128` (`render` group) and `/dev/kvm` (`kvm` group).
 - Host Vulkan restricted to the NVIDIA ICD when multiple ICDs are installed (`VK_DRIVER_FILES=/usr/share/vulkan/icd.d/nvidia_icd.json`).
 
-With `nvidia-drm.modeset=1` active on NVIDIA GB10 (driver 580.178.04, stock crosvm `f4ef01fabd83`, unmodified virglrenderer `29a4b623a8a1`, guest Mesa 26.2.7):
+With these prerequisites active (see [Venus host workarounds](venus-host-workarounds.md) for driver/WSI details):
 
-- Host NVIDIA Vulkan advertises `VK_EXT_external_memory_dma_buf` (import and export for both linear and optimal images/buffers) and host EGL exports `AB24` block-linear DMA-BUFs (`0x0300000000e08014`).
-- Guest Venus advertises `VK_KHR_external_memory_fd` and `VK_EXT_external_memory_dma_buf`.
-- With `context-types=virgl2:venus` (crosvm's default with `vulkan=true`), KWin renders via Zink on `Virtio-GPU Venus (NVIDIA GB10)`, `vkcube` completes 100 frames, and stock crosvm delivers `AB24` block-linear DMA-BUFs (`0x0300000000e08014`) directly to `vvv-remote`, which caches EGL-to-CUDA imports per `wl_buffer` and feeds NVENC without `LD_PRELOAD` or CPU frame copies.
-- Pure `context-types=venus` still fails guest `ResourceCreate2d` with `EINVAL`.
+- Host NVIDIA Vulkan advertises `VK_EXT_external_memory_dma_buf`, guest KWin renders via Zink on `Virtio-GPU Venus (NVIDIA GB10)`, and `vvv-bridge` forwards scanout DMA-BUFs directly over `streamer.sock` (`vvv-remote` caches EGL-to-CUDA imports per buffer ID and feeds NVENC without `LD_PRELOAD` or CPU frame copies).
 
-The receiver requires GPU DMA-BUF capture by default and fails fast instead of falling back to CPU copies. Pass `--shm` on `vvv serve` (or `vvv-combined`) to explicitly select CPU Wayland SHM capture.
+Both the bridge and receiver require GPU DMA-BUF capture by default and fail fast instead of silently falling back to CPU copies. Pass `--shm` on both `vvv serve` and `vvv guest` (or `vvv-bridge`) to explicitly select CPU SHM scanout capture via `vvv-bridge`.
 
 ## Dedicated NVIDIA guest smoke test
 
-Use an unused session and a **dedicated writable guest disk** on a host with stock crosvm, virglrenderer, `nvidia-drm.modeset=1`, and the NVIDIA driver. The probe takes control, clicks the viewer control button and resizes the desktop. The display must have visible non-black content. Keep production listeners on their usual ports.
+Use an unused session and a **dedicated writable guest disk** on a host with stock crosvm, host Vulkan, `nvidia-drm.modeset=1`, and the NVIDIA driver. The probe takes control, clicks the viewer control button and resizes the desktop. The display must have visible non-black content. Keep production listeners on their usual ports.
 
 Run these in three terminals from the workspace root:
 
