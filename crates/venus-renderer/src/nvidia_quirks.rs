@@ -5,6 +5,7 @@
 //! 2. `VK_NV_linear_color_attachment` probing and linear/modifier-0 format promotion.
 //! 3. Linear / `DRM_FORMAT_MOD_LINEAR` color-attachment usage stripping (`INPUT_ATTACHMENT | ATTACHMENT_FEEDBACK_LOOP_EXT`).
 //! 4. 128-byte aligned row-pitch splice via `VkImageDrmFormatModifierExplicitCreateInfoEXT` for modifier-0 2D images.
+//! 5. `driverVersion` floor to `590.48.01` (`0x938c0040`) for DMA-BUF WSI when `nv_linear_color_attachment` quirks are active.
 
 use core::ffi::c_void;
 use std::ptr;
@@ -62,6 +63,28 @@ pub unsafe fn find_prev_struct(mut s: *const c_void, stype: VkStructureType) -> 
 pub fn remap_vendor_id(props: &mut VkPhysicalDeviceProperties) {
     if props.vendorID == PCI_VENDOR_ID_NVIDIA {
         props.vendorID = PCI_VENDOR_ID_VIRTIO;
+    }
+}
+
+/// Minimum NVIDIA Vulkan `driverVersion` accepted by Mesa 26.2 `vn_wsi_init()`
+/// for hardware DMA-BUF Wayland WSI (`sw_device = false`) instead of forcing
+/// `wl_shm` software WSI (Mesa checks `renderer_driver_version <= 0x938c003f`,
+/// i.e. 590.48.0.63).
+pub const NV_MIN_DMABUF_WSI_DRIVER_VERSION: u32 = (590 << 22) | (48 << 14) | (1 << 6); // 0x938c0040
+
+/// Raise pre-590.48 NVIDIA `driverVersion` to `590.48.01` when `NV_linear_color_attachment`
+/// quirks are active so guest Mesa enables zero-copy DMA-BUF WSI.
+#[inline]
+pub fn floor_driver_version_for_dmabuf_wsi(
+    props: &mut VkPhysicalDeviceProperties,
+    is_nvidia: bool,
+    nv_linear_color_attachment: bool,
+) {
+    if is_nvidia
+        && nv_linear_color_attachment
+        && props.driverVersion < NV_MIN_DMABUF_WSI_DRIVER_VERSION
+    {
+        props.driverVersion = NV_MIN_DMABUF_WSI_DRIVER_VERSION;
     }
 }
 
@@ -251,5 +274,35 @@ pub fn probe_linear_row_pitch(
         None
     } else {
         Some((lay.rowPitch + 127) & !127)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dmabuf_wsi_driver_version_threshold() {
+        assert_eq!(NV_MIN_DMABUF_WSI_DRIVER_VERSION, 0x938c_0040);
+        assert!(NV_MIN_DMABUF_WSI_DRIVER_VERSION > 0x938c_003f);
+
+        let v580 = (580 << 22) | (178 << 14) | (4 << 6);
+        let mut props = VkPhysicalDeviceProperties {
+            driverVersion: v580,
+            ..Default::default()
+        };
+        floor_driver_version_for_dmabuf_wsi(&mut props, true, true);
+        assert_eq!(props.driverVersion, 0x938c_0040);
+
+        let v595 = 595 << 22;
+        props.driverVersion = v595;
+        floor_driver_version_for_dmabuf_wsi(&mut props, true, true);
+        assert_eq!(props.driverVersion, v595);
+
+        props.driverVersion = v580;
+        floor_driver_version_for_dmabuf_wsi(&mut props, false, true);
+        assert_eq!(props.driverVersion, v580);
+        floor_driver_version_for_dmabuf_wsi(&mut props, true, false);
+        assert_eq!(props.driverVersion, v580);
     }
 }

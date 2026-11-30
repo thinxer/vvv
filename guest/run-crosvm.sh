@@ -24,6 +24,10 @@ if [ -n "${CROSVM_VHOST_GPU_SOCK:-}" ]; then
     *MESA_LOADER_DRIVER_OVERRIDE=*) ;;
     *) CMDLINE="$CMDLINE systemd.setenv=MESA_LOADER_DRIVER_OVERRIDE=zink" ;;
   esac
+  case "$CMDLINE" in
+    *LIBGL_KOPPER_DISABLE=*) ;;
+    *) CMDLINE="$CMDLINE systemd.setenv=LIBGL_KOPPER_DISABLE=1" ;;
+  esac
 else
   GPU_ARGS=(
     --gpu "${CROSVM_GPU_ARGS:-backend=2d,displays=[[mode=windowed[1280,720],dpi=[96,96]]]}"

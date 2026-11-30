@@ -2,21 +2,23 @@
 
 ## Context and Tested Stack
 
-In Phase 1, `vvv` runs an embedded `vhost-user-gpu` device ([`crates/vhost-gpu`](../crates/vhost-gpu)) inside `vvv-bridge` backed by `virglrenderer` built with `vrend` completely disabled (`-Dvrend=false`), removing host `libGL`/`libEGL`/`libgbm`/`libepoxy` dependencies from the VM GPU renderer while keeping the guest root filesystem untouched.
+In Phase 1, `vvv` ran an embedded `vhost-user-gpu` device ([`crates/vhost-gpu`](../crates/vhost-gpu)) inside `vvv-bridge` backed by `virglrenderer` built with `vrend` completely disabled (`-Dvrend=false`), removing host `libGL`/`libEGL`/`libgbm`/`libepoxy` dependencies from the VM GPU renderer while keeping the guest root filesystem untouched.
+
+In Phase 2, the default Venus renderer is pure-Rust [`crates/venus-renderer`](../crates/venus-renderer) (`dlopen("libvulkan.so.1")` directly, zero `libvirglrenderer` dependency), with `#3`, `#4a`, `#4b`, `#5`, and `#7` isolated in [`crates/venus-renderer/src/nvidia_quirks.rs`](../crates/venus-renderer/src/nvidia_quirks.rs) (`VVV_VENUS_BACKEND=virgl` remains available as an explicit fallback).
 
 The pipeline spans six boundaries:
 
 ```text
 Vanilla Guest (KWin/GBM -> Mesa Zink -> Mesa Venus)
-  --virtio-gpu--> Host vhost-user-gpu -> Host Venus Renderer (virglrenderer)
+  --virtio-gpu--> Host vhost-user-gpu -> Host Venus Renderer (venus-renderer)
     -> Host NVIDIA Vulkan --DMA-BUF--> Host NVIDIA EGL -> CUDA / NVENC
 ```
 
 Tested reference stack:
 
 - **Host:** AArch64 Linux, NVIDIA GB10, driver `580.178.04` (`nvidia-drm.modeset=1`).
-- **Guest (unmodified image):** Vanilla Arch Linux KDE arm64 (`Linux 7.3.4`, `Mesa 26.2.7`, `KWin 6.8.3`).
-- **`virglrenderer`:** Base commit `29a4b623a8a15416fa12ab21a1982f75bb6b67e4`, patched with [`patches/virglrenderer-venus-nvidia.patch`](../patches/virglrenderer-venus-nvidia.patch) and built with:
+- **Guest (unmodified image):** Vanilla Arch Linux KDE arm64 (`Linux 7.3.4`, `Mesa 26.2.7`, `KWin 6.8.3`, `Qt 6.12.0`).
+- **Phase 1 `virglrenderer` fallback:** Base commit `29a4b623a8a15416fa12ab21a1982f75bb6b67e4`, patched with [`patches/virglrenderer-venus-nvidia.patch`](../patches/virglrenderer-venus-nvidia.patch) and built with:
   `-Dbuildtype=release -Dvrend=false -Dplatforms=[] -Dvenus=true -Drender-server-mode=thread -Drender-server-worker=thread -Dtests=false`.
 
 Every host-side change sits at a contract mismatch between adjacent layers. They divide into **structurally necessary adapters**, **capability shims**, and **pure policy/driver workarounds**.
@@ -25,14 +27,16 @@ Every host-side change sits at a contract mismatch between adjacent layers. They
 
 ## Classification Summary
 
-| # | Fix & Location | Category | Root Cause Owner | NVIDIA-only? | Still Needed in Phase 2 (Rust Venus + Vanilla Guest)? |
+| # | Fix & Location | Category | Root Cause Owner | NVIDIA-only? | Current Status (Phase 2) |
 | --- | --- | --- | --- | --- | --- |
-| 1 | `systemd.setenv=MESA_LOADER_DRIVER_OVERRIDE=zink` ([`guest/run-crosvm.sh`](../guest/run-crosvm.sh)) | **Necessary** (config) | Upstream Mesa loader | No (all GPUs) | **Yes**, until Mesa auto-selects Zink when `CAPSET_VENUS` exists without `CAPSET_VIRGL` |
-| 2 | `XR24`/`XB24` -> `AR24`/`AB24` in EGL import ([`crates/cuda-scanout/src/dmabuf.rs`](../crates/cuda-scanout/src/dmabuf.rs)) | **Necessary** (for EGL -> CUDA) | NVIDIA CUDA EGL interop | Yes | **Only if keeping EGL -> CUDA**; eliminated by Vulkan -> CUDA external memory |
-| 3 | `vendorID` `0x10de` -> `0x1af4` (`virglrenderer` `src/venus/vkr_physical_device.c`) | **Workaround** (upstream policy) | Upstream Mesa Venus | Yes | **Yes**, until Mesa Venus stops stripping `VK_EXT_physical_device_drm` on `0x10de` |
-| 4a | Enable & promote `VK_NV_linear_color_attachment` (`vkr_physical_device.c`, `vkr_device.c`) | **Capability shim** | `virtio-gpu` linear scanout + Venus + NVIDIA Vulkan | Yes | **Yes**, unless the host decouples scanout tiling from `DRM_FORMAT_MOD_LINEAR` |
-| 4b | Strip `INPUT_ATTACHMENT` / `ATTACHMENT_FEEDBACK_LOOP` on linear color attachments (`vkr_physical_device.c`, `vkr_image.c`) | **Workaround** (lossy for feedback loops) | Mesa Zink usage flags + NVIDIA linear limits | Yes | **Yes** (same architectural cause as #4a) |
-| 5 | Probe `LINEAR` pitch & splice 128B-aligned `MOD_0` explicit layout (`vkr_image.c`) | **Workaround** (driver bug) | NVIDIA driver `580.178.04` | Yes | **Yes**, until NVIDIA fixes `MOD_0` color-attachment pitch alignment |
+| 1 | `systemd.setenv=MESA_LOADER_DRIVER_OVERRIDE=zink` ([`guest/run-crosvm.sh`](../guest/run-crosvm.sh)) | **Necessary** (config) | Upstream Mesa loader | No (all GPUs) | Active (`venus-renderer` & `virgl` fallback) |
+| 2 | `XR24`/`XB24` -> `AR24`/`AB24` in EGL import ([`crates/cuda-scanout/src/dmabuf.rs`](../crates/cuda-scanout/src/dmabuf.rs)) | **Necessary** (for EGL -> CUDA) | NVIDIA CUDA EGL interop | Yes | Active until Vulkan -> CUDA external memory |
+| 3 | `vendorID` `0x10de` -> `0x1af4` (`nvidia_quirks.rs` / `vkr_physical_device.c`) | **Workaround** (upstream policy) | Upstream Mesa Venus | Yes | Active in [`crates/venus-renderer/src/nvidia_quirks.rs`](../crates/venus-renderer/src/nvidia_quirks.rs) |
+| 4a | Enable & promote `VK_NV_linear_color_attachment` (`nvidia_quirks.rs` / `vkr_*.c`) | **Capability shim** | `virtio-gpu` linear scanout + Venus + NVIDIA Vulkan | Yes | Active in [`crates/venus-renderer/src/nvidia_quirks.rs`](../crates/venus-renderer/src/nvidia_quirks.rs) |
+| 4b | Strip `INPUT_ATTACHMENT` / `ATTACHMENT_FEEDBACK_LOOP` on linear color attachments (`nvidia_quirks.rs` / `vkr_*.c`) | **Workaround** (lossy for feedback loops) | Mesa Zink usage flags + NVIDIA linear limits | Yes | Active in [`crates/venus-renderer/src/nvidia_quirks.rs`](../crates/venus-renderer/src/nvidia_quirks.rs) |
+| 5 | Probe `LINEAR` pitch & splice 128B-aligned `MOD_0` explicit layout (`nvidia_quirks.rs` / `vkr_image.c`) | **Workaround** (driver bug) | NVIDIA driver `580.178.04` | Yes | Active in [`crates/venus-renderer/src/nvidia_quirks.rs`](../crates/venus-renderer/src/nvidia_quirks.rs) |
+| 6 | `systemd.setenv=LIBGL_KOPPER_DISABLE=1` ([`guest/run-crosvm.sh`](../guest/run-crosvm.sh)) | **Workaround** (upstream bug) | Upstream Mesa Zink Kopper Wayland WSI + Qt6/KWin | No (all GPUs) | Active in [`guest/run-crosvm.sh`](../guest/run-crosvm.sh) |
+| 7 | Floor NVIDIA `driverVersion` to `590.48.01` (`0x938c0040`) (`nvidia_quirks.rs` + `physical_device.rs`) | **Workaround** (upstream policy) | Upstream Mesa Venus `vn_wsi_init()` | Yes (`<= 590.48.0.63`) | Active in [`crates/venus-renderer`](../crates/venus-renderer/src/nvidia_quirks.rs) |
 
 ---
 
@@ -102,6 +106,18 @@ NVIDIA driver `580.178.04` requires 128-byte row pitch alignment for linear colo
 In `vkr_dispatch_vkCreateImage()`, for single-plane 2D `MOD_0` color-attachment images requested with `VkImageDrmFormatModifierListCreateInfoEXT([0])`, `vkr_nv_probe_linear_row_pitch()` probes a temporary `VK_IMAGE_TILING_LINEAR` image's `rowPitch`, rounds up to a 128-byte boundary, and temporarily splices `VkImageDrmFormatModifierExplicitCreateInfoEXT` (`mod=0`, 1 plane) in place of the modifier list around `vkr_image_create_and_add()`.
 
 Because guest Mesa queries the actual stride back from `vkGetImageSubresourceLayout` and propagates that pitch (`5504`) into `SET_SCANOUT_BLOB`, guest and host stay consistent.
+
+#### #6: Disabling Zink Kopper (`systemd.setenv=LIBGL_KOPPER_DISABLE=1` in [`guest/run-crosvm.sh`](../guest/run-crosvm.sh))
+
+On Mesa `26.2.7` + Qt `6.12.0` + KWin `6.8.3`, Zink's default Kopper path routes OpenGL/EGL Wayland presentation through `libvulkan_virtio.so`'s Wayland `VkSwapchainKHR` (`wp_fifo_v1`). During initial window map of Qt/QML apps such as KDE `systemsettings`, KWin's configure/resize sequence (`640x480 -> 930x646`) races with Kopper's async swapchain recreation: `{mesa vk display queue}` destroys `wp_fifo_v1` and recreates the `930x646` swapchain without ever calling `wl_surface.attach` / `commit()`, so Qt's `wl_surface.frame` callback never fires, the window is marked inexposed, and it never maps (~50% of launches on both `virglrenderer` and `venus-renderer`, and with both `wl_shm` and `zwp_linux_dmabuf_v1` WSI).
+
+Setting `systemd.setenv=LIBGL_KOPPER_DISABLE=1` on the guest kernel command line alongside `MESA_LOADER_DRIVER_OVERRIDE=zink` keeps OpenGL/EGL fully GPU-accelerated on Zink (`zink Vulkan 1.4(Virtio-GPU Venus (...))`), but routes Wayland/X11 EGL/GLX buffers through Mesa's `dri2` loader + zero-copy `zwp_linux_dmabuf_v1` / DRI3 rather than Kopper Vulkan swapchains, eliminating the `systemsettings` launch stall while also restoring vsynced GLX (`<= 60 Hz`).
+
+#### #7: NVIDIA `driverVersion` Floor for Zero-Copy Vulkan WSI (`nvidia_quirks.rs`, `physical_device.rs`)
+
+Mesa `26.2.7` `vn_wsi_init()` checks `renderer_driver_version <= 0x938c003f` (`590.48.0.63`) on NVIDIA physical devices (`VK_DRIVER_ID_NVIDIA_PROPRIETARY`) and forces `wsi_device_options.sw_device = true`. On host NVIDIA `580.178.04`, that forces native Vulkan apps onto CPU readback `wl_shm` (under Wayland) or unthrottled `MIT-SHM` / `XPutImage` (under XWayland): Wayland `VK_PRESENT_MODE_FIFO_KHR` (`vkgears`) misses the 60 Hz frame budget (`30–41 FPS`), while XWayland Vulkan/GLX skips DRI3 `PresentPixmap` vsync (`~80–89 FPS`).
+
+When `is_nvidia` (`0x10de` prior to `#3` remap) and `nv_linear_color_attachment` quirks are active, [`floor_driver_version_for_dmabuf_wsi()`](../crates/venus-renderer/src/nvidia_quirks.rs) raises `VkPhysicalDeviceProperties::driverVersion` to `0x938c0040` (`590.48.01`) in both `GetPhysicalDeviceProperties` and `GetPhysicalDeviceProperties2`. This enables zero-copy `zwp_linux_dmabuf_v1` Wayland WSI and DRI3 `PresentPixmap` vsync (`~58–59 FPS` locked to the virtual monitor's 60 Hz EDID), while Mesa Venus continues overwriting the application-visible `driverVersion` with `26.2.7`.
 
 ---
 

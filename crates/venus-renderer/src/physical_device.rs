@@ -48,6 +48,7 @@ impl VenusPhysicalDevice {
         if let Some(f) = vk.GetPhysicalDeviceProperties {
             unsafe { f(handle, &mut properties) };
         }
+        let is_nvidia = properties.vendorID == nvidia_quirks::PCI_VENDOR_ID_NVIDIA;
         properties.apiVersion = api_version_cap_minor(properties.apiVersion, VKR_MAX_API_VERSION);
         nvidia_quirks::remap_vendor_id(&mut properties);
         let api_version = properties.apiVersion.min(inst.api_version);
@@ -118,6 +119,11 @@ impl VenusPhysicalDevice {
         if nv_linear_color_attachment {
             nv_linear_color_attachment = nvidia_quirks::probe_nv_linear_color_attachment(&vk, handle);
         }
+        nvidia_quirks::floor_driver_version_for_dmabuf_wsi(
+            &mut properties,
+            is_nvidia,
+            nv_linear_color_attachment,
+        );
 
         if ext_external_memory_host && !khr_external_memory_fd && !ext_external_memory_dma_buf {
             let mut prop = VkExtensionProperties::default();
@@ -480,6 +486,7 @@ pub fn dispatch_get_physical_device_properties2(
         let p = &mut (*args.pProperties).properties;
         p.vendorID = pd.properties.vendorID;
         p.apiVersion = pd.properties.apiVersion;
+        p.driverVersion = pd.properties.driverVersion;
     }
     Ok(())
 }
