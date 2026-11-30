@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+python3 -B crates/venus-renderer/gen/gen_venus.py --check
 ./build.sh
 cargo test --locked --workspace --release
 cargo check --locked -p vvv-remote --no-default-features --example embed

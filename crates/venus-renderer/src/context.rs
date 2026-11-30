@@ -400,6 +400,16 @@ macro_rules! wire_passthrough {
     };
 }
 
+macro_rules! fatal_dispatch {
+    ($($method:ident($args:ty);)*) => {
+        $(
+            fn $method(&mut self, _args: &mut $args) {
+                self.ctx.set_fatal();
+            }
+        )*
+    };
+}
+
 impl VenusDispatch for ContextDispatcher {
     fn handle_lookup(&self) -> &dyn HandleLookup {
         &self.ctx.objects
@@ -1121,5 +1131,41 @@ impl VenusDispatch for ContextDispatcher {
         dispatch_vkUpdateDescriptorSets => pass_vkUpdateDescriptorSets(Cmd_vkUpdateDescriptorSets);
         dispatch_vkWaitForFences => pass_vkWaitForFences(Cmd_vkWaitForFences);
         dispatch_vkWaitSemaphores => pass_vkWaitSemaphores(Cmd_vkWaitSemaphores);
+    );
+
+    fatal_dispatch!(
+        // Forbidden blocking / legacy calls (`virglrenderer` calls `vkr_context_set_fatal`):
+        dispatch_vkDeviceWaitIdle(Cmd_vkDeviceWaitIdle);
+        dispatch_vkQueueWaitIdle(Cmd_vkQueueWaitIdle);
+        dispatch_vkGetDeviceQueue(Cmd_vkGetDeviceQueue);
+
+        // Client-side layer enumeration (`virglrenderer` leaves `NULL`):
+        dispatch_vkEnumerateInstanceLayerProperties(Cmd_vkEnumerateInstanceLayerProperties);
+        dispatch_vkEnumerateDeviceLayerProperties(Cmd_vkEnumerateDeviceLayerProperties);
+
+        // Guest-side memory mapping / flushing (`virglrenderer` leaves `NULL`):
+        dispatch_vkFlushMappedMemoryRanges(Cmd_vkFlushMappedMemoryRanges);
+        dispatch_vkInvalidateMappedMemoryRanges(Cmd_vkInvalidateMappedMemoryRanges);
+        dispatch_vkUnmapMemory(Cmd_vkUnmapMemory);
+        dispatch_vkUnmapMemory2(Cmd_vkUnmapMemory2);
+
+        // Client-side private data (`virglrenderer` leaves `NULL`):
+        dispatch_vkCreatePrivateDataSlot(Cmd_vkCreatePrivateDataSlot);
+        dispatch_vkDestroyPrivateDataSlot(Cmd_vkDestroyPrivateDataSlot);
+        dispatch_vkGetPrivateData(Cmd_vkGetPrivateData);
+        dispatch_vkSetPrivateData(Cmd_vkSetPrivateData);
+
+        // Disabled extensions (`VK_KHR_deferred_host_operations`, `VK_EXT_tooling_info`,
+        // `VK_KHR_copy_memory_indirect`) & host-side RT commands (`virglrenderer` leaves `NULL`):
+        dispatch_vkCreateDeferredOperationKHR(Cmd_vkCreateDeferredOperationKHR);
+        dispatch_vkDestroyDeferredOperationKHR(Cmd_vkDestroyDeferredOperationKHR);
+        dispatch_vkGetDeferredOperationMaxConcurrencyKHR(Cmd_vkGetDeferredOperationMaxConcurrencyKHR);
+        dispatch_vkGetDeferredOperationResultKHR(Cmd_vkGetDeferredOperationResultKHR);
+        dispatch_vkDeferredOperationJoinKHR(Cmd_vkDeferredOperationJoinKHR);
+        dispatch_vkGetPhysicalDeviceToolProperties(Cmd_vkGetPhysicalDeviceToolProperties);
+        dispatch_vkCopyAccelerationStructureKHR(Cmd_vkCopyAccelerationStructureKHR);
+        dispatch_vkWriteAccelerationStructuresPropertiesKHR(Cmd_vkWriteAccelerationStructuresPropertiesKHR);
+        dispatch_vkCmdCopyMemoryIndirectKHR(Cmd_vkCmdCopyMemoryIndirectKHR);
+        dispatch_vkCmdCopyMemoryToImageIndirectKHR(Cmd_vkCmdCopyMemoryToImageIndirectKHR);
     );
 }

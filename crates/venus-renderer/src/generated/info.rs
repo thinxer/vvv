@@ -327,7 +327,7 @@ pub static VKR_SUPPORTED_EXTENSIONS: [bool; 200] = [
     true, // VK_KHR_compute_shader_derivatives
     true, // VK_KHR_cooperative_matrix
     true, // VK_KHR_copy_commands2
-    true, // VK_KHR_copy_memory_indirect
+    false, // VK_KHR_copy_memory_indirect
     true, // VK_KHR_create_renderpass2
     true, // VK_KHR_dedicated_allocation
     false, // VK_KHR_deferred_host_operations

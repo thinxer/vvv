@@ -12952,6 +12952,342 @@ pub unsafe fn vn_encode_vkWriteResourceDescriptorMESA_reply(enc: &mut CsEncoderG
 pub trait VenusDispatch {
     fn handle_lookup(&self) -> &dyn HandleLookup;
     fn set_fatal(&self);
+    fn dispatch_vkCreateInstance(&mut self, args: &mut Cmd_vkCreateInstance);
+    fn dispatch_vkDestroyInstance(&mut self, args: &mut Cmd_vkDestroyInstance);
+    fn dispatch_vkEnumeratePhysicalDevices(&mut self, args: &mut Cmd_vkEnumeratePhysicalDevices);
+    fn dispatch_vkGetPhysicalDeviceProperties(&mut self, args: &mut Cmd_vkGetPhysicalDeviceProperties);
+    fn dispatch_vkGetPhysicalDeviceQueueFamilyProperties(&mut self, args: &mut Cmd_vkGetPhysicalDeviceQueueFamilyProperties);
+    fn dispatch_vkGetPhysicalDeviceMemoryProperties(&mut self, args: &mut Cmd_vkGetPhysicalDeviceMemoryProperties);
+    fn dispatch_vkGetPhysicalDeviceFeatures(&mut self, args: &mut Cmd_vkGetPhysicalDeviceFeatures);
+    fn dispatch_vkGetPhysicalDeviceFormatProperties(&mut self, args: &mut Cmd_vkGetPhysicalDeviceFormatProperties);
+    fn dispatch_vkGetPhysicalDeviceImageFormatProperties(&mut self, args: &mut Cmd_vkGetPhysicalDeviceImageFormatProperties);
+    fn dispatch_vkCreateDevice(&mut self, args: &mut Cmd_vkCreateDevice);
+    fn dispatch_vkDestroyDevice(&mut self, args: &mut Cmd_vkDestroyDevice);
+    fn dispatch_vkEnumerateInstanceVersion(&mut self, args: &mut Cmd_vkEnumerateInstanceVersion);
+    fn dispatch_vkEnumerateInstanceLayerProperties(&mut self, args: &mut Cmd_vkEnumerateInstanceLayerProperties);
+    fn dispatch_vkEnumerateInstanceExtensionProperties(&mut self, args: &mut Cmd_vkEnumerateInstanceExtensionProperties);
+    fn dispatch_vkEnumerateDeviceLayerProperties(&mut self, args: &mut Cmd_vkEnumerateDeviceLayerProperties);
+    fn dispatch_vkEnumerateDeviceExtensionProperties(&mut self, args: &mut Cmd_vkEnumerateDeviceExtensionProperties);
+    fn dispatch_vkGetDeviceQueue(&mut self, args: &mut Cmd_vkGetDeviceQueue);
+    fn dispatch_vkQueueSubmit(&mut self, args: &mut Cmd_vkQueueSubmit);
+    fn dispatch_vkQueueWaitIdle(&mut self, args: &mut Cmd_vkQueueWaitIdle);
+    fn dispatch_vkDeviceWaitIdle(&mut self, args: &mut Cmd_vkDeviceWaitIdle);
+    fn dispatch_vkAllocateMemory(&mut self, args: &mut Cmd_vkAllocateMemory);
+    fn dispatch_vkFreeMemory(&mut self, args: &mut Cmd_vkFreeMemory);
+    fn dispatch_vkUnmapMemory(&mut self, args: &mut Cmd_vkUnmapMemory);
+    fn dispatch_vkFlushMappedMemoryRanges(&mut self, args: &mut Cmd_vkFlushMappedMemoryRanges);
+    fn dispatch_vkInvalidateMappedMemoryRanges(&mut self, args: &mut Cmd_vkInvalidateMappedMemoryRanges);
+    fn dispatch_vkGetDeviceMemoryCommitment(&mut self, args: &mut Cmd_vkGetDeviceMemoryCommitment);
+    fn dispatch_vkGetBufferMemoryRequirements(&mut self, args: &mut Cmd_vkGetBufferMemoryRequirements);
+    fn dispatch_vkBindBufferMemory(&mut self, args: &mut Cmd_vkBindBufferMemory);
+    fn dispatch_vkGetImageMemoryRequirements(&mut self, args: &mut Cmd_vkGetImageMemoryRequirements);
+    fn dispatch_vkBindImageMemory(&mut self, args: &mut Cmd_vkBindImageMemory);
+    fn dispatch_vkGetImageSparseMemoryRequirements(&mut self, args: &mut Cmd_vkGetImageSparseMemoryRequirements);
+    fn dispatch_vkGetPhysicalDeviceSparseImageFormatProperties(&mut self, args: &mut Cmd_vkGetPhysicalDeviceSparseImageFormatProperties);
+    fn dispatch_vkQueueBindSparse(&mut self, args: &mut Cmd_vkQueueBindSparse);
+    fn dispatch_vkCreateFence(&mut self, args: &mut Cmd_vkCreateFence);
+    fn dispatch_vkDestroyFence(&mut self, args: &mut Cmd_vkDestroyFence);
+    fn dispatch_vkResetFences(&mut self, args: &mut Cmd_vkResetFences);
+    fn dispatch_vkGetFenceStatus(&mut self, args: &mut Cmd_vkGetFenceStatus);
+    fn dispatch_vkWaitForFences(&mut self, args: &mut Cmd_vkWaitForFences);
+    fn dispatch_vkCreateSemaphore(&mut self, args: &mut Cmd_vkCreateSemaphore);
+    fn dispatch_vkDestroySemaphore(&mut self, args: &mut Cmd_vkDestroySemaphore);
+    fn dispatch_vkCreateEvent(&mut self, args: &mut Cmd_vkCreateEvent);
+    fn dispatch_vkDestroyEvent(&mut self, args: &mut Cmd_vkDestroyEvent);
+    fn dispatch_vkGetEventStatus(&mut self, args: &mut Cmd_vkGetEventStatus);
+    fn dispatch_vkSetEvent(&mut self, args: &mut Cmd_vkSetEvent);
+    fn dispatch_vkResetEvent(&mut self, args: &mut Cmd_vkResetEvent);
+    fn dispatch_vkCreateQueryPool(&mut self, args: &mut Cmd_vkCreateQueryPool);
+    fn dispatch_vkDestroyQueryPool(&mut self, args: &mut Cmd_vkDestroyQueryPool);
+    fn dispatch_vkGetQueryPoolResults(&mut self, args: &mut Cmd_vkGetQueryPoolResults);
+    fn dispatch_vkResetQueryPool(&mut self, args: &mut Cmd_vkResetQueryPool);
+    fn dispatch_vkCreateBuffer(&mut self, args: &mut Cmd_vkCreateBuffer);
+    fn dispatch_vkDestroyBuffer(&mut self, args: &mut Cmd_vkDestroyBuffer);
+    fn dispatch_vkCreateBufferView(&mut self, args: &mut Cmd_vkCreateBufferView);
+    fn dispatch_vkDestroyBufferView(&mut self, args: &mut Cmd_vkDestroyBufferView);
+    fn dispatch_vkCreateImage(&mut self, args: &mut Cmd_vkCreateImage);
+    fn dispatch_vkDestroyImage(&mut self, args: &mut Cmd_vkDestroyImage);
+    fn dispatch_vkGetImageSubresourceLayout(&mut self, args: &mut Cmd_vkGetImageSubresourceLayout);
+    fn dispatch_vkCreateImageView(&mut self, args: &mut Cmd_vkCreateImageView);
+    fn dispatch_vkDestroyImageView(&mut self, args: &mut Cmd_vkDestroyImageView);
+    fn dispatch_vkCreateShaderModule(&mut self, args: &mut Cmd_vkCreateShaderModule);
+    fn dispatch_vkDestroyShaderModule(&mut self, args: &mut Cmd_vkDestroyShaderModule);
+    fn dispatch_vkCreatePipelineCache(&mut self, args: &mut Cmd_vkCreatePipelineCache);
+    fn dispatch_vkDestroyPipelineCache(&mut self, args: &mut Cmd_vkDestroyPipelineCache);
+    fn dispatch_vkGetPipelineCacheData(&mut self, args: &mut Cmd_vkGetPipelineCacheData);
+    fn dispatch_vkMergePipelineCaches(&mut self, args: &mut Cmd_vkMergePipelineCaches);
+    fn dispatch_vkCreateGraphicsPipelines(&mut self, args: &mut Cmd_vkCreateGraphicsPipelines);
+    fn dispatch_vkCreateComputePipelines(&mut self, args: &mut Cmd_vkCreateComputePipelines);
+    fn dispatch_vkDestroyPipeline(&mut self, args: &mut Cmd_vkDestroyPipeline);
+    fn dispatch_vkCreatePipelineLayout(&mut self, args: &mut Cmd_vkCreatePipelineLayout);
+    fn dispatch_vkDestroyPipelineLayout(&mut self, args: &mut Cmd_vkDestroyPipelineLayout);
+    fn dispatch_vkCreateSampler(&mut self, args: &mut Cmd_vkCreateSampler);
+    fn dispatch_vkDestroySampler(&mut self, args: &mut Cmd_vkDestroySampler);
+    fn dispatch_vkCreateDescriptorSetLayout(&mut self, args: &mut Cmd_vkCreateDescriptorSetLayout);
+    fn dispatch_vkDestroyDescriptorSetLayout(&mut self, args: &mut Cmd_vkDestroyDescriptorSetLayout);
+    fn dispatch_vkCreateDescriptorPool(&mut self, args: &mut Cmd_vkCreateDescriptorPool);
+    fn dispatch_vkDestroyDescriptorPool(&mut self, args: &mut Cmd_vkDestroyDescriptorPool);
+    fn dispatch_vkResetDescriptorPool(&mut self, args: &mut Cmd_vkResetDescriptorPool);
+    fn dispatch_vkAllocateDescriptorSets(&mut self, args: &mut Cmd_vkAllocateDescriptorSets);
+    fn dispatch_vkFreeDescriptorSets(&mut self, args: &mut Cmd_vkFreeDescriptorSets);
+    fn dispatch_vkUpdateDescriptorSets(&mut self, args: &mut Cmd_vkUpdateDescriptorSets);
+    fn dispatch_vkCreateFramebuffer(&mut self, args: &mut Cmd_vkCreateFramebuffer);
+    fn dispatch_vkDestroyFramebuffer(&mut self, args: &mut Cmd_vkDestroyFramebuffer);
+    fn dispatch_vkCreateRenderPass(&mut self, args: &mut Cmd_vkCreateRenderPass);
+    fn dispatch_vkDestroyRenderPass(&mut self, args: &mut Cmd_vkDestroyRenderPass);
+    fn dispatch_vkGetRenderAreaGranularity(&mut self, args: &mut Cmd_vkGetRenderAreaGranularity);
+    fn dispatch_vkGetRenderingAreaGranularity(&mut self, args: &mut Cmd_vkGetRenderingAreaGranularity);
+    fn dispatch_vkCreateCommandPool(&mut self, args: &mut Cmd_vkCreateCommandPool);
+    fn dispatch_vkDestroyCommandPool(&mut self, args: &mut Cmd_vkDestroyCommandPool);
+    fn dispatch_vkResetCommandPool(&mut self, args: &mut Cmd_vkResetCommandPool);
+    fn dispatch_vkAllocateCommandBuffers(&mut self, args: &mut Cmd_vkAllocateCommandBuffers);
+    fn dispatch_vkFreeCommandBuffers(&mut self, args: &mut Cmd_vkFreeCommandBuffers);
+    fn dispatch_vkBeginCommandBuffer(&mut self, args: &mut Cmd_vkBeginCommandBuffer);
+    fn dispatch_vkEndCommandBuffer(&mut self, args: &mut Cmd_vkEndCommandBuffer);
+    fn dispatch_vkResetCommandBuffer(&mut self, args: &mut Cmd_vkResetCommandBuffer);
+    fn dispatch_vkCmdBindPipeline(&mut self, args: &mut Cmd_vkCmdBindPipeline);
+    fn dispatch_vkCmdSetPrimitiveRestartIndexEXT(&mut self, args: &mut Cmd_vkCmdSetPrimitiveRestartIndexEXT);
+    fn dispatch_vkCmdSetAttachmentFeedbackLoopEnableEXT(&mut self, args: &mut Cmd_vkCmdSetAttachmentFeedbackLoopEnableEXT);
+    fn dispatch_vkCmdSetViewport(&mut self, args: &mut Cmd_vkCmdSetViewport);
+    fn dispatch_vkCmdSetScissor(&mut self, args: &mut Cmd_vkCmdSetScissor);
+    fn dispatch_vkCmdSetLineWidth(&mut self, args: &mut Cmd_vkCmdSetLineWidth);
+    fn dispatch_vkCmdSetDepthBias(&mut self, args: &mut Cmd_vkCmdSetDepthBias);
+    fn dispatch_vkCmdSetBlendConstants(&mut self, args: &mut Cmd_vkCmdSetBlendConstants);
+    fn dispatch_vkCmdSetDepthBounds(&mut self, args: &mut Cmd_vkCmdSetDepthBounds);
+    fn dispatch_vkCmdSetStencilCompareMask(&mut self, args: &mut Cmd_vkCmdSetStencilCompareMask);
+    fn dispatch_vkCmdSetStencilWriteMask(&mut self, args: &mut Cmd_vkCmdSetStencilWriteMask);
+    fn dispatch_vkCmdSetStencilReference(&mut self, args: &mut Cmd_vkCmdSetStencilReference);
+    fn dispatch_vkCmdBindDescriptorSets(&mut self, args: &mut Cmd_vkCmdBindDescriptorSets);
+    fn dispatch_vkCmdBindIndexBuffer(&mut self, args: &mut Cmd_vkCmdBindIndexBuffer);
+    fn dispatch_vkCmdBindVertexBuffers(&mut self, args: &mut Cmd_vkCmdBindVertexBuffers);
+    fn dispatch_vkCmdDraw(&mut self, args: &mut Cmd_vkCmdDraw);
+    fn dispatch_vkCmdDrawIndexed(&mut self, args: &mut Cmd_vkCmdDrawIndexed);
+    fn dispatch_vkCmdDrawMultiEXT(&mut self, args: &mut Cmd_vkCmdDrawMultiEXT);
+    fn dispatch_vkCmdDrawMultiIndexedEXT(&mut self, args: &mut Cmd_vkCmdDrawMultiIndexedEXT);
+    fn dispatch_vkCmdDrawIndirect(&mut self, args: &mut Cmd_vkCmdDrawIndirect);
+    fn dispatch_vkCmdDrawIndexedIndirect(&mut self, args: &mut Cmd_vkCmdDrawIndexedIndirect);
+    fn dispatch_vkCmdDispatch(&mut self, args: &mut Cmd_vkCmdDispatch);
+    fn dispatch_vkCmdDispatchIndirect(&mut self, args: &mut Cmd_vkCmdDispatchIndirect);
+    fn dispatch_vkCmdCopyBuffer(&mut self, args: &mut Cmd_vkCmdCopyBuffer);
+    fn dispatch_vkCmdCopyImage(&mut self, args: &mut Cmd_vkCmdCopyImage);
+    fn dispatch_vkCmdBlitImage(&mut self, args: &mut Cmd_vkCmdBlitImage);
+    fn dispatch_vkCmdCopyBufferToImage(&mut self, args: &mut Cmd_vkCmdCopyBufferToImage);
+    fn dispatch_vkCmdCopyImageToBuffer(&mut self, args: &mut Cmd_vkCmdCopyImageToBuffer);
+    fn dispatch_vkCmdCopyMemoryIndirectKHR(&mut self, args: &mut Cmd_vkCmdCopyMemoryIndirectKHR);
+    fn dispatch_vkCmdCopyMemoryToImageIndirectKHR(&mut self, args: &mut Cmd_vkCmdCopyMemoryToImageIndirectKHR);
+    fn dispatch_vkCmdUpdateBuffer(&mut self, args: &mut Cmd_vkCmdUpdateBuffer);
+    fn dispatch_vkCmdFillBuffer(&mut self, args: &mut Cmd_vkCmdFillBuffer);
+    fn dispatch_vkCmdClearColorImage(&mut self, args: &mut Cmd_vkCmdClearColorImage);
+    fn dispatch_vkCmdClearDepthStencilImage(&mut self, args: &mut Cmd_vkCmdClearDepthStencilImage);
+    fn dispatch_vkCmdClearAttachments(&mut self, args: &mut Cmd_vkCmdClearAttachments);
+    fn dispatch_vkCmdResolveImage(&mut self, args: &mut Cmd_vkCmdResolveImage);
+    fn dispatch_vkCmdSetEvent(&mut self, args: &mut Cmd_vkCmdSetEvent);
+    fn dispatch_vkCmdResetEvent(&mut self, args: &mut Cmd_vkCmdResetEvent);
+    fn dispatch_vkCmdWaitEvents(&mut self, args: &mut Cmd_vkCmdWaitEvents);
+    fn dispatch_vkCmdPipelineBarrier(&mut self, args: &mut Cmd_vkCmdPipelineBarrier);
+    fn dispatch_vkCmdBeginQuery(&mut self, args: &mut Cmd_vkCmdBeginQuery);
+    fn dispatch_vkCmdEndQuery(&mut self, args: &mut Cmd_vkCmdEndQuery);
+    fn dispatch_vkCmdBeginConditionalRenderingEXT(&mut self, args: &mut Cmd_vkCmdBeginConditionalRenderingEXT);
+    fn dispatch_vkCmdEndConditionalRenderingEXT(&mut self, args: &mut Cmd_vkCmdEndConditionalRenderingEXT);
+    fn dispatch_vkCmdResetQueryPool(&mut self, args: &mut Cmd_vkCmdResetQueryPool);
+    fn dispatch_vkCmdWriteTimestamp(&mut self, args: &mut Cmd_vkCmdWriteTimestamp);
+    fn dispatch_vkCmdCopyQueryPoolResults(&mut self, args: &mut Cmd_vkCmdCopyQueryPoolResults);
+    fn dispatch_vkCmdPushConstants(&mut self, args: &mut Cmd_vkCmdPushConstants);
+    fn dispatch_vkCmdBeginRenderPass(&mut self, args: &mut Cmd_vkCmdBeginRenderPass);
+    fn dispatch_vkCmdNextSubpass(&mut self, args: &mut Cmd_vkCmdNextSubpass);
+    fn dispatch_vkCmdEndRenderPass(&mut self, args: &mut Cmd_vkCmdEndRenderPass);
+    fn dispatch_vkCmdExecuteCommands(&mut self, args: &mut Cmd_vkCmdExecuteCommands);
+    fn dispatch_vkGetPhysicalDeviceFeatures2(&mut self, args: &mut Cmd_vkGetPhysicalDeviceFeatures2);
+    fn dispatch_vkGetPhysicalDeviceProperties2(&mut self, args: &mut Cmd_vkGetPhysicalDeviceProperties2);
+    fn dispatch_vkGetPhysicalDeviceFormatProperties2(&mut self, args: &mut Cmd_vkGetPhysicalDeviceFormatProperties2);
+    fn dispatch_vkGetPhysicalDeviceImageFormatProperties2(&mut self, args: &mut Cmd_vkGetPhysicalDeviceImageFormatProperties2);
+    fn dispatch_vkGetPhysicalDeviceQueueFamilyProperties2(&mut self, args: &mut Cmd_vkGetPhysicalDeviceQueueFamilyProperties2);
+    fn dispatch_vkGetPhysicalDeviceMemoryProperties2(&mut self, args: &mut Cmd_vkGetPhysicalDeviceMemoryProperties2);
+    fn dispatch_vkGetPhysicalDeviceSparseImageFormatProperties2(&mut self, args: &mut Cmd_vkGetPhysicalDeviceSparseImageFormatProperties2);
+    fn dispatch_vkCmdPushDescriptorSet(&mut self, args: &mut Cmd_vkCmdPushDescriptorSet);
+    fn dispatch_vkTrimCommandPool(&mut self, args: &mut Cmd_vkTrimCommandPool);
+    fn dispatch_vkGetPhysicalDeviceExternalBufferProperties(&mut self, args: &mut Cmd_vkGetPhysicalDeviceExternalBufferProperties);
+    fn dispatch_vkGetPhysicalDeviceExternalSemaphoreProperties(&mut self, args: &mut Cmd_vkGetPhysicalDeviceExternalSemaphoreProperties);
+    fn dispatch_vkGetPhysicalDeviceExternalFenceProperties(&mut self, args: &mut Cmd_vkGetPhysicalDeviceExternalFenceProperties);
+    fn dispatch_vkEnumeratePhysicalDeviceGroups(&mut self, args: &mut Cmd_vkEnumeratePhysicalDeviceGroups);
+    fn dispatch_vkGetDeviceGroupPeerMemoryFeatures(&mut self, args: &mut Cmd_vkGetDeviceGroupPeerMemoryFeatures);
+    fn dispatch_vkBindBufferMemory2(&mut self, args: &mut Cmd_vkBindBufferMemory2);
+    fn dispatch_vkBindImageMemory2(&mut self, args: &mut Cmd_vkBindImageMemory2);
+    fn dispatch_vkCmdSetDeviceMask(&mut self, args: &mut Cmd_vkCmdSetDeviceMask);
+    fn dispatch_vkCmdDispatchBase(&mut self, args: &mut Cmd_vkCmdDispatchBase);
+    fn dispatch_vkCreateDescriptorUpdateTemplate(&mut self, args: &mut Cmd_vkCreateDescriptorUpdateTemplate);
+    fn dispatch_vkDestroyDescriptorUpdateTemplate(&mut self, args: &mut Cmd_vkDestroyDescriptorUpdateTemplate);
+    fn dispatch_vkCmdSetSampleLocationsEXT(&mut self, args: &mut Cmd_vkCmdSetSampleLocationsEXT);
+    fn dispatch_vkGetPhysicalDeviceMultisamplePropertiesEXT(&mut self, args: &mut Cmd_vkGetPhysicalDeviceMultisamplePropertiesEXT);
+    fn dispatch_vkGetBufferMemoryRequirements2(&mut self, args: &mut Cmd_vkGetBufferMemoryRequirements2);
+    fn dispatch_vkGetImageMemoryRequirements2(&mut self, args: &mut Cmd_vkGetImageMemoryRequirements2);
+    fn dispatch_vkGetImageSparseMemoryRequirements2(&mut self, args: &mut Cmd_vkGetImageSparseMemoryRequirements2);
+    fn dispatch_vkGetDeviceBufferMemoryRequirements(&mut self, args: &mut Cmd_vkGetDeviceBufferMemoryRequirements);
+    fn dispatch_vkGetDeviceImageMemoryRequirements(&mut self, args: &mut Cmd_vkGetDeviceImageMemoryRequirements);
+    fn dispatch_vkGetDeviceImageSparseMemoryRequirements(&mut self, args: &mut Cmd_vkGetDeviceImageSparseMemoryRequirements);
+    fn dispatch_vkCreateSamplerYcbcrConversion(&mut self, args: &mut Cmd_vkCreateSamplerYcbcrConversion);
+    fn dispatch_vkDestroySamplerYcbcrConversion(&mut self, args: &mut Cmd_vkDestroySamplerYcbcrConversion);
+    fn dispatch_vkGetDeviceQueue2(&mut self, args: &mut Cmd_vkGetDeviceQueue2);
+    fn dispatch_vkGetDescriptorSetLayoutSupport(&mut self, args: &mut Cmd_vkGetDescriptorSetLayoutSupport);
+    fn dispatch_vkGetPhysicalDeviceCalibrateableTimeDomainsKHR(&mut self, args: &mut Cmd_vkGetPhysicalDeviceCalibrateableTimeDomainsKHR);
+    fn dispatch_vkGetCalibratedTimestampsKHR(&mut self, args: &mut Cmd_vkGetCalibratedTimestampsKHR);
+    fn dispatch_vkCreateRenderPass2(&mut self, args: &mut Cmd_vkCreateRenderPass2);
+    fn dispatch_vkCmdBeginRenderPass2(&mut self, args: &mut Cmd_vkCmdBeginRenderPass2);
+    fn dispatch_vkCmdNextSubpass2(&mut self, args: &mut Cmd_vkCmdNextSubpass2);
+    fn dispatch_vkCmdEndRenderPass2(&mut self, args: &mut Cmd_vkCmdEndRenderPass2);
+    fn dispatch_vkGetSemaphoreCounterValue(&mut self, args: &mut Cmd_vkGetSemaphoreCounterValue);
+    fn dispatch_vkWaitSemaphores(&mut self, args: &mut Cmd_vkWaitSemaphores);
+    fn dispatch_vkSignalSemaphore(&mut self, args: &mut Cmd_vkSignalSemaphore);
+    fn dispatch_vkCmdDrawIndirectCount(&mut self, args: &mut Cmd_vkCmdDrawIndirectCount);
+    fn dispatch_vkCmdDrawIndexedIndirectCount(&mut self, args: &mut Cmd_vkCmdDrawIndexedIndirectCount);
+    fn dispatch_vkCmdBindTransformFeedbackBuffersEXT(&mut self, args: &mut Cmd_vkCmdBindTransformFeedbackBuffersEXT);
+    fn dispatch_vkCmdBeginTransformFeedbackEXT(&mut self, args: &mut Cmd_vkCmdBeginTransformFeedbackEXT);
+    fn dispatch_vkCmdEndTransformFeedbackEXT(&mut self, args: &mut Cmd_vkCmdEndTransformFeedbackEXT);
+    fn dispatch_vkCmdBeginQueryIndexedEXT(&mut self, args: &mut Cmd_vkCmdBeginQueryIndexedEXT);
+    fn dispatch_vkCmdEndQueryIndexedEXT(&mut self, args: &mut Cmd_vkCmdEndQueryIndexedEXT);
+    fn dispatch_vkCmdDrawIndirectByteCountEXT(&mut self, args: &mut Cmd_vkCmdDrawIndirectByteCountEXT);
+    fn dispatch_vkCmdDrawMeshTasksEXT(&mut self, args: &mut Cmd_vkCmdDrawMeshTasksEXT);
+    fn dispatch_vkCmdDrawMeshTasksIndirectEXT(&mut self, args: &mut Cmd_vkCmdDrawMeshTasksIndirectEXT);
+    fn dispatch_vkCmdDrawMeshTasksIndirectCountEXT(&mut self, args: &mut Cmd_vkCmdDrawMeshTasksIndirectCountEXT);
+    fn dispatch_vkDestroyAccelerationStructureKHR(&mut self, args: &mut Cmd_vkDestroyAccelerationStructureKHR);
+    fn dispatch_vkCmdCopyAccelerationStructureKHR(&mut self, args: &mut Cmd_vkCmdCopyAccelerationStructureKHR);
+    fn dispatch_vkCopyAccelerationStructureKHR(&mut self, args: &mut Cmd_vkCopyAccelerationStructureKHR);
+    fn dispatch_vkCmdCopyAccelerationStructureToMemoryKHR(&mut self, args: &mut Cmd_vkCmdCopyAccelerationStructureToMemoryKHR);
+    fn dispatch_vkCmdCopyMemoryToAccelerationStructureKHR(&mut self, args: &mut Cmd_vkCmdCopyMemoryToAccelerationStructureKHR);
+    fn dispatch_vkCmdWriteAccelerationStructuresPropertiesKHR(&mut self, args: &mut Cmd_vkCmdWriteAccelerationStructuresPropertiesKHR);
+    fn dispatch_vkWriteAccelerationStructuresPropertiesKHR(&mut self, args: &mut Cmd_vkWriteAccelerationStructuresPropertiesKHR);
+    fn dispatch_vkCmdTraceRaysKHR(&mut self, args: &mut Cmd_vkCmdTraceRaysKHR);
+    fn dispatch_vkGetRayTracingShaderGroupHandlesKHR(&mut self, args: &mut Cmd_vkGetRayTracingShaderGroupHandlesKHR);
+    fn dispatch_vkGetRayTracingCaptureReplayShaderGroupHandlesKHR(&mut self, args: &mut Cmd_vkGetRayTracingCaptureReplayShaderGroupHandlesKHR);
+    fn dispatch_vkCreateRayTracingPipelinesKHR(&mut self, args: &mut Cmd_vkCreateRayTracingPipelinesKHR);
+    fn dispatch_vkCmdTraceRaysIndirectKHR(&mut self, args: &mut Cmd_vkCmdTraceRaysIndirectKHR);
+    fn dispatch_vkCmdTraceRaysIndirect2KHR(&mut self, args: &mut Cmd_vkCmdTraceRaysIndirect2KHR);
+    fn dispatch_vkGetDeviceAccelerationStructureCompatibilityKHR(&mut self, args: &mut Cmd_vkGetDeviceAccelerationStructureCompatibilityKHR);
+    fn dispatch_vkGetRayTracingShaderGroupStackSizeKHR(&mut self, args: &mut Cmd_vkGetRayTracingShaderGroupStackSizeKHR);
+    fn dispatch_vkCmdSetRayTracingPipelineStackSizeKHR(&mut self, args: &mut Cmd_vkCmdSetRayTracingPipelineStackSizeKHR);
+    fn dispatch_vkGetImageDrmFormatModifierPropertiesEXT(&mut self, args: &mut Cmd_vkGetImageDrmFormatModifierPropertiesEXT);
+    fn dispatch_vkGetBufferOpaqueCaptureAddress(&mut self, args: &mut Cmd_vkGetBufferOpaqueCaptureAddress);
+    fn dispatch_vkGetBufferDeviceAddress(&mut self, args: &mut Cmd_vkGetBufferDeviceAddress);
+    fn dispatch_vkGetDeviceMemoryOpaqueCaptureAddress(&mut self, args: &mut Cmd_vkGetDeviceMemoryOpaqueCaptureAddress);
+    fn dispatch_vkCmdSetLineStipple(&mut self, args: &mut Cmd_vkCmdSetLineStipple);
+    fn dispatch_vkGetPhysicalDeviceToolProperties(&mut self, args: &mut Cmd_vkGetPhysicalDeviceToolProperties);
+    fn dispatch_vkCreateAccelerationStructureKHR(&mut self, args: &mut Cmd_vkCreateAccelerationStructureKHR);
+    fn dispatch_vkCmdBuildAccelerationStructuresKHR(&mut self, args: &mut Cmd_vkCmdBuildAccelerationStructuresKHR);
+    fn dispatch_vkCmdBuildAccelerationStructuresIndirectKHR(&mut self, args: &mut Cmd_vkCmdBuildAccelerationStructuresIndirectKHR);
+    fn dispatch_vkGetAccelerationStructureDeviceAddressKHR(&mut self, args: &mut Cmd_vkGetAccelerationStructureDeviceAddressKHR);
+    fn dispatch_vkCreateDeferredOperationKHR(&mut self, args: &mut Cmd_vkCreateDeferredOperationKHR);
+    fn dispatch_vkDestroyDeferredOperationKHR(&mut self, args: &mut Cmd_vkDestroyDeferredOperationKHR);
+    fn dispatch_vkGetDeferredOperationMaxConcurrencyKHR(&mut self, args: &mut Cmd_vkGetDeferredOperationMaxConcurrencyKHR);
+    fn dispatch_vkGetDeferredOperationResultKHR(&mut self, args: &mut Cmd_vkGetDeferredOperationResultKHR);
+    fn dispatch_vkDeferredOperationJoinKHR(&mut self, args: &mut Cmd_vkDeferredOperationJoinKHR);
+    fn dispatch_vkCmdSetCullMode(&mut self, args: &mut Cmd_vkCmdSetCullMode);
+    fn dispatch_vkCmdSetFrontFace(&mut self, args: &mut Cmd_vkCmdSetFrontFace);
+    fn dispatch_vkCmdSetPrimitiveTopology(&mut self, args: &mut Cmd_vkCmdSetPrimitiveTopology);
+    fn dispatch_vkCmdSetViewportWithCount(&mut self, args: &mut Cmd_vkCmdSetViewportWithCount);
+    fn dispatch_vkCmdSetScissorWithCount(&mut self, args: &mut Cmd_vkCmdSetScissorWithCount);
+    fn dispatch_vkCmdBindIndexBuffer2(&mut self, args: &mut Cmd_vkCmdBindIndexBuffer2);
+    fn dispatch_vkCmdBindVertexBuffers2(&mut self, args: &mut Cmd_vkCmdBindVertexBuffers2);
+    fn dispatch_vkCmdSetDepthTestEnable(&mut self, args: &mut Cmd_vkCmdSetDepthTestEnable);
+    fn dispatch_vkCmdSetDepthWriteEnable(&mut self, args: &mut Cmd_vkCmdSetDepthWriteEnable);
+    fn dispatch_vkCmdSetDepthCompareOp(&mut self, args: &mut Cmd_vkCmdSetDepthCompareOp);
+    fn dispatch_vkCmdSetDepthBoundsTestEnable(&mut self, args: &mut Cmd_vkCmdSetDepthBoundsTestEnable);
+    fn dispatch_vkCmdSetStencilTestEnable(&mut self, args: &mut Cmd_vkCmdSetStencilTestEnable);
+    fn dispatch_vkCmdSetStencilOp(&mut self, args: &mut Cmd_vkCmdSetStencilOp);
+    fn dispatch_vkCmdSetPatchControlPointsEXT(&mut self, args: &mut Cmd_vkCmdSetPatchControlPointsEXT);
+    fn dispatch_vkCmdSetRasterizerDiscardEnable(&mut self, args: &mut Cmd_vkCmdSetRasterizerDiscardEnable);
+    fn dispatch_vkCmdSetDepthBiasEnable(&mut self, args: &mut Cmd_vkCmdSetDepthBiasEnable);
+    fn dispatch_vkCmdSetLogicOpEXT(&mut self, args: &mut Cmd_vkCmdSetLogicOpEXT);
+    fn dispatch_vkCmdSetPrimitiveRestartEnable(&mut self, args: &mut Cmd_vkCmdSetPrimitiveRestartEnable);
+    fn dispatch_vkCmdSetTessellationDomainOriginEXT(&mut self, args: &mut Cmd_vkCmdSetTessellationDomainOriginEXT);
+    fn dispatch_vkCmdSetDepthClampEnableEXT(&mut self, args: &mut Cmd_vkCmdSetDepthClampEnableEXT);
+    fn dispatch_vkCmdSetPolygonModeEXT(&mut self, args: &mut Cmd_vkCmdSetPolygonModeEXT);
+    fn dispatch_vkCmdSetRasterizationSamplesEXT(&mut self, args: &mut Cmd_vkCmdSetRasterizationSamplesEXT);
+    fn dispatch_vkCmdSetSampleMaskEXT(&mut self, args: &mut Cmd_vkCmdSetSampleMaskEXT);
+    fn dispatch_vkCmdSetAlphaToCoverageEnableEXT(&mut self, args: &mut Cmd_vkCmdSetAlphaToCoverageEnableEXT);
+    fn dispatch_vkCmdSetAlphaToOneEnableEXT(&mut self, args: &mut Cmd_vkCmdSetAlphaToOneEnableEXT);
+    fn dispatch_vkCmdSetLogicOpEnableEXT(&mut self, args: &mut Cmd_vkCmdSetLogicOpEnableEXT);
+    fn dispatch_vkCmdSetColorBlendEnableEXT(&mut self, args: &mut Cmd_vkCmdSetColorBlendEnableEXT);
+    fn dispatch_vkCmdSetColorBlendEquationEXT(&mut self, args: &mut Cmd_vkCmdSetColorBlendEquationEXT);
+    fn dispatch_vkCmdSetColorWriteMaskEXT(&mut self, args: &mut Cmd_vkCmdSetColorWriteMaskEXT);
+    fn dispatch_vkCmdSetRasterizationStreamEXT(&mut self, args: &mut Cmd_vkCmdSetRasterizationStreamEXT);
+    fn dispatch_vkCmdSetConservativeRasterizationModeEXT(&mut self, args: &mut Cmd_vkCmdSetConservativeRasterizationModeEXT);
+    fn dispatch_vkCmdSetExtraPrimitiveOverestimationSizeEXT(&mut self, args: &mut Cmd_vkCmdSetExtraPrimitiveOverestimationSizeEXT);
+    fn dispatch_vkCmdSetDepthClipEnableEXT(&mut self, args: &mut Cmd_vkCmdSetDepthClipEnableEXT);
+    fn dispatch_vkCmdSetSampleLocationsEnableEXT(&mut self, args: &mut Cmd_vkCmdSetSampleLocationsEnableEXT);
+    fn dispatch_vkCmdSetColorBlendAdvancedEXT(&mut self, args: &mut Cmd_vkCmdSetColorBlendAdvancedEXT);
+    fn dispatch_vkCmdSetProvokingVertexModeEXT(&mut self, args: &mut Cmd_vkCmdSetProvokingVertexModeEXT);
+    fn dispatch_vkCmdSetLineRasterizationModeEXT(&mut self, args: &mut Cmd_vkCmdSetLineRasterizationModeEXT);
+    fn dispatch_vkCmdSetLineStippleEnableEXT(&mut self, args: &mut Cmd_vkCmdSetLineStippleEnableEXT);
+    fn dispatch_vkCmdSetDepthClipNegativeOneToOneEXT(&mut self, args: &mut Cmd_vkCmdSetDepthClipNegativeOneToOneEXT);
+    fn dispatch_vkCreatePrivateDataSlot(&mut self, args: &mut Cmd_vkCreatePrivateDataSlot);
+    fn dispatch_vkDestroyPrivateDataSlot(&mut self, args: &mut Cmd_vkDestroyPrivateDataSlot);
+    fn dispatch_vkSetPrivateData(&mut self, args: &mut Cmd_vkSetPrivateData);
+    fn dispatch_vkGetPrivateData(&mut self, args: &mut Cmd_vkGetPrivateData);
+    fn dispatch_vkCmdCopyBuffer2(&mut self, args: &mut Cmd_vkCmdCopyBuffer2);
+    fn dispatch_vkCmdCopyImage2(&mut self, args: &mut Cmd_vkCmdCopyImage2);
+    fn dispatch_vkCmdBlitImage2(&mut self, args: &mut Cmd_vkCmdBlitImage2);
+    fn dispatch_vkCmdCopyBufferToImage2(&mut self, args: &mut Cmd_vkCmdCopyBufferToImage2);
+    fn dispatch_vkCmdCopyImageToBuffer2(&mut self, args: &mut Cmd_vkCmdCopyImageToBuffer2);
+    fn dispatch_vkCmdResolveImage2(&mut self, args: &mut Cmd_vkCmdResolveImage2);
+    fn dispatch_vkCmdSetFragmentShadingRateKHR(&mut self, args: &mut Cmd_vkCmdSetFragmentShadingRateKHR);
+    fn dispatch_vkGetPhysicalDeviceFragmentShadingRatesKHR(&mut self, args: &mut Cmd_vkGetPhysicalDeviceFragmentShadingRatesKHR);
+    fn dispatch_vkGetAccelerationStructureBuildSizesKHR(&mut self, args: &mut Cmd_vkGetAccelerationStructureBuildSizesKHR);
+    fn dispatch_vkCmdSetVertexInputEXT(&mut self, args: &mut Cmd_vkCmdSetVertexInputEXT);
+    fn dispatch_vkCmdSetColorWriteEnableEXT(&mut self, args: &mut Cmd_vkCmdSetColorWriteEnableEXT);
+    fn dispatch_vkCmdSetEvent2(&mut self, args: &mut Cmd_vkCmdSetEvent2);
+    fn dispatch_vkCmdResetEvent2(&mut self, args: &mut Cmd_vkCmdResetEvent2);
+    fn dispatch_vkCmdWaitEvents2(&mut self, args: &mut Cmd_vkCmdWaitEvents2);
+    fn dispatch_vkCmdPipelineBarrier2(&mut self, args: &mut Cmd_vkCmdPipelineBarrier2);
+    fn dispatch_vkQueueSubmit2(&mut self, args: &mut Cmd_vkQueueSubmit2);
+    fn dispatch_vkCmdWriteTimestamp2(&mut self, args: &mut Cmd_vkCmdWriteTimestamp2);
+    fn dispatch_vkCopyImageToImage(&mut self, args: &mut Cmd_vkCopyImageToImage);
+    fn dispatch_vkTransitionImageLayout(&mut self, args: &mut Cmd_vkTransitionImageLayout);
+    fn dispatch_vkCmdBeginRendering(&mut self, args: &mut Cmd_vkCmdBeginRendering);
+    fn dispatch_vkCmdEndRendering(&mut self, args: &mut Cmd_vkCmdEndRendering);
+    fn dispatch_vkCmdEndRendering2KHR(&mut self, args: &mut Cmd_vkCmdEndRendering2KHR);
+    fn dispatch_vkGetImageSubresourceLayout2(&mut self, args: &mut Cmd_vkGetImageSubresourceLayout2);
+    fn dispatch_vkCmdSetDepthBias2EXT(&mut self, args: &mut Cmd_vkCmdSetDepthBias2EXT);
+    fn dispatch_vkGetDeviceImageSubresourceLayout(&mut self, args: &mut Cmd_vkGetDeviceImageSubresourceLayout);
+    fn dispatch_vkUnmapMemory2(&mut self, args: &mut Cmd_vkUnmapMemory2);
+    fn dispatch_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR(&mut self, args: &mut Cmd_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR);
+    fn dispatch_vkCmdBindDescriptorSets2(&mut self, args: &mut Cmd_vkCmdBindDescriptorSets2);
+    fn dispatch_vkCmdPushConstants2(&mut self, args: &mut Cmd_vkCmdPushConstants2);
+    fn dispatch_vkCmdPushDescriptorSet2(&mut self, args: &mut Cmd_vkCmdPushDescriptorSet2);
+    fn dispatch_vkCmdSetRenderingAttachmentLocations(&mut self, args: &mut Cmd_vkCmdSetRenderingAttachmentLocations);
+    fn dispatch_vkCmdSetRenderingInputAttachmentIndices(&mut self, args: &mut Cmd_vkCmdSetRenderingInputAttachmentIndices);
+    fn dispatch_vkCmdSetDepthClampRangeEXT(&mut self, args: &mut Cmd_vkCmdSetDepthClampRangeEXT);
+    fn dispatch_vkCmdBindSamplerHeapEXT(&mut self, args: &mut Cmd_vkCmdBindSamplerHeapEXT);
+    fn dispatch_vkCmdBindResourceHeapEXT(&mut self, args: &mut Cmd_vkCmdBindResourceHeapEXT);
+    fn dispatch_vkCmdPushDataEXT(&mut self, args: &mut Cmd_vkCmdPushDataEXT);
+    fn dispatch_vkRegisterCustomBorderColorEXT(&mut self, args: &mut Cmd_vkRegisterCustomBorderColorEXT);
+    fn dispatch_vkUnregisterCustomBorderColorEXT(&mut self, args: &mut Cmd_vkUnregisterCustomBorderColorEXT);
+    fn dispatch_vkGetImageOpaqueCaptureDataEXT(&mut self, args: &mut Cmd_vkGetImageOpaqueCaptureDataEXT);
+    fn dispatch_vkGetPhysicalDeviceDescriptorSizeEXT(&mut self, args: &mut Cmd_vkGetPhysicalDeviceDescriptorSizeEXT);
+    fn dispatch_vkSetReplyCommandStreamMESA(&mut self, dec: &mut CsDecoder, enc: &CsEncoder, args: &mut Cmd_vkSetReplyCommandStreamMESA);
+    fn dispatch_vkSeekReplyCommandStreamMESA(&mut self, dec: &mut CsDecoder, enc: &CsEncoder, args: &mut Cmd_vkSeekReplyCommandStreamMESA);
+    fn dispatch_vkExecuteCommandStreamsMESA(&mut self, dec: &mut CsDecoder, enc: &CsEncoder, args: &mut Cmd_vkExecuteCommandStreamsMESA);
+    fn dispatch_vkCreateRingMESA(&mut self, args: &mut Cmd_vkCreateRingMESA);
+    fn dispatch_vkDestroyRingMESA(&mut self, args: &mut Cmd_vkDestroyRingMESA);
+    fn dispatch_vkNotifyRingMESA(&mut self, args: &mut Cmd_vkNotifyRingMESA);
+    fn dispatch_vkWriteRingExtraMESA(&mut self, args: &mut Cmd_vkWriteRingExtraMESA);
+    fn dispatch_vkGetMemoryResourcePropertiesMESA(&mut self, args: &mut Cmd_vkGetMemoryResourcePropertiesMESA);
+    fn dispatch_vkResetFenceResourceMESA(&mut self, args: &mut Cmd_vkResetFenceResourceMESA);
+    fn dispatch_vkWaitSemaphoreResourceMESA(&mut self, args: &mut Cmd_vkWaitSemaphoreResourceMESA);
+    fn dispatch_vkImportSemaphoreResourceMESA(&mut self, args: &mut Cmd_vkImportSemaphoreResourceMESA);
+    fn dispatch_vkSubmitVirtqueueSeqnoMESA(&mut self, args: &mut Cmd_vkSubmitVirtqueueSeqnoMESA);
+    fn dispatch_vkWaitVirtqueueSeqnoMESA(&mut self, args: &mut Cmd_vkWaitVirtqueueSeqnoMESA);
+    fn dispatch_vkWaitRingSeqnoMESA(&mut self, args: &mut Cmd_vkWaitRingSeqnoMESA);
+    fn dispatch_vkCopyImageToMemoryMESA(&mut self, args: &mut Cmd_vkCopyImageToMemoryMESA);
+    fn dispatch_vkCopyMemoryToImageMESA(&mut self, args: &mut Cmd_vkCopyMemoryToImageMESA);
+    fn dispatch_vkWriteSamplerDescriptorMESA(&mut self, args: &mut Cmd_vkWriteSamplerDescriptorMESA);
+    fn dispatch_vkWriteResourceDescriptorMESA(&mut self, args: &mut Cmd_vkWriteResourceDescriptorMESA);
+}
+
+/// Test-only partial dispatch helper with default `set_fatal()` fallbacks.
+/// Production dispatchers MUST implement `VenusDispatch` directly for compile-time exhaustiveness.
+pub trait PartialVenusDispatch {
+    fn handle_lookup(&self) -> &dyn HandleLookup;
+    fn set_fatal(&self);
     fn dispatch_vkCreateInstance(&mut self, args: &mut Cmd_vkCreateInstance) { let _ = args; self.set_fatal(); }
     fn dispatch_vkDestroyInstance(&mut self, args: &mut Cmd_vkDestroyInstance) { let _ = args; self.set_fatal(); }
     fn dispatch_vkEnumeratePhysicalDevices(&mut self, args: &mut Cmd_vkEnumeratePhysicalDevices) { let _ = args; self.set_fatal(); }
@@ -13281,6 +13617,342 @@ pub trait VenusDispatch {
     fn dispatch_vkCopyMemoryToImageMESA(&mut self, args: &mut Cmd_vkCopyMemoryToImageMESA) { let _ = args; self.set_fatal(); }
     fn dispatch_vkWriteSamplerDescriptorMESA(&mut self, args: &mut Cmd_vkWriteSamplerDescriptorMESA) { let _ = args; self.set_fatal(); }
     fn dispatch_vkWriteResourceDescriptorMESA(&mut self, args: &mut Cmd_vkWriteResourceDescriptorMESA) { let _ = args; self.set_fatal(); }
+}
+
+pub struct PartialDispatchAdapter<'a, T: PartialVenusDispatch>(pub &'a mut T);
+
+impl<T: PartialVenusDispatch> VenusDispatch for PartialDispatchAdapter<'_, T> {
+    fn handle_lookup(&self) -> &dyn HandleLookup { self.0.handle_lookup() }
+    fn set_fatal(&self) { self.0.set_fatal(); }
+    fn dispatch_vkCreateInstance(&mut self, args: &mut Cmd_vkCreateInstance) { self.0.dispatch_vkCreateInstance(args); }
+    fn dispatch_vkDestroyInstance(&mut self, args: &mut Cmd_vkDestroyInstance) { self.0.dispatch_vkDestroyInstance(args); }
+    fn dispatch_vkEnumeratePhysicalDevices(&mut self, args: &mut Cmd_vkEnumeratePhysicalDevices) { self.0.dispatch_vkEnumeratePhysicalDevices(args); }
+    fn dispatch_vkGetPhysicalDeviceProperties(&mut self, args: &mut Cmd_vkGetPhysicalDeviceProperties) { self.0.dispatch_vkGetPhysicalDeviceProperties(args); }
+    fn dispatch_vkGetPhysicalDeviceQueueFamilyProperties(&mut self, args: &mut Cmd_vkGetPhysicalDeviceQueueFamilyProperties) { self.0.dispatch_vkGetPhysicalDeviceQueueFamilyProperties(args); }
+    fn dispatch_vkGetPhysicalDeviceMemoryProperties(&mut self, args: &mut Cmd_vkGetPhysicalDeviceMemoryProperties) { self.0.dispatch_vkGetPhysicalDeviceMemoryProperties(args); }
+    fn dispatch_vkGetPhysicalDeviceFeatures(&mut self, args: &mut Cmd_vkGetPhysicalDeviceFeatures) { self.0.dispatch_vkGetPhysicalDeviceFeatures(args); }
+    fn dispatch_vkGetPhysicalDeviceFormatProperties(&mut self, args: &mut Cmd_vkGetPhysicalDeviceFormatProperties) { self.0.dispatch_vkGetPhysicalDeviceFormatProperties(args); }
+    fn dispatch_vkGetPhysicalDeviceImageFormatProperties(&mut self, args: &mut Cmd_vkGetPhysicalDeviceImageFormatProperties) { self.0.dispatch_vkGetPhysicalDeviceImageFormatProperties(args); }
+    fn dispatch_vkCreateDevice(&mut self, args: &mut Cmd_vkCreateDevice) { self.0.dispatch_vkCreateDevice(args); }
+    fn dispatch_vkDestroyDevice(&mut self, args: &mut Cmd_vkDestroyDevice) { self.0.dispatch_vkDestroyDevice(args); }
+    fn dispatch_vkEnumerateInstanceVersion(&mut self, args: &mut Cmd_vkEnumerateInstanceVersion) { self.0.dispatch_vkEnumerateInstanceVersion(args); }
+    fn dispatch_vkEnumerateInstanceLayerProperties(&mut self, args: &mut Cmd_vkEnumerateInstanceLayerProperties) { self.0.dispatch_vkEnumerateInstanceLayerProperties(args); }
+    fn dispatch_vkEnumerateInstanceExtensionProperties(&mut self, args: &mut Cmd_vkEnumerateInstanceExtensionProperties) { self.0.dispatch_vkEnumerateInstanceExtensionProperties(args); }
+    fn dispatch_vkEnumerateDeviceLayerProperties(&mut self, args: &mut Cmd_vkEnumerateDeviceLayerProperties) { self.0.dispatch_vkEnumerateDeviceLayerProperties(args); }
+    fn dispatch_vkEnumerateDeviceExtensionProperties(&mut self, args: &mut Cmd_vkEnumerateDeviceExtensionProperties) { self.0.dispatch_vkEnumerateDeviceExtensionProperties(args); }
+    fn dispatch_vkGetDeviceQueue(&mut self, args: &mut Cmd_vkGetDeviceQueue) { self.0.dispatch_vkGetDeviceQueue(args); }
+    fn dispatch_vkQueueSubmit(&mut self, args: &mut Cmd_vkQueueSubmit) { self.0.dispatch_vkQueueSubmit(args); }
+    fn dispatch_vkQueueWaitIdle(&mut self, args: &mut Cmd_vkQueueWaitIdle) { self.0.dispatch_vkQueueWaitIdle(args); }
+    fn dispatch_vkDeviceWaitIdle(&mut self, args: &mut Cmd_vkDeviceWaitIdle) { self.0.dispatch_vkDeviceWaitIdle(args); }
+    fn dispatch_vkAllocateMemory(&mut self, args: &mut Cmd_vkAllocateMemory) { self.0.dispatch_vkAllocateMemory(args); }
+    fn dispatch_vkFreeMemory(&mut self, args: &mut Cmd_vkFreeMemory) { self.0.dispatch_vkFreeMemory(args); }
+    fn dispatch_vkUnmapMemory(&mut self, args: &mut Cmd_vkUnmapMemory) { self.0.dispatch_vkUnmapMemory(args); }
+    fn dispatch_vkFlushMappedMemoryRanges(&mut self, args: &mut Cmd_vkFlushMappedMemoryRanges) { self.0.dispatch_vkFlushMappedMemoryRanges(args); }
+    fn dispatch_vkInvalidateMappedMemoryRanges(&mut self, args: &mut Cmd_vkInvalidateMappedMemoryRanges) { self.0.dispatch_vkInvalidateMappedMemoryRanges(args); }
+    fn dispatch_vkGetDeviceMemoryCommitment(&mut self, args: &mut Cmd_vkGetDeviceMemoryCommitment) { self.0.dispatch_vkGetDeviceMemoryCommitment(args); }
+    fn dispatch_vkGetBufferMemoryRequirements(&mut self, args: &mut Cmd_vkGetBufferMemoryRequirements) { self.0.dispatch_vkGetBufferMemoryRequirements(args); }
+    fn dispatch_vkBindBufferMemory(&mut self, args: &mut Cmd_vkBindBufferMemory) { self.0.dispatch_vkBindBufferMemory(args); }
+    fn dispatch_vkGetImageMemoryRequirements(&mut self, args: &mut Cmd_vkGetImageMemoryRequirements) { self.0.dispatch_vkGetImageMemoryRequirements(args); }
+    fn dispatch_vkBindImageMemory(&mut self, args: &mut Cmd_vkBindImageMemory) { self.0.dispatch_vkBindImageMemory(args); }
+    fn dispatch_vkGetImageSparseMemoryRequirements(&mut self, args: &mut Cmd_vkGetImageSparseMemoryRequirements) { self.0.dispatch_vkGetImageSparseMemoryRequirements(args); }
+    fn dispatch_vkGetPhysicalDeviceSparseImageFormatProperties(&mut self, args: &mut Cmd_vkGetPhysicalDeviceSparseImageFormatProperties) { self.0.dispatch_vkGetPhysicalDeviceSparseImageFormatProperties(args); }
+    fn dispatch_vkQueueBindSparse(&mut self, args: &mut Cmd_vkQueueBindSparse) { self.0.dispatch_vkQueueBindSparse(args); }
+    fn dispatch_vkCreateFence(&mut self, args: &mut Cmd_vkCreateFence) { self.0.dispatch_vkCreateFence(args); }
+    fn dispatch_vkDestroyFence(&mut self, args: &mut Cmd_vkDestroyFence) { self.0.dispatch_vkDestroyFence(args); }
+    fn dispatch_vkResetFences(&mut self, args: &mut Cmd_vkResetFences) { self.0.dispatch_vkResetFences(args); }
+    fn dispatch_vkGetFenceStatus(&mut self, args: &mut Cmd_vkGetFenceStatus) { self.0.dispatch_vkGetFenceStatus(args); }
+    fn dispatch_vkWaitForFences(&mut self, args: &mut Cmd_vkWaitForFences) { self.0.dispatch_vkWaitForFences(args); }
+    fn dispatch_vkCreateSemaphore(&mut self, args: &mut Cmd_vkCreateSemaphore) { self.0.dispatch_vkCreateSemaphore(args); }
+    fn dispatch_vkDestroySemaphore(&mut self, args: &mut Cmd_vkDestroySemaphore) { self.0.dispatch_vkDestroySemaphore(args); }
+    fn dispatch_vkCreateEvent(&mut self, args: &mut Cmd_vkCreateEvent) { self.0.dispatch_vkCreateEvent(args); }
+    fn dispatch_vkDestroyEvent(&mut self, args: &mut Cmd_vkDestroyEvent) { self.0.dispatch_vkDestroyEvent(args); }
+    fn dispatch_vkGetEventStatus(&mut self, args: &mut Cmd_vkGetEventStatus) { self.0.dispatch_vkGetEventStatus(args); }
+    fn dispatch_vkSetEvent(&mut self, args: &mut Cmd_vkSetEvent) { self.0.dispatch_vkSetEvent(args); }
+    fn dispatch_vkResetEvent(&mut self, args: &mut Cmd_vkResetEvent) { self.0.dispatch_vkResetEvent(args); }
+    fn dispatch_vkCreateQueryPool(&mut self, args: &mut Cmd_vkCreateQueryPool) { self.0.dispatch_vkCreateQueryPool(args); }
+    fn dispatch_vkDestroyQueryPool(&mut self, args: &mut Cmd_vkDestroyQueryPool) { self.0.dispatch_vkDestroyQueryPool(args); }
+    fn dispatch_vkGetQueryPoolResults(&mut self, args: &mut Cmd_vkGetQueryPoolResults) { self.0.dispatch_vkGetQueryPoolResults(args); }
+    fn dispatch_vkResetQueryPool(&mut self, args: &mut Cmd_vkResetQueryPool) { self.0.dispatch_vkResetQueryPool(args); }
+    fn dispatch_vkCreateBuffer(&mut self, args: &mut Cmd_vkCreateBuffer) { self.0.dispatch_vkCreateBuffer(args); }
+    fn dispatch_vkDestroyBuffer(&mut self, args: &mut Cmd_vkDestroyBuffer) { self.0.dispatch_vkDestroyBuffer(args); }
+    fn dispatch_vkCreateBufferView(&mut self, args: &mut Cmd_vkCreateBufferView) { self.0.dispatch_vkCreateBufferView(args); }
+    fn dispatch_vkDestroyBufferView(&mut self, args: &mut Cmd_vkDestroyBufferView) { self.0.dispatch_vkDestroyBufferView(args); }
+    fn dispatch_vkCreateImage(&mut self, args: &mut Cmd_vkCreateImage) { self.0.dispatch_vkCreateImage(args); }
+    fn dispatch_vkDestroyImage(&mut self, args: &mut Cmd_vkDestroyImage) { self.0.dispatch_vkDestroyImage(args); }
+    fn dispatch_vkGetImageSubresourceLayout(&mut self, args: &mut Cmd_vkGetImageSubresourceLayout) { self.0.dispatch_vkGetImageSubresourceLayout(args); }
+    fn dispatch_vkCreateImageView(&mut self, args: &mut Cmd_vkCreateImageView) { self.0.dispatch_vkCreateImageView(args); }
+    fn dispatch_vkDestroyImageView(&mut self, args: &mut Cmd_vkDestroyImageView) { self.0.dispatch_vkDestroyImageView(args); }
+    fn dispatch_vkCreateShaderModule(&mut self, args: &mut Cmd_vkCreateShaderModule) { self.0.dispatch_vkCreateShaderModule(args); }
+    fn dispatch_vkDestroyShaderModule(&mut self, args: &mut Cmd_vkDestroyShaderModule) { self.0.dispatch_vkDestroyShaderModule(args); }
+    fn dispatch_vkCreatePipelineCache(&mut self, args: &mut Cmd_vkCreatePipelineCache) { self.0.dispatch_vkCreatePipelineCache(args); }
+    fn dispatch_vkDestroyPipelineCache(&mut self, args: &mut Cmd_vkDestroyPipelineCache) { self.0.dispatch_vkDestroyPipelineCache(args); }
+    fn dispatch_vkGetPipelineCacheData(&mut self, args: &mut Cmd_vkGetPipelineCacheData) { self.0.dispatch_vkGetPipelineCacheData(args); }
+    fn dispatch_vkMergePipelineCaches(&mut self, args: &mut Cmd_vkMergePipelineCaches) { self.0.dispatch_vkMergePipelineCaches(args); }
+    fn dispatch_vkCreateGraphicsPipelines(&mut self, args: &mut Cmd_vkCreateGraphicsPipelines) { self.0.dispatch_vkCreateGraphicsPipelines(args); }
+    fn dispatch_vkCreateComputePipelines(&mut self, args: &mut Cmd_vkCreateComputePipelines) { self.0.dispatch_vkCreateComputePipelines(args); }
+    fn dispatch_vkDestroyPipeline(&mut self, args: &mut Cmd_vkDestroyPipeline) { self.0.dispatch_vkDestroyPipeline(args); }
+    fn dispatch_vkCreatePipelineLayout(&mut self, args: &mut Cmd_vkCreatePipelineLayout) { self.0.dispatch_vkCreatePipelineLayout(args); }
+    fn dispatch_vkDestroyPipelineLayout(&mut self, args: &mut Cmd_vkDestroyPipelineLayout) { self.0.dispatch_vkDestroyPipelineLayout(args); }
+    fn dispatch_vkCreateSampler(&mut self, args: &mut Cmd_vkCreateSampler) { self.0.dispatch_vkCreateSampler(args); }
+    fn dispatch_vkDestroySampler(&mut self, args: &mut Cmd_vkDestroySampler) { self.0.dispatch_vkDestroySampler(args); }
+    fn dispatch_vkCreateDescriptorSetLayout(&mut self, args: &mut Cmd_vkCreateDescriptorSetLayout) { self.0.dispatch_vkCreateDescriptorSetLayout(args); }
+    fn dispatch_vkDestroyDescriptorSetLayout(&mut self, args: &mut Cmd_vkDestroyDescriptorSetLayout) { self.0.dispatch_vkDestroyDescriptorSetLayout(args); }
+    fn dispatch_vkCreateDescriptorPool(&mut self, args: &mut Cmd_vkCreateDescriptorPool) { self.0.dispatch_vkCreateDescriptorPool(args); }
+    fn dispatch_vkDestroyDescriptorPool(&mut self, args: &mut Cmd_vkDestroyDescriptorPool) { self.0.dispatch_vkDestroyDescriptorPool(args); }
+    fn dispatch_vkResetDescriptorPool(&mut self, args: &mut Cmd_vkResetDescriptorPool) { self.0.dispatch_vkResetDescriptorPool(args); }
+    fn dispatch_vkAllocateDescriptorSets(&mut self, args: &mut Cmd_vkAllocateDescriptorSets) { self.0.dispatch_vkAllocateDescriptorSets(args); }
+    fn dispatch_vkFreeDescriptorSets(&mut self, args: &mut Cmd_vkFreeDescriptorSets) { self.0.dispatch_vkFreeDescriptorSets(args); }
+    fn dispatch_vkUpdateDescriptorSets(&mut self, args: &mut Cmd_vkUpdateDescriptorSets) { self.0.dispatch_vkUpdateDescriptorSets(args); }
+    fn dispatch_vkCreateFramebuffer(&mut self, args: &mut Cmd_vkCreateFramebuffer) { self.0.dispatch_vkCreateFramebuffer(args); }
+    fn dispatch_vkDestroyFramebuffer(&mut self, args: &mut Cmd_vkDestroyFramebuffer) { self.0.dispatch_vkDestroyFramebuffer(args); }
+    fn dispatch_vkCreateRenderPass(&mut self, args: &mut Cmd_vkCreateRenderPass) { self.0.dispatch_vkCreateRenderPass(args); }
+    fn dispatch_vkDestroyRenderPass(&mut self, args: &mut Cmd_vkDestroyRenderPass) { self.0.dispatch_vkDestroyRenderPass(args); }
+    fn dispatch_vkGetRenderAreaGranularity(&mut self, args: &mut Cmd_vkGetRenderAreaGranularity) { self.0.dispatch_vkGetRenderAreaGranularity(args); }
+    fn dispatch_vkGetRenderingAreaGranularity(&mut self, args: &mut Cmd_vkGetRenderingAreaGranularity) { self.0.dispatch_vkGetRenderingAreaGranularity(args); }
+    fn dispatch_vkCreateCommandPool(&mut self, args: &mut Cmd_vkCreateCommandPool) { self.0.dispatch_vkCreateCommandPool(args); }
+    fn dispatch_vkDestroyCommandPool(&mut self, args: &mut Cmd_vkDestroyCommandPool) { self.0.dispatch_vkDestroyCommandPool(args); }
+    fn dispatch_vkResetCommandPool(&mut self, args: &mut Cmd_vkResetCommandPool) { self.0.dispatch_vkResetCommandPool(args); }
+    fn dispatch_vkAllocateCommandBuffers(&mut self, args: &mut Cmd_vkAllocateCommandBuffers) { self.0.dispatch_vkAllocateCommandBuffers(args); }
+    fn dispatch_vkFreeCommandBuffers(&mut self, args: &mut Cmd_vkFreeCommandBuffers) { self.0.dispatch_vkFreeCommandBuffers(args); }
+    fn dispatch_vkBeginCommandBuffer(&mut self, args: &mut Cmd_vkBeginCommandBuffer) { self.0.dispatch_vkBeginCommandBuffer(args); }
+    fn dispatch_vkEndCommandBuffer(&mut self, args: &mut Cmd_vkEndCommandBuffer) { self.0.dispatch_vkEndCommandBuffer(args); }
+    fn dispatch_vkResetCommandBuffer(&mut self, args: &mut Cmd_vkResetCommandBuffer) { self.0.dispatch_vkResetCommandBuffer(args); }
+    fn dispatch_vkCmdBindPipeline(&mut self, args: &mut Cmd_vkCmdBindPipeline) { self.0.dispatch_vkCmdBindPipeline(args); }
+    fn dispatch_vkCmdSetPrimitiveRestartIndexEXT(&mut self, args: &mut Cmd_vkCmdSetPrimitiveRestartIndexEXT) { self.0.dispatch_vkCmdSetPrimitiveRestartIndexEXT(args); }
+    fn dispatch_vkCmdSetAttachmentFeedbackLoopEnableEXT(&mut self, args: &mut Cmd_vkCmdSetAttachmentFeedbackLoopEnableEXT) { self.0.dispatch_vkCmdSetAttachmentFeedbackLoopEnableEXT(args); }
+    fn dispatch_vkCmdSetViewport(&mut self, args: &mut Cmd_vkCmdSetViewport) { self.0.dispatch_vkCmdSetViewport(args); }
+    fn dispatch_vkCmdSetScissor(&mut self, args: &mut Cmd_vkCmdSetScissor) { self.0.dispatch_vkCmdSetScissor(args); }
+    fn dispatch_vkCmdSetLineWidth(&mut self, args: &mut Cmd_vkCmdSetLineWidth) { self.0.dispatch_vkCmdSetLineWidth(args); }
+    fn dispatch_vkCmdSetDepthBias(&mut self, args: &mut Cmd_vkCmdSetDepthBias) { self.0.dispatch_vkCmdSetDepthBias(args); }
+    fn dispatch_vkCmdSetBlendConstants(&mut self, args: &mut Cmd_vkCmdSetBlendConstants) { self.0.dispatch_vkCmdSetBlendConstants(args); }
+    fn dispatch_vkCmdSetDepthBounds(&mut self, args: &mut Cmd_vkCmdSetDepthBounds) { self.0.dispatch_vkCmdSetDepthBounds(args); }
+    fn dispatch_vkCmdSetStencilCompareMask(&mut self, args: &mut Cmd_vkCmdSetStencilCompareMask) { self.0.dispatch_vkCmdSetStencilCompareMask(args); }
+    fn dispatch_vkCmdSetStencilWriteMask(&mut self, args: &mut Cmd_vkCmdSetStencilWriteMask) { self.0.dispatch_vkCmdSetStencilWriteMask(args); }
+    fn dispatch_vkCmdSetStencilReference(&mut self, args: &mut Cmd_vkCmdSetStencilReference) { self.0.dispatch_vkCmdSetStencilReference(args); }
+    fn dispatch_vkCmdBindDescriptorSets(&mut self, args: &mut Cmd_vkCmdBindDescriptorSets) { self.0.dispatch_vkCmdBindDescriptorSets(args); }
+    fn dispatch_vkCmdBindIndexBuffer(&mut self, args: &mut Cmd_vkCmdBindIndexBuffer) { self.0.dispatch_vkCmdBindIndexBuffer(args); }
+    fn dispatch_vkCmdBindVertexBuffers(&mut self, args: &mut Cmd_vkCmdBindVertexBuffers) { self.0.dispatch_vkCmdBindVertexBuffers(args); }
+    fn dispatch_vkCmdDraw(&mut self, args: &mut Cmd_vkCmdDraw) { self.0.dispatch_vkCmdDraw(args); }
+    fn dispatch_vkCmdDrawIndexed(&mut self, args: &mut Cmd_vkCmdDrawIndexed) { self.0.dispatch_vkCmdDrawIndexed(args); }
+    fn dispatch_vkCmdDrawMultiEXT(&mut self, args: &mut Cmd_vkCmdDrawMultiEXT) { self.0.dispatch_vkCmdDrawMultiEXT(args); }
+    fn dispatch_vkCmdDrawMultiIndexedEXT(&mut self, args: &mut Cmd_vkCmdDrawMultiIndexedEXT) { self.0.dispatch_vkCmdDrawMultiIndexedEXT(args); }
+    fn dispatch_vkCmdDrawIndirect(&mut self, args: &mut Cmd_vkCmdDrawIndirect) { self.0.dispatch_vkCmdDrawIndirect(args); }
+    fn dispatch_vkCmdDrawIndexedIndirect(&mut self, args: &mut Cmd_vkCmdDrawIndexedIndirect) { self.0.dispatch_vkCmdDrawIndexedIndirect(args); }
+    fn dispatch_vkCmdDispatch(&mut self, args: &mut Cmd_vkCmdDispatch) { self.0.dispatch_vkCmdDispatch(args); }
+    fn dispatch_vkCmdDispatchIndirect(&mut self, args: &mut Cmd_vkCmdDispatchIndirect) { self.0.dispatch_vkCmdDispatchIndirect(args); }
+    fn dispatch_vkCmdCopyBuffer(&mut self, args: &mut Cmd_vkCmdCopyBuffer) { self.0.dispatch_vkCmdCopyBuffer(args); }
+    fn dispatch_vkCmdCopyImage(&mut self, args: &mut Cmd_vkCmdCopyImage) { self.0.dispatch_vkCmdCopyImage(args); }
+    fn dispatch_vkCmdBlitImage(&mut self, args: &mut Cmd_vkCmdBlitImage) { self.0.dispatch_vkCmdBlitImage(args); }
+    fn dispatch_vkCmdCopyBufferToImage(&mut self, args: &mut Cmd_vkCmdCopyBufferToImage) { self.0.dispatch_vkCmdCopyBufferToImage(args); }
+    fn dispatch_vkCmdCopyImageToBuffer(&mut self, args: &mut Cmd_vkCmdCopyImageToBuffer) { self.0.dispatch_vkCmdCopyImageToBuffer(args); }
+    fn dispatch_vkCmdCopyMemoryIndirectKHR(&mut self, args: &mut Cmd_vkCmdCopyMemoryIndirectKHR) { self.0.dispatch_vkCmdCopyMemoryIndirectKHR(args); }
+    fn dispatch_vkCmdCopyMemoryToImageIndirectKHR(&mut self, args: &mut Cmd_vkCmdCopyMemoryToImageIndirectKHR) { self.0.dispatch_vkCmdCopyMemoryToImageIndirectKHR(args); }
+    fn dispatch_vkCmdUpdateBuffer(&mut self, args: &mut Cmd_vkCmdUpdateBuffer) { self.0.dispatch_vkCmdUpdateBuffer(args); }
+    fn dispatch_vkCmdFillBuffer(&mut self, args: &mut Cmd_vkCmdFillBuffer) { self.0.dispatch_vkCmdFillBuffer(args); }
+    fn dispatch_vkCmdClearColorImage(&mut self, args: &mut Cmd_vkCmdClearColorImage) { self.0.dispatch_vkCmdClearColorImage(args); }
+    fn dispatch_vkCmdClearDepthStencilImage(&mut self, args: &mut Cmd_vkCmdClearDepthStencilImage) { self.0.dispatch_vkCmdClearDepthStencilImage(args); }
+    fn dispatch_vkCmdClearAttachments(&mut self, args: &mut Cmd_vkCmdClearAttachments) { self.0.dispatch_vkCmdClearAttachments(args); }
+    fn dispatch_vkCmdResolveImage(&mut self, args: &mut Cmd_vkCmdResolveImage) { self.0.dispatch_vkCmdResolveImage(args); }
+    fn dispatch_vkCmdSetEvent(&mut self, args: &mut Cmd_vkCmdSetEvent) { self.0.dispatch_vkCmdSetEvent(args); }
+    fn dispatch_vkCmdResetEvent(&mut self, args: &mut Cmd_vkCmdResetEvent) { self.0.dispatch_vkCmdResetEvent(args); }
+    fn dispatch_vkCmdWaitEvents(&mut self, args: &mut Cmd_vkCmdWaitEvents) { self.0.dispatch_vkCmdWaitEvents(args); }
+    fn dispatch_vkCmdPipelineBarrier(&mut self, args: &mut Cmd_vkCmdPipelineBarrier) { self.0.dispatch_vkCmdPipelineBarrier(args); }
+    fn dispatch_vkCmdBeginQuery(&mut self, args: &mut Cmd_vkCmdBeginQuery) { self.0.dispatch_vkCmdBeginQuery(args); }
+    fn dispatch_vkCmdEndQuery(&mut self, args: &mut Cmd_vkCmdEndQuery) { self.0.dispatch_vkCmdEndQuery(args); }
+    fn dispatch_vkCmdBeginConditionalRenderingEXT(&mut self, args: &mut Cmd_vkCmdBeginConditionalRenderingEXT) { self.0.dispatch_vkCmdBeginConditionalRenderingEXT(args); }
+    fn dispatch_vkCmdEndConditionalRenderingEXT(&mut self, args: &mut Cmd_vkCmdEndConditionalRenderingEXT) { self.0.dispatch_vkCmdEndConditionalRenderingEXT(args); }
+    fn dispatch_vkCmdResetQueryPool(&mut self, args: &mut Cmd_vkCmdResetQueryPool) { self.0.dispatch_vkCmdResetQueryPool(args); }
+    fn dispatch_vkCmdWriteTimestamp(&mut self, args: &mut Cmd_vkCmdWriteTimestamp) { self.0.dispatch_vkCmdWriteTimestamp(args); }
+    fn dispatch_vkCmdCopyQueryPoolResults(&mut self, args: &mut Cmd_vkCmdCopyQueryPoolResults) { self.0.dispatch_vkCmdCopyQueryPoolResults(args); }
+    fn dispatch_vkCmdPushConstants(&mut self, args: &mut Cmd_vkCmdPushConstants) { self.0.dispatch_vkCmdPushConstants(args); }
+    fn dispatch_vkCmdBeginRenderPass(&mut self, args: &mut Cmd_vkCmdBeginRenderPass) { self.0.dispatch_vkCmdBeginRenderPass(args); }
+    fn dispatch_vkCmdNextSubpass(&mut self, args: &mut Cmd_vkCmdNextSubpass) { self.0.dispatch_vkCmdNextSubpass(args); }
+    fn dispatch_vkCmdEndRenderPass(&mut self, args: &mut Cmd_vkCmdEndRenderPass) { self.0.dispatch_vkCmdEndRenderPass(args); }
+    fn dispatch_vkCmdExecuteCommands(&mut self, args: &mut Cmd_vkCmdExecuteCommands) { self.0.dispatch_vkCmdExecuteCommands(args); }
+    fn dispatch_vkGetPhysicalDeviceFeatures2(&mut self, args: &mut Cmd_vkGetPhysicalDeviceFeatures2) { self.0.dispatch_vkGetPhysicalDeviceFeatures2(args); }
+    fn dispatch_vkGetPhysicalDeviceProperties2(&mut self, args: &mut Cmd_vkGetPhysicalDeviceProperties2) { self.0.dispatch_vkGetPhysicalDeviceProperties2(args); }
+    fn dispatch_vkGetPhysicalDeviceFormatProperties2(&mut self, args: &mut Cmd_vkGetPhysicalDeviceFormatProperties2) { self.0.dispatch_vkGetPhysicalDeviceFormatProperties2(args); }
+    fn dispatch_vkGetPhysicalDeviceImageFormatProperties2(&mut self, args: &mut Cmd_vkGetPhysicalDeviceImageFormatProperties2) { self.0.dispatch_vkGetPhysicalDeviceImageFormatProperties2(args); }
+    fn dispatch_vkGetPhysicalDeviceQueueFamilyProperties2(&mut self, args: &mut Cmd_vkGetPhysicalDeviceQueueFamilyProperties2) { self.0.dispatch_vkGetPhysicalDeviceQueueFamilyProperties2(args); }
+    fn dispatch_vkGetPhysicalDeviceMemoryProperties2(&mut self, args: &mut Cmd_vkGetPhysicalDeviceMemoryProperties2) { self.0.dispatch_vkGetPhysicalDeviceMemoryProperties2(args); }
+    fn dispatch_vkGetPhysicalDeviceSparseImageFormatProperties2(&mut self, args: &mut Cmd_vkGetPhysicalDeviceSparseImageFormatProperties2) { self.0.dispatch_vkGetPhysicalDeviceSparseImageFormatProperties2(args); }
+    fn dispatch_vkCmdPushDescriptorSet(&mut self, args: &mut Cmd_vkCmdPushDescriptorSet) { self.0.dispatch_vkCmdPushDescriptorSet(args); }
+    fn dispatch_vkTrimCommandPool(&mut self, args: &mut Cmd_vkTrimCommandPool) { self.0.dispatch_vkTrimCommandPool(args); }
+    fn dispatch_vkGetPhysicalDeviceExternalBufferProperties(&mut self, args: &mut Cmd_vkGetPhysicalDeviceExternalBufferProperties) { self.0.dispatch_vkGetPhysicalDeviceExternalBufferProperties(args); }
+    fn dispatch_vkGetPhysicalDeviceExternalSemaphoreProperties(&mut self, args: &mut Cmd_vkGetPhysicalDeviceExternalSemaphoreProperties) { self.0.dispatch_vkGetPhysicalDeviceExternalSemaphoreProperties(args); }
+    fn dispatch_vkGetPhysicalDeviceExternalFenceProperties(&mut self, args: &mut Cmd_vkGetPhysicalDeviceExternalFenceProperties) { self.0.dispatch_vkGetPhysicalDeviceExternalFenceProperties(args); }
+    fn dispatch_vkEnumeratePhysicalDeviceGroups(&mut self, args: &mut Cmd_vkEnumeratePhysicalDeviceGroups) { self.0.dispatch_vkEnumeratePhysicalDeviceGroups(args); }
+    fn dispatch_vkGetDeviceGroupPeerMemoryFeatures(&mut self, args: &mut Cmd_vkGetDeviceGroupPeerMemoryFeatures) { self.0.dispatch_vkGetDeviceGroupPeerMemoryFeatures(args); }
+    fn dispatch_vkBindBufferMemory2(&mut self, args: &mut Cmd_vkBindBufferMemory2) { self.0.dispatch_vkBindBufferMemory2(args); }
+    fn dispatch_vkBindImageMemory2(&mut self, args: &mut Cmd_vkBindImageMemory2) { self.0.dispatch_vkBindImageMemory2(args); }
+    fn dispatch_vkCmdSetDeviceMask(&mut self, args: &mut Cmd_vkCmdSetDeviceMask) { self.0.dispatch_vkCmdSetDeviceMask(args); }
+    fn dispatch_vkCmdDispatchBase(&mut self, args: &mut Cmd_vkCmdDispatchBase) { self.0.dispatch_vkCmdDispatchBase(args); }
+    fn dispatch_vkCreateDescriptorUpdateTemplate(&mut self, args: &mut Cmd_vkCreateDescriptorUpdateTemplate) { self.0.dispatch_vkCreateDescriptorUpdateTemplate(args); }
+    fn dispatch_vkDestroyDescriptorUpdateTemplate(&mut self, args: &mut Cmd_vkDestroyDescriptorUpdateTemplate) { self.0.dispatch_vkDestroyDescriptorUpdateTemplate(args); }
+    fn dispatch_vkCmdSetSampleLocationsEXT(&mut self, args: &mut Cmd_vkCmdSetSampleLocationsEXT) { self.0.dispatch_vkCmdSetSampleLocationsEXT(args); }
+    fn dispatch_vkGetPhysicalDeviceMultisamplePropertiesEXT(&mut self, args: &mut Cmd_vkGetPhysicalDeviceMultisamplePropertiesEXT) { self.0.dispatch_vkGetPhysicalDeviceMultisamplePropertiesEXT(args); }
+    fn dispatch_vkGetBufferMemoryRequirements2(&mut self, args: &mut Cmd_vkGetBufferMemoryRequirements2) { self.0.dispatch_vkGetBufferMemoryRequirements2(args); }
+    fn dispatch_vkGetImageMemoryRequirements2(&mut self, args: &mut Cmd_vkGetImageMemoryRequirements2) { self.0.dispatch_vkGetImageMemoryRequirements2(args); }
+    fn dispatch_vkGetImageSparseMemoryRequirements2(&mut self, args: &mut Cmd_vkGetImageSparseMemoryRequirements2) { self.0.dispatch_vkGetImageSparseMemoryRequirements2(args); }
+    fn dispatch_vkGetDeviceBufferMemoryRequirements(&mut self, args: &mut Cmd_vkGetDeviceBufferMemoryRequirements) { self.0.dispatch_vkGetDeviceBufferMemoryRequirements(args); }
+    fn dispatch_vkGetDeviceImageMemoryRequirements(&mut self, args: &mut Cmd_vkGetDeviceImageMemoryRequirements) { self.0.dispatch_vkGetDeviceImageMemoryRequirements(args); }
+    fn dispatch_vkGetDeviceImageSparseMemoryRequirements(&mut self, args: &mut Cmd_vkGetDeviceImageSparseMemoryRequirements) { self.0.dispatch_vkGetDeviceImageSparseMemoryRequirements(args); }
+    fn dispatch_vkCreateSamplerYcbcrConversion(&mut self, args: &mut Cmd_vkCreateSamplerYcbcrConversion) { self.0.dispatch_vkCreateSamplerYcbcrConversion(args); }
+    fn dispatch_vkDestroySamplerYcbcrConversion(&mut self, args: &mut Cmd_vkDestroySamplerYcbcrConversion) { self.0.dispatch_vkDestroySamplerYcbcrConversion(args); }
+    fn dispatch_vkGetDeviceQueue2(&mut self, args: &mut Cmd_vkGetDeviceQueue2) { self.0.dispatch_vkGetDeviceQueue2(args); }
+    fn dispatch_vkGetDescriptorSetLayoutSupport(&mut self, args: &mut Cmd_vkGetDescriptorSetLayoutSupport) { self.0.dispatch_vkGetDescriptorSetLayoutSupport(args); }
+    fn dispatch_vkGetPhysicalDeviceCalibrateableTimeDomainsKHR(&mut self, args: &mut Cmd_vkGetPhysicalDeviceCalibrateableTimeDomainsKHR) { self.0.dispatch_vkGetPhysicalDeviceCalibrateableTimeDomainsKHR(args); }
+    fn dispatch_vkGetCalibratedTimestampsKHR(&mut self, args: &mut Cmd_vkGetCalibratedTimestampsKHR) { self.0.dispatch_vkGetCalibratedTimestampsKHR(args); }
+    fn dispatch_vkCreateRenderPass2(&mut self, args: &mut Cmd_vkCreateRenderPass2) { self.0.dispatch_vkCreateRenderPass2(args); }
+    fn dispatch_vkCmdBeginRenderPass2(&mut self, args: &mut Cmd_vkCmdBeginRenderPass2) { self.0.dispatch_vkCmdBeginRenderPass2(args); }
+    fn dispatch_vkCmdNextSubpass2(&mut self, args: &mut Cmd_vkCmdNextSubpass2) { self.0.dispatch_vkCmdNextSubpass2(args); }
+    fn dispatch_vkCmdEndRenderPass2(&mut self, args: &mut Cmd_vkCmdEndRenderPass2) { self.0.dispatch_vkCmdEndRenderPass2(args); }
+    fn dispatch_vkGetSemaphoreCounterValue(&mut self, args: &mut Cmd_vkGetSemaphoreCounterValue) { self.0.dispatch_vkGetSemaphoreCounterValue(args); }
+    fn dispatch_vkWaitSemaphores(&mut self, args: &mut Cmd_vkWaitSemaphores) { self.0.dispatch_vkWaitSemaphores(args); }
+    fn dispatch_vkSignalSemaphore(&mut self, args: &mut Cmd_vkSignalSemaphore) { self.0.dispatch_vkSignalSemaphore(args); }
+    fn dispatch_vkCmdDrawIndirectCount(&mut self, args: &mut Cmd_vkCmdDrawIndirectCount) { self.0.dispatch_vkCmdDrawIndirectCount(args); }
+    fn dispatch_vkCmdDrawIndexedIndirectCount(&mut self, args: &mut Cmd_vkCmdDrawIndexedIndirectCount) { self.0.dispatch_vkCmdDrawIndexedIndirectCount(args); }
+    fn dispatch_vkCmdBindTransformFeedbackBuffersEXT(&mut self, args: &mut Cmd_vkCmdBindTransformFeedbackBuffersEXT) { self.0.dispatch_vkCmdBindTransformFeedbackBuffersEXT(args); }
+    fn dispatch_vkCmdBeginTransformFeedbackEXT(&mut self, args: &mut Cmd_vkCmdBeginTransformFeedbackEXT) { self.0.dispatch_vkCmdBeginTransformFeedbackEXT(args); }
+    fn dispatch_vkCmdEndTransformFeedbackEXT(&mut self, args: &mut Cmd_vkCmdEndTransformFeedbackEXT) { self.0.dispatch_vkCmdEndTransformFeedbackEXT(args); }
+    fn dispatch_vkCmdBeginQueryIndexedEXT(&mut self, args: &mut Cmd_vkCmdBeginQueryIndexedEXT) { self.0.dispatch_vkCmdBeginQueryIndexedEXT(args); }
+    fn dispatch_vkCmdEndQueryIndexedEXT(&mut self, args: &mut Cmd_vkCmdEndQueryIndexedEXT) { self.0.dispatch_vkCmdEndQueryIndexedEXT(args); }
+    fn dispatch_vkCmdDrawIndirectByteCountEXT(&mut self, args: &mut Cmd_vkCmdDrawIndirectByteCountEXT) { self.0.dispatch_vkCmdDrawIndirectByteCountEXT(args); }
+    fn dispatch_vkCmdDrawMeshTasksEXT(&mut self, args: &mut Cmd_vkCmdDrawMeshTasksEXT) { self.0.dispatch_vkCmdDrawMeshTasksEXT(args); }
+    fn dispatch_vkCmdDrawMeshTasksIndirectEXT(&mut self, args: &mut Cmd_vkCmdDrawMeshTasksIndirectEXT) { self.0.dispatch_vkCmdDrawMeshTasksIndirectEXT(args); }
+    fn dispatch_vkCmdDrawMeshTasksIndirectCountEXT(&mut self, args: &mut Cmd_vkCmdDrawMeshTasksIndirectCountEXT) { self.0.dispatch_vkCmdDrawMeshTasksIndirectCountEXT(args); }
+    fn dispatch_vkDestroyAccelerationStructureKHR(&mut self, args: &mut Cmd_vkDestroyAccelerationStructureKHR) { self.0.dispatch_vkDestroyAccelerationStructureKHR(args); }
+    fn dispatch_vkCmdCopyAccelerationStructureKHR(&mut self, args: &mut Cmd_vkCmdCopyAccelerationStructureKHR) { self.0.dispatch_vkCmdCopyAccelerationStructureKHR(args); }
+    fn dispatch_vkCopyAccelerationStructureKHR(&mut self, args: &mut Cmd_vkCopyAccelerationStructureKHR) { self.0.dispatch_vkCopyAccelerationStructureKHR(args); }
+    fn dispatch_vkCmdCopyAccelerationStructureToMemoryKHR(&mut self, args: &mut Cmd_vkCmdCopyAccelerationStructureToMemoryKHR) { self.0.dispatch_vkCmdCopyAccelerationStructureToMemoryKHR(args); }
+    fn dispatch_vkCmdCopyMemoryToAccelerationStructureKHR(&mut self, args: &mut Cmd_vkCmdCopyMemoryToAccelerationStructureKHR) { self.0.dispatch_vkCmdCopyMemoryToAccelerationStructureKHR(args); }
+    fn dispatch_vkCmdWriteAccelerationStructuresPropertiesKHR(&mut self, args: &mut Cmd_vkCmdWriteAccelerationStructuresPropertiesKHR) { self.0.dispatch_vkCmdWriteAccelerationStructuresPropertiesKHR(args); }
+    fn dispatch_vkWriteAccelerationStructuresPropertiesKHR(&mut self, args: &mut Cmd_vkWriteAccelerationStructuresPropertiesKHR) { self.0.dispatch_vkWriteAccelerationStructuresPropertiesKHR(args); }
+    fn dispatch_vkCmdTraceRaysKHR(&mut self, args: &mut Cmd_vkCmdTraceRaysKHR) { self.0.dispatch_vkCmdTraceRaysKHR(args); }
+    fn dispatch_vkGetRayTracingShaderGroupHandlesKHR(&mut self, args: &mut Cmd_vkGetRayTracingShaderGroupHandlesKHR) { self.0.dispatch_vkGetRayTracingShaderGroupHandlesKHR(args); }
+    fn dispatch_vkGetRayTracingCaptureReplayShaderGroupHandlesKHR(&mut self, args: &mut Cmd_vkGetRayTracingCaptureReplayShaderGroupHandlesKHR) { self.0.dispatch_vkGetRayTracingCaptureReplayShaderGroupHandlesKHR(args); }
+    fn dispatch_vkCreateRayTracingPipelinesKHR(&mut self, args: &mut Cmd_vkCreateRayTracingPipelinesKHR) { self.0.dispatch_vkCreateRayTracingPipelinesKHR(args); }
+    fn dispatch_vkCmdTraceRaysIndirectKHR(&mut self, args: &mut Cmd_vkCmdTraceRaysIndirectKHR) { self.0.dispatch_vkCmdTraceRaysIndirectKHR(args); }
+    fn dispatch_vkCmdTraceRaysIndirect2KHR(&mut self, args: &mut Cmd_vkCmdTraceRaysIndirect2KHR) { self.0.dispatch_vkCmdTraceRaysIndirect2KHR(args); }
+    fn dispatch_vkGetDeviceAccelerationStructureCompatibilityKHR(&mut self, args: &mut Cmd_vkGetDeviceAccelerationStructureCompatibilityKHR) { self.0.dispatch_vkGetDeviceAccelerationStructureCompatibilityKHR(args); }
+    fn dispatch_vkGetRayTracingShaderGroupStackSizeKHR(&mut self, args: &mut Cmd_vkGetRayTracingShaderGroupStackSizeKHR) { self.0.dispatch_vkGetRayTracingShaderGroupStackSizeKHR(args); }
+    fn dispatch_vkCmdSetRayTracingPipelineStackSizeKHR(&mut self, args: &mut Cmd_vkCmdSetRayTracingPipelineStackSizeKHR) { self.0.dispatch_vkCmdSetRayTracingPipelineStackSizeKHR(args); }
+    fn dispatch_vkGetImageDrmFormatModifierPropertiesEXT(&mut self, args: &mut Cmd_vkGetImageDrmFormatModifierPropertiesEXT) { self.0.dispatch_vkGetImageDrmFormatModifierPropertiesEXT(args); }
+    fn dispatch_vkGetBufferOpaqueCaptureAddress(&mut self, args: &mut Cmd_vkGetBufferOpaqueCaptureAddress) { self.0.dispatch_vkGetBufferOpaqueCaptureAddress(args); }
+    fn dispatch_vkGetBufferDeviceAddress(&mut self, args: &mut Cmd_vkGetBufferDeviceAddress) { self.0.dispatch_vkGetBufferDeviceAddress(args); }
+    fn dispatch_vkGetDeviceMemoryOpaqueCaptureAddress(&mut self, args: &mut Cmd_vkGetDeviceMemoryOpaqueCaptureAddress) { self.0.dispatch_vkGetDeviceMemoryOpaqueCaptureAddress(args); }
+    fn dispatch_vkCmdSetLineStipple(&mut self, args: &mut Cmd_vkCmdSetLineStipple) { self.0.dispatch_vkCmdSetLineStipple(args); }
+    fn dispatch_vkGetPhysicalDeviceToolProperties(&mut self, args: &mut Cmd_vkGetPhysicalDeviceToolProperties) { self.0.dispatch_vkGetPhysicalDeviceToolProperties(args); }
+    fn dispatch_vkCreateAccelerationStructureKHR(&mut self, args: &mut Cmd_vkCreateAccelerationStructureKHR) { self.0.dispatch_vkCreateAccelerationStructureKHR(args); }
+    fn dispatch_vkCmdBuildAccelerationStructuresKHR(&mut self, args: &mut Cmd_vkCmdBuildAccelerationStructuresKHR) { self.0.dispatch_vkCmdBuildAccelerationStructuresKHR(args); }
+    fn dispatch_vkCmdBuildAccelerationStructuresIndirectKHR(&mut self, args: &mut Cmd_vkCmdBuildAccelerationStructuresIndirectKHR) { self.0.dispatch_vkCmdBuildAccelerationStructuresIndirectKHR(args); }
+    fn dispatch_vkGetAccelerationStructureDeviceAddressKHR(&mut self, args: &mut Cmd_vkGetAccelerationStructureDeviceAddressKHR) { self.0.dispatch_vkGetAccelerationStructureDeviceAddressKHR(args); }
+    fn dispatch_vkCreateDeferredOperationKHR(&mut self, args: &mut Cmd_vkCreateDeferredOperationKHR) { self.0.dispatch_vkCreateDeferredOperationKHR(args); }
+    fn dispatch_vkDestroyDeferredOperationKHR(&mut self, args: &mut Cmd_vkDestroyDeferredOperationKHR) { self.0.dispatch_vkDestroyDeferredOperationKHR(args); }
+    fn dispatch_vkGetDeferredOperationMaxConcurrencyKHR(&mut self, args: &mut Cmd_vkGetDeferredOperationMaxConcurrencyKHR) { self.0.dispatch_vkGetDeferredOperationMaxConcurrencyKHR(args); }
+    fn dispatch_vkGetDeferredOperationResultKHR(&mut self, args: &mut Cmd_vkGetDeferredOperationResultKHR) { self.0.dispatch_vkGetDeferredOperationResultKHR(args); }
+    fn dispatch_vkDeferredOperationJoinKHR(&mut self, args: &mut Cmd_vkDeferredOperationJoinKHR) { self.0.dispatch_vkDeferredOperationJoinKHR(args); }
+    fn dispatch_vkCmdSetCullMode(&mut self, args: &mut Cmd_vkCmdSetCullMode) { self.0.dispatch_vkCmdSetCullMode(args); }
+    fn dispatch_vkCmdSetFrontFace(&mut self, args: &mut Cmd_vkCmdSetFrontFace) { self.0.dispatch_vkCmdSetFrontFace(args); }
+    fn dispatch_vkCmdSetPrimitiveTopology(&mut self, args: &mut Cmd_vkCmdSetPrimitiveTopology) { self.0.dispatch_vkCmdSetPrimitiveTopology(args); }
+    fn dispatch_vkCmdSetViewportWithCount(&mut self, args: &mut Cmd_vkCmdSetViewportWithCount) { self.0.dispatch_vkCmdSetViewportWithCount(args); }
+    fn dispatch_vkCmdSetScissorWithCount(&mut self, args: &mut Cmd_vkCmdSetScissorWithCount) { self.0.dispatch_vkCmdSetScissorWithCount(args); }
+    fn dispatch_vkCmdBindIndexBuffer2(&mut self, args: &mut Cmd_vkCmdBindIndexBuffer2) { self.0.dispatch_vkCmdBindIndexBuffer2(args); }
+    fn dispatch_vkCmdBindVertexBuffers2(&mut self, args: &mut Cmd_vkCmdBindVertexBuffers2) { self.0.dispatch_vkCmdBindVertexBuffers2(args); }
+    fn dispatch_vkCmdSetDepthTestEnable(&mut self, args: &mut Cmd_vkCmdSetDepthTestEnable) { self.0.dispatch_vkCmdSetDepthTestEnable(args); }
+    fn dispatch_vkCmdSetDepthWriteEnable(&mut self, args: &mut Cmd_vkCmdSetDepthWriteEnable) { self.0.dispatch_vkCmdSetDepthWriteEnable(args); }
+    fn dispatch_vkCmdSetDepthCompareOp(&mut self, args: &mut Cmd_vkCmdSetDepthCompareOp) { self.0.dispatch_vkCmdSetDepthCompareOp(args); }
+    fn dispatch_vkCmdSetDepthBoundsTestEnable(&mut self, args: &mut Cmd_vkCmdSetDepthBoundsTestEnable) { self.0.dispatch_vkCmdSetDepthBoundsTestEnable(args); }
+    fn dispatch_vkCmdSetStencilTestEnable(&mut self, args: &mut Cmd_vkCmdSetStencilTestEnable) { self.0.dispatch_vkCmdSetStencilTestEnable(args); }
+    fn dispatch_vkCmdSetStencilOp(&mut self, args: &mut Cmd_vkCmdSetStencilOp) { self.0.dispatch_vkCmdSetStencilOp(args); }
+    fn dispatch_vkCmdSetPatchControlPointsEXT(&mut self, args: &mut Cmd_vkCmdSetPatchControlPointsEXT) { self.0.dispatch_vkCmdSetPatchControlPointsEXT(args); }
+    fn dispatch_vkCmdSetRasterizerDiscardEnable(&mut self, args: &mut Cmd_vkCmdSetRasterizerDiscardEnable) { self.0.dispatch_vkCmdSetRasterizerDiscardEnable(args); }
+    fn dispatch_vkCmdSetDepthBiasEnable(&mut self, args: &mut Cmd_vkCmdSetDepthBiasEnable) { self.0.dispatch_vkCmdSetDepthBiasEnable(args); }
+    fn dispatch_vkCmdSetLogicOpEXT(&mut self, args: &mut Cmd_vkCmdSetLogicOpEXT) { self.0.dispatch_vkCmdSetLogicOpEXT(args); }
+    fn dispatch_vkCmdSetPrimitiveRestartEnable(&mut self, args: &mut Cmd_vkCmdSetPrimitiveRestartEnable) { self.0.dispatch_vkCmdSetPrimitiveRestartEnable(args); }
+    fn dispatch_vkCmdSetTessellationDomainOriginEXT(&mut self, args: &mut Cmd_vkCmdSetTessellationDomainOriginEXT) { self.0.dispatch_vkCmdSetTessellationDomainOriginEXT(args); }
+    fn dispatch_vkCmdSetDepthClampEnableEXT(&mut self, args: &mut Cmd_vkCmdSetDepthClampEnableEXT) { self.0.dispatch_vkCmdSetDepthClampEnableEXT(args); }
+    fn dispatch_vkCmdSetPolygonModeEXT(&mut self, args: &mut Cmd_vkCmdSetPolygonModeEXT) { self.0.dispatch_vkCmdSetPolygonModeEXT(args); }
+    fn dispatch_vkCmdSetRasterizationSamplesEXT(&mut self, args: &mut Cmd_vkCmdSetRasterizationSamplesEXT) { self.0.dispatch_vkCmdSetRasterizationSamplesEXT(args); }
+    fn dispatch_vkCmdSetSampleMaskEXT(&mut self, args: &mut Cmd_vkCmdSetSampleMaskEXT) { self.0.dispatch_vkCmdSetSampleMaskEXT(args); }
+    fn dispatch_vkCmdSetAlphaToCoverageEnableEXT(&mut self, args: &mut Cmd_vkCmdSetAlphaToCoverageEnableEXT) { self.0.dispatch_vkCmdSetAlphaToCoverageEnableEXT(args); }
+    fn dispatch_vkCmdSetAlphaToOneEnableEXT(&mut self, args: &mut Cmd_vkCmdSetAlphaToOneEnableEXT) { self.0.dispatch_vkCmdSetAlphaToOneEnableEXT(args); }
+    fn dispatch_vkCmdSetLogicOpEnableEXT(&mut self, args: &mut Cmd_vkCmdSetLogicOpEnableEXT) { self.0.dispatch_vkCmdSetLogicOpEnableEXT(args); }
+    fn dispatch_vkCmdSetColorBlendEnableEXT(&mut self, args: &mut Cmd_vkCmdSetColorBlendEnableEXT) { self.0.dispatch_vkCmdSetColorBlendEnableEXT(args); }
+    fn dispatch_vkCmdSetColorBlendEquationEXT(&mut self, args: &mut Cmd_vkCmdSetColorBlendEquationEXT) { self.0.dispatch_vkCmdSetColorBlendEquationEXT(args); }
+    fn dispatch_vkCmdSetColorWriteMaskEXT(&mut self, args: &mut Cmd_vkCmdSetColorWriteMaskEXT) { self.0.dispatch_vkCmdSetColorWriteMaskEXT(args); }
+    fn dispatch_vkCmdSetRasterizationStreamEXT(&mut self, args: &mut Cmd_vkCmdSetRasterizationStreamEXT) { self.0.dispatch_vkCmdSetRasterizationStreamEXT(args); }
+    fn dispatch_vkCmdSetConservativeRasterizationModeEXT(&mut self, args: &mut Cmd_vkCmdSetConservativeRasterizationModeEXT) { self.0.dispatch_vkCmdSetConservativeRasterizationModeEXT(args); }
+    fn dispatch_vkCmdSetExtraPrimitiveOverestimationSizeEXT(&mut self, args: &mut Cmd_vkCmdSetExtraPrimitiveOverestimationSizeEXT) { self.0.dispatch_vkCmdSetExtraPrimitiveOverestimationSizeEXT(args); }
+    fn dispatch_vkCmdSetDepthClipEnableEXT(&mut self, args: &mut Cmd_vkCmdSetDepthClipEnableEXT) { self.0.dispatch_vkCmdSetDepthClipEnableEXT(args); }
+    fn dispatch_vkCmdSetSampleLocationsEnableEXT(&mut self, args: &mut Cmd_vkCmdSetSampleLocationsEnableEXT) { self.0.dispatch_vkCmdSetSampleLocationsEnableEXT(args); }
+    fn dispatch_vkCmdSetColorBlendAdvancedEXT(&mut self, args: &mut Cmd_vkCmdSetColorBlendAdvancedEXT) { self.0.dispatch_vkCmdSetColorBlendAdvancedEXT(args); }
+    fn dispatch_vkCmdSetProvokingVertexModeEXT(&mut self, args: &mut Cmd_vkCmdSetProvokingVertexModeEXT) { self.0.dispatch_vkCmdSetProvokingVertexModeEXT(args); }
+    fn dispatch_vkCmdSetLineRasterizationModeEXT(&mut self, args: &mut Cmd_vkCmdSetLineRasterizationModeEXT) { self.0.dispatch_vkCmdSetLineRasterizationModeEXT(args); }
+    fn dispatch_vkCmdSetLineStippleEnableEXT(&mut self, args: &mut Cmd_vkCmdSetLineStippleEnableEXT) { self.0.dispatch_vkCmdSetLineStippleEnableEXT(args); }
+    fn dispatch_vkCmdSetDepthClipNegativeOneToOneEXT(&mut self, args: &mut Cmd_vkCmdSetDepthClipNegativeOneToOneEXT) { self.0.dispatch_vkCmdSetDepthClipNegativeOneToOneEXT(args); }
+    fn dispatch_vkCreatePrivateDataSlot(&mut self, args: &mut Cmd_vkCreatePrivateDataSlot) { self.0.dispatch_vkCreatePrivateDataSlot(args); }
+    fn dispatch_vkDestroyPrivateDataSlot(&mut self, args: &mut Cmd_vkDestroyPrivateDataSlot) { self.0.dispatch_vkDestroyPrivateDataSlot(args); }
+    fn dispatch_vkSetPrivateData(&mut self, args: &mut Cmd_vkSetPrivateData) { self.0.dispatch_vkSetPrivateData(args); }
+    fn dispatch_vkGetPrivateData(&mut self, args: &mut Cmd_vkGetPrivateData) { self.0.dispatch_vkGetPrivateData(args); }
+    fn dispatch_vkCmdCopyBuffer2(&mut self, args: &mut Cmd_vkCmdCopyBuffer2) { self.0.dispatch_vkCmdCopyBuffer2(args); }
+    fn dispatch_vkCmdCopyImage2(&mut self, args: &mut Cmd_vkCmdCopyImage2) { self.0.dispatch_vkCmdCopyImage2(args); }
+    fn dispatch_vkCmdBlitImage2(&mut self, args: &mut Cmd_vkCmdBlitImage2) { self.0.dispatch_vkCmdBlitImage2(args); }
+    fn dispatch_vkCmdCopyBufferToImage2(&mut self, args: &mut Cmd_vkCmdCopyBufferToImage2) { self.0.dispatch_vkCmdCopyBufferToImage2(args); }
+    fn dispatch_vkCmdCopyImageToBuffer2(&mut self, args: &mut Cmd_vkCmdCopyImageToBuffer2) { self.0.dispatch_vkCmdCopyImageToBuffer2(args); }
+    fn dispatch_vkCmdResolveImage2(&mut self, args: &mut Cmd_vkCmdResolveImage2) { self.0.dispatch_vkCmdResolveImage2(args); }
+    fn dispatch_vkCmdSetFragmentShadingRateKHR(&mut self, args: &mut Cmd_vkCmdSetFragmentShadingRateKHR) { self.0.dispatch_vkCmdSetFragmentShadingRateKHR(args); }
+    fn dispatch_vkGetPhysicalDeviceFragmentShadingRatesKHR(&mut self, args: &mut Cmd_vkGetPhysicalDeviceFragmentShadingRatesKHR) { self.0.dispatch_vkGetPhysicalDeviceFragmentShadingRatesKHR(args); }
+    fn dispatch_vkGetAccelerationStructureBuildSizesKHR(&mut self, args: &mut Cmd_vkGetAccelerationStructureBuildSizesKHR) { self.0.dispatch_vkGetAccelerationStructureBuildSizesKHR(args); }
+    fn dispatch_vkCmdSetVertexInputEXT(&mut self, args: &mut Cmd_vkCmdSetVertexInputEXT) { self.0.dispatch_vkCmdSetVertexInputEXT(args); }
+    fn dispatch_vkCmdSetColorWriteEnableEXT(&mut self, args: &mut Cmd_vkCmdSetColorWriteEnableEXT) { self.0.dispatch_vkCmdSetColorWriteEnableEXT(args); }
+    fn dispatch_vkCmdSetEvent2(&mut self, args: &mut Cmd_vkCmdSetEvent2) { self.0.dispatch_vkCmdSetEvent2(args); }
+    fn dispatch_vkCmdResetEvent2(&mut self, args: &mut Cmd_vkCmdResetEvent2) { self.0.dispatch_vkCmdResetEvent2(args); }
+    fn dispatch_vkCmdWaitEvents2(&mut self, args: &mut Cmd_vkCmdWaitEvents2) { self.0.dispatch_vkCmdWaitEvents2(args); }
+    fn dispatch_vkCmdPipelineBarrier2(&mut self, args: &mut Cmd_vkCmdPipelineBarrier2) { self.0.dispatch_vkCmdPipelineBarrier2(args); }
+    fn dispatch_vkQueueSubmit2(&mut self, args: &mut Cmd_vkQueueSubmit2) { self.0.dispatch_vkQueueSubmit2(args); }
+    fn dispatch_vkCmdWriteTimestamp2(&mut self, args: &mut Cmd_vkCmdWriteTimestamp2) { self.0.dispatch_vkCmdWriteTimestamp2(args); }
+    fn dispatch_vkCopyImageToImage(&mut self, args: &mut Cmd_vkCopyImageToImage) { self.0.dispatch_vkCopyImageToImage(args); }
+    fn dispatch_vkTransitionImageLayout(&mut self, args: &mut Cmd_vkTransitionImageLayout) { self.0.dispatch_vkTransitionImageLayout(args); }
+    fn dispatch_vkCmdBeginRendering(&mut self, args: &mut Cmd_vkCmdBeginRendering) { self.0.dispatch_vkCmdBeginRendering(args); }
+    fn dispatch_vkCmdEndRendering(&mut self, args: &mut Cmd_vkCmdEndRendering) { self.0.dispatch_vkCmdEndRendering(args); }
+    fn dispatch_vkCmdEndRendering2KHR(&mut self, args: &mut Cmd_vkCmdEndRendering2KHR) { self.0.dispatch_vkCmdEndRendering2KHR(args); }
+    fn dispatch_vkGetImageSubresourceLayout2(&mut self, args: &mut Cmd_vkGetImageSubresourceLayout2) { self.0.dispatch_vkGetImageSubresourceLayout2(args); }
+    fn dispatch_vkCmdSetDepthBias2EXT(&mut self, args: &mut Cmd_vkCmdSetDepthBias2EXT) { self.0.dispatch_vkCmdSetDepthBias2EXT(args); }
+    fn dispatch_vkGetDeviceImageSubresourceLayout(&mut self, args: &mut Cmd_vkGetDeviceImageSubresourceLayout) { self.0.dispatch_vkGetDeviceImageSubresourceLayout(args); }
+    fn dispatch_vkUnmapMemory2(&mut self, args: &mut Cmd_vkUnmapMemory2) { self.0.dispatch_vkUnmapMemory2(args); }
+    fn dispatch_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR(&mut self, args: &mut Cmd_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR) { self.0.dispatch_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR(args); }
+    fn dispatch_vkCmdBindDescriptorSets2(&mut self, args: &mut Cmd_vkCmdBindDescriptorSets2) { self.0.dispatch_vkCmdBindDescriptorSets2(args); }
+    fn dispatch_vkCmdPushConstants2(&mut self, args: &mut Cmd_vkCmdPushConstants2) { self.0.dispatch_vkCmdPushConstants2(args); }
+    fn dispatch_vkCmdPushDescriptorSet2(&mut self, args: &mut Cmd_vkCmdPushDescriptorSet2) { self.0.dispatch_vkCmdPushDescriptorSet2(args); }
+    fn dispatch_vkCmdSetRenderingAttachmentLocations(&mut self, args: &mut Cmd_vkCmdSetRenderingAttachmentLocations) { self.0.dispatch_vkCmdSetRenderingAttachmentLocations(args); }
+    fn dispatch_vkCmdSetRenderingInputAttachmentIndices(&mut self, args: &mut Cmd_vkCmdSetRenderingInputAttachmentIndices) { self.0.dispatch_vkCmdSetRenderingInputAttachmentIndices(args); }
+    fn dispatch_vkCmdSetDepthClampRangeEXT(&mut self, args: &mut Cmd_vkCmdSetDepthClampRangeEXT) { self.0.dispatch_vkCmdSetDepthClampRangeEXT(args); }
+    fn dispatch_vkCmdBindSamplerHeapEXT(&mut self, args: &mut Cmd_vkCmdBindSamplerHeapEXT) { self.0.dispatch_vkCmdBindSamplerHeapEXT(args); }
+    fn dispatch_vkCmdBindResourceHeapEXT(&mut self, args: &mut Cmd_vkCmdBindResourceHeapEXT) { self.0.dispatch_vkCmdBindResourceHeapEXT(args); }
+    fn dispatch_vkCmdPushDataEXT(&mut self, args: &mut Cmd_vkCmdPushDataEXT) { self.0.dispatch_vkCmdPushDataEXT(args); }
+    fn dispatch_vkRegisterCustomBorderColorEXT(&mut self, args: &mut Cmd_vkRegisterCustomBorderColorEXT) { self.0.dispatch_vkRegisterCustomBorderColorEXT(args); }
+    fn dispatch_vkUnregisterCustomBorderColorEXT(&mut self, args: &mut Cmd_vkUnregisterCustomBorderColorEXT) { self.0.dispatch_vkUnregisterCustomBorderColorEXT(args); }
+    fn dispatch_vkGetImageOpaqueCaptureDataEXT(&mut self, args: &mut Cmd_vkGetImageOpaqueCaptureDataEXT) { self.0.dispatch_vkGetImageOpaqueCaptureDataEXT(args); }
+    fn dispatch_vkGetPhysicalDeviceDescriptorSizeEXT(&mut self, args: &mut Cmd_vkGetPhysicalDeviceDescriptorSizeEXT) { self.0.dispatch_vkGetPhysicalDeviceDescriptorSizeEXT(args); }
+    fn dispatch_vkSetReplyCommandStreamMESA(&mut self, dec: &mut CsDecoder, enc: &CsEncoder, args: &mut Cmd_vkSetReplyCommandStreamMESA) { self.0.dispatch_vkSetReplyCommandStreamMESA(dec, enc, args); }
+    fn dispatch_vkSeekReplyCommandStreamMESA(&mut self, dec: &mut CsDecoder, enc: &CsEncoder, args: &mut Cmd_vkSeekReplyCommandStreamMESA) { self.0.dispatch_vkSeekReplyCommandStreamMESA(dec, enc, args); }
+    fn dispatch_vkExecuteCommandStreamsMESA(&mut self, dec: &mut CsDecoder, enc: &CsEncoder, args: &mut Cmd_vkExecuteCommandStreamsMESA) { self.0.dispatch_vkExecuteCommandStreamsMESA(dec, enc, args); }
+    fn dispatch_vkCreateRingMESA(&mut self, args: &mut Cmd_vkCreateRingMESA) { self.0.dispatch_vkCreateRingMESA(args); }
+    fn dispatch_vkDestroyRingMESA(&mut self, args: &mut Cmd_vkDestroyRingMESA) { self.0.dispatch_vkDestroyRingMESA(args); }
+    fn dispatch_vkNotifyRingMESA(&mut self, args: &mut Cmd_vkNotifyRingMESA) { self.0.dispatch_vkNotifyRingMESA(args); }
+    fn dispatch_vkWriteRingExtraMESA(&mut self, args: &mut Cmd_vkWriteRingExtraMESA) { self.0.dispatch_vkWriteRingExtraMESA(args); }
+    fn dispatch_vkGetMemoryResourcePropertiesMESA(&mut self, args: &mut Cmd_vkGetMemoryResourcePropertiesMESA) { self.0.dispatch_vkGetMemoryResourcePropertiesMESA(args); }
+    fn dispatch_vkResetFenceResourceMESA(&mut self, args: &mut Cmd_vkResetFenceResourceMESA) { self.0.dispatch_vkResetFenceResourceMESA(args); }
+    fn dispatch_vkWaitSemaphoreResourceMESA(&mut self, args: &mut Cmd_vkWaitSemaphoreResourceMESA) { self.0.dispatch_vkWaitSemaphoreResourceMESA(args); }
+    fn dispatch_vkImportSemaphoreResourceMESA(&mut self, args: &mut Cmd_vkImportSemaphoreResourceMESA) { self.0.dispatch_vkImportSemaphoreResourceMESA(args); }
+    fn dispatch_vkSubmitVirtqueueSeqnoMESA(&mut self, args: &mut Cmd_vkSubmitVirtqueueSeqnoMESA) { self.0.dispatch_vkSubmitVirtqueueSeqnoMESA(args); }
+    fn dispatch_vkWaitVirtqueueSeqnoMESA(&mut self, args: &mut Cmd_vkWaitVirtqueueSeqnoMESA) { self.0.dispatch_vkWaitVirtqueueSeqnoMESA(args); }
+    fn dispatch_vkWaitRingSeqnoMESA(&mut self, args: &mut Cmd_vkWaitRingSeqnoMESA) { self.0.dispatch_vkWaitRingSeqnoMESA(args); }
+    fn dispatch_vkCopyImageToMemoryMESA(&mut self, args: &mut Cmd_vkCopyImageToMemoryMESA) { self.0.dispatch_vkCopyImageToMemoryMESA(args); }
+    fn dispatch_vkCopyMemoryToImageMESA(&mut self, args: &mut Cmd_vkCopyMemoryToImageMESA) { self.0.dispatch_vkCopyMemoryToImageMESA(args); }
+    fn dispatch_vkWriteSamplerDescriptorMESA(&mut self, args: &mut Cmd_vkWriteSamplerDescriptorMESA) { self.0.dispatch_vkWriteSamplerDescriptorMESA(args); }
+    fn dispatch_vkWriteResourceDescriptorMESA(&mut self, args: &mut Cmd_vkWriteResourceDescriptorMESA) { self.0.dispatch_vkWriteResourceDescriptorMESA(args); }
 }
 
 pub fn vn_dispatch_command_name(cmd_type: i32) -> &'static str {

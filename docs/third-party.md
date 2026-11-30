@@ -8,6 +8,7 @@ The top-level MIT license covers original vvv contributions. Keep existing copyr
 | IronRDP | The pinned upstream repository carries `LICENSE-MIT` and `LICENSE-APACHE`. Check individual crates and their dependencies when distributing binaries. |
 | crosvm and virglrenderer | Their source distributions contain `LICENSE` and `COPYING` respectively. |
 | NVIDIA NVENC header | The copyright and permission notice is embedded in `vendor/nvenc/nvEncodeAPI.h`. NVIDIA supplies the host driver separately. |
+| venus-protocol & Vulkan headers | Pinned in `vendor/venus-protocol/` (`UPSTREAM` records the upstream tag/commit and embedded `MIT` / `Apache-2.0 OR MIT` notices from Google LLC and Khronos Group Inc.). |
 | virtio GPU metadata protocol | The Chromium Authors’ notice is embedded in `vendor/protocol/virtio-gpu-metadata-v1.xml`. |
 | AAC-ELD silence sample | `crates/apple-screen-sharing/src/audio/silent-48k-stereo.eld` is a 160-byte development reference asset. Its release provenance remains open. |
 | Guest images and software | Integrators supply their own boot assets. The KDE example scripts reference external images with their own contents and terms. |

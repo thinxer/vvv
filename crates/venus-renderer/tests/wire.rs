@@ -6,8 +6,8 @@ use std::sync::Arc;
 use venus_renderer::cs::{CsDecoder, CsEncoder, HandleLookup, NoopHandleLookup};
 use venus_renderer::generated::vk_sys::*;
 use venus_renderer::generated::wire_commands::{
-    vn_dispatch_command, Cmd_vkEnumeratePhysicalDevices, Cmd_vkGetPipelineCacheData, VenusDispatch,
-    VK_COMMAND_GENERATE_REPLY_BIT_EXT,
+    vn_dispatch_command, Cmd_vkEnumeratePhysicalDevices, Cmd_vkGetPipelineCacheData,
+    PartialDispatchAdapter, PartialVenusDispatch, VK_COMMAND_GENERATE_REPLY_BIT_EXT,
 };
 use venus_renderer::generated::wire_structs::*;
 
@@ -385,7 +385,7 @@ impl HandleLookup for MockLookup {
     }
 }
 
-impl VenusDispatch for MockDispatch {
+impl PartialVenusDispatch for MockDispatch {
     fn handle_lookup(&self) -> &dyn HandleLookup {
         &self.lookup
     }
@@ -452,7 +452,7 @@ fn in_out_count_array_query_and_zero_copy_reply_blob() {
         lookup: MockLookup,
         cache_bytes: b"PIPELINE-BLOB-OK!".to_vec(),
     };
-    unsafe { vn_dispatch_command(&mut ctx, &mut dec, &enc) };
+    unsafe { vn_dispatch_command(&mut PartialDispatchAdapter(&mut ctx), &mut dec, &enc) };
     assert!(!fatal.load(std::sync::atomic::Ordering::Relaxed));
     assert_eq!(dec.remaining(), 0);
     // Reply: cmd(4), ret(4), ptr(8)=1, count(4)=2, array_size(8)=0.
@@ -480,7 +480,7 @@ fn in_out_count_array_query_and_zero_copy_reply_blob() {
         dec.set_stream(req.as_ptr(), 4 + 4 + 8 + 8 + 4 + 8 + 16);
         enc.set_stream(2, rep.as_mut_ptr(), rep.len(), 0, rep.len());
     }
-    unsafe { vn_dispatch_command(&mut ctx, &mut dec, &enc) };
+    unsafe { vn_dispatch_command(&mut PartialDispatchAdapter(&mut ctx), &mut dec, &enc) };
     assert!(!fatal.load(std::sync::atomic::Ordering::Relaxed));
     assert_eq!(u32::from_le_bytes(rep[16..20].try_into().unwrap()), 2);
     assert_eq!(u64::from_le_bytes(rep[20..28].try_into().unwrap()), 2);
@@ -506,7 +506,7 @@ fn in_out_count_array_query_and_zero_copy_reply_blob() {
         dec.set_stream(req.as_ptr(), 4 + 4 + 8 + 8 + 8 + 8 + 8);
         enc.set_stream(2, rep.as_mut_ptr(), rep.len(), 0, rep.len());
     }
-    unsafe { vn_dispatch_command(&mut ctx, &mut dec, &enc) };
+    unsafe { vn_dispatch_command(&mut PartialDispatchAdapter(&mut ctx), &mut dec, &enc) };
     assert!(!fatal.load(std::sync::atomic::Ordering::Relaxed));
     assert_eq!(dec.remaining(), 0);
     // Reply framing: [0..4]=cmd, [4..8]=ret, [8..16]=ptr(1), [16..24]=pDataSize(n), [24..32]=array_size(n), [32..32+n]=payload.
