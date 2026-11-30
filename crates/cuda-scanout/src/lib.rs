@@ -3,7 +3,6 @@ use std::num::NonZeroU32;
 pub const DEFAULT_AVG_BITRATE: NonZeroU32 = NonZeroU32::new(8_000_000).unwrap();
 
 pub mod buffer;
-pub mod display;
 pub mod dmabuf;
 mod driver;
 pub mod hdr;

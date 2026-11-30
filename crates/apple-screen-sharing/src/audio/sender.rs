@@ -1,5 +1,5 @@
 // Modified for vvv from WayShare. SPDX-License-Identifier: Apache-2.0
-//! HP audio stream: monitor capture -> AAC-ELD -> RTP -> SRTP -> UDP, plus RTCP SR/RR.
+//! HP audio stream: silent AAC-ELD -> RTP -> SRTP -> UDP, plus RTCP SR/RR.
 
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -10,9 +10,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use tracing::{debug, info, warn};
 
-use super::capture::MonitorCapture;
-use super::fdk::{AacEldEncoder, EncoderConfig};
-use super::rtp::{AudioPacketizer, CHANNELS, SAMPLES_PER_FRAME};
+use super::rtp::{AudioPacketizer, SAMPLES_PER_FRAME};
 use crate::hp::rtcp::{self, RtcpEvent};
 use crate::hp::srtp::{MASTER_LEN, SrtpContext, is_rtcp};
 
@@ -27,9 +25,6 @@ pub struct AudioParams {
     /// Audio stream keys from msg 28, server→viewer and viewer→server.
     pub send_key: [u8; MASTER_LEN],
     pub recv_key: [u8; MASTER_LEN],
-    pub encoder: EncoderConfig,
-    /// PulseAudio source; `None` = default sink monitor.
-    pub device: Option<String>,
 }
 
 pub struct AudioSender {
@@ -59,20 +54,7 @@ impl Control {
 }
 
 impl AudioSender {
-    pub fn start(p: AudioParams) -> Result<Self> {
-        let bind = if p.peer.is_ipv4() {
-            (std::net::Ipv4Addr::UNSPECIFIED, 0).into()
-        } else {
-            (std::net::Ipv6Addr::UNSPECIFIED, 0).into()
-        };
-        Self::start_source(p, bind, false)
-    }
-
     pub fn start_silent(p: AudioParams, bind: SocketAddr) -> Result<Self> {
-        Self::start_source(p, bind, true)
-    }
-
-    fn start_source(p: AudioParams, bind: SocketAddr, silent: bool) -> Result<Self> {
         let mut bind = bind;
         bind.set_port(p.local_port);
         let sock = UdpSocket::bind(bind)
@@ -84,7 +66,7 @@ impl AudioSender {
         let thread = std::thread::Builder::new()
             .name("hp-audio".into())
             .spawn(move || {
-                if let Err(e) = run(p, sock, &s, silent) {
+                if let Err(e) = run(p, sock, &s) {
                     warn!("HP audio stopped, continuing with video only: {e:#}");
                 }
             })?;
@@ -161,7 +143,8 @@ fn wait_for_receiver(
     Ok(false)
 }
 
-fn run(p: AudioParams, sock: UdpSocket, control: &Control, silent: bool) -> Result<()> {
+fn run(p: AudioParams, sock: UdpSocket, control: &Control) -> Result<()> {
+    const SILENT_AU: &[u8] = include_bytes!("silent-48k-stereo.eld");
     let stop = &control.stop;
     while !control.activated.load(Ordering::Acquire) {
         if stop.load(Ordering::Relaxed) {
@@ -173,7 +156,7 @@ fn run(p: AudioParams, sock: UdpSocket, control: &Control, silent: bool) -> Resu
     let mut rx = SrtpContext::new(&p.recv_key);
     // The client sends SRTCP once its audio endpoint is ready. Sending during
     // negotiation can race socket setup. This wait starts only after the answer
-    // is written. Do not buffer capture while waiting.
+    // is written.
     info!(peer = %p.peer, "waiting for HP audio receiver");
     if !wait_for_receiver(&sock, &mut rx, stop, Duration::from_secs(5))? {
         return Ok(());
@@ -182,19 +165,9 @@ fn run(p: AudioParams, sock: UdpSocket, control: &Control, silent: bool) -> Resu
         return Ok(());
     }
     info!("HP audio readiness wait complete");
-    let mut cap = if silent {
-        None
-    } else {
-        match MonitorCapture::open(p.device.as_deref(), stop)? {
-            Some(capture) => Some(capture),
-            None => return Ok(()),
-        }
-    };
     // The external receiver negotiates 48 kHz stereo, 480-sample AAC-ELD.
     // A silent access unit is identical across frames; RTP clocks and keys remain per session.
-    let mut enc = if silent { None } else { Some(AacEldEncoder::new(&p.encoder)?) };
     let mut pk = AudioPacketizer::new(p.ssrc, p.payload_type, rand::random(), rand::random());
-    let mut pcm = [0i16; (SAMPLES_PER_FRAME * CHANNELS) as usize];
     let (mut packets, mut octets, mut rrs, mut send_errors) = (0u32, 0u32, 0u64, 0u64);
     let mut rtcp_send_errors = 0u64;
     let mut next_sr = Instant::now();
@@ -202,27 +175,12 @@ fn run(p: AudioParams, sock: UdpSocket, control: &Control, silent: bool) -> Resu
     let period = Duration::from_secs_f64(SAMPLES_PER_FRAME as f64 / super::rtp::CLOCK_RATE as f64);
     let mut deadline = Instant::now();
     while !stop.load(Ordering::Relaxed) {
-        if let Some(cap) = &mut cap {
-            if !cap.read_frame(&mut pcm, stop)? {
-                break;
-            }
-        } else {
-            std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
-            deadline = (deadline + period).max(Instant::now());
-        }
-        // A stop request can arrive while capture blocks for the next frame.
+        std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+        deadline = (deadline + period).max(Instant::now());
         if stop.load(Ordering::Relaxed) {
             break;
         }
-        let encoded;
-        let au: &[u8] = match &mut enc {
-            Some(enc) => {
-                let Some(frame) = enc.encode(&pcm)? else { continue; };
-                encoded = frame;
-                &encoded
-            }
-            None => include_bytes!("silent-48k-stereo.eld"),
-        };
+        let au = SILENT_AU;
         let Some(mut pkt) = pk.packet(au) else {
             warn!(len = au.len(), "dropping oversized AU");
             continue;
@@ -396,19 +354,20 @@ mod tests {
     }
 
     #[test]
-    fn prepared_sender_stops_without_activation_or_capture() {
+    fn prepared_sender_stops_without_activation() {
         let viewer = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let mut sender = AudioSender::start(AudioParams {
-            peer: viewer.local_addr().unwrap(),
-            local_port: 0,
-            ssrc: 1,
-            remote_ssrc: 2,
-            payload_type: 96,
-            send_key: [7; MASTER_LEN],
-            recv_key: [8; MASTER_LEN],
-            encoder: EncoderConfig::default(),
-            device: Some("nonexistent-test-monitor".into()),
-        })
+        let mut sender = AudioSender::start_silent(
+            AudioParams {
+                peer: viewer.local_addr().unwrap(),
+                local_port: 0,
+                ssrc: 1,
+                remote_ssrc: 2,
+                payload_type: 96,
+                send_key: [7; MASTER_LEN],
+                recv_key: [8; MASTER_LEN],
+            },
+            (std::net::Ipv4Addr::LOCALHOST, 0).into(),
+        )
         .unwrap();
         sender.stop();
         assert!(!sender.running());
@@ -417,37 +376,5 @@ mod tests {
             viewer.recv(&mut [0; 1500]).unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
         );
-    }
-
-    #[test]
-    #[ignore = "requires a PulseAudio monitor and AAC encoder"]
-    fn passive_peer_receives_audio_without_initial_rtcp() {
-        let viewer = UdpSocket::bind("127.0.0.1:0").unwrap();
-        viewer
-            .set_read_timeout(Some(Duration::from_secs(8)))
-            .unwrap();
-        let mut sender = AudioSender::start(AudioParams {
-            peer: viewer.local_addr().unwrap(),
-            local_port: 0,
-            ssrc: 1,
-            remote_ssrc: 2,
-            payload_type: 96,
-            send_key: [7; MASTER_LEN],
-            recv_key: [8; MASTER_LEN],
-            encoder: EncoderConfig::default(),
-            device: None,
-        })
-        .unwrap();
-        sender.activate();
-        let mut buf = [0; 1500];
-        let n = viewer.recv(&mut buf).unwrap();
-        let mut pkt = buf[..n].to_vec();
-        SrtpContext::new(&[7; MASTER_LEN])
-            .unprotect_rtp(&mut pkt)
-            .unwrap();
-        assert!(!is_rtcp(&pkt));
-        let before = Instant::now();
-        sender.stop();
-        assert!(before.elapsed() < Duration::from_secs(1));
     }
 }

@@ -52,7 +52,7 @@ struct Session {
 }
 
 impl Session {
-    fn layout(&self, layout: cuda_scanout::display::DisplayLayout) -> bool {
+    fn layout(&self, layout: vvv_desktop::DisplayLayout) -> bool {
         let target = self.target.lock().unwrap();
         let Some(handler) = target.as_ref() else {
             return false;
@@ -517,7 +517,7 @@ impl RdpServerDisplay for Display {
             let size = self.guest_size(size.width, size.height);
             if !self
                 .session
-                .layout(cuda_scanout::display::DisplayLayout::from_rdp(
+                .layout(vvv_desktop::DisplayLayout::from_rdp(
                     (size.width, size.height),
                     None,
                 ))
@@ -577,7 +577,7 @@ impl RdpServerDisplay for Display {
             if let (Ok(w), Ok(h)) = (u16::try_from(w), u16::try_from(h)) {
                 let size = self.guest_size(w, h);
                 self.session
-                    .layout(cuda_scanout::display::DisplayLayout::from_rdp(
+                    .layout(vvv_desktop::DisplayLayout::from_rdp(
                         (size.width, size.height),
                         primary.device_scale_factor().and(primary.desktop_scale_factor()),
                     ));

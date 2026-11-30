@@ -16,18 +16,12 @@ use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use vhost::VhostState;
 
-pub struct VhostGpuServer<B: VenusBackend = VirglVenusBackend> {
+pub struct VhostGpuServer<B: VenusBackend> {
     sock_path: PathBuf,
     listener: UnixListener,
     conn: Option<VhostState>,
     device: VirtioGpuDevice<B>,
     guest_exited: bool,
-}
-
-impl VhostGpuServer<VirglVenusBackend> {
-    pub fn bind(sock_path: PathBuf, shm_fallback: bool) -> Result<Self, Box<dyn std::error::Error>> {
-        Self::bind_with_backend(sock_path, VirglVenusBackend::new()?, shm_fallback)
-    }
 }
 
 impl<B: VenusBackend> VhostGpuServer<B> {

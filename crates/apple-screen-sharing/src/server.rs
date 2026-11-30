@@ -307,8 +307,6 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
                 payload_type: a.payload_type,
                 send_key: a_send,
                 recv_key: a_recv,
-                encoder: crate::audio::fdk::EncoderConfig::default(),
-                device: None,
             };
             let sender = crate::audio::sender::AudioSender::start_silent(params, bind);
             match sender {

@@ -12,7 +12,6 @@ flock -n 9 || { echo "Guest already running in $state" >&2; exit 1; }
 BRIDGE_BIN="${VVV_BRIDGE_BIN:-$PWD/target/release/vvv-bridge}"
 [[ -x "$BRIDGE_BIN" ]] || { echo "Missing vvv-bridge ($BRIDGE_BIN); run ./build.sh" >&2; exit 1; }
 
-export LD_LIBRARY_PATH="$PWD/runtime/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 if [[ -z "${VK_DRIVER_FILES:-}" && -f /usr/share/vulkan/icd.d/nvidia_icd.json ]]; then
     export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/nvidia_icd.json
 fi
