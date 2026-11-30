@@ -864,6 +864,28 @@ class VenusGen:
                 res = f'[{res}; {d}]'
         return res
 
+    def rust_param_type(self, ty) -> str:
+        """C ABI parameter type (ISO C 6.7.6.3p7): decay outermost array T[N] -> *const/*mut T."""
+        if not (ty.decor and ty.decor.dim):
+            return self.rust_type(ty)
+        VkType = self.vkxml.VkType
+        b = ty.base
+        if b.category == VkType.DEFAULT:
+            res = self.C_TO_RS_PRIM[b.name]
+        elif b.category == VkType.FUNCPOINTER:
+            res = '*const core::ffi::c_void'
+        else:
+            res = b.name
+        if ty.decor.ref_quals:
+            for qual in ty.decor.ref_quals:
+                prefix = '*const ' if 'const' in qual else '*mut '
+                res = prefix + res
+        dims = [self.dim_to_rust_usize(d) for d in ty.decor.dim.split('][')]
+        for d in reversed(dims[1:]):
+            res = f'[{res}; {d}]'
+        is_const = bool(ty.decor.qual and 'const' in ty.decor.qual)
+        return ('*const ' if is_const else '*mut ') + res
+
     def rust_deref_type(self, ty, strip_levels: int) -> str:
         VkType = self.vkxml.VkType
         b = ty.base
@@ -1038,7 +1060,7 @@ class VenusGen:
             seen_pfns.add(cmd.name)
             all_proc_cmds.append(cmd)
         for cmd in all_proc_cmds:
-            params = ', '.join(f'{rs_ident(v.name)}: {self.rust_type(v.ty)}' for v in cmd.variables)
+            params = ', '.join(f'{rs_ident(v.name)}: {self.rust_param_type(v.ty)}' for v in cmd.variables)
             ret = f' -> {self.rust_type(cmd.ret.ty)}' if cmd.ret else ''
             lines.append(f'pub type PFN_{cmd.name} = Option<unsafe extern "C" fn({params}){ret}>;')
         lines.append('pub type PFN_vkGetInstanceProcAddr = Option<unsafe extern "C" fn(instance: VkInstance, pName: *const c_char) -> *const c_void>;')
@@ -2244,7 +2266,13 @@ class VenusGen:
                 raise AssertionError(h0)
             lines.append(f'    let Some(f) = vk.{cmd.name[2:]} else {{ host.set_fatal(); return; }};')
             lines.append(f'    unsafe {{ vn_replace_{cmd.name}_args_handle(args, lookup); }}')
-            call_args = ', '.join(f'args.{rs_ident(v.name)}' for v in cmd.variables)
+            def passthrough_arg(v):
+                ident = f'args.{rs_ident(v.name)}'
+                if v.ty.decor and v.ty.decor.dim:
+                    is_const = bool(v.ty.decor.qual and 'const' in v.ty.decor.qual)
+                    return f'{ident}.as_ptr()' if is_const else f'{ident}.as_mut_ptr()'
+                return ident
+            call_args = ', '.join(passthrough_arg(v) for v in cmd.variables)
             if cmd.ret:
                 lines.append(f'    args.ret = unsafe {{ f({call_args}) }};')
             else:

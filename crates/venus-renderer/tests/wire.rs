@@ -517,3 +517,161 @@ fn in_out_count_array_query_and_zero_copy_reply_blob() {
     assert_eq!(u64::from_le_bytes(rep[24..32].try_into().unwrap()) as usize, n);
     assert_eq!(&rep[32..32 + n], ctx.cache_bytes.as_slice());
 }
+
+#[test]
+fn c_array_params_decay_to_pointers_in_passthrough() {
+    use std::sync::Mutex;
+    use venus_renderer::generated::passthrough::{
+        pass_vkCmdSetBlendConstants, pass_vkCmdSetFragmentShadingRateKHR, PassthroughHost,
+    };
+    use venus_renderer::generated::wire_commands::{
+        vn_decode_vkCmdSetBlendConstants_args_temp,
+        vn_decode_vkCmdSetFragmentShadingRateKHR_args_temp, Cmd_vkCmdSetBlendConstants,
+        Cmd_vkCmdSetFragmentShadingRateKHR,
+    };
+    use venus_renderer::object::ObjectTable;
+
+    static RECORDED_BLEND: Mutex<Option<(usize, [f32; 4])>> = Mutex::new(None);
+    static RECORDED_FSR: Mutex<
+        Option<(usize, u32, u32, [VkFragmentShadingRateCombinerOpKHR; 2])>,
+    > = Mutex::new(None);
+
+    unsafe extern "C" fn mock_set_blend_constants(
+        command_buffer: VkCommandBuffer,
+        blend_constants: *const f32,
+    ) {
+        let vals = unsafe { std::slice::from_raw_parts(blend_constants, 4) };
+        *RECORDED_BLEND.lock().unwrap() =
+            Some((command_buffer as usize, [vals[0], vals[1], vals[2], vals[3]]));
+    }
+
+    unsafe extern "C" fn mock_set_fsr(
+        command_buffer: VkCommandBuffer,
+        p_fragment_size: *const VkExtent2D,
+        combiner_ops: *const VkFragmentShadingRateCombinerOpKHR,
+    ) {
+        let ext = unsafe { *p_fragment_size };
+        let ops = unsafe { std::slice::from_raw_parts(combiner_ops, 2) };
+        *RECORDED_FSR.lock().unwrap() = Some((
+            command_buffer as usize,
+            ext.width,
+            ext.height,
+            [ops[0], ops[1]],
+        ));
+    }
+
+    // Compile-time enforcement that C array parameters decayed to raw pointers in PFN_* typedefs.
+    let _: PFN_vkCmdSetBlendConstants = Some(mock_set_blend_constants);
+    let _: PFN_vkCmdSetFragmentShadingRateKHR = Some(mock_set_fsr);
+
+    struct TestLookup;
+    impl HandleLookup for TestLookup {
+        fn validate_handle(&self, id: u64, obj_type: i32) -> bool {
+            id == 42 && obj_type == VK_OBJECT_TYPE_COMMAND_BUFFER
+        }
+        fn resolve_handle(&self, id: u64, obj_type: i32) -> u64 {
+            assert_eq!((id, obj_type), (42, VK_OBJECT_TYPE_COMMAND_BUFFER));
+            0x4200
+        }
+    }
+
+    struct TestHost {
+        objects: ObjectTable,
+        fatal: AtomicBool,
+        dev_procs: DeviceProcTable,
+    }
+    impl PassthroughHost for TestHost {
+        fn object_table(&self) -> &ObjectTable {
+            &self.objects
+        }
+        fn phys_procs_for_id(&self, _phys_id: u64) -> Option<PhysicalDeviceProcTable> {
+            None
+        }
+        fn dev_procs_for_device_id(&self, _dev_id: u64) -> Option<(u64, DeviceProcTable)> {
+            None
+        }
+        fn dev_procs_for_queue_id(&self, _queue_id: u64) -> Option<DeviceProcTable> {
+            None
+        }
+        fn dev_procs_for_cmdbuf_id(&self, cb_id: u64) -> Option<DeviceProcTable> {
+            (cb_id == 42).then_some(self.dev_procs)
+        }
+        fn alloc_simple_object(
+            &self,
+            _obj_type: VkObjectType,
+            _id: u64,
+            _handle: u64,
+            _dev_id: u64,
+        ) -> bool {
+            false
+        }
+        fn destroy_simple_object(
+            &self,
+            _obj_type: VkObjectType,
+            _id: u64,
+        ) -> Option<(u64, u64)> {
+            None
+        }
+        fn set_fatal(&self) {
+            self.fatal.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    let mut dev_procs = DeviceProcTable::default();
+    dev_procs.CmdSetBlendConstants = Some(mock_set_blend_constants);
+    dev_procs.CmdSetFragmentShadingRateKHR = Some(mock_set_fsr);
+    let host = TestHost {
+        objects: ObjectTable::new(),
+        fatal: AtomicBool::new(false),
+        dev_procs,
+    };
+    let lookup = TestLookup;
+
+    let (_fatal, enc, mut dec) = make_encoder_decoder();
+    let mut wire = vec![0u8; 256];
+
+    // 1. vkCmdSetBlendConstants: commandBuffer(8) + array_size(8) + 4*f32(16) = 32 bytes.
+    let blend = [0.125f32, 0.25, 0.5, 0.75];
+    unsafe { enc.set_stream(1, wire.as_mut_ptr(), wire.len(), 0, wire.len()) };
+    {
+        let mut g = enc.acquire().unwrap();
+        g.write_u64(42);
+        g.write_array_size(4);
+        g.write_f32_array(blend.as_ptr(), blend.len());
+    }
+    unsafe { dec.set_stream(wire.as_ptr(), 8 + 8 + 16) };
+    let mut blend_args = Cmd_vkCmdSetBlendConstants::default();
+    unsafe { vn_decode_vkCmdSetBlendConstants_args_temp(&mut dec, &lookup, &mut blend_args) };
+    assert!(!dec.get_fatal());
+    assert_eq!(dec.remaining(), 0);
+    pass_vkCmdSetBlendConstants(&host, &lookup, &mut blend_args);
+    assert!(!host.fatal.load(std::sync::atomic::Ordering::Relaxed));
+    assert_eq!(*RECORDED_BLEND.lock().unwrap(), Some((0x4200, blend)));
+
+    // 2. vkCmdSetFragmentShadingRateKHR: commandBuffer(8) + ptr(8) + VkExtent2D(8) + array_size(8) + 2*i32(8) = 40 bytes.
+    let ops = [
+        VK_FRAGMENT_SHADING_RATE_COMBINER_OP_REPLACE_KHR,
+        VK_FRAGMENT_SHADING_RATE_COMBINER_OP_MAX_KHR,
+    ];
+    enc.seek_stream(0);
+    {
+        let mut g = enc.acquire().unwrap();
+        g.write_u64(42);
+        g.write_simple_pointer(true);
+        g.write_u32(2);
+        g.write_u32(4);
+        g.write_array_size(2);
+        g.write_i32_array(ops.as_ptr(), ops.len());
+    }
+    dec.reset();
+    unsafe { dec.set_stream(wire.as_ptr(), 8 + 8 + 8 + 8 + 8) };
+    let mut fsr_args = Cmd_vkCmdSetFragmentShadingRateKHR::default();
+    unsafe {
+        vn_decode_vkCmdSetFragmentShadingRateKHR_args_temp(&mut dec, &lookup, &mut fsr_args);
+    }
+    assert!(!dec.get_fatal());
+    assert_eq!(dec.remaining(), 0);
+    pass_vkCmdSetFragmentShadingRateKHR(&host, &lookup, &mut fsr_args);
+    assert!(!host.fatal.load(std::sync::atomic::Ordering::Relaxed));
+    assert_eq!(*RECORDED_FSR.lock().unwrap(), Some((0x4200, 2, 4, ops)));
+}

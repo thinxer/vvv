@@ -603,7 +603,7 @@ pub fn pass_vkCmdSetBlendConstants(host: &impl PassthroughHost, lookup: &dyn Han
     let Some(vk) = host.dev_procs_for_cmdbuf_id(id) else { host.set_fatal(); return; };
     let Some(f) = vk.CmdSetBlendConstants else { host.set_fatal(); return; };
     unsafe { vn_replace_vkCmdSetBlendConstants_args_handle(args, lookup); }
-    unsafe { f(args.commandBuffer, args.blendConstants); }
+    unsafe { f(args.commandBuffer, args.blendConstants.as_ptr()); }
 }
 pub fn pass_vkCmdSetColorBlendAdvancedEXT(host: &impl PassthroughHost, lookup: &dyn HandleLookup, args: &mut Cmd_vkCmdSetColorBlendAdvancedEXT) {
     let id = args.commandBuffer as usize as u64;
@@ -771,7 +771,7 @@ pub fn pass_vkCmdSetFragmentShadingRateKHR(host: &impl PassthroughHost, lookup: 
     let Some(vk) = host.dev_procs_for_cmdbuf_id(id) else { host.set_fatal(); return; };
     let Some(f) = vk.CmdSetFragmentShadingRateKHR else { host.set_fatal(); return; };
     unsafe { vn_replace_vkCmdSetFragmentShadingRateKHR_args_handle(args, lookup); }
-    unsafe { f(args.commandBuffer, args.pFragmentSize, args.combinerOps); }
+    unsafe { f(args.commandBuffer, args.pFragmentSize, args.combinerOps.as_ptr()); }
 }
 pub fn pass_vkCmdSetFrontFace(host: &impl PassthroughHost, lookup: &dyn HandleLookup, args: &mut Cmd_vkCmdSetFrontFace) {
     let id = args.commandBuffer as usize as u64;
