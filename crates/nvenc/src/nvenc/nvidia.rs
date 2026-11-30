@@ -17,6 +17,7 @@ pub(super) struct Nvidia {
     format: NV_ENC_BUFFER_FORMAT,
     input: Handle,
     slots: [Slot; crate::TILE_COUNT],
+    tile_count: u32,
     params: NV_ENC_INITIALIZE_PARAMS,
     config: NV_ENC_CONFIG,
     pts: u64,
@@ -66,6 +67,7 @@ macro_rules! call {
 impl Nvidia {
     pub(super) fn open(layout: super::TileLayout, cfg: &super::EncoderConfig) -> Result<Self> {
         let full_chroma = cfg.chroma == super::Chroma::Yuv444;
+        let tile_count = u32::try_from(layout.tile_count)?;
         let mut s = Self {
             format: match (cfg.color.transfer == super::Transfer::Pq, full_chroma) {
                 (true, true) => NV_ENC_BUFFER_FORMAT_YUV444_10BIT,
@@ -76,11 +78,19 @@ impl Nvidia {
             driver: Session::open()?,
             input: ptr::null_mut(),
             slots: Default::default(),
+            tile_count,
             config: Default::default(),
             params: Default::default(),
             pts: 0,
         };
-        tracing::info!(preset = "P1", bitrate_bps = ?cfg.bitrate_bps, "Apple HEVC encoder configuration");
+        let picture_rate = cfg.fps.saturating_mul(tile_count);
+        tracing::info!(
+            preset = "P1",
+            bitrate_bps = ?cfg.bitrate_bps,
+            fps = cfg.fps,
+            picture_rate,
+            "Apple HEVC encoder configuration"
+        );
         let mut preset = NV_ENC_PRESET_CONFIG {
             version: RUST_NV_ENC_PRESET_CONFIG_VER,
             ..Default::default()
@@ -108,7 +118,6 @@ impl Nvidia {
         c.rcParams.set_enableLookahead(0);
         c.rcParams.set_zeroReorderDelay(1);
         let bitrate = u32::try_from(cfg.bitrate_bps.context("missing average bitrate")?)?;
-        let picture_rate = cfg.fps * layout.tile_count as u32;
         ensure!(picture_rate > 0 && bitrate > 0, "invalid encoder rate");
         c.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
         c.rcParams.averageBitRate = bitrate;
@@ -193,6 +202,27 @@ impl Nvidia {
         };
         p.reInitEncodeParams.encodeConfig = &mut config;
         call!(self, nvEncReconfigureEncoder, self.driver.handle(), &mut p);
+        self.config = config;
+        Ok(())
+    }
+
+    pub(super) fn set_fps(&mut self, fps: u32) -> Result<()> {
+        let picture_rate = fps.clamp(1, 240).saturating_mul(self.tile_count);
+        if picture_rate == self.params.frameRateNum {
+            return Ok(());
+        }
+        let mut params = self.params;
+        let mut config = self.config;
+        params.frameRateNum = picture_rate;
+        config.rcParams.vbvBufferSize = config.rcParams.averageBitRate.div_ceil(picture_rate);
+        let mut p = NV_ENC_RECONFIGURE_PARAMS {
+            version: RUST_NV_ENC_RECONFIGURE_PARAMS_VER,
+            reInitEncodeParams: params,
+            ..Default::default()
+        };
+        p.reInitEncodeParams.encodeConfig = &mut config;
+        call!(self, nvEncReconfigureEncoder, self.driver.handle(), &mut p);
+        self.params = params;
         self.config = config;
         Ok(())
     }

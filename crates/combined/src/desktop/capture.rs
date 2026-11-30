@@ -128,8 +128,11 @@ impl GuestCapture {
                         .commit(scanout_id, buffer, Duration::from_nanos(timestamp_ns));
                 }
             }
-            BridgeEvent::DisplayConfig { dpi, .. } => {
+            BridgeEvent::DisplayConfig {
+                dpi, refresh_hz, ..
+            } => {
                 self.screen.display_dpi.store(dpi, Ordering::Release);
+                self.screen.set_refresh_hz(refresh_hz);
             }
         }
         Ok(())

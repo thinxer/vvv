@@ -4,7 +4,10 @@ use crate::resize;
 pub(super) use capture::Capture;
 use cuda_scanout::buffer::DmabufBuffer;
 use std::{
-    sync::{Arc, Condvar, Mutex, atomic::AtomicU32},
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
     time::{Duration, Instant},
 };
 use vvv_desktop::{CursorImage, DisplayLayout, Frame, Rect};
@@ -45,6 +48,8 @@ pub(super) struct Screen {
     pub(super) cursor: Mutex<Option<Arc<CursorImage>>>,
     pub(super) pointer_position: Mutex<Option<(i32, i32)>>,
     pub(super) display_dpi: AtomicU32,
+    pub(super) display_refresh_hz: AtomicU32,
+    frame_seq: tokio::sync::watch::Sender<u64>,
     pub(super) displays: Mutex<resize::Handoff>,
     pub(super) display_changed: Condvar,
     latest: Mutex<Option<Scanout>>,
@@ -67,6 +72,8 @@ impl Default for Screen {
             cursor: Mutex::new(None),
             pointer_position: Mutex::new(None),
             display_dpi: AtomicU32::new(96),
+            display_refresh_hz: AtomicU32::new(vvv_desktop::DEFAULT_REFRESH_HZ),
+            frame_seq: tokio::sync::watch::channel(0).0,
             displays: Mutex::new(resize::Handoff::default()),
             display_changed: Condvar::new(),
             latest: Mutex::new(None),
@@ -165,11 +172,33 @@ impl Screen {
             #[cfg(feature = "combined")]
             badge,
         });
+        self.frame_seq.send_replace(seq);
         self.changed.notify_all();
     }
 }
 
 impl Screen {
+    pub(super) fn refresh_hz(&self) -> u32 {
+        self.display_refresh_hz.load(Ordering::Acquire)
+    }
+
+    pub(super) fn set_refresh_hz(&self, hz: u32) {
+        let hz = hz.clamp(vvv_desktop::MIN_REFRESH_HZ, vvv_desktop::MAX_REFRESH_HZ);
+        self.display_refresh_hz.store(hz, Ordering::Release);
+        #[cfg(feature = "combined")]
+        if let Some(output) = self.output.get().and_then(|r| r.upgrade()) {
+            output.set_refresh_hz(hz);
+        }
+    }
+
+    pub(super) fn frame_updates(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.frame_seq.subscribe()
+    }
+
+    pub(super) fn last_input_elapsed(&self) -> Option<Duration> {
+        self.last_input.lock().unwrap().map(|t| t.elapsed())
+    }
+
     pub(super) fn size(&self) -> (u16, u16) {
         self.latest
             .lock()
@@ -191,16 +220,7 @@ impl Screen {
             buffer,
             ..
         } = latest.as_ref()?;
-        // Keep the Mac's playout clock moving briefly after input on static desktops.
-        // Real scanouts wake the condition immediately and always take priority.
-        if *seq == after
-            && (timeout < Duration::from_millis(16)
-                || !self
-                    .last_input
-                    .lock()
-                    .unwrap()
-                    .is_some_and(|t| t.elapsed() < Duration::from_millis(250)))
-        {
+        if *seq == after {
             return None;
         }
         let now = Instant::now();
@@ -232,6 +252,7 @@ pub(super) trait DesktopOutput: Send + Sync {
         position: (i32, i32),
     );
     fn refresh_views(&self);
+    fn set_refresh_hz(&self, hz: u32);
 }
 
 #[cfg(feature = "combined")]
@@ -242,6 +263,7 @@ impl Screen {
         self.output
             .set(Arc::downgrade(&output))
             .map_err(|_| anyhow::anyhow!("duplicate desktop output"))?;
+        output.set_refresh_hz(self.refresh_hz());
         if let Some(latest) = self.latest.lock().unwrap().as_ref() {
             output.publish_frame(&latest.buffer);
         }
@@ -269,7 +291,11 @@ pub(super) fn start_view_updates(screen: &Arc<Screen>, seat: &Arc<ViewerSeat>) -
                 res=updates.changed()=>{if res.is_err(){break} true},
                 _=motion.notified()=>{
                     tokio::time::sleep_until(next_motion).await;
-                    next_motion = tokio::time::Instant::now() + std::time::Duration::from_micros(16_667);
+                    let hz = weak
+                        .upgrade()
+                        .map_or(vvv_desktop::DEFAULT_REFRESH_HZ, |s| s.refresh_hz());
+                    next_motion = tokio::time::Instant::now()
+                        + Duration::from_secs_f64(1.0 / f64::from(hz.max(1)));
                     false
                 },
             };
@@ -312,6 +338,7 @@ pub(super) fn start_view_updates(screen: &Arc<Screen>, seat: &Arc<ViewerSeat>) -
                 if changed && views.apple_observing() {
                     last.seq += 1;
                     last.captured = monotonic_now();
+                    screen.frame_seq.send_replace(last.seq);
                     screen.changed.notify_all();
                 }
                 if changed
@@ -327,6 +354,7 @@ pub(super) fn start_view_updates(screen: &Arc<Screen>, seat: &Arc<ViewerSeat>) -
                 if let Some(output) = screen.output.get().and_then(|r| r.upgrade()) {
                     output.refresh_views();
                 }
+                screen.frame_seq.send_replace(last.seq);
                 screen.changed.notify_all();
             } else {
                 let base = last.buffer.without_badge();

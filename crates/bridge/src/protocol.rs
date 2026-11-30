@@ -135,11 +135,12 @@ pub fn encode_shm_frame(
     msg
 }
 
-pub fn encode_display_config(width: u32, height: u32, dpi: u32) -> OutMsg {
-    let mut msg = OutMsg::new(TAG_DISPLAY_CONFIG, 0, 12, None);
+pub fn encode_display_config(width: u32, height: u32, dpi: u32, refresh_hz: u32) -> OutMsg {
+    let mut msg = OutMsg::new(TAG_DISPLAY_CONFIG, 0, 16, None);
     msg.bytes.extend_from_slice(&width.to_le_bytes());
     msg.bytes.extend_from_slice(&height.to_le_bytes());
     msg.bytes.extend_from_slice(&dpi.to_le_bytes());
+    msg.bytes.extend_from_slice(&refresh_hz.to_le_bytes());
     msg
 }
 
@@ -149,11 +150,12 @@ pub fn encode_input(device: InputDevice, payload: &[u8]) -> OutMsg {
     msg
 }
 
-pub fn encode_resize(width: u32, height: u32, dpi: u32) -> OutMsg {
-    let mut msg = OutMsg::new(TAG_RESIZE, 0, 12, None);
+pub fn encode_resize(width: u32, height: u32, dpi: u32, refresh_hz: u32) -> OutMsg {
+    let mut msg = OutMsg::new(TAG_RESIZE, 0, 16, None);
     msg.bytes.extend_from_slice(&width.to_le_bytes());
     msg.bytes.extend_from_slice(&height.to_le_bytes());
     msg.bytes.extend_from_slice(&dpi.to_le_bytes());
+    msg.bytes.extend_from_slice(&refresh_hz.to_le_bytes());
     msg
 }
 

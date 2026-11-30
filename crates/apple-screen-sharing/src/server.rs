@@ -28,6 +28,15 @@ pub trait ExternalScreen<B: FrameBuffer>: Send + Sync {
             scale: 1.0,
         }
     }
+    fn refresh_hz(&self) -> u32 {
+        vvv_desktop::DEFAULT_REFRESH_HZ
+    }
+    fn frame_updates(&self) -> Option<crate::source::FrameUpdates> {
+        None
+    }
+    fn last_input_elapsed(&self) -> Option<std::time::Duration> {
+        None
+    }
     fn next_frame(
         &self,
         after: u64,
@@ -219,6 +228,10 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
                 stream_size,
             },
         )?;
+        let fps = self
+            .external
+            .refresh_hz()
+            .clamp(vvv_desktop::MIN_REFRESH_HZ, vvv_desktop::MAX_REFRESH_HZ);
         info!(
             video_mode = video.mode,
             audio_mode = audio.mode,
@@ -227,6 +240,7 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
             pt = v.payload_type,
             tiles = v.tiles,
             ?stream_size,
+            fps,
             hdr = hdr.is_some(),
             "HP answers built"
         );
@@ -269,6 +283,7 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
             remote_ssrc: v.remote_ssrc,
             payload_type: v.payload_type,
             stream_size,
+            fps,
             tiles: v.tiles as u8,
             send_key,
             recv_key,

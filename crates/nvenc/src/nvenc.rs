@@ -98,6 +98,10 @@ impl VideoEncoder for NvencEncoder {
         self.tiles.set_bitrate(bps);
     }
 
+    fn set_fps(&mut self, fps: u32) {
+        self.tiles.set_fps(fps);
+    }
+
     fn submit(&mut self, frame: &Frame) -> Result<()> {
         self.tiles.submit(frame)
     }
@@ -233,5 +237,10 @@ impl Backend for Session {
             tracing::warn!(bps, "NVENC bitrate change failed: {e:#}");
         }
         false
+    }
+    fn set_fps(&mut self, fps: u32) {
+        if let Err(e) = self.handle.set_fps(fps) {
+            tracing::warn!(fps, "NVENC frame rate change failed: {e:#}");
+        }
     }
 }

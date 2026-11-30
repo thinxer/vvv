@@ -110,8 +110,16 @@ fn populate_detailed_timing(
 ) {
     let htotal = width + u32::from(DEFAULT_HORIZONTAL_BLANKING);
     let vtotal = height + u32::from(DEFAULT_VERTICAL_BLANKING);
-    let mut clock = ((refresh_rate.saturating_mul(htotal).saturating_mul(vtotal)) / 10000) as u16;
-    clock = ((clock + 5) / 10) * 10;
+    let clock_10khz = u64::from(refresh_rate) * u64::from(htotal) * u64::from(vtotal) / 10_000;
+    let rounded = ((clock_10khz + 5) / 10) * 10;
+    // Base EDID 1.4 DTD encodes 12-bit active dimensions (<= 4095) and a 16-bit 10 kHz clock.
+    // When exceeded (e.g. 4K@120 or 5K@60), emit a dummy descriptor so DRM uses DisplayID Type 1.
+    if width > 4095 || height > 4095 || rounded == 0 || rounded > u64::from(u16::MAX) {
+        block.fill(0);
+        block[3] = 0x10;
+        return;
+    }
+    let clock = rounded as u16;
     block[0..2].copy_from_slice(&clock.to_le_bytes());
 
     let w_lsb = (width & 0xFF) as u8;
@@ -169,7 +177,8 @@ fn populate_displayid_detailed_timings(
 
     let htotal = width + u32::from(DEFAULT_HORIZONTAL_BLANKING);
     let vtotal = height + u32::from(DEFAULT_VERTICAL_BLANKING);
-    let clock = (u64::from(refresh_rate) * u64::from(htotal) * u64::from(vtotal) / 10000) as u32;
+    let clock = (u64::from(refresh_rate) * u64::from(htotal) * u64::from(vtotal) / 10_000)
+        .clamp(1, 0xFF_FFFF) as u32;
 
     block[7] = (clock & 0xff) as u8;
     block[8] = ((clock >> 8) & 0xff) as u8;
@@ -219,16 +228,37 @@ mod tests {
 
     #[test]
     fn edid_checksums_and_dimensions() {
-        for (w, h, dpi) in [(1280, 720, 96), (864, 1024, 192)] {
-            let edid = build_edid(w, h, dpi, 60);
+        for (w, h, dpi, hz, expect_dummy) in [
+            (1280, 720, 96, 30, false),
+            (1280, 720, 96, 60, false),
+            (864, 1024, 192, 60, false),
+            (1920, 1080, 96, 120, false),
+            (3840, 2160, 192, 60, false),
+            (3840, 2160, 192, 120, true),
+            (5120, 2880, 192, 60, true),
+        ] {
+            let edid = build_edid(w, h, dpi, hz);
             assert_eq!(&edid[0..8], &[0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00]);
             let base_sum = edid[0..128].iter().fold(0u8, |a, &b| a.wrapping_add(b));
             assert_eq!(base_sum, 0);
             let ext_sum = edid[128..256].iter().fold(0u8, |a, &b| a.wrapping_add(b));
             assert_eq!(ext_sum, 0);
-            let dtd_w = u32::from(edid[54 + 2]) | (u32::from(edid[54 + 4] >> 4) << 8);
-            let dtd_h = u32::from(edid[54 + 5]) | (u32::from(edid[54 + 7] >> 4) << 8);
-            assert_eq!((dtd_w, dtd_h), (w, h));
+            if expect_dummy {
+                assert_eq!(&edid[54..58], &[0x00, 0x00, 0x00, 0x10]);
+            } else {
+                let dtd_w = u32::from(edid[54 + 2]) | (u32::from(edid[54 + 4] >> 4) << 8);
+                let dtd_h = u32::from(edid[54 + 5]) | (u32::from(edid[54 + 7] >> 4) << 8);
+                assert_eq!((dtd_w, dtd_h), (w, h));
+            }
+            let ext = &edid[128..256];
+            let did_clock = u32::from_le_bytes([ext[8], ext[9], ext[10], 0]);
+            let htotal = u64::from(w) + u64::from(DEFAULT_HORIZONTAL_BLANKING);
+            let vtotal = u64::from(h) + u64::from(DEFAULT_VERTICAL_BLANKING);
+            let expected_clock = (u64::from(hz) * htotal * vtotal / 10_000) as u32;
+            assert_eq!(did_clock, expected_clock);
+            let did_w = u32::from(u16::from_le_bytes([ext[12], ext[13]])) + 1;
+            let did_h = u32::from(u16::from_le_bytes([ext[20], ext[21]])) + 1;
+            assert_eq!((did_w, did_h), (w, h));
         }
     }
 }

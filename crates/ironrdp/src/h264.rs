@@ -39,6 +39,7 @@ impl H264 {
         width: u16,
         height: u16,
         avg_bitrate: std::num::NonZeroU32,
+        fps: u32,
         full_chroma: Option<bool>,
     ) -> Option<Self> {
         let encoder = match full_chroma {
@@ -49,9 +50,10 @@ impl H264 {
                     width.checked_next_multiple_of(16)?,
                     height.checked_next_multiple_of(16)?,
                     per_view_rate,
+                    fps,
                 )
             }
-            None => Nvenc::new(width, height, avg_bitrate),
+            None => Nvenc::new(width, height, avg_bitrate, fps),
         }
         .inspect_err(|e| eprintln!("NVENC: {e}"))
         .ok()?;
@@ -101,6 +103,10 @@ impl H264 {
             target
         };
         self.encoder.set_bitrate(rate);
+    }
+
+    pub fn set_fps(&mut self, fps: u32) {
+        self.encoder.set_fps(fps);
     }
 
     pub fn encode(&mut self, frame: &BitmapUpdate) -> Result<&[u8]> {

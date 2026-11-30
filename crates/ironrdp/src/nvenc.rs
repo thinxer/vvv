@@ -49,7 +49,12 @@ macro_rules! call {
 }
 
 impl Nvenc {
-    pub fn new(width: u16, height: u16, avg_bitrate: std::num::NonZeroU32) -> Result<Self> {
+    pub fn new(
+        width: u16,
+        height: u16,
+        avg_bitrate: std::num::NonZeroU32,
+        fps: u32,
+    ) -> Result<Self> {
         ensure!(
             width > 0 && height > 0 && width % 2 == 0 && height % 2 == 0,
             "NV12 requires even dimensions"
@@ -71,10 +76,11 @@ impl Nvenc {
             params: Default::default(),
             attempted_rate: avg_bitrate.get(),
         };
-        enc.initialize(avg_bitrate.get())?;
+        enc.initialize(avg_bitrate.get(), fps)?;
         Ok(enc)
     }
-    fn initialize(&mut self, avg_bitrate: u32) -> Result<()> {
+    fn initialize(&mut self, avg_bitrate: u32, fps: u32) -> Result<()> {
+        let fps = fps.clamp(1, 240);
         let (w, h) = self.coded;
         let mut preset = NV_ENC_PRESET_CONFIG {
             version: RUST_NV_ENC_PRESET_CONFIG_VER,
@@ -92,12 +98,11 @@ impl Nvenc {
         );
         let cfg = &mut preset.presetCfg;
         cfg.profileGUID = HIGH;
-        cfg.gopLength = 600;
+        cfg.gopLength = fps.saturating_mul(10);
         cfg.frameIntervalP = 1;
-        const FPS: u32 = 60;
         cfg.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
         cfg.rcParams.averageBitRate = avg_bitrate;
-        cfg.rcParams.vbvBufferSize = avg_bitrate.div_ceil(FPS);
+        cfg.rcParams.vbvBufferSize = avg_bitrate.div_ceil(fps);
         cfg.rcParams.set_enableLookahead(0);
         cfg.rcParams.set_zeroReorderDelay(1);
         let h264 = unsafe { &mut cfg.encodeCodecConfig.h264Config };
@@ -115,7 +120,7 @@ impl Nvenc {
             encodeHeight: h,
             darWidth: w,
             darHeight: h,
-            frameRateNum: FPS,
+            frameRateNum: fps,
             frameRateDen: 1,
             enablePTD: 1,
             encodeConfig: cfg,
@@ -194,6 +199,50 @@ impl Nvenc {
         );
         self.config = config;
         eprintln!("IronRDP H.264 target {target} bps");
+        Ok(())
+    }
+
+    pub fn set_fps(&mut self, fps: u32) {
+        if let Err(e) = self.reconfigure_fps(fps) {
+            eprintln!("IronRDP H.264 fps reconfigure({fps}) failed: {e:#}");
+        }
+    }
+
+    fn reconfigure_fps(&mut self, fps: u32) -> Result<()> {
+        let fps = fps.clamp(1, 240);
+        if fps == self.params.frameRateNum {
+            return Ok(());
+        }
+        if self.locked {
+            call!(
+                self,
+                nvEncUnlockBitstream,
+                self.driver.handle(),
+                self.output
+            );
+            self.locked = false;
+        }
+        let mut params = self.params;
+        let mut config = self.config;
+        params.frameRateNum = fps;
+        config.gopLength = fps.saturating_mul(10);
+        config.encodeCodecConfig.h264Config.idrPeriod = config.gopLength;
+        config.rcParams.vbvBufferSize = config.rcParams.averageBitRate.div_ceil(fps);
+        let mut request = NV_ENC_RECONFIGURE_PARAMS {
+            version: RUST_NV_ENC_RECONFIGURE_PARAMS_VER,
+            reInitEncodeParams: params,
+            ..Default::default()
+        };
+        request.reInitEncodeParams.encodeConfig = &mut config;
+        call!(
+            self,
+            nvEncReconfigureEncoder,
+            self.driver.handle(),
+            &mut request
+        );
+        self.params = params;
+        self.config = config;
+        eprintln!("IronRDP H.264 target {fps} fps");
         Ok(())
     }
 
@@ -391,7 +440,7 @@ mod tests {
     #[test]
     #[ignore = "requires an NVIDIA GPU with NVENC"]
     fn reconfigure_active_stream() -> Result<()> {
-        let mut encoder = Nvenc::new(640, 480, 2_000_000u32.try_into()?)?;
+        let mut encoder = Nvenc::new(640, 480, 2_000_000u32.try_into()?, 60)?;
         let y = vec![100; 640 * 480];
         let uv = vec![128; 640 * 240];
         for rate in [2_000_000, 700_000, 2_000_000] {
@@ -405,7 +454,7 @@ mod tests {
     #[ignore = "requires an NVIDIA GPU with NVENC"]
     fn encode_gpu_frame_zero_realloc() -> Result<()> {
         let frame = cuda_scanout::Frame::allocate(640, 360)?;
-        let mut encoder = Nvenc::new(640, 360, 2_000_000u32.try_into()?)?;
+        let mut encoder = Nvenc::new(640, 360, 2_000_000u32.try_into()?, 60)?;
         let first = encoder.encode_gpu(frame.gpu_source(), None)?;
         assert!(!first.is_empty());
         let (allocs_before, frees_before) = cuda_scanout::alloc_stats();
@@ -424,7 +473,7 @@ mod tests {
         for (w, h) in [(1296u16, 992u16), (1488u16, 848u16)] {
             let y = vec![100; usize::from(w) * usize::from(h)];
             let uv = vec![128; usize::from(w) * usize::from(h) / 2];
-            let mut encoder = Nvenc::new(w, h, 4_000_000u32.try_into()?)?;
+            let mut encoder = Nvenc::new(w, h, 4_000_000u32.try_into()?, 60)?;
 
             let pic0 = encoder.encode(&y, &uv)?;
             assert!(!pic0.is_empty());

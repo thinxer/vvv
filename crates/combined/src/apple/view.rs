@@ -116,6 +116,15 @@ impl ExternalScreen<DmabufBuffer> for AppleView {
         let guest = self.screen.size();
         self.canvas(guest).unwrap_or(guest)
     }
+    fn refresh_hz(&self) -> u32 {
+        self.screen.refresh_hz()
+    }
+    fn frame_updates(&self) -> Option<apple_screen_sharing::source::FrameUpdates> {
+        Some(self.screen.frame_updates())
+    }
+    fn last_input_elapsed(&self) -> Option<std::time::Duration> {
+        self.screen.last_input_elapsed()
+    }
     fn next_frame(
         &self,
         after: u64,

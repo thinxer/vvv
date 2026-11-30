@@ -117,7 +117,7 @@ struct BridgeState {
     live_dmabufs: BTreeMap<u64, LiveDmabuf>,
     live_scanouts: BTreeMap<u32, LiveScanout>,
     live_cursor: Option<LiveCursor>,
-    display_config: (u32, u32, u32),
+    display_config: (u32, u32, u32, u32),
     mouse_stream: Option<UnixStream>,
     keyboard_stream: Option<UnixStream>,
     pressed_keys: BTreeSet<u16>,
@@ -131,7 +131,7 @@ impl BridgeState {
             live_dmabufs: BTreeMap::new(),
             live_scanouts: BTreeMap::new(),
             live_cursor: None,
-            display_config: (1280, 720, 96),
+            display_config: (1280, 720, 96, 60),
             mouse_stream: None,
             keyboard_stream: None,
             pressed_keys: BTreeSet::new(),
@@ -146,9 +146,9 @@ impl BridgeState {
         }
         stream.set_nonblocking(true)?;
         let mut conn = StreamerConn::new(stream);
-        let (w, h, dpi) = self.display_config;
+        let (w, h, dpi, refresh_hz) = self.display_config;
         conn.out_queue
-            .push_back(protocol::encode_display_config(w, h, dpi));
+            .push_back(protocol::encode_display_config(w, h, dpi, refresh_hz));
         for (&buf_id, live) in &self.live_dmabufs {
             let dup = live.fd.try_clone()?;
             conn.out_queue
@@ -249,12 +249,12 @@ impl BridgeState {
         }
     }
 
-    fn set_display_config(&mut self, width: u32, height: u32, dpi: u32) {
-        self.display_config = (width, height, dpi);
-        self.enqueue_control(protocol::encode_display_config(width, height, dpi));
+    fn set_display_config(&mut self, width: u32, height: u32, dpi: u32, refresh_hz: u32) {
+        self.display_config = (width, height, dpi, refresh_hz);
+        self.enqueue_control(protocol::encode_display_config(width, height, dpi, refresh_hz));
     }
 
-    fn read_streamer_input(&mut self) -> Vec<(u32, u32, u32)> {
+    fn read_streamer_input(&mut self) -> Vec<(u32, u32, u32, u32)> {
         let mut disconnect = false;
         let mut events = Vec::new();
         let mut resizes = Vec::new();
@@ -300,7 +300,7 @@ impl BridgeState {
                             events.push((device, payload));
                         }
                         TAG_RESIZE => {
-                            if flags != 0 || len != 12 {
+                            if flags != 0 || (len != 12 && len != 16) {
                                 disconnect = true;
                                 break;
                             }
@@ -311,15 +311,21 @@ impl BridgeState {
                             let w = decode_u32(&p[0..4]);
                             let h = decode_u32(&p[4..8]);
                             let dpi = decode_u32(&p[8..12]);
+                            let refresh_hz = if len == 16 {
+                                decode_u32(&p[12..16])
+                            } else {
+                                60
+                            };
                             conn.read_buf.drain(..HEADER_LEN + len);
                             if !(320..=7680).contains(&w)
                                 || !(200..=4320).contains(&h)
                                 || !(48..=768).contains(&dpi)
+                                || !(24..=240).contains(&refresh_hz)
                             {
                                 disconnect = true;
                                 break;
                             }
-                            resizes.push((w, h, dpi));
+                            resizes.push((w, h, dpi, refresh_hz));
                         }
                         _ => {
                             disconnect = true;
@@ -666,11 +672,15 @@ pub fn run(session_dir: &Path, shm: bool, stop: &AtomicBool) -> Result<(), Box<d
             }
         };
 
-        for (w, h, dpi) in resizes {
-            if let Err(err) = vhost_gpu.resize(w, h, dpi) {
-                eprintln!("vvv-bridge: display resize to {w}x{h}@{dpi} failed: {err}");
+        for (w, h, dpi, refresh_hz) in resizes {
+            if let Err(err) = vhost_gpu.resize(w, h, dpi, refresh_hz) {
+                eprintln!(
+                    "vvv-bridge: display resize to {w}x{h}@{dpi}/{refresh_hz}Hz failed: {err}"
+                );
             } else {
-                state.borrow_mut().set_display_config(w, h, dpi);
+                state
+                    .borrow_mut()
+                    .set_display_config(w, h, dpi, refresh_hz);
             }
         }
 
@@ -830,10 +840,17 @@ mod tests {
         assert_eq!(initial.len(), 1);
         assert_eq!(initial[0].0, protocol::TAG_DISPLAY_CONFIG);
 
-        protocol::send_msg_blocking(rx.as_fd(), protocol::encode_resize(864, 1024, 192))?;
+        protocol::send_msg_blocking(rx.as_fd(), protocol::encode_resize(864, 1024, 192, 120))?;
+        // Legacy 12-byte resize payload remains accepted with a 60 Hz default.
+        let mut legacy = protocol::OutMsg::new(TAG_RESIZE, 0, 12, None);
+        legacy.bytes.extend_from_slice(&1280u32.to_le_bytes());
+        legacy.bytes.extend_from_slice(&720u32.to_le_bytes());
+        legacy.bytes.extend_from_slice(&96u32.to_le_bytes());
+        protocol::send_msg_blocking(rx.as_fd(), legacy)?;
+
         let resizes = st.read_streamer_input();
-        assert_eq!(resizes, vec![(864, 1024, 192)]);
-        st.set_display_config(864, 1024, 192);
+        assert_eq!(resizes, vec![(864, 1024, 192, 120), (1280, 720, 96, 60)]);
+        st.set_display_config(864, 1024, 192, 120);
         st.flush_streamer();
         let msgs = drain_available(&rx)?;
         assert_eq!(msgs.len(), 1);
@@ -841,6 +858,7 @@ mod tests {
         assert_eq!(protocol::decode_u32(&msgs[0].2[0..4]), 864);
         assert_eq!(protocol::decode_u32(&msgs[0].2[4..8]), 1024);
         assert_eq!(protocol::decode_u32(&msgs[0].2[8..12]), 192);
+        assert_eq!(protocol::decode_u32(&msgs[0].2[12..16]), 120);
 
         let (tx2, rx2) = UnixStream::pair()?;
         rx2.set_nonblocking(true)?;
@@ -849,6 +867,7 @@ mod tests {
         assert_eq!(replay.len(), 1);
         assert_eq!(replay[0].0, protocol::TAG_DISPLAY_CONFIG);
         assert_eq!(protocol::decode_u32(&replay[0].2[0..4]), 864);
+        assert_eq!(protocol::decode_u32(&replay[0].2[12..16]), 120);
         Ok(())
     }
 

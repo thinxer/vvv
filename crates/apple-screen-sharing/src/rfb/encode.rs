@@ -114,14 +114,19 @@ impl Encoder {
     // Keep the wire quantization tables stable. Reducing the number of AC
     // coefficients saves bandwidth on photographic tiles while solid colors
     // and two-color text keep their existing representation.
-    pub(super) fn observe_mvs_write(&mut self, bytes: usize, elapsed: std::time::Duration) {
+    pub(super) fn observe_mvs_write(
+        &mut self,
+        bytes: usize,
+        elapsed: std::time::Duration,
+        frame_budget: std::time::Duration,
+    ) {
         if bytes < 4096 {
             return;
         }
-        let ms = elapsed.as_millis();
-        self.write_streak = if ms >= 32 {
+        let budget = frame_budget.max(std::time::Duration::from_millis(8));
+        self.write_streak = if elapsed >= budget {
             self.write_streak.max(0) + 1
-        } else if ms < 8 {
+        } else if elapsed < budget / 4 {
             self.write_streak.min(0) - 1
         } else {
             0
@@ -269,23 +274,31 @@ mod tests {
     #[test]
     fn mvs_detail_tracks_sustained_socket_pressure() {
         let mut encoder = Encoder::default();
+        let budget_30 = std::time::Duration::from_millis(33);
         let slow = std::time::Duration::from_millis(40);
         let fast = std::time::Duration::from_millis(2);
-        encoder.observe_mvs_write(8192, slow);
-        encoder.observe_mvs_write(8192, fast);
+        encoder.observe_mvs_write(8192, slow, budget_30);
+        encoder.observe_mvs_write(8192, fast, budget_30);
         assert_eq!(encoder.mvs_detail, 0);
         for _ in 0..4 {
-            encoder.observe_mvs_write(8192, slow);
+            encoder.observe_mvs_write(8192, slow, budget_30);
         }
         assert_eq!(encoder.mvs_detail, 2);
         for _ in 0..8 {
-            encoder.observe_mvs_write(128, fast);
+            encoder.observe_mvs_write(128, fast, budget_30);
         }
         assert_eq!(encoder.mvs_detail, 2);
         for _ in 0..16 {
-            encoder.observe_mvs_write(8192, fast);
+            encoder.observe_mvs_write(8192, fast, budget_30);
         }
         assert_eq!(encoder.mvs_detail, 0);
+
+        let budget_60 = std::time::Duration::from_millis(16);
+        let slow_60 = std::time::Duration::from_millis(20);
+        for _ in 0..2 {
+            encoder.observe_mvs_write(8192, slow_60, budget_60);
+        }
+        assert_eq!(encoder.mvs_detail, 1);
     }
 
     #[test]

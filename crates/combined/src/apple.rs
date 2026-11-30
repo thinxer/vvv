@@ -126,6 +126,15 @@ impl ExternalScreen<DmabufBuffer> for Screen {
     fn size(&self) -> (u16, u16) {
         Screen::size(self)
     }
+    fn refresh_hz(&self) -> u32 {
+        Screen::refresh_hz(self)
+    }
+    fn frame_updates(&self) -> Option<apple_screen_sharing::source::FrameUpdates> {
+        Some(Screen::frame_updates(self))
+    }
+    fn last_input_elapsed(&self) -> Option<std::time::Duration> {
+        Screen::last_input_elapsed(self)
+    }
     fn next_frame(
         &self,
         after: u64,
@@ -163,6 +172,7 @@ impl DisplayControl for GuestDisplay {
         let layout = vvv_desktop::DisplayLayout {
             backing: pixels,
             logical: points,
+            refresh_hz: vvv_desktop::clamp_refresh_hz(mode.refresh_hz, self.max_fps()),
         };
         #[cfg(feature = "combined")]
         if let Some(viewer) = self.viewer.lock().unwrap().upgrade() {

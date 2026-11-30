@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 pub type FrameSourceFactory = Arc<dyn Fn() -> anyhow::Result<Box<dyn FrameSource>> + Send + Sync>;
 pub type CursorSourceFactory = Arc<dyn Fn() -> Box<dyn CursorSource> + Send + Sync>;
+pub type FrameUpdates = tokio::sync::watch::Receiver<u64>;
 
 /// Pixels are `0x00RRGGBB`, row-major, `width * height` long.
 pub struct Frame {
@@ -16,6 +17,10 @@ pub trait FrameSource: Send {
     /// Advance to the next frame. Returns false if nothing changed.
     fn advance(&mut self) -> bool;
     fn frame(&self) -> &Frame;
+    /// Optional change notification channel used for event-driven RFB updates.
+    fn frame_updates(&self) -> Option<FrameUpdates> {
+        None
+    }
     /// Regions changed by the last `advance` that returned true, as (x, y, w, h).
     fn damage(&self) -> Vec<(u16, u16, u16, u16)> {
         let (w, h) = self.size();

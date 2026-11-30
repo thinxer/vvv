@@ -224,8 +224,8 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
         }
     }
 
-    pub fn display_config(&self) -> (u32, u32, u32) {
-        (self.width, self.height, self.dpi)
+    pub fn display_config(&self) -> (u32, u32, u32, u32) {
+        (self.width, self.height, self.dpi, self.refresh_rate)
     }
 
     pub fn resize(
@@ -233,11 +233,13 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
         width: u32,
         height: u32,
         dpi: u32,
+        refresh_rate: u32,
         backend_req: Option<&BackendReqClient>,
     ) -> io::Result<()> {
         self.width = width;
         self.height = height;
         self.dpi = dpi;
+        self.refresh_rate = refresh_rate.clamp(24, 240);
         self.events_read |= VIRTIO_GPU_EVENT_DISPLAY;
         if let Some(req) = backend_req {
             req.config_change()?;
@@ -1761,7 +1763,58 @@ mod tests {
         assert!(dev.retire_fences(&mut ctrlq));
         assert!(dev.pending_fences.is_empty());
 
-        dev.resize(864, 1024, 192, None).unwrap();
+        dev.resize(864, 1024, 192, 120, None).unwrap();
         assert_eq!(dev.events_read, VIRTIO_GPU_EVENT_DISPLAY);
+        assert_eq!(dev.display_config(), (864, 1024, 192, 120));
+
+        ctrlq.enabled = true;
+        let req = VirtioGpuGetEdid {
+            hdr: VirtioGpuCtrlHdr {
+                type_: VIRTIO_GPU_CMD_GET_EDID,
+                ..Default::default()
+            },
+            scanout: 0,
+            padding: 0,
+        };
+        let req_bytes = as_pod_bytes(&req);
+        let req_ptr = mem.gpa_to_ptr_mut(0x1000_4000, req_bytes.len()).unwrap();
+        let resp_gpa = 0x1000_5000u64;
+        let resp_len = size_of::<VirtioGpuRespGetEdid>();
+        unsafe {
+            ptr::copy_nonoverlapping(req_bytes.as_ptr(), req_ptr, req_bytes.len());
+            let desc_base = mem
+                .hva_to_ptr_mut(0x7f00_0000_0000, 256)
+                .unwrap()
+                .cast::<crate::vring::VringDesc>();
+            ptr::write(
+                desc_base.add(0),
+                crate::vring::VringDesc {
+                    addr: 0x1000_4000,
+                    len: req_bytes.len() as u32,
+                    flags: crate::vring::VRING_DESC_F_NEXT,
+                    next: 1,
+                },
+            );
+            ptr::write(
+                desc_base.add(1),
+                crate::vring::VringDesc {
+                    addr: resp_gpa,
+                    len: resp_len as u32,
+                    flags: crate::vring::VRING_DESC_F_WRITE,
+                    next: 0,
+                },
+            );
+            let avail_ptr = mem.hva_to_ptr_mut(0x7f00_0000_1000, 64).unwrap();
+            ptr::write(avail_ptr.add(4).cast::<u16>(), 0u16);
+            (&*avail_ptr.add(2).cast::<std::sync::atomic::AtomicU16>())
+                .store(1, std::sync::atomic::Ordering::Release);
+        }
+        dev.process_ctrlq(&mem, &mut ctrlq, None, &mut sink).unwrap();
+        let resp_bytes = unsafe {
+            std::slice::from_raw_parts(mem.gpa_to_ptr_mut(resp_gpa, resp_len).unwrap(), resp_len)
+        };
+        let resp: VirtioGpuRespGetEdid = read_pod(resp_bytes).unwrap();
+        assert_eq!(resp.hdr.type_, VIRTIO_GPU_RESP_OK_EDID);
+        assert_eq!(&resp.edid[..256], &build_edid(864, 1024, 192, 120));
     }
 }

@@ -44,6 +44,7 @@ pub(super) struct MediaParams<B: FrameBuffer> {
     pub(super) remote_ssrc: u32,
     pub(super) payload_type: u8,
     pub(super) stream_size: (u32, u32),
+    pub(super) fps: u32,
     pub(super) tiles: u8,
     pub(super) send_key: [u8; KEY_LEN],
     pub(super) recv_key: [u8; KEY_LEN],
@@ -205,19 +206,27 @@ fn pct(v: &mut [f64], q: f64) -> Option<f64> {
 }
 
 /// Keep the first datagram immediate and spread larger pictures over at most half
-/// a 60 Hz interval. Streamed strips each consume at most their share of that budget.
-fn packet_offset(sent_bytes: u64, coded_bytes: u64, target_bps: u32, parts: usize) -> Duration {
+/// the active frame interval. Streamed strips each consume at most their share of that budget.
+fn packet_offset(
+    sent_bytes: u64,
+    coded_bytes: u64,
+    target_bps: u32,
+    fps: u32,
+    parts: usize,
+) -> Duration {
     if coded_bytes <= 2400 || sent_bytes == 0 {
         return Duration::ZERO;
     }
     let fraction = sent_bytes.min(coded_bytes) as f64 / coded_bytes as f64;
-    let span = (coded_bytes as f64 * 8.0 / f64::from(target_bps)).min(0.008 / parts as f64);
+    let max_span = (0.5 / f64::from(fps.max(1))).clamp(0.002, 0.020);
+    let span = (coded_bytes as f64 * 8.0 / f64::from(target_bps)).min(max_span / parts as f64);
     Duration::from_secs_f64(span * fraction)
 }
 
 struct Sender {
     sock: UdpSocket,
     pacing_bps: Arc<AtomicU32>,
+    pacing_fps: Arc<AtomicU32>,
     pk: Packetizer,
     tx: SrtpContext,
     ssrc: u32,
@@ -292,6 +301,7 @@ impl Sender {
         let coded_bytes = out.tiles.iter().map(|tile| tile.data.len() as u64).sum();
         let parts = if out.strip.is_some() { self.tiles } else { 1 };
         let target = self.pacing_bps.load(Ordering::Relaxed);
+        let fps = self.pacing_fps.load(Ordering::Relaxed);
         let emit = |mut pkt: Vec<u8>| {
             if self.tx.protect_rtp(&mut pkt).is_err() {
                 errors += 1;
@@ -299,7 +309,7 @@ impl Sender {
             }
             self.packets = self.packets.wrapping_add(1);
             self.octets = self.octets.wrapping_add(pkt.len() as u32);
-            let deadline = t0 + packet_offset(bytes, coded_bytes, target, parts);
+            let deadline = t0 + packet_offset(bytes, coded_bytes, target, fps, parts);
             if let Some(wait) = deadline.checked_duration_since(Instant::now()) {
                 std::thread::sleep(wait);
             }
@@ -461,7 +471,8 @@ pub(super) fn run_media<B: FrameBuffer>(p: MediaParams<B>, stop: &AtomicBool) ->
     } else {
         TileLayout::new(w, h)
     };
-    let mut enc = p.encoder.open(layout)?;
+    let initial_fps = p.fps.clamp(1, 240);
+    let mut enc = p.encoder.open_with_fps(layout, initial_fps)?;
     ensure!(
         enc.layout() == layout,
         "encoder returned a different HEVC strip layout"
@@ -481,7 +492,7 @@ pub(super) fn run_media<B: FrameBuffer>(p: MediaParams<B>, stop: &AtomicBool) ->
         layout.tile_count
     );
     let mut rx = RtcpFeedback::new(&p.recv_key);
-    info!(width = w, height = h, layout = ?enc.layout(), "HP encoder ready");
+    info!(width = w, height = h, fps = initial_fps, layout = ?enc.layout(), "HP encoder ready");
 
     let start = Instant::now();
     let send_stats = Arc::new(Mutex::new(SendStats::default()));
@@ -497,8 +508,10 @@ pub(super) fn run_media<B: FrameBuffer>(p: MediaParams<B>, stop: &AtomicBool) ->
         "HP video packet sizing"
     );
     let pacing_bps = Arc::new(AtomicU32::new(rc.target_bps()));
+    let pacing_fps = Arc::new(AtomicU32::new(initial_fps));
     let sender = Sender {
         pacing_bps: pacing_bps.clone(),
+        pacing_fps: pacing_fps.clone(),
         sent: sent.clone(),
         sock: sock.try_clone()?,
         pk: Packetizer::new(packet_config),
@@ -527,6 +540,8 @@ pub(super) fn run_media<B: FrameBuffer>(p: MediaParams<B>, stop: &AtomicBool) ->
         &mut enc,
         &mut rc,
         &pacing_bps,
+        &pacing_fps,
+        initial_fps,
         &mut rx,
         first,
         start,
@@ -570,6 +585,25 @@ fn first_frame<B: FrameBuffer>(
     }
 }
 
+fn next_capture_wait(
+    busy: bool,
+    recent_input: bool,
+    last_submit: Option<Instant>,
+    frame_interval: Duration,
+    now: Instant,
+) -> Duration {
+    if busy {
+        return Duration::from_millis(2);
+    }
+    if recent_input {
+        let remaining = last_submit
+            .map(|t| frame_interval.saturating_sub(now.saturating_duration_since(t)))
+            .unwrap_or(frame_interval);
+        return remaining.clamp(Duration::from_millis(1), Duration::from_millis(20));
+    }
+    Duration::from_millis(20)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn media_loop<B: FrameBuffer>(
     stop: &AtomicBool,
@@ -578,6 +612,8 @@ fn media_loop<B: FrameBuffer>(
     enc: &mut Encoder<B>,
     rc: &mut RateController,
     pacing_bps: &AtomicU32,
+    pacing_fps: &AtomicU32,
+    initial_fps: u32,
     rx: &mut RtcpFeedback,
     first: crate::capture::Frame<B>,
     start: Instant,
@@ -587,6 +623,8 @@ fn media_loop<B: FrameBuffer>(
     let mut stats = Stats::default();
     let mut last_log = Instant::now();
     let mut last_forced_idr: Option<Instant> = None;
+    let mut current_fps = initial_fps.max(1);
+    let mut last_submit: Option<Instant> = None;
     // Latest-frame policy: while the encoder is busy only the newest capture is kept, so a
     // frame is never encoded after a newer one exists. Nothing is lost by dropping frames:
     // change detection compares against the last submitted frame.
@@ -596,8 +634,21 @@ fn media_loop<B: FrameBuffer>(
     let mut last: Option<crate::capture::Frame<B>> = None;
 
     while !stop.load(Ordering::Relaxed) {
-        if held.is_none() && enc.can_submit() && enc.wants_frame() {
-            held = last.as_ref().map(repeat_frame);
+        let live_fps = cap.screen.refresh_hz().clamp(1, 240);
+        if live_fps != current_fps {
+            current_fps = live_fps;
+            pacing_fps.store(live_fps, Ordering::Relaxed);
+            enc.set_fps(live_fps);
+        }
+        let frame_interval = Duration::from_secs_f64(1.0 / f64::from(current_fps));
+        let recent_input = cap
+            .screen
+            .last_input_elapsed()
+            .is_some_and(|e| e < Duration::from_millis(250));
+        let repeat_due =
+            recent_input && last_submit.is_some_and(|t| t.elapsed() >= frame_interval);
+        if held.is_none() && enc.can_submit() && (enc.wants_frame() || repeat_due) {
+            held = last.as_ref().map(|f| repeat_frame(f, repeat_due));
         }
         if held.is_some() && enc.can_submit() {
             let frame = held.take().unwrap();
@@ -620,6 +671,7 @@ fn media_loop<B: FrameBuffer>(
                 last_forced_idr = Some(Instant::now());
             }
             enc.submit(&frame)?;
+            last_submit = Some(Instant::now());
             stats
                 .submit_ms
                 .push(frame.ready_at.elapsed().as_secs_f64() * 1e3);
@@ -698,8 +750,14 @@ fn media_loop<B: FrameBuffer>(
         let repairing = stats
             .last_nack
             .is_some_and(|at| at.elapsed() < Duration::from_secs(1));
-        let wait = if held.is_some() || repairing { 2 } else { 20 };
-        if let Some(f) = cap.next_frame(Duration::from_millis(wait))? {
+        let wait = next_capture_wait(
+            held.is_some() || repairing,
+            recent_input,
+            last_submit,
+            frame_interval,
+            Instant::now(),
+        );
+        if let Some(f) = cap.next_frame(wait)? {
             if let Some(p) = f.presented {
                 let ready = monotonic_now().saturating_sub(f.ready_at.elapsed());
                 stats
@@ -715,12 +773,26 @@ fn media_loop<B: FrameBuffer>(
     Ok(MediaEnd::Stopped)
 }
 
-fn repeat_frame<B>(f: &crate::capture::Frame<B>) -> crate::capture::Frame<B> {
+fn repeat_frame<B: FrameBuffer>(
+    f: &crate::capture::Frame<B>,
+    full_damage: bool,
+) -> crate::capture::Frame<B> {
     let now = Instant::now();
+    let damage = if full_damage {
+        let (width, height) = f.buffer.size();
+        vec![crate::encode::Rect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        }]
+    } else {
+        Vec::new()
+    };
     crate::capture::Frame {
         seq: f.seq,
         buffer: f.buffer.clone(),
-        damage: Vec::new(),
+        damage,
         presented: None,
         requested_at: now,
         ready_at: now,
@@ -831,15 +903,43 @@ mod tests {
 
     #[test]
     fn packet_deadlines_fit_one_frame_budget() {
-        assert_eq!(packet_offset(0, 100_000, 1_000_000, 1), Duration::ZERO);
-        assert_eq!(packet_offset(1200, 2000, 1_000_000, 1), Duration::ZERO);
+        assert_eq!(packet_offset(0, 100_000, 1_000_000, 60, 1), Duration::ZERO);
+        assert_eq!(packet_offset(1200, 2000, 1_000_000, 60, 1), Duration::ZERO);
+        let d60 = packet_offset(50_000, 100_000, 1_000_000, 60, 1);
+        let d120 = packet_offset(50_000, 100_000, 1_000_000, 120, 1);
+        let d30 = packet_offset(50_000, 100_000, 1_000_000, 30, 1);
+        assert!((d60.as_secs_f64() - 0.5 / 60.0 / 2.0).abs() < 1e-6);
+        assert!((d120.as_secs_f64() - d60.as_secs_f64() / 2.0).abs() < 1e-6);
+        assert!((d30.as_secs_f64() - d60.as_secs_f64() * 2.0).abs() < 1e-6);
+        let d_tiled = packet_offset(26_000, 25_000, 1_000_000, 60, 4);
+        assert!((d_tiled.as_secs_f64() - 0.5 / 60.0 / 4.0).abs() < 1e-6);
+        // Clamps max span at 2 ms (high fps) and 20 ms (low fps).
+        assert!((packet_offset(100_000, 100_000, 1_000_000, 1000, 1).as_secs_f64() - 0.002).abs() < 1e-6);
+        assert!((packet_offset(100_000, 100_000, 1_000_000, 10, 1).as_secs_f64() - 0.020).abs() < 1e-6);
+    }
+
+    #[test]
+    fn post_input_wait_tracks_active_frame_interval() {
+        let now = Instant::now();
         assert_eq!(
-            packet_offset(50_000, 100_000, 1_000_000, 1),
-            Duration::from_millis(4)
+            next_capture_wait(true, true, Some(now), Duration::from_millis(8), now),
+            Duration::from_millis(2)
         );
         assert_eq!(
-            packet_offset(26_000, 25_000, 1_000_000, 4),
-            Duration::from_millis(2)
+            next_capture_wait(false, false, Some(now), Duration::from_millis(8), now),
+            Duration::from_millis(20)
+        );
+        assert_eq!(
+            next_capture_wait(false, true, Some(now - Duration::from_millis(3)), Duration::from_millis(8), now),
+            Duration::from_millis(5)
+        );
+        assert_eq!(
+            next_capture_wait(false, true, Some(now), Duration::from_millis(33), now),
+            Duration::from_millis(20)
+        );
+        assert_eq!(
+            next_capture_wait(false, true, Some(now - Duration::from_millis(10)), Duration::from_millis(8), now),
+            Duration::from_millis(1)
         );
     }
 
@@ -982,5 +1082,44 @@ mod tests {
         assert!(rx.drain(&sock).is_empty());
         assert_eq!(rx.valid, (MAX_RTCP_BATCH + 1) as u64);
         assert_eq!(rx.recv_errors, 0);
+    }
+
+    #[derive(Clone)]
+    struct DummyBuffer(u32, u32);
+
+    impl FrameBuffer for DummyBuffer {
+        fn size(&self) -> (u32, u32) {
+            (self.0, self.1)
+        }
+    }
+
+    #[test]
+    fn repeat_frame_damage_matches_post_input_flag() {
+        let now = Instant::now();
+        let frame = crate::capture::Frame {
+            seq: 7,
+            buffer: Arc::new(DummyBuffer(1920, 1080)),
+            damage: Vec::new(),
+            presented: Some(Duration::from_millis(42)),
+            requested_at: now,
+            ready_at: now,
+        };
+        let keepalive = repeat_frame(&frame, false);
+        assert!(keepalive.damage.is_empty());
+        assert_eq!(keepalive.presented, None);
+        assert_eq!(keepalive.seq, 7);
+
+        let post_input = repeat_frame(&frame, true);
+        assert_eq!(
+            post_input.damage,
+            vec![crate::encode::Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            }]
+        );
+        assert_eq!(post_input.presented, None);
+        assert_eq!(post_input.seq, 7);
     }
 }

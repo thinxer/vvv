@@ -42,7 +42,7 @@ impl<B: VenusBackend> VhostGpuServer<B> {
         })
     }
 
-    pub fn display_config(&self) -> (u32, u32, u32) {
+    pub fn display_config(&self) -> (u32, u32, u32, u32) {
         self.device.display_config()
     }
 
@@ -50,9 +50,9 @@ impl<B: VenusBackend> VhostGpuServer<B> {
         self.guest_exited
     }
 
-    pub fn resize(&mut self, width: u32, height: u32, dpi: u32) -> io::Result<()> {
+    pub fn resize(&mut self, width: u32, height: u32, dpi: u32, refresh_rate: u32) -> io::Result<()> {
         let req = self.conn.as_ref().and_then(|c| c.backend_req.as_ref());
-        self.device.resize(width, height, dpi, req)
+        self.device.resize(width, height, dpi, refresh_rate, req)
     }
 
     pub fn push_poll_fds<'a>(&'a self, out: &mut Vec<PollFd<'a>>) {

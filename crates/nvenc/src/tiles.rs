@@ -35,6 +35,8 @@ pub(super) trait Backend {
     fn reset_detection(&mut self) {}
     /// Applies a new total bitrate. Returns true if this restarts the sequence (needs a refresh).
     fn set_bitrate(&mut self, bps: u64) -> bool;
+    /// Updates the encoder frame rate hint without forcing a keyframe.
+    fn set_fps(&mut self, _fps: u32) {}
 }
 
 /// Longest gap between coded pictures. The viewer FIRs ("No video displayed timeout") after
@@ -120,6 +122,10 @@ impl<B: Backend> Tiles<B> {
 
     pub(super) fn set_bitrate(&mut self, bps: u64) {
         self.rate.pending = Some(bps);
+    }
+
+    pub(super) fn set_fps(&mut self, fps: u32) {
+        self.backend.set_fps(fps);
     }
 
     pub(super) fn wants_frame(&self) -> bool {

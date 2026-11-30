@@ -6,7 +6,9 @@ mod pixels;
 pub mod wheel;
 
 pub use cursor::ObserverCursor;
-pub use display::DisplayLayout;
+pub use display::{
+    DEFAULT_REFRESH_HZ, DisplayLayout, MAX_REFRESH_HZ, MIN_REFRESH_HZ, clamp_refresh_hz,
+};
 pub use frame::{Frame, FrameBuffer, monotonic_now};
 pub use pixels::{CursorImage, Rect};
 

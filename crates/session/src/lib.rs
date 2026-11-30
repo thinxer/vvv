@@ -322,12 +322,14 @@ mod tests {
             let resize = log.clone();
             seat.join(
                 name,
-                move || reset.lock().unwrap().push((name, 0, 0)),
+                move || reset.lock().unwrap().push((name, 0, 0, 0)),
                 move |layout| {
-                    resize
-                        .lock()
-                        .unwrap()
-                        .push((name, layout.backing.0, layout.backing.1))
+                    resize.lock().unwrap().push((
+                        name,
+                        layout.backing.0,
+                        layout.backing.1,
+                        layout.refresh_hz,
+                    ))
                 },
             )
         };
@@ -335,7 +337,7 @@ mod tests {
         let rdp = join("RDP");
         assert!(!apple.observing() && rdp.observing());
         assert!(seat.subscribe().borrow().rdp_observing());
-        assert!(apple.layout(DisplayLayout::from_rdp((1280, 720), None)));
+        assert!(apple.layout(DisplayLayout::from_rdp((1280, 720), None).with_refresh_hz(120)));
         assert!(!rdp.layout(DisplayLayout::from_rdp((900, 600), Some(150))));
         assert!(rdp.input(|| ()).is_none());
         assert!(rdp.pointer(1, 0, (20, 20), || ()).is_none());
@@ -360,13 +362,13 @@ mod tests {
         assert_eq!(
             *log.lock().unwrap(),
             [
-                ("Apple", 1280, 720),
-                ("Apple", 0, 0),
-                ("RDP", 900, 600),
-                ("RDP", 0, 0),
-                ("Apple", 1280, 720),
-                ("Apple", 0, 0),
-                ("RDP", 900, 600)
+                ("Apple", 1280, 720, 120),
+                ("Apple", 0, 0, 0),
+                ("RDP", 900, 600, 60),
+                ("RDP", 0, 0, 0),
+                ("Apple", 1280, 720, 120),
+                ("Apple", 0, 0, 0),
+                ("RDP", 900, 600, 60)
             ]
         );
     }

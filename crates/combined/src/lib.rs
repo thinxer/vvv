@@ -102,7 +102,11 @@ async fn serve_inner(
         _ = tokio::time::sleep(Duration::from_millis(100)) => {} }
     }
     let (w, h) = screen.size();
-    let display = Arc::new(resize::GuestDisplay::new(screen.clone(), input));
+    let display = Arc::new(resize::GuestDisplay::new(
+        screen.clone(),
+        input,
+        args.max_fps,
+    ));
     #[cfg(feature = "combined")]
     let seat = Arc::new(vvv_session::ViewerSeat::default());
     #[cfg(feature = "combined")]

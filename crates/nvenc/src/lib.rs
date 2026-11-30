@@ -71,6 +71,16 @@ impl apple_screen_sharing::encode::EncoderFactory<capture::DmabufBuffer> for Enc
     fn open(&self, layout: TileLayout) -> anyhow::Result<Encoder<capture::DmabufBuffer>> {
         Ok(Box::new(NvencEncoder::with_layout(layout, self)?))
     }
+
+    fn open_with_fps(
+        &self,
+        layout: TileLayout,
+        fps: u32,
+    ) -> anyhow::Result<Encoder<capture::DmabufBuffer>> {
+        let mut cfg = self.clone();
+        cfg.fps = fps.max(1);
+        Ok(Box::new(NvencEncoder::with_layout(layout, &cfg)?))
+    }
 }
 impl EncoderConfig {
     pub fn check(&self) -> anyhow::Result<()> {

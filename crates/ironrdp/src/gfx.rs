@@ -10,7 +10,7 @@ use ironrdp_graphics::diff::{Rect, find_different_rects_sub};
 use ironrdp_pdu::geometry::ExclusiveRectangle;
 use ironrdp_server::*;
 use ironrdp_svc::{ChannelFlags, SvcEncode, SvcMessage};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -71,7 +71,7 @@ impl GraphicsPipelineHandler for Handler {
         self.0.notify_one();
     }
     fn max_frames_in_flight(&self) -> u32 {
-        1
+        2
     }
 }
 
@@ -85,6 +85,7 @@ pub struct Graphics {
     codec: Arc<Mutex<ClearCodecEncoder>>,
     feedback: Arc<Mutex<crate::bitrate::Feedback>>,
     encoder: Encoder,
+    fps: Arc<AtomicU32>,
     video: Arc<Mutex<Option<H264>>>,
 }
 
@@ -165,7 +166,7 @@ fn encode_damage(
 }
 
 impl Graphics {
-    pub fn new(encoder: Encoder) -> Self {
+    pub fn new(encoder: Encoder, fps: Arc<AtomicU32>) -> Self {
         let wake = Arc::new(Notify::new());
         let ceiling = encoder.bitrate().map_or(0, std::num::NonZeroU32::get);
         let feedback = Arc::new(Mutex::new(crate::bitrate::Feedback::new(ceiling)));
@@ -183,6 +184,7 @@ impl Graphics {
             codec: Default::default(),
             feedback,
             encoder,
+            fps,
             video: Default::default(),
         }
     }
@@ -234,7 +236,13 @@ impl Graphics {
                             pipe.negotiated_capabilities()
                                 .is_some_and(supports_avc444v2)
                         });
-                    *video = H264::new(w, h, avg_bitrate, full_chroma);
+                    *video = H264::new(
+                        w,
+                        h,
+                        avg_bitrate,
+                        self.fps.load(Ordering::Acquire),
+                        full_chroma,
+                    );
                     if video.is_none() {
                         eprintln!("IronRDP NVENC initialization failed; using ClearCodec");
                     }
@@ -256,6 +264,7 @@ impl Graphics {
         let mut baseline = previous.filter(|_| existing == Some(surface));
         let timestamp = self.started.elapsed().as_millis() as u32;
         if let Some(encoder) = video.as_mut() {
+            encoder.set_fps(self.fps.load(Ordering::Acquire));
             encoder.set_bitrate(self.feedback.lock().unwrap().target);
             let full_chroma = encoder.full_chroma();
             match encoder.encode_frame(frame) {

@@ -133,4 +133,7 @@ impl FrameSource for Standard {
         self.pixels.take();
         true
     }
+    fn frame_updates(&self) -> Option<source::FrameUpdates> {
+        self.screen.frame_updates()
+    }
 }

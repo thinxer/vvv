@@ -20,6 +20,9 @@ pub struct ServerConfig {
     /// Average NVENC video bitrate in bits per second per stream.
     #[arg(long, default_value_t = cuda_scanout::DEFAULT_AVG_BITRATE)]
     pub avg_bitrate: std::num::NonZeroU32,
+    /// Maximum guest refresh rate in Hz negotiated with viewers.
+    #[arg(long, default_value_t = vvv_desktop::MAX_REFRESH_HZ, value_parser = clap::value_parser!(u32).range(24..=120))]
+    pub max_fps: u32,
     /// Use HEVC Range Extensions for an Apple HP viewer that can decode 4:4:4.
     #[arg(long)]
     pub apple_444: bool,
@@ -63,6 +66,7 @@ impl ServerConfig {
             apple_444: false,
             apple_hdr: false,
             avg_bitrate: cuda_scanout::DEFAULT_AVG_BITRATE,
+            max_fps: vvv_desktop::MAX_REFRESH_HZ,
             srp_file: None,
             dev_login: false,
             listen: DEFAULT_LISTEN,
@@ -85,6 +89,7 @@ mod tests {
         assert_eq!(cli.listen, sdk.listen);
         assert_eq!(cli.media_port, sdk.media_port);
         assert_eq!(cli.avg_bitrate, sdk.avg_bitrate);
+        assert_eq!(cli.max_fps, sdk.max_fps);
         #[cfg(feature = "combined")]
         {
             assert_eq!(cli.rdp_444, sdk.rdp_444);

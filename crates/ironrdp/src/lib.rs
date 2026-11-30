@@ -18,7 +18,7 @@ use std::{
     num::{NonZeroU16, NonZeroUsize},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU32, AtomicU64, Ordering},
     },
     thread,
 };
@@ -591,6 +591,7 @@ pub struct Receiver {
     frames: watch::Sender<Option<Frame>>,
     next_seq: AtomicU64,
     cursor: watch::Sender<DisplayUpdate>,
+    refresh_hz: Arc<AtomicU32>,
     stop: Option<oneshot::Sender<()>>,
     worker: Option<thread::JoinHandle<()>>,
     completion: watch::Receiver<Option<Result<(), String>>>,
@@ -604,6 +605,7 @@ async fn serve(
     handler: EventHandler,
     managed: bool,
     encoder: Encoder,
+    refresh_hz: Arc<AtomicU32>,
     mut stopped: oneshot::Receiver<()>,
     seat: Option<Arc<ViewerSeat>>,
 ) -> Result<()> {
@@ -620,12 +622,13 @@ async fn serve(
             peers.abort_all();
             while peers.join_next().await.is_some() {}
         }
-        let (frame_rx, cursor_rx, tls, handler, seat) = (
+        let (frame_rx, cursor_rx, tls, handler, seat, refresh_hz) = (
             frame_rx.clone(),
             cursor_rx.clone(),
             tls.clone(),
             handler.clone(),
             seat.clone(),
+            refresh_hz.clone(),
         );
         peers.spawn_local(async move {
         if let Err(error) = stream.set_nodelay(true) {
@@ -650,7 +653,7 @@ async fn serve(
                 width: 1280,
                 height: 720,
             });
-        let gfx = Graphics::new(encoder);
+        let gfx = Graphics::new(encoder, refresh_hz);
         let display = Display {
             gfx: gfx.clone(),
             frames: frame_rx.clone(),
@@ -723,19 +726,22 @@ pub fn start_on(
     let tls = TlsAcceptor::from(Arc::new(tls));
     let (frames, frame_rx) = watch::channel::<Option<Frame>>(None);
     let (cursor, cursor_rx) = watch::channel(DisplayUpdate::DefaultPointer);
+    let refresh_hz = Arc::new(AtomicU32::new(vvv_desktop::DEFAULT_REFRESH_HZ));
     let (stop, stopped) = oneshot::channel();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?;
     let (done, completion) = watch::channel(None);
+    let served_hz = refresh_hz.clone();
     let worker = thread::Builder::new()
         .name("ironrdp".into())
         .spawn(move || {
             let result = tokio::task::LocalSet::new().block_on(
                 &rt,
                 serve(
-                    listener, tls, frame_rx, cursor_rx, handler, managed, encoder, stopped, seat,
+                    listener, tls, frame_rx, cursor_rx, handler, managed, encoder, served_hz,
+                    stopped, seat,
                 ),
             );
             let result = result.map_err(|error| {
@@ -748,6 +754,7 @@ pub fn start_on(
         frames,
         next_seq: AtomicU64::new(1),
         cursor,
+        refresh_hz,
         stop: Some(stop),
         worker: Some(worker),
         completion,
@@ -796,6 +803,15 @@ unsafe extern "C" fn iron_stop(server: *mut Receiver) {
     drop(unsafe { Box::from_raw(server) });
 }
 impl Receiver {
+    /// Updates the refresh-rate hint (clamped to [`MIN_REFRESH_HZ..=MAX_REFRESH_HZ`](vvv_desktop::MAX_REFRESH_HZ))
+    /// used when configuring or reconfiguring the NVENC H.264 stream.
+    pub fn set_refresh_hz(&self, hz: u32) {
+        self.refresh_hz.store(
+            hz.clamp(vvv_desktop::MIN_REFRESH_HZ, vvv_desktop::MAX_REFRESH_HZ),
+            Ordering::Release,
+        );
+    }
+
     /// Observe listener termination, including a worker that unwinds before reporting.
     /// Individual peer disconnects do not end the listener.
     pub async fn finished(&self) -> Result<()> {
@@ -819,6 +835,7 @@ mod lifecycle_tests {
             frames: watch::channel(None).0,
             next_seq: AtomicU64::new(1),
             cursor: watch::channel(DisplayUpdate::DefaultPointer).0,
+            refresh_hz: Arc::new(AtomicU32::new(vvv_desktop::DEFAULT_REFRESH_HZ)),
             stop: None,
             worker: None,
             completion,

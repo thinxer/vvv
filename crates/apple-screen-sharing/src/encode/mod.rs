@@ -111,6 +111,8 @@ pub trait VideoEncoder {
     fn request_keyframe(&mut self, tile: Option<usize>);
     /// Target total bitrate (RTCP rate control). Takes effect within a frame or two.
     fn set_bitrate(&mut self, bps: u64);
+    /// Target frame cadence in Hz for encoder rate-control budgeting.
+    fn set_fps(&mut self, _fps: u32) {}
     /// Starts encoding `frame`. The frame's buffer is no longer needed when this returns.
     /// May block while the maximum number of frames is in flight.
     fn submit(&mut self, frame: &Self::Frame) -> anyhow::Result<()>;
@@ -155,6 +157,9 @@ pub type Encoder<B> = Box<dyn VideoEncoder<Frame = crate::capture::Frame<B>> + S
 /// incrementally through VideoEncoder::set_stream_output.
 pub trait EncoderFactory<B>: Send + Sync {
     fn open(&self, layout: TileLayout) -> anyhow::Result<Encoder<B>>;
+    fn open_with_fps(&self, layout: TileLayout, _fps: u32) -> anyhow::Result<Encoder<B>> {
+        self.open(layout)
+    }
 }
 
 #[cfg(test)]

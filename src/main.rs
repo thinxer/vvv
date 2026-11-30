@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const USAGE: &str =
-    "vvv serve --protocol rdp|apple|both --session NAME [--dev-login] [--shm] [--avg-bitrate BPS] [-- RECEIVER_OPTIONS...]
+    "vvv serve --protocol rdp|apple|both --session NAME [--dev-login] [--shm] [--avg-bitrate BPS] [--max-fps HZ] [-- RECEIVER_OPTIONS...]
 vvv guest --session NAME [--shm] [--kernel PATH --disk PATH [--initrd PATH] | --example kde]
 vvv set-password --session NAME -- --user USER [--password-file PATH]";
 
@@ -65,6 +65,16 @@ fn main() -> Result<(), Box<dyn Error>> {
                     .ok_or("missing average bitrate in bits per second")?
                     .parse::<std::num::NonZeroU32>()?;
                 options.extend([arg, bitrate.to_string()]);
+            }
+            "--max-fps" if action == "serve" => {
+                let fps = args
+                    .next()
+                    .ok_or("missing maximum refresh rate in Hz")?
+                    .parse::<u32>()?;
+                if !(24..=120).contains(&fps) {
+                    return Err("max fps must be between 24 and 120".into());
+                }
+                options.extend([arg, fps.to_string()]);
             }
             "--dev-login" if action == "serve" => dev = true,
             "--" => {

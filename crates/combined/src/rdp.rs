@@ -52,6 +52,10 @@ impl DesktopOutput for Receiver {
     fn refresh_views(&self) {
         Receiver::refresh_views(self);
     }
+
+    fn set_refresh_hz(&self, hz: u32) {
+        Receiver::set_refresh_hz(self, hz);
+    }
 }
 pub(super) fn start(
     args: &ServerConfig,
@@ -74,7 +78,12 @@ pub(super) fn start(
         Arc::new(move |event, a, b| {
             if matches!(event, Event::Resize) {
                 if (320..=7680).contains(&a) && (200..=4320).contains(&b) {
-                    if let Err(e) = display.resize(a as u32, b as u32, 96) {
+                    if let Err(e) = display.resize(
+                        a as u32,
+                        b as u32,
+                        96,
+                        display.default_rdp_refresh_hz(),
+                    ) {
                         tracing::warn!("RDP resize: {e:#}");
                     }
                 }

@@ -32,7 +32,9 @@ use crate::display::apple::{
 use crate::input::{self, Event2, InputSink, LoggingSink};
 use crate::source::{CursorSource, FrameSource};
 
-const FRAME_INTERVAL: Duration = Duration::from_millis(33);
+const HOUSEKEEPING_INTERVAL: Duration = Duration::from_millis(33);
+const FALLBACK_POLL_INTERVAL: Duration = Duration::from_millis(33);
+const MAX_AUTO_INTERVAL: Duration = Duration::from_secs(10);
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 const ENCRYPTION_METHOD: u32 = 1;
 const MAX_RECTS: usize = 64;
@@ -40,6 +42,12 @@ const HP_OFFER_GRACE: Duration = Duration::from_secs(2);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
 type Rect = (u16, u16, u16, u16);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AutoUpdate {
+    rect: Rect,
+    interval: Duration,
+}
 type Inbound = mpsc::Sender<Result<ClientMessage>>;
 type StreamKeys = Arc<Mutex<Option<([u8; 16], [u8; 16])>>>;
 
@@ -123,6 +131,9 @@ pub async fn run(mut stream: TcpStream, cfg: Arc<Config>, id: SessionId) -> Resu
         skipped_standard_frame: false,
         pending: None,
         auto: None,
+        auto_uses_flags: false,
+        last_frame_sent: None,
+        target_fps: vvv_desktop::DEFAULT_REFRESH_HZ,
         fb_size: (w, h),
         cursor_ids: HashMap::new(),
         next_cursor_id: pseudo::FIRST_CURSOR_ID,
@@ -142,13 +153,17 @@ pub async fn run(mut stream: TcpStream, cfg: Arc<Config>, id: SessionId) -> Resu
         blocking(|| display.session_started(id)).context("preparing session displays")?;
     }
 
-    let mut tick = tokio::time::interval(FRAME_INTERVAL);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut frame_rx = s.source.frame_updates();
+    let has_notify = frame_rx.is_some();
+    let mut fallback_poll_at = tokio::time::Instant::now() + FALLBACK_POLL_INTERVAL;
+    let mut housekeeping = tokio::time::interval(HOUSEKEEPING_INTERVAL);
+    housekeeping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let result = async {
         loop {
+            let frame_deadline = s.next_frame_deadline(has_notify, fallback_poll_at);
             tokio::select! {
                 msg = rx.recv() => match msg {
-                    Some(Ok(m)) => s.handle(m).await?,
+                    Some(Ok(m)) => s.handle(m, has_notify).await?,
                     Some(Err(e)) if is_eof(&e) => {
                         info!("client disconnected");
                         return Ok(());
@@ -156,9 +171,19 @@ pub async fn run(mut stream: TcpStream, cfg: Arc<Config>, id: SessionId) -> Resu
                     Some(Err(e)) => return Err(e.context("reading client message")),
                     None => return Ok(()),
                 },
-                _ = tick.tick() => {
+                ready = wait_frame(&mut frame_rx), if !s.media_active && frame_rx.is_some() => {
+                    if ready {
+                        s.poll_and_maybe_send().await?;
+                    } else {
+                        frame_rx = None;
+                    }
+                }
+                _ = sleep_until_opt(frame_deadline) => {
+                    s.on_frame_timer(has_notify, &mut fallback_poll_at).await?;
+                }
+                _ = housekeeping.tick() => {
                     cursor.refresh();
-                    s.tick(cursor.as_ref()).await?;
+                    s.housekeeping(cursor.as_ref()).await?;
                 }
             }
         }
@@ -166,6 +191,20 @@ pub async fn run(mut stream: TcpStream, cfg: Arc<Config>, id: SessionId) -> Resu
     .await;
     drop(s);
     result
+}
+
+async fn wait_frame(rx: &mut Option<crate::source::FrameUpdates>) -> bool {
+    match rx {
+        Some(r) => r.changed().await.is_ok(),
+        None => std::future::pending().await,
+    }
+}
+
+async fn sleep_until_opt(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(t) => tokio::time::sleep_until(t).await,
+        None => std::future::pending().await,
+    }
 }
 
 struct Output {
@@ -271,7 +310,10 @@ struct Session {
     encoder: Encoder,
     skipped_standard_frame: bool,
     pending: Option<Rect>,
-    auto: Option<Rect>,
+    auto: Option<AutoUpdate>,
+    auto_uses_flags: bool,
+    last_frame_sent: Option<tokio::time::Instant>,
+    target_fps: u32,
     fb_size: (u16, u16),
     cursor_ids: HashMap<u64, u32>,
     next_cursor_id: u32,
@@ -304,7 +346,7 @@ impl Session {
         self.encodings.contains(&encoding)
     }
 
-    async fn handle(&mut self, msg: ClientMessage) -> Result<()> {
+    async fn handle(&mut self, msg: ClientMessage, has_notify: bool) -> Result<()> {
         match msg {
             ClientMessage::SetPixelFormat(new) => {
                 debug!(?new, "SetPixelFormat");
@@ -341,15 +383,39 @@ impl Session {
                 let rect = clamp((x, y, w, h), self.fb_size);
                 if incremental {
                     self.pending = Some(rect);
+                    if has_notify {
+                        self.poll_and_maybe_send().await?;
+                    }
                 } else {
                     self.pending = None;
                     self.send_frame(&[rect]).await?;
                 }
             }
-            ClientMessage::AutoFramebufferUpdate { value, x, y, w, h } => {
-                let enabled = value != u32::MAX;
-                info!(enabled, value, x, y, w, h, "AutoFramebufferUpdate");
-                self.auto = enabled.then(|| clamp((x, y, w, h), self.fb_size));
+            ClientMessage::AutoFramebufferUpdate {
+                flags,
+                interval_ms,
+                x,
+                y,
+                w,
+                h,
+            } => {
+                if flags != 0 {
+                    self.auto_uses_flags = true;
+                }
+                let enabled = interval_ms != u32::MAX && (!self.auto_uses_flags || flags != 0);
+                let interval = if interval_ms == 0 {
+                    Duration::ZERO
+                } else {
+                    Duration::from_millis(u64::from(interval_ms)).min(MAX_AUTO_INTERVAL)
+                };
+                info!(enabled, flags, interval_ms, x, y, w, h, "AutoFramebufferUpdate");
+                self.auto = enabled.then(|| AutoUpdate {
+                    rect: clamp((x, y, w, h), self.fb_size),
+                    interval,
+                });
+                if has_notify {
+                    self.poll_and_maybe_send().await?;
+                }
             }
             ClientMessage::KeyEvent { down, keysym } => {
                 tracing::trace!(down, keysym = format_args!("{keysym:#x}"), "KeyEvent");
@@ -442,6 +508,10 @@ impl Session {
                 match apple::parse_display_configuration(&raw) {
                     Ok(req) => {
                         let pref = req.displays.first().and_then(|d| d.preferred());
+                        if let Some(m) = pref {
+                            self.target_fps =
+                                vvv_desktop::clamp_refresh_hz(m.refresh_hz, vvv_desktop::MAX_REFRESH_HZ);
+                        }
                         info!(
                             displays = req.displays.len(),
                             pixels = ?pref.map(|m| (m.pixel_width, m.pixel_height)),
@@ -524,10 +594,78 @@ impl Session {
         Ok(())
     }
 
-    async fn tick(&mut self, cursor: &dyn CursorSource) -> Result<()> {
+    fn frame_budget(&self) -> Duration {
+        if let Some(auto) = self.auto
+            && !auto.interval.is_zero()
+        {
+            return auto.interval;
+        }
+        Duration::from_secs_f64(1.0 / f64::from(self.target_fps.max(1)))
+    }
+
+    fn can_send_now(&self, now: tokio::time::Instant) -> bool {
+        if self.pending.is_some() {
+            return true;
+        }
+        let Some(auto) = self.auto else {
+            return false;
+        };
+        if auto.interval.is_zero() {
+            return true;
+        }
+        self.last_frame_sent
+            .is_none_or(|last| now.saturating_duration_since(last) >= auto.interval)
+    }
+
+    fn next_frame_deadline(
+        &self,
+        has_notify: bool,
+        fallback_poll_at: tokio::time::Instant,
+    ) -> Option<tokio::time::Instant> {
+        if self.media_active {
+            return None;
+        }
+        if self.deferred_frame {
+            return self.hp_offer_deadline;
+        }
+        if !has_notify {
+            let throttled = (self.pending.is_none() && self.skipped_standard_frame)
+                .then_some(self.auto)
+                .flatten()
+                .filter(|a| !a.interval.is_zero())
+                .and_then(|a| self.last_frame_sent.map(|t| t + a.interval));
+            return Some(match throttled {
+                Some(t) => t.max(fallback_poll_at),
+                None => fallback_poll_at,
+            });
+        }
+        if self.skipped_standard_frame
+            && self.pending.is_none()
+            && let Some(auto) = self.auto
+            && !auto.interval.is_zero()
+        {
+            return Some(
+                self.last_frame_sent
+                    .map_or_else(tokio::time::Instant::now, |t| t + auto.interval),
+            );
+        }
+        None
+    }
+
+    async fn on_frame_timer(
+        &mut self,
+        has_notify: bool,
+        fallback_poll_at: &mut tokio::time::Instant,
+    ) -> Result<()> {
+        if !has_notify {
+            *fallback_poll_at = tokio::time::Instant::now() + FALLBACK_POLL_INTERVAL;
+        }
+        self.poll_and_maybe_send().await
+    }
+
+    async fn housekeeping(&mut self, cursor: &dyn CursorSource) -> Result<()> {
         self.log_input_stats();
         self.check_media().await?;
-        let changed = !self.media_active && blocking(|| self.source.advance());
         self.sync_size().await?;
         self.sync_cursor(cursor).await?;
         self.sync_device_info().await?;
@@ -550,31 +688,62 @@ impl Session {
         if self.deferred_frame && self.hp_offer_deadline.is_none() {
             self.deferred_frame = false;
             if !self.media_active {
+                self.pending = None;
+                self.skipped_standard_frame = false;
                 return self
                     .send_frame(&[(0, 0, self.fb_size.0, self.fb_size.1)])
                     .await;
             }
         }
-        if self.pending.is_none() && self.auto.is_none() {
+        Ok(())
+    }
+
+    async fn poll_and_maybe_send(&mut self) -> Result<()> {
+        if self.media_active {
+            return Ok(());
+        }
+        let changed = blocking(|| self.source.advance());
+        if changed {
+            self.sync_size().await?;
+        }
+        if self
+            .hp_offer_deadline
+            .is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
+        {
+            self.hp_offer_deadline = None;
+        }
+        if self.deferred_frame && self.hp_offer_deadline.is_none() {
+            self.deferred_frame = false;
+            self.pending = None;
+            self.skipped_standard_frame = false;
+            return self
+                .send_frame(&[(0, 0, self.fb_size.0, self.fb_size.1)])
+                .await;
+        }
+        if !changed && !self.skipped_standard_frame {
+            return Ok(());
+        }
+        let now = tokio::time::Instant::now();
+        if !self.can_send_now(now) {
             self.skipped_standard_frame |= changed;
-        } else if !self.media_active && (changed || self.skipped_standard_frame) {
-            let full = (0, 0, self.fb_size.0, self.fb_size.1);
-            let mut rects = if std::mem::take(&mut self.skipped_standard_frame) {
-                vec![full]
-            } else {
-                damage_rects(self.source.damage(), self.fb_size)
-            };
-            if self.hp_offer_deadline.is_none() && rects == [full] {
-                rects = self
-                    .encoder
-                    .changed_bounds(self.source.frame())
-                    .into_iter()
-                    .collect();
-            }
-            if !rects.is_empty() {
-                self.pending = None;
-                self.send_frame(&rects).await?;
-            }
+            return Ok(());
+        }
+        let full = (0, 0, self.fb_size.0, self.fb_size.1);
+        let mut rects = if std::mem::take(&mut self.skipped_standard_frame) {
+            vec![full]
+        } else {
+            damage_rects(self.source.damage(), self.fb_size)
+        };
+        if self.hp_offer_deadline.is_none() && rects == [full] {
+            rects = self
+                .encoder
+                .changed_bounds(self.source.frame())
+                .into_iter()
+                .collect();
+        }
+        if !rects.is_empty() {
+            self.pending = None;
+            self.send_frame(&rects).await?;
         }
         Ok(())
     }
@@ -606,9 +775,10 @@ impl Session {
         self.stats.encode += t0.elapsed();
         let send_start = std::time::Instant::now();
         self.out.send(&msg).await?;
+        self.last_frame_sent = Some(tokio::time::Instant::now());
         if self.encoding == super::encode::ENC_MVS {
             self.encoder
-                .observe_mvs_write(msg.len(), send_start.elapsed());
+                .observe_mvs_write(msg.len(), send_start.elapsed(), self.frame_budget());
         }
         self.stats.updates += 1;
         self.stats.bytes += msg.len() as u64;
@@ -721,8 +891,8 @@ impl Session {
         self.encoder.forget_damage();
         self.fb_size = size;
         self.pending = Some((0, 0, size.0, size.1));
-        if self.auto.is_some() {
-            self.auto = Some((0, 0, size.0, size.1));
+        if let Some(auto) = &mut self.auto {
+            auto.rect = (0, 0, size.0, size.1);
         }
         Ok(())
     }
@@ -2251,5 +2421,203 @@ mod tests {
         );
         let many: Vec<Rect> = (0..100).map(|i| (i, i % 40, 1, 1)).collect();
         assert_eq!(damage_rects(many, (100, 50)), [(0, 0, 100, 40)]);
+    }
+
+    struct NotifyHandle {
+        latest: Arc<StdMutex<(u64, u32)>>,
+        tx: tokio::sync::watch::Sender<u64>,
+    }
+
+    impl NotifyHandle {
+        fn new(width: u16, height: u16) -> (Self, crate::source::FrameSourceFactory) {
+            let latest = Arc::new(StdMutex::new((0u64, 0u32)));
+            let (tx, _rx) = tokio::sync::watch::channel(0u64);
+            let h = Self {
+                latest: latest.clone(),
+                tx: tx.clone(),
+            };
+            let factory: crate::source::FrameSourceFactory = Arc::new(move || {
+                let (seq, pixel) = *latest.lock().unwrap();
+                Ok(Box::new(NotifySource {
+                    width,
+                    height,
+                    seq,
+                    latest: latest.clone(),
+                    tx: tx.clone(),
+                    frame: crate::source::Frame {
+                        width,
+                        height,
+                        pixels: vec![pixel; width as usize * height as usize],
+                    },
+                }))
+            });
+            (h, factory)
+        }
+
+        fn publish(&self, pixel: u32) {
+            let mut g = self.latest.lock().unwrap();
+            g.0 += 1;
+            g.1 = pixel;
+            let seq = g.0;
+            drop(g);
+            self.tx.send_replace(seq);
+        }
+    }
+
+    struct NotifySource {
+        width: u16,
+        height: u16,
+        seq: u64,
+        latest: Arc<StdMutex<(u64, u32)>>,
+        tx: tokio::sync::watch::Sender<u64>,
+        frame: crate::source::Frame,
+    }
+
+    impl crate::source::FrameSource for NotifySource {
+        fn size(&self) -> (u16, u16) {
+            (self.width, self.height)
+        }
+        fn advance(&mut self) -> bool {
+            let (seq, pixel) = *self.latest.lock().unwrap();
+            if seq == self.seq {
+                return false;
+            }
+            self.seq = seq;
+            self.frame.pixels.fill(pixel);
+            true
+        }
+        fn frame(&self) -> &crate::source::Frame {
+            &self.frame
+        }
+        fn frame_updates(&self) -> Option<crate::source::FrameUpdates> {
+            Some(self.tx.subscribe())
+        }
+    }
+
+    fn auto_msg(flags: u16, interval_ms: u32, w: u16, h: u16) -> Vec<u8> {
+        let mut msg = vec![9, 0];
+        msg.extend_from_slice(&flags.to_be_bytes());
+        msg.extend_from_slice(&interval_ms.to_be_bytes());
+        for v in [0u16, 0, w, h] {
+            msg.extend_from_slice(&v.to_be_bytes());
+        }
+        msg
+    }
+
+    async fn read_raw_fbu(client: &mut TcpStream, w: u16, h: u16) -> Vec<u8> {
+        let hdr = read_msg(client, 16).await;
+        assert_eq!(hdr[0], 0, "expected FramebufferUpdate header, got {hdr:?}");
+        let rw = u16::from_be_bytes([hdr[8], hdr[9]]) as usize;
+        let rh = u16::from_be_bytes([hdr[10], hdr[11]]) as usize;
+        assert!(rw <= w as usize && rh <= h as usize);
+        read_msg(client, rw * rh * 4).await
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pull_requests_deliver_immediately_on_frame_notify() {
+        let (handle, factory) = NotifyHandle::new(16, 16);
+        let mut cfg = test_config();
+        cfg.width = 16;
+        cfg.height = 16;
+        cfg.frame_source = factory;
+        let (mut client, server) = start(cfg).await.unwrap();
+
+        let t0 = std::time::Instant::now();
+        for i in 1..=5u32 {
+            client
+                .write_all(&[3, 1, 0, 0, 0, 0, 0, 16, 0, 16])
+                .await
+                .unwrap();
+            handle.publish(i);
+            let pixels = read_raw_fbu(&mut client, 16, 16).await;
+            assert_eq!(&pixels[..4], &(i.to_le_bytes()));
+        }
+        assert!(
+            t0.elapsed() < Duration::from_millis(120),
+            "5 notified pull frames took {:?}",
+            t0.elapsed()
+        );
+        drop(client);
+        server.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn auto_update_respects_zero_paced_and_disabled_intervals() {
+        let (handle, factory) = NotifyHandle::new(16, 16);
+        let mut cfg = test_config();
+        cfg.width = 16;
+        cfg.height = 16;
+        cfg.frame_source = factory;
+        let (mut client, server) = start(cfg).await.unwrap();
+
+        // interval = 0 pushes immediately on each publish.
+        client.write_all(&auto_msg(0, 0, 16, 16)).await.unwrap();
+        let t0 = std::time::Instant::now();
+        for i in 1..=4u32 {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+            handle.publish(i);
+            let pixels = read_raw_fbu(&mut client, 16, 16).await;
+            assert_eq!(&pixels[..4], &(i.to_le_bytes()));
+        }
+        assert!(t0.elapsed() < Duration::from_millis(100));
+
+        // interval = 80 ms paces bursts and coalesces intermediate publishes.
+        client.write_all(&auto_msg(0, 80, 16, 16)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(90)).await;
+        handle.publish(10);
+        let first_at = std::time::Instant::now();
+        let p1 = read_raw_fbu(&mut client, 16, 16).await;
+        assert_eq!(&p1[..4], &10u32.to_le_bytes());
+        for i in 11..=14u32 {
+            tokio::time::sleep(Duration::from_millis(8)).await;
+            handle.publish(i);
+        }
+        let p2 = read_raw_fbu(&mut client, 16, 16).await;
+        let spacing = first_at.elapsed();
+        assert_eq!(&p2[..4], &14u32.to_le_bytes());
+        assert!(spacing >= Duration::from_millis(60), "spacing={spacing:?}");
+
+        // interval = u32::MAX disables auto updates.
+        client
+            .write_all(&auto_msg(0, u32::MAX, 16, 16))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        handle.publish(20);
+        assert!(read_for(&mut client, Duration::from_millis(80)).await.is_empty());
+
+        drop(client);
+        server.await.unwrap().unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn auto_update_flags_disable_updates_without_blocking_housekeeping() {
+        use crate::clipboard::{ClipContent, MemoryBackend};
+        let (handle, factory) = NotifyHandle::new(16, 16);
+        let backend = Arc::new(MemoryBackend::default());
+        let mut cfg = test_config();
+        cfg.width = 16;
+        cfg.height = 16;
+        cfg.frame_source = factory;
+        cfg.clipboard_backend = Some(backend.clone());
+        let (mut client, server) = start(cfg).await.unwrap();
+
+        // noVNC-ARD flags=1 enables, flags=0 disables.
+        client.write_all(&auto_msg(1, 5000, 16, 16)).await.unwrap();
+        handle.publish(1);
+        let _ = read_raw_fbu(&mut client, 16, 16).await;
+
+        // Housekeeping (clipboard) still delivers promptly even with a 5000 ms frame interval.
+        client.write_all(&[21, 0, 0, 1, 0, 0, 0, 0]).await.unwrap();
+        backend.copy(ClipContent::text("housekeeping"));
+        assert_eq!(read_msg(&mut client, 8).await, [20, 0, 0, 4, 0, 1, 0, 2]);
+
+        client.write_all(&auto_msg(0, 0, 16, 16)).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        handle.publish(2);
+        assert!(read_for(&mut client, Duration::from_millis(80)).await.is_empty());
+
+        drop(client);
+        server.await.unwrap().unwrap();
     }
 }

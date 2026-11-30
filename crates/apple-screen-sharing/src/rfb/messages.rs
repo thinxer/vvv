@@ -54,7 +54,8 @@ pub enum ClientMessage {
         body: Vec<u8>,
     },
     AutoFramebufferUpdate {
-        value: u32,
+        flags: u16,
+        interval_ms: u32,
         x: u16,
         y: u16,
         w: u16,
@@ -145,15 +146,23 @@ pub async fn read<R: AsyncRead + Unpin>(r: &mut R) -> Result<ClientMessage> {
             ClientMessage::ClientCutText(text)
         }
         9 => {
-            skip(r, 3).await?;
-            let value = r.read_u32().await?;
+            r.read_u8().await?;
+            let flags = r.read_u16().await?;
+            let interval_ms = r.read_u32().await?;
             let (x, y, w, h) = (
                 r.read_u16().await?,
                 r.read_u16().await?,
                 r.read_u16().await?,
                 r.read_u16().await?,
             );
-            ClientMessage::AutoFramebufferUpdate { value, x, y, w, h }
+            ClientMessage::AutoFramebufferUpdate {
+                flags,
+                interval_ms,
+                x,
+                y,
+                w,
+                h,
+            }
         }
         16 => {
             let flags = r.read_u8().await?;
@@ -386,6 +395,30 @@ mod tests {
             ClientMessage::KeyEvent {
                 down: true,
                 keysym: 0xff0d
+            }
+        ));
+    }
+
+    #[tokio::test]
+    async fn auto_framebuffer_update_parses_flags_and_interval() {
+        let mut msg = vec![9, 0];
+        msg.extend_from_slice(&1u16.to_be_bytes());
+        msg.extend_from_slice(&50u32.to_be_bytes());
+        for v in [10u16, 20, 800, 600] {
+            msg.extend_from_slice(&v.to_be_bytes());
+        }
+        msg.push(0xaa);
+        let (m, n) = parse(&msg).await;
+        assert_eq!(n, 16);
+        assert!(matches!(
+            m,
+            ClientMessage::AutoFramebufferUpdate {
+                flags: 1,
+                interval_ms: 50,
+                x: 10,
+                y: 20,
+                w: 800,
+                h: 600,
             }
         ));
     }

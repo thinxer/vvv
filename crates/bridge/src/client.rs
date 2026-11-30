@@ -56,6 +56,7 @@ pub enum BridgeEvent {
         width: u32,
         height: u32,
         dpi: u32,
+        refresh_hz: u32,
     },
 }
 
@@ -100,12 +101,12 @@ impl InputSender {
         Ok(())
     }
 
-    pub fn resize(&self, width: u32, height: u32, dpi: u32) -> io::Result<()> {
+    pub fn resize(&self, width: u32, height: u32, dpi: u32, refresh_hz: u32) -> io::Result<()> {
         let mut guard = self.stream.lock().unwrap();
         let stream = guard
             .as_ref()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "bridge disconnected"))?;
-        let msg = protocol::encode_resize(width, height, dpi);
+        let msg = protocol::encode_resize(width, height, dpi, refresh_hz);
         if let Err(err) = protocol::send_msg_blocking(stream.as_fd(), msg) {
             *guard = None;
             return Err(err);
@@ -256,18 +257,59 @@ fn decode_event(tag: u8, payload: Vec<u8>, fd: Option<OwnedFd>) -> io::Result<Br
             })
         }
         TAG_DISPLAY_CONFIG => {
-            if payload.len() != 12 {
+            if payload.len() != 12 && payload.len() != 16 {
                 return Err(invalid("bad DisplayConfig payload size"));
             }
+            let refresh_hz = if payload.len() == 16 {
+                decode_u32(&payload[12..16])
+            } else {
+                60
+            };
             Ok(BridgeEvent::DisplayConfig {
                 width: decode_u32(&payload[0..4]),
                 height: decode_u32(&payload[4..8]),
                 dpi: decode_u32(&payload[8..12]),
+                refresh_hz,
             })
         }
         other => Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("unexpected bridge tag {other}"),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_display_config_with_and_without_refresh_hz() {
+        let mut v16 = Vec::new();
+        for n in [1920u32, 1080, 144, 120] {
+            v16.extend_from_slice(&n.to_le_bytes());
+        }
+        assert!(matches!(
+            decode_event(TAG_DISPLAY_CONFIG, v16, None).unwrap(),
+            BridgeEvent::DisplayConfig {
+                width: 1920,
+                height: 1080,
+                dpi: 144,
+                refresh_hz: 120,
+            }
+        ));
+        let mut v12 = Vec::new();
+        for n in [1280u32, 720, 96] {
+            v12.extend_from_slice(&n.to_le_bytes());
+        }
+        assert!(matches!(
+            decode_event(TAG_DISPLAY_CONFIG, v12, None).unwrap(),
+            BridgeEvent::DisplayConfig {
+                width: 1280,
+                height: 720,
+                dpi: 96,
+                refresh_hz: 60,
+            }
+        ));
     }
 }
