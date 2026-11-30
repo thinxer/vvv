@@ -190,12 +190,41 @@ pub fn dispatch_allocate_memory(
         !is_import && !might_export_to_share && (property_flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT as u32) != 0;
     if might_export_to_map {
         let support_export = pd.is_dma_buf_fd_export_supported || pd.is_opaque_fd_export_supported;
-        if pd.ext_external_memory_host && !support_export {
+        // CPU Vulkan drivers may export only opaque Vulkan handles, which the
+        // vhost-user GPU frontend cannot map as files.
+        let cpu_needs_shm = pd.properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU
+            && !pd.is_dma_buf_fd_export_supported;
+        if pd.ext_external_memory_host && (!support_export || cpu_needs_shm) {
             let align = pd.host_ptr_props.minImportedHostPointerAlignment;
             let Some(shm) = ShmBacking::create(None, alloc_info.allocationSize, align) else {
                 args.ret = VK_ERROR_OUT_OF_HOST_MEMORY;
                 return Ok(());
             };
+            if cpu_needs_shm {
+                let Some(get_props) = dev.proc_table.GetMemoryHostPointerPropertiesEXT else {
+                    args.ret = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+                    return Ok(());
+                };
+                let mut props = VkMemoryHostPointerPropertiesEXT {
+                    sType: VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT,
+                    ..Default::default()
+                };
+                // SAFETY: The allocation is live and aligned for host-pointer import.
+                let result = unsafe {
+                    get_props(
+                        dev.handle,
+                        VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT,
+                        shm.ptr.cast::<c_void>(),
+                        &mut props,
+                    )
+                };
+                if result != VK_SUCCESS
+                    || props.memoryTypeBits & (1 << alloc_info.memoryTypeIndex) == 0
+                {
+                    args.ret = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+                    return Ok(());
+                }
+            }
             host_ptr_info = VkImportMemoryHostPointerInfoEXT {
                 sType: VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
                 pNext: alloc_info.pNext,
