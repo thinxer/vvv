@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Run one isolated Venus VM and save the guest console and bridge logs."""
+import argparse
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import time
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bridge", type=Path, required=True)
+    parser.add_argument("--crosvm", type=Path, required=True)
+    parser.add_argument("--kernel", type=Path, required=True)
+    parser.add_argument("--initrd", type=Path, required=True)
+    parser.add_argument("--lavapipe", type=Path, required=True)
+    parser.add_argument("--logs", type=Path, required=True)
+    parser.add_argument("--virgl-library", type=Path)
+    parser.add_argument("--timeout", type=int, default=120)
+    args = parser.parse_args()
+
+    env = os.environ.copy()
+    for name in ("VK_ADD_DRIVER_FILES", "VK_LOADER_DRIVERS_SELECT", "VK_LOADER_DRIVERS_DISABLE",
+                 "VK_ICD_FILENAMES", "VVV_VIRGLRENDERER_LIB"):
+        env.pop(name, None)
+    env.update(VK_DRIVER_FILES=str(args.lavapipe.resolve(strict=True)), VVV_VENUS_BACKEND="rust")
+    if args.virgl_library:
+        env.update(VVV_VENUS_BACKEND="virgl",
+                   VVV_VIRGLRENDERER_LIB=str(args.virgl_library.resolve(strict=True)))
+    env.setdefault("LP_NUM_THREADS", "2")
+    args.logs.mkdir(parents=True, exist_ok=True)
+    guest_log = args.logs / "guest.log"
+    bridge_log = args.logs / "bridge.log"
+    # Unix socket paths are short even when the checkout and log paths are long.
+    with tempfile.TemporaryDirectory(prefix="vvv-venus-") as tmp:
+        state = Path(tmp)
+        with bridge_log.open("w") as bridge_output, guest_log.open("w") as guest_output:
+            bridge = subprocess.Popen(
+                [args.bridge.resolve(strict=True), state, "--shm"], env=env,
+                stdin=subprocess.DEVNULL, stdout=bridge_output, stderr=subprocess.STDOUT,
+            )
+            try:
+                socket = state / "gpu.sock"
+                deadline = time.monotonic() + 10
+                while not socket.is_socket():
+                    if bridge.poll() is not None or time.monotonic() >= deadline:
+                        raise RuntimeError("bridge did not bind the GPU socket")
+                    time.sleep(0.05)
+                subprocess.run(
+                    [args.crosvm.resolve(strict=True), "run", "--disable-sandbox", "--cpus", "2",
+                     "--mem", "3072", "--vhost-user", f"type=gpu,socket={socket},max-queue-size=256",
+                     "--initrd", args.initrd.resolve(strict=True), "-p", "console=ttyS0 panic=-1",
+                     args.kernel.resolve(strict=True)],
+                    env=env, stdin=subprocess.DEVNULL, stdout=guest_output,
+                    stderr=subprocess.STDOUT, timeout=args.timeout, check=True,
+                )
+                console = guest_log.read_text(errors="replace")
+                if re.findall(r"^VVV_GUEST_RESULT (\d+)$", console, re.MULTILINE) != ["0"]:
+                    raise RuntimeError("guest did not report a successful run")
+                if "Verified all 128 compute output words and Vulkan teardown" not in console:
+                    raise RuntimeError("guest did not verify compute readback")
+                try:
+                    bridge.wait(timeout=5)
+                except subprocess.TimeoutExpired as exc:
+                    raise RuntimeError("bridge did not exit after guest shutdown") from exc
+                if bridge.returncode:
+                    raise RuntimeError(f"bridge exited with status {bridge.returncode}")
+                print(f"{env['VVV_VENUS_BACKEND']}: Venus/Lavapipe compute and teardown passed")
+            except (OSError, RuntimeError, subprocess.SubprocessError):
+                for log in (bridge_log, guest_log):
+                    print(f"--- {log} ---", flush=True)
+                    print("\n".join(log.read_text(errors="replace").splitlines()[-100:]), flush=True)
+                raise
+            finally:
+                if bridge.poll() is None:
+                    bridge.terminate()
+                    try:
+                        bridge.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        bridge.kill()
+                        bridge.wait()
+
+
+if __name__ == "__main__":
+    main()

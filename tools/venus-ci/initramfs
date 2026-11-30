@@ -1,0 +1,88 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../.." && pwd)
+output=$(realpath -m "${1:?usage: initramfs OUTPUT [CTS_BUILD_DIR]}")
+cts=${2:-}
+version=$(basename "$(readlink -f /vmlinuz)" | sed 's/^vmlinuz-//')
+shopt -s nullglob
+candidates=(/usr/share/vulkan/icd.d/virtio_icd*.json)
+[[ ${#candidates[@]} == 1 ]] || { echo "Expected one Mesa Venus ICD manifest" >&2; exit 1; }
+mesa_icd=${candidates[0]}
+
+mkdir -p "$(dirname "$output")"
+stage=$(mktemp -d "$(dirname "$output")/initramfs.XXXXXX")
+trap 'rm -rf "$stage"' EXIT
+tree=$stage/root
+mkdir -p "$tree"/{bin,dev,proc,sys,tmp,usr/share/vulkan/icd.d}
+install -m 755 "$root/tools/venus-ci/guest-init" "$tree/init"
+install -m 755 "$(command -v busybox)" "$tree/bin/busybox"
+
+install_library() {
+    cp -L --parents "$1" "$tree"
+}
+
+install_dependencies() {
+    local elf=$1 library
+    ldd "$elf" > "$stage/ldd"
+    if grep -q 'not found' "$stage/ldd"; then
+        cat "$stage/ldd" >&2
+        exit 1
+    fi
+    while read -r library; do
+        install_library "$library"
+    done < <(awk '/=> \// { print $3 } /^[[:space:]]*\// { print $1 }' "$stage/ldd")
+}
+
+resolve_library() {
+    ldconfig -p | awk -v name="$1" '$1 == name && !found++ { print $NF }'
+}
+
+cc -std=c11 -O2 -Wall -Wextra -Werror -I"$root/vendor/venus-protocol/include" \
+    "$root/tools/venus-ci/smoke.c" -Wl,-l:libvulkan.so.1 -o "$tree/smoke"
+glslangValidator -V "$root/tools/venus-ci/smoke.comp" -o "$tree/smoke.spv"
+install_dependencies "$tree/smoke"
+
+mesa_library=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["ICD"]["library_path"])' "$mesa_icd")
+if [[ "$mesa_library" != /* ]]; then
+    mesa_library=$(resolve_library "$mesa_library")
+fi
+install_library "$mesa_library"
+install_dependencies "$mesa_library"
+python3 - "$mesa_icd" "$mesa_library" > "$tree/usr/share/vulkan/icd.d/virtio.json" <<'PY'
+import json, sys
+with open(sys.argv[1]) as manifest:
+    data = json.load(manifest)
+data["ICD"]["library_path"] = sys.argv[2]
+print(json.dumps(data))
+PY
+
+modprobe=$(command -v modprobe)
+install -D -m 755 "$modprobe" "$tree/usr/sbin/modprobe"
+install_dependencies "$modprobe"
+module_dir="/lib/modules/$version"
+mkdir -p "$tree/lib/modules/$version"
+cp "$module_dir"/modules.* "$tree/lib/modules/$version/"
+for module in virtio_pci virtio_gpu; do
+    "$modprobe" -S "$version" --show-depends "$module" > "$stage/modules"
+    while read -r action path _; do
+        if [[ "$action" == insmod ]]; then
+            install -D -m 644 "$path" "$tree/lib/modules/$version/${path#*/lib/modules/"$version"/}"
+        fi
+    done < "$stage/modules"
+done
+
+if [[ -n "$cts" ]]; then
+    cts=$(realpath "$cts")
+    mkdir "$tree/cts"
+    install -m 755 "$cts/deqp-vk" "$tree/cts/deqp-vk"
+    install -m 644 "$root/tools/venus-ci/cts-cases.txt" "$tree/cts/cases.txt"
+    install_dependencies "$cts/deqp-vk"
+    # The Vulkan CTS opens its loader dynamically.
+    loader=$(resolve_library libvulkan.so.1)
+    install_library "$loader"
+    install_dependencies "$loader"
+    cp -a "$cts/vulkan" "$tree/cts/"
+fi
+
+(cd "$tree" && find . -print0 | cpio --null --quiet -o -H newc | gzip -1) > "$stage/guest.img"
+mv "$stage/guest.img" "$output"

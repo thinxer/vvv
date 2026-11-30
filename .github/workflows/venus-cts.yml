@@ -1,0 +1,23 @@
+name: Compare Venus backends
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'vendor/venus-protocol/**'
+permissions:
+  contents: read
+jobs:
+  lavapipe-cts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 105
+    steps:
+      - uses: actions/checkout@v4
+      - name: Grant the container user access to KVM
+        run: sudo chown "$(id -u)" /dev/kvm
+      - run: tools/venus-ci/run cts
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: venus-lavapipe-cts
+          path: .cache/venus-ci/results/cts/
+          include-hidden-files: true

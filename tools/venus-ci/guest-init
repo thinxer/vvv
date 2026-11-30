@@ -1,0 +1,39 @@
+#!/bin/busybox sh
+set -eu
+export PATH=/bin:/usr/sbin:/usr/bin
+export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/virtio.json
+export XDG_RUNTIME_DIR=/tmp
+/bin/busybox mount -t proc proc /proc
+/bin/busybox mount -t sysfs sysfs /sys
+/bin/busybox mount -t devtmpfs devtmpfs /dev
+
+set +e
+(
+    set -e
+    modprobe virtio_pci
+    modprobe virtio_gpu
+    test -c /dev/dri/renderD128
+    /smoke
+    if [ -x /cts/deqp-vk ]; then
+        cd /cts
+        status=0
+        ./deqp-vk --deqp-caselist-file=cases.txt --deqp-log-filename=/tmp/results.qpa \
+            --deqp-log-images=disable --deqp-log-shader-sources=disable || status=$?
+        # Preserve machine-readable results even when the CTS returns an error.
+        if [ -f /tmp/results.qpa ]; then
+            /bin/busybox awk '
+                /^#beginTestCaseResult / { name = $2 }
+                /<Result StatusCode="/ && name {
+                    split($0, fields, "\"")
+                    print "VVV_CTS " name " " fields[2]
+                    name = ""
+                }
+            ' /tmp/results.qpa
+        fi
+        exit "$status"
+    fi
+)
+status=$?
+echo "VVV_GUEST_RESULT $status"
+/bin/busybox sync
+/bin/busybox poweroff -f

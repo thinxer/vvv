@@ -1,0 +1,99 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+mode=${1:?usage: check smoke|cts}
+case "$mode" in smoke|cts) ;; *) exit 2 ;; esac
+if [[ -e /dev/dri || -e /dev/udmabuf || -e /dev/nvidiactl ]]; then
+    echo "Run Venus CI in the Podman container with only /dev/kvm passed through" >&2
+    exit 1
+fi
+if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+    echo "The container cannot open /dev/kvm. Use crun with the KVM group or a user-owned KVM device." >&2
+    exit 1
+fi
+
+cache=$PWD/.cache/venus-ci
+logs=$cache/results/$mode
+mkdir -p "$logs"
+# Prevent concurrent runs from writing to the same cached sources and output files.
+exec 9>"$cache/check.lock"
+flock 9
+export CARGO_HOME="$cache/cargo"
+export CARGO_TARGET_DIR="$cache/target"
+export CARGO_NET_GIT_FETCH_WITH_CLI=true
+
+checkout() {
+    local directory=$1 url=$2 revision=$3
+    git init -q "$directory"
+    if [[ "$(git -C "$directory" rev-parse --verify HEAD 2>/dev/null || true)" != "$revision" ]]; then
+        git -C "$directory" fetch --depth=1 "$url" "$revision"
+        git -C "$directory" checkout --detach FETCH_HEAD
+    fi
+}
+
+crosvm_source=$cache/crosvm
+checkout "$crosvm_source" https://github.com/google/crosvm.git f4ef01fabd83f3c7ac8db34cace20d893a059347
+git -C "$crosvm_source" submodule update --init --depth 1 third_party/minijail
+cargo build --locked --manifest-path "$crosvm_source/Cargo.toml" --bin crosvm \
+    --no-default-features --features gpu
+cargo build --locked -p vvv-bridge
+
+shopt -s nullglob
+lavapipe=(/usr/share/vulkan/icd.d/lvp_icd*.json)
+[[ ${#lavapipe[@]} == 1 ]] || { echo "Expected one Lavapipe ICD manifest" >&2; exit 1; }
+initrd=$cache/$mode.img
+boot=(tools/venus-ci/boot --bridge "$CARGO_TARGET_DIR/debug/vvv-bridge"
+      --crosvm "$CARGO_TARGET_DIR/debug/crosvm" --kernel /vmlinuz
+      --initrd "$initrd" --lavapipe "${lavapipe[0]}")
+
+if [[ "$mode" == smoke ]]; then
+    tools/venus-ci/initramfs "$initrd"
+    exec "${boot[@]}" --logs "$logs"
+fi
+
+virgl_pin=$(awk '/^Last-synced virglrenderer commit:/ { print $NF }' vendor/venus-protocol/UPSTREAM)
+virgl_source=$cache/virglrenderer-$virgl_pin
+checkout "$virgl_source" https://gitlab.freedesktop.org/virgl/virglrenderer.git "$virgl_pin"
+patch="$PWD/tools/venus-ci/virgl-cpu-shm.patch"
+if ! git -C "$virgl_source" apply --reverse --check "$patch" 2>/dev/null; then
+    git -C "$virgl_source" apply "$patch"
+fi
+virgl_build=$cache/virgl-build-$virgl_pin
+if [[ ! -f "$virgl_build/build.ninja" ]]; then
+    meson setup "$virgl_build" "$virgl_source" -Dbuildtype=release -Dvrend=false \
+        -Dplatforms=[] -Dvenus=true -Drender-server-mode=thread -Drender-server-worker=thread \
+        -Dtests=false
+fi
+meson compile -C "$virgl_build"
+
+cts_source=$cache/cts-source
+cts_build=$cache/cts-build
+if [[ ! -f "$cts_source/CMakeLists.txt" ]]; then
+    cts_archive=$cache/cts.tar.gz
+    curl -fLSs --retry 3 https://codeload.github.com/KhronosGroup/VK-GL-CTS/tar.gz/refs/tags/vulkan-cts-1.4.3.0 \
+        -o "$cts_archive"
+    echo "a32bcfd80461c3c629c3bd53e5e4ab04b741ad7036ae9e4a4b49e1839ec4467c  $cts_archive" | sha256sum --check
+    mkdir -p "$cts_source"
+    tar -xf "$cts_archive" --strip-components=1 -C "$cts_source"
+fi
+if [[ ! -f "$cts_build/build.ninja" ]]; then
+    (cd "$cts_source" && python3 external/fetch_sources.py)
+    case "$(uname -m)" in
+        x86_64) cts_cpu=DE_CPU_X86_64 ;;
+        aarch64) cts_cpu=DE_CPU_ARM_64 ;;
+        *) echo "Unsupported CTS architecture: $(uname -m)" >&2; exit 1 ;;
+    esac
+    cmake -S "$cts_source" -B "$cts_build" -G Ninja -DDEQP_TARGET=vulkan_headless \
+        -DDE_CPU="$cts_cpu" -DSELECTED_BUILD_TARGETS=deqp-vk -DCMAKE_BUILD_TYPE=Release \
+        '-DCMAKE_CXX_FLAGS_RELEASE=-O1 -DNDEBUG'
+fi
+cmake --build "$cts_build" --target deqp-vk --parallel "${VVV_CI_BUILD_JOBS:-$(nproc)}"
+tools/venus-ci/initramfs "$initrd" "$cts_build/external/vulkancts/modules/vulkan"
+
+status=0
+"${boot[@]}" --logs "$logs/rust" --timeout 600 || status=1
+"${boot[@]}" --logs "$logs/virgl" --timeout 600 \
+    --virgl-library "$virgl_build/src/libvirglrenderer.so.1" || status=1
+tools/venus-ci/compare tools/venus-ci/cts-cases.txt "$logs/rust/guest.log" \
+    "$logs/virgl/guest.log" "$logs/report.json" || status=1
+exit "$status"

@@ -10,6 +10,21 @@ The initial run downloads a Rust toolchain image, libclang and the locked Cargo 
 
 `./build.sh` also works with a native Rust toolchain and libclang. It selects the existing workspace toolchain when available. The host GPU checks below require native binaries compatible with the host system libraries.
 
+## CPU-only Venus verification
+
+On a Linux runner with Podman and access to `/dev/kvm`, run:
+
+```sh
+tools/venus-ci/run smoke
+tools/venus-ci/run cts
+```
+
+The Podman image pins Mesa for both the guest Venus driver and the host Lavapipe ICD. The container receives `/dev/kvm` and no graphics devices, including `/dev/udmabuf`. Rootless Podman needs permission to open KVM inside the container. For group-based host permissions, use the crun runtime with the KVM supplementary group. GitHub Actions assigns its KVM device to the runner user.
+
+The smoke job runs on every PR. It boots a small initramfs in crosvm over the same vhost-user GPU transport as the launcher, with only the Rust backend selected. The guest verifies the Venus/Lavapipe device, dispatches a compute shader, waits for a fence, checks all 128 output words, and destroys its Vulkan objects. The runner requires the guest and bridge to shut down cleanly.
+
+Before a Venus upstream sync, run the CTS job locally or dispatch **Compare Venus backends** from Actions. Protocol snapshot PRs also trigger it automatically. It boots the same guest and runs the checked-in Vulkan CTS case list twice, once per renderer. The reference build uses the virglrenderer revision recorded in `vendor/venus-protocol/UPSTREAM` and a small host-memory adaptation for the vvv vhost-user frontend, which maps shared files. The comparison fails for missing cases, divergent statuses, and failures on either backend. It reports extension and device-property differences for review. Logs and the per-case JSON report are saved in `.cache/venus-ci/results/`. The first CTS run builds the pinned Khronos executable from source.
+
 ## Host prerequisites for zero-copy DMA-BUF capture
 
 Stock crosvm and unmodified virglrenderer export guest scanouts as Linux DMA-BUFs over Wayland `zwp_linux_dmabuf_v1`. On NVIDIA Linux hosts (including DGX Spark / GB10), host DMA-BUF export requires:

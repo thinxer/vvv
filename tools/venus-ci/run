@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+mode=${1:-smoke}
+case "$mode" in smoke|cts) ;; *) echo "usage: tools/venus-ci/run [smoke|cts]" >&2; exit 2 ;; esac
+if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then
+    echo "Venus CI requires read/write access to /dev/kvm" >&2
+    exit 1
+fi
+
+tools/podman build -t localhost/vvv-venus-ci -f tools/venus-ci/Containerfile tools/venus-ci
+mkdir -p .cache/venus-ci
+groups=()
+if [[ "$(tools/podman info --format '{{.Host.OCIRuntime.Name}}')" == crun ]]; then
+    groups=(--group-add keep-groups)
+fi
+exec tools/podman run --rm --userns keep-id "${groups[@]}" --device /dev/kvm \
+    -e VVV_CI_BUILD_JOBS -v "$PWD:/workspace" localhost/vvv-venus-ci tools/venus-ci/check "$mode"

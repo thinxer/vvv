@@ -8,3 +8,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: tools/verify/run
+  venus-lavapipe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Grant the container user access to KVM
+        run: sudo chown "$(id -u)" /dev/kvm
+      - run: tools/venus-ci/run smoke
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: venus-lavapipe
+          path: .cache/venus-ci/results/smoke/
+          include-hidden-files: true

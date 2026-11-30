@@ -1,0 +1,17 @@
+diff --git a/src/venus/vkr_device_memory.c b/src/venus/vkr_device_memory.c
+--- a/src/venus/vkr_device_memory.c
++++ b/src/venus/vkr_device_memory.c
+@@ -510,7 +510,12 @@ vkr_fix_mappable_info(struct vkr_device *dev,
+    const bool force_udmabuf_import = physical_dev->udmabuf_dev_fd >= 0;
+    const bool support_export = physical_dev->is_dma_buf_fd_export_supported ||
+                                physical_dev->is_opaque_fd_export_supported;
++   /* The vvv vhost-user frontend maps shared files directly. Opaque Vulkan
++    * handles would require importing them into Vulkan in the frontend. */
++   const bool cpu_needs_shm =
++      physical_dev->properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU &&
++      !physical_dev->is_dma_buf_fd_export_supported;
+    const bool use_host_ptr_import =
+-      physical_dev->EXT_external_memory_host && !support_export;
++      physical_dev->EXT_external_memory_host && (!support_export || cpu_needs_shm);
+
+    if (force_udmabuf_import) {
