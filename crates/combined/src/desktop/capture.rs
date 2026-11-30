@@ -24,6 +24,7 @@ struct GuestCapture {
     hotspots: HashMap<u64, (u16, u16)>,
     dmabuf: Option<DmabufImporter>,
     dmabuf_logged: bool,
+    shm_logged: bool,
     screen: Arc<Screen>,
 }
 
@@ -114,15 +115,21 @@ impl GuestCapture {
                 timestamp_ns,
                 pixels,
             } => {
-                if self.dmabuf.is_some() {
-                    bail!(
-                        "received SHM scanout while DMA-BUF capture is required; pass --shm to allow CPU frame copies"
+                if self.dmabuf.is_some() && !self.shm_logged {
+                    self.shm_logged = true;
+                    tracing::info!(
+                        width,
+                        height,
+                        "received 2D SHM scanout frame (boot/console)"
                     );
                 }
                 if let Ok(buffer) = DmabufBuffer::from_bgrx(width, height, pixels) {
                     self.screen
                         .commit(scanout_id, buffer, Duration::from_nanos(timestamp_ns));
                 }
+            }
+            BridgeEvent::DisplayConfig { dpi, .. } => {
+                self.screen.display_dpi.store(dpi, Ordering::Release);
             }
         }
         Ok(())
@@ -172,6 +179,7 @@ impl Capture {
             hotspots: HashMap::new(),
             dmabuf,
             dmabuf_logged: false,
+            shm_logged: false,
             screen,
         };
         let (tx, rx) = tokio::sync::oneshot::channel();

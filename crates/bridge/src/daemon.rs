@@ -1,6 +1,7 @@
-//! Single-threaded poll daemon bridging crosvm sockets to restartable `vvv-combined` streamers.
+//! Single-threaded poll daemon bridging crosvm vhost-user-gpu + virtio-input sockets to restartable `vvv-combined` streamers.
 use crate::protocol::{
-    self, HEADER_LEN, InputDevice, MAX_INPUT_PAYLOAD, OutMsg, TAG_INPUT, decode_header,
+    self, HEADER_LEN, InputDevice, MAX_INPUT_PAYLOAD, OutMsg, TAG_INPUT, TAG_RESIZE,
+    decode_header, decode_u32,
 };
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::{
@@ -15,7 +16,8 @@ use std::{
     rc::Rc,
     sync::atomic::{AtomicBool, Ordering},
 };
-use wayland_capture::{CaptureMode, CaptureSink, Dmabuf, WaylandServer};
+use vhost_gpu::{DisplaySink, DmabufInfo, VhostGpuServer};
+use wayland_capture::Dmabuf;
 
 const MAX_CONTROL_QUEUE: usize = 256;
 
@@ -115,6 +117,7 @@ struct BridgeState {
     live_dmabufs: BTreeMap<u64, LiveDmabuf>,
     live_scanouts: BTreeMap<u32, LiveScanout>,
     live_cursor: Option<LiveCursor>,
+    display_config: (u32, u32, u32),
     mouse_stream: Option<UnixStream>,
     keyboard_stream: Option<UnixStream>,
     pressed_keys: BTreeSet<u16>,
@@ -128,6 +131,7 @@ impl BridgeState {
             live_dmabufs: BTreeMap::new(),
             live_scanouts: BTreeMap::new(),
             live_cursor: None,
+            display_config: (1280, 720, 96),
             mouse_stream: None,
             keyboard_stream: None,
             pressed_keys: BTreeSet::new(),
@@ -142,6 +146,9 @@ impl BridgeState {
         }
         stream.set_nonblocking(true)?;
         let mut conn = StreamerConn::new(stream);
+        let (w, h, dpi) = self.display_config;
+        conn.out_queue
+            .push_back(protocol::encode_display_config(w, h, dpi));
         for (&buf_id, live) in &self.live_dmabufs {
             let dup = live.fd.try_clone()?;
             conn.out_queue
@@ -242,9 +249,15 @@ impl BridgeState {
         }
     }
 
-    fn read_streamer_input(&mut self) {
+    fn set_display_config(&mut self, width: u32, height: u32, dpi: u32) {
+        self.display_config = (width, height, dpi);
+        self.enqueue_control(protocol::encode_display_config(width, height, dpi));
+    }
+
+    fn read_streamer_input(&mut self) -> Vec<(u32, u32, u32)> {
         let mut disconnect = false;
         let mut events = Vec::new();
+        let mut resizes = Vec::new();
         if let Some(conn) = &mut self.streamer {
             let mut tmp = [0u8; 4096];
             loop {
@@ -269,30 +282,61 @@ impl BridgeState {
                         disconnect = true;
                         break;
                     };
-                    if tag != TAG_INPUT || len == 0 || len > MAX_INPUT_PAYLOAD || len % 8 != 0 {
-                        disconnect = true;
-                        break;
+                    match tag {
+                        TAG_INPUT => {
+                            if len == 0 || len > MAX_INPUT_PAYLOAD || len % 8 != 0 {
+                                disconnect = true;
+                                break;
+                            }
+                            let Ok(device) = InputDevice::from_flags(flags) else {
+                                disconnect = true;
+                                break;
+                            };
+                            if conn.read_buf.len() < HEADER_LEN + len {
+                                break;
+                            }
+                            let payload = conn.read_buf[HEADER_LEN..HEADER_LEN + len].to_vec();
+                            conn.read_buf.drain(..HEADER_LEN + len);
+                            events.push((device, payload));
+                        }
+                        TAG_RESIZE => {
+                            if flags != 0 || len != 12 {
+                                disconnect = true;
+                                break;
+                            }
+                            if conn.read_buf.len() < HEADER_LEN + len {
+                                break;
+                            }
+                            let p = &conn.read_buf[HEADER_LEN..HEADER_LEN + len];
+                            let w = decode_u32(&p[0..4]);
+                            let h = decode_u32(&p[4..8]);
+                            let dpi = decode_u32(&p[8..12]);
+                            conn.read_buf.drain(..HEADER_LEN + len);
+                            if !(320..=7680).contains(&w)
+                                || !(200..=4320).contains(&h)
+                                || !(48..=768).contains(&dpi)
+                            {
+                                disconnect = true;
+                                break;
+                            }
+                            resizes.push((w, h, dpi));
+                        }
+                        _ => {
+                            disconnect = true;
+                            break;
+                        }
                     }
-                    let Ok(device) = InputDevice::from_flags(flags) else {
-                        disconnect = true;
-                        break;
-                    };
-                    if conn.read_buf.len() < HEADER_LEN + len {
-                        break;
-                    }
-                    let payload = conn.read_buf[HEADER_LEN..HEADER_LEN + len].to_vec();
-                    conn.read_buf.drain(..HEADER_LEN + len);
-                    events.push((device, payload));
                 }
             }
         }
         if disconnect {
             self.disconnect_streamer();
-            return;
+            return Vec::new();
         }
         for (device, payload) in events {
             self.forward_input(device, &payload);
         }
+        resizes
     }
 
     fn forward_input(&mut self, device: InputDevice, payload: &[u8]) {
@@ -467,43 +511,34 @@ struct BridgeSink {
     state: Rc<RefCell<BridgeState>>,
 }
 
-impl CaptureSink for BridgeSink {
-    fn frame(&mut self, display: u32, width: u32, height: u32, pixels: Vec<u8>) {
+impl DisplaySink for BridgeSink {
+    fn frame_shm(&mut self, display: u32, width: u32, height: u32, pixels: Vec<u8>) {
         self.state
             .borrow_mut()
             .frame_shm(display, width, height, pixels);
     }
 
-    fn cursor(&mut self, width: u32, height: u32, pixels: &[u8], x: i32, y: i32) {
+    fn cursor_shm(&mut self, width: u32, height: u32, pixels: &[u8], x: i32, y: i32) {
         self.state.borrow_mut().cursor_shm(width, height, pixels, x, y);
     }
 
-    fn stopped(&self) -> bool {
-        false
+    fn import_dmabuf(&mut self, id: u64, dmabuf: &DmabufInfo, fd: BorrowedFd<'_>) -> io::Result<()> {
+        let converted = Dmabuf {
+            width: dmabuf.width,
+            height: dmabuf.height,
+            fourcc: dmabuf.fourcc,
+            stride: dmabuf.stride,
+            offset: dmabuf.offset,
+            modifier: dmabuf.modifier,
+        };
+        self.state.borrow_mut().import_dmabuf(id, &converted, fd)
     }
 
-    fn import_dmabuf(&mut self, id: u64, dmabuf: &Dmabuf, fd: BorrowedFd<'_>) -> io::Result<()> {
-        self.state.borrow_mut().import_dmabuf(id, dmabuf, fd)
-    }
-
-    fn frame_dmabuf(
-        &mut self,
-        display: u32,
-        id: u64,
-        _dmabuf: &Dmabuf,
-        _fd: BorrowedFd<'_>,
-    ) -> io::Result<()> {
+    fn frame_dmabuf(&mut self, display: u32, id: u64) -> io::Result<()> {
         self.state.borrow_mut().frame_dmabuf(display, id)
     }
 
-    fn cursor_dmabuf(
-        &mut self,
-        id: u64,
-        _dmabuf: &Dmabuf,
-        _fd: BorrowedFd<'_>,
-        x: i32,
-        y: i32,
-    ) -> io::Result<()> {
+    fn cursor_dmabuf(&mut self, id: u64, x: i32, y: i32) -> io::Result<()> {
         self.state.borrow_mut().cursor_dmabuf(id, x, y)
     }
 
@@ -549,26 +584,20 @@ fn accept_latest(listener: &UnixListener, slot: &mut Option<UnixStream>) -> io::
 
 pub fn run(session_dir: &Path, shm: bool, stop: &AtomicBool) -> Result<(), Box<dyn Error>> {
     let dir = std::path::absolute(session_dir)?;
-    let state = Rc::new(RefCell::new(BridgeState::new()));
-    let mode = if shm {
-        CaptureMode::Shm
-    } else {
-        CaptureMode::Bridge
-    };
+    let gpu_path = dir.join("gpu.sock");
+    let mut vhost_gpu = VhostGpuServer::bind(gpu_path.clone(), shm)?;
 
-    // Acquire Wayland's exclusive lock first before replacing any sibling sockets.
-    let mut wayland = WaylandServer::bind(
-        dir.join("frames.sock"),
-        mode,
-        BridgeSink {
-            state: state.clone(),
-        },
-    )?;
+    let state = Rc::new(RefCell::new(BridgeState::new()));
+    state.borrow_mut().display_config = vhost_gpu.display_config();
+    let mut sink = BridgeSink {
+        state: state.clone(),
+    };
 
     let mouse_path = dir.join("mouse.sock");
     let keyboard_path = dir.join("keyboard.sock");
     let streamer_path = dir.join("streamer.sock");
     let _cleanup = SocketCleanup(vec![
+        gpu_path,
         mouse_path.clone(),
         keyboard_path.clone(),
         streamer_path.clone(),
@@ -584,31 +613,30 @@ pub fn run(session_dir: &Path, shm: bool, stop: &AtomicBool) -> Result<(), Box<d
         tv_nsec: 100_000_000,
     };
 
-    while !stop.load(Ordering::Acquire) && !wayland.guest_exited() {
+    while !stop.load(Ordering::Acquire) && !vhost_gpu.guest_exited() {
         let (streamer_in, streamer_out) = {
             let st = state.borrow();
-            let wl_listener = wayland.listener_fd();
-            let wl_display = wayland.display_fd();
-            let mut fds = Vec::with_capacity(6);
-            fds.push(PollFd::new(&wl_listener, PollFlags::IN));
-            fds.push(PollFd::new(&wl_display, PollFlags::IN));
+            let mut fds = Vec::with_capacity(9);
+            vhost_gpu.push_poll_fds(&mut fds);
             fds.push(PollFd::new(&mouse_listener, PollFlags::IN));
             fds.push(PollFd::new(&keyboard_listener, PollFlags::IN));
             fds.push(PollFd::new(&streamer_listener, PollFlags::IN));
-            if let Some(conn) = &st.streamer {
+            let streamer_idx = st.streamer.as_ref().map(|conn| {
+                let idx = fds.len();
                 let mut flags = PollFlags::IN;
                 if conn.has_pending_output() {
                     flags |= PollFlags::OUT;
                 }
                 fds.push(PollFd::new(&conn.stream, flags));
-            }
+                idx
+            });
             if let Err(err) = poll(&mut fds, Some(&timeout)) {
                 if err == rustix::io::Errno::INTR {
                     continue;
                 }
                 return Err(err.into());
             }
-            if let Some(sfd) = fds.get(5) {
+            if let Some(sfd) = streamer_idx.and_then(|i| fds.get(i)) {
                 let rev = sfd.revents();
                 (
                     rev.intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR),
@@ -619,16 +647,26 @@ pub fn run(session_dir: &Path, shm: bool, stop: &AtomicBool) -> Result<(), Box<d
             }
         };
 
-        {
+        let resizes = {
             let mut st = state.borrow_mut();
             accept_latest(&mouse_listener, &mut st.mouse_stream)?;
             accept_latest(&keyboard_listener, &mut st.keyboard_stream)?;
             if streamer_in {
-                st.read_streamer_input();
+                st.read_streamer_input()
+            } else {
+                Vec::new()
+            }
+        };
+
+        for (w, h, dpi) in resizes {
+            if let Err(err) = vhost_gpu.resize(w, h, dpi) {
+                eprintln!("vvv-bridge: display resize to {w}x{h}@{dpi} failed: {err}");
+            } else {
+                state.borrow_mut().set_display_config(w, h, dpi);
             }
         }
 
-        wayland.poll_once()?;
+        vhost_gpu.poll_once(&mut sink)?;
 
         {
             let mut st = state.borrow_mut();
@@ -711,15 +749,17 @@ mod tests {
         st.connect_streamer(tx)?;
 
         let msgs = drain_available(&rx)?;
-        assert_eq!(msgs.len(), 3);
-        assert_eq!(msgs[0].0, protocol::TAG_IMPORT_DMABUF);
-        assert_eq!(protocol::decode_u64(&msgs[0].2[0..8]), 7);
-        assert!(msgs[0].3.is_some());
-        assert_eq!(msgs[1].0, protocol::TAG_PRESENT);
-        assert_eq!(protocol::decode_u32(&msgs[1].2[0..4]), 0);
-        assert_eq!(protocol::decode_u64(&msgs[1].2[4..12]), 7);
-        assert_eq!(msgs[2].0, protocol::TAG_CURSOR_DMABUF);
-        assert_eq!(protocol::decode_u64(&msgs[2].2[0..8]), 7);
+        assert_eq!(msgs.len(), 4);
+        assert_eq!(msgs[0].0, protocol::TAG_DISPLAY_CONFIG);
+        assert_eq!(protocol::decode_u32(&msgs[0].2[0..4]), 1280);
+        assert_eq!(msgs[1].0, protocol::TAG_IMPORT_DMABUF);
+        assert_eq!(protocol::decode_u64(&msgs[1].2[0..8]), 7);
+        assert!(msgs[1].3.is_some());
+        assert_eq!(msgs[2].0, protocol::TAG_PRESENT);
+        assert_eq!(protocol::decode_u32(&msgs[2].2[0..4]), 0);
+        assert_eq!(protocol::decode_u64(&msgs[2].2[4..12]), 7);
+        assert_eq!(msgs[3].0, protocol::TAG_CURSOR_DMABUF);
+        assert_eq!(protocol::decode_u64(&msgs[3].2[0..8]), 7);
         Ok(())
     }
 
@@ -754,12 +794,13 @@ mod tests {
         assert_eq!(
             tags,
             vec![
+                protocol::TAG_DISPLAY_CONFIG,
                 protocol::TAG_IMPORT_DMABUF,
                 protocol::TAG_IMPORT_DMABUF,
                 protocol::TAG_DESTROY_DMABUF
             ]
         );
-        assert_eq!(protocol::decode_u64(&msgs[2].2[0..8]), 1);
+        assert_eq!(protocol::decode_u64(&msgs[3].2[0..8]), 1);
 
         // New Present on buffer 2 still delivers normally.
         st.frame_dmabuf(0, 2)?;
@@ -768,6 +809,38 @@ mod tests {
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].0, protocol::TAG_PRESENT);
         assert_eq!(protocol::decode_u64(&msgs[0].2[4..12]), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn decodes_resize_and_replays_display_config() -> io::Result<()> {
+        let mut st = BridgeState::new();
+        let (tx, rx) = UnixStream::pair()?;
+        rx.set_nonblocking(true)?;
+        st.connect_streamer(tx)?;
+        let initial = drain_available(&rx)?;
+        assert_eq!(initial.len(), 1);
+        assert_eq!(initial[0].0, protocol::TAG_DISPLAY_CONFIG);
+
+        protocol::send_msg_blocking(rx.as_fd(), protocol::encode_resize(864, 1024, 192))?;
+        let resizes = st.read_streamer_input();
+        assert_eq!(resizes, vec![(864, 1024, 192)]);
+        st.set_display_config(864, 1024, 192);
+        st.flush_streamer();
+        let msgs = drain_available(&rx)?;
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].0, protocol::TAG_DISPLAY_CONFIG);
+        assert_eq!(protocol::decode_u32(&msgs[0].2[0..4]), 864);
+        assert_eq!(protocol::decode_u32(&msgs[0].2[4..8]), 1024);
+        assert_eq!(protocol::decode_u32(&msgs[0].2[8..12]), 192);
+
+        let (tx2, rx2) = UnixStream::pair()?;
+        rx2.set_nonblocking(true)?;
+        st.connect_streamer(tx2)?;
+        let replay = drain_available(&rx2)?;
+        assert_eq!(replay.len(), 1);
+        assert_eq!(replay[0].0, protocol::TAG_DISPLAY_CONFIG);
+        assert_eq!(protocol::decode_u32(&replay[0].2[0..4]), 864);
         Ok(())
     }
 

@@ -17,6 +17,17 @@ const AR24: u32 = u32::from_le_bytes(*b"AR24");
 const XR24: u32 = u32::from_le_bytes(*b"XR24");
 const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
 
+/// NVIDIA CUDA EGL interop (`cuGraphicsEGLRegisterImage`) rejects opaque
+/// XRGB/XBGR fourccs (`XR24`/`XB24`) with `CUDA_ERROR_INVALID_VALUE`, while
+/// accepting their identical-layout alpha counterparts (`AR24`/`AB24`).
+fn egl_fourcc_for_cuda(fourcc: u32) -> u32 {
+    match fourcc {
+        XR24 => AR24,
+        XB24 => AB24,
+        other => other,
+    }
+}
+
 const EGL_NONE: c_int = 0x3038;
 const EGL_VENDOR: c_int = 0x3053;
 const EGL_HEIGHT: c_int = 0x3056;
@@ -242,9 +253,16 @@ impl ImportedDmabuf {
             ok((self.cuda.copy)(&copy), "DMA-BUF host readback")?;
             ok((self.cuda.sync)(), "DMA-BUF host readback sync")?;
         }
-        if !self.is_bgra() {
+        let opaque = matches!(self.fourcc, XR24 | XB24);
+        if !self.is_bgra() || opaque {
+            let swizzle = !self.is_bgra();
             for px in data.chunks_exact_mut(4) {
-                px.swap(0, 2);
+                if swizzle {
+                    px.swap(0, 2);
+                }
+                if opaque {
+                    px[3] = 255;
+                }
             }
         }
         Ok(data)
@@ -313,7 +331,7 @@ impl DmabufImporter {
             EGL_HEIGHT,
             height as c_int,
             EGL_LINUX_DRM_FOURCC_EXT,
-            fourcc as c_int,
+            egl_fourcc_for_cuda(fourcc) as c_int,
             EGL_DMA_BUF_PLANE0_FD_EXT,
             fd.as_raw_fd(),
             EGL_DMA_BUF_PLANE0_OFFSET_EXT,
@@ -456,5 +474,18 @@ impl DmabufImporter {
 
     pub fn remove(&mut self, id: u64) {
         self.buffers.remove(&id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remaps_opaque_fourcc_for_cuda_egl_interop() {
+        assert_eq!(egl_fourcc_for_cuda(XR24), AR24);
+        assert_eq!(egl_fourcc_for_cuda(XB24), AB24);
+        assert_eq!(egl_fourcc_for_cuda(AR24), AR24);
+        assert_eq!(egl_fourcc_for_cuda(AB24), AB24);
     }
 }

@@ -1,7 +1,6 @@
 #!/bin/bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-GPU_ARGS="${CROSVM_GPU_ARGS:-backend=2d,displays=[[mode=windowed[1280,720],dpi=[96,96]]]}"
 KERNEL="${CROSVM_KERNEL:-$ROOT/guest/vmlinux-stable.elf}"
 DISK="${CROSVM_DISK:-$ROOT/guest/alpine-arm64.img}"
 CPUS="${CROSVM_CPUS:-2}"
@@ -16,7 +15,20 @@ if [ -n "${CROSVM_MOUSE_SOCK:-}" ]; then
 fi
 KEYBOARD_ARGS=(--display-window-keyboard)
 if [ -n "${CROSVM_KEYBOARD_SOCK:-}" ]; then
-  KEYBOARD_ARGS+=(--input "keyboard[path=$CROSVM_KEYBOARD_SOCK]")
+  KEYBOARD_ARGS=(--input "keyboard[path=$CROSVM_KEYBOARD_SOCK]")
+fi
+GPU_ARGS=()
+if [ -n "${CROSVM_VHOST_GPU_SOCK:-}" ]; then
+  GPU_ARGS=(--vhost-user "type=gpu,socket=$CROSVM_VHOST_GPU_SOCK,max-queue-size=256")
+  case "$CMDLINE" in
+    *MESA_LOADER_DRIVER_OVERRIDE=*) ;;
+    *) CMDLINE="$CMDLINE systemd.setenv=MESA_LOADER_DRIVER_OVERRIDE=zink" ;;
+  esac
+else
+  GPU_ARGS=(
+    --gpu "${CROSVM_GPU_ARGS:-backend=2d,displays=[[mode=windowed[1280,720],dpi=[96,96]]]}"
+    --wayland-sock "${CROSVM_WAYLAND_SOCK:-$ROOT/guest/frames.sock}"
+  )
 fi
 initrd_args=()
 if [[ -n ${CROSVM_INITRD-"$ROOT/guest/initramfs-arm64.img"} ]]; then
@@ -29,8 +41,7 @@ exec "${CROSVM_BIN:-$ROOT/crosvm/target/debug/crosvm}" run \
   --mem "$MEM" \
   --block "$DISK" \
   "${initrd_args[@]}" \
-  --gpu "$GPU_ARGS" \
-  --wayland-sock "${CROSVM_WAYLAND_SOCK:-$ROOT/guest/frames.sock}" \
+  "${GPU_ARGS[@]}" \
   "${KEYBOARD_ARGS[@]}" \
   "${MOUSE_ARGS[@]}" \
   -p "$CMDLINE" \

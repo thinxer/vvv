@@ -88,8 +88,12 @@ async fn serve_inner(
         input.clone(),
         vvv_bridge::InputDevice::Keyboard,
     ));
-    let (_capture, mut capture_end) =
-        desktop::Capture::start(args.socket.clone(), args.shm, screen.clone(), input)?;
+    let (_capture, mut capture_end) = desktop::Capture::start(
+        args.socket.clone(),
+        args.shm,
+        screen.clone(),
+        input.clone(),
+    )?;
     tracing::info!(socket = %args.socket.display(), "waiting for guest scanout");
     tokio::pin!(shutdown);
     while screen.size() == (0, 0) {
@@ -98,10 +102,7 @@ async fn serve_inner(
         _ = tokio::time::sleep(Duration::from_millis(100)) => {} }
     }
     let (w, h) = screen.size();
-    let display = Arc::new(resize::GuestDisplay::new(
-        screen.clone(),
-        args.socket.with_file_name("crosvm.sock"),
-    ));
+    let display = Arc::new(resize::GuestDisplay::new(screen.clone(), input));
     #[cfg(feature = "combined")]
     let seat = Arc::new(vvv_session::ViewerSeat::default());
     #[cfg(feature = "combined")]

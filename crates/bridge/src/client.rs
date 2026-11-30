@@ -1,8 +1,8 @@
 //! Streamer-side client for `vvv-bridge`'s `streamer.sock`.
 use crate::protocol::{
     self, InputDevice, TAG_CURSOR_DMABUF, TAG_CURSOR_HIDE, TAG_CURSOR_SHM, TAG_DESTROY_DMABUF,
-    TAG_IMPORT_DMABUF, TAG_PRESENT, TAG_SCANOUT_REMOVED, TAG_SHM_FRAME, decode_i32, decode_u32,
-    decode_u64,
+    TAG_DISPLAY_CONFIG, TAG_IMPORT_DMABUF, TAG_PRESENT, TAG_SCANOUT_REMOVED, TAG_SHM_FRAME,
+    decode_i32, decode_u32, decode_u64,
 };
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::{
@@ -52,6 +52,11 @@ pub enum BridgeEvent {
         timestamp_ns: u64,
         pixels: Vec<u8>,
     },
+    DisplayConfig {
+        width: u32,
+        height: u32,
+        dpi: u32,
+    },
 }
 
 /// Thread-safe sender for forwarding keyboard and tablet input events to `vvv-bridge`.
@@ -88,6 +93,19 @@ impl InputSender {
             return Ok(());
         };
         let msg = protocol::encode_input(device, payload);
+        if let Err(err) = protocol::send_msg_blocking(stream.as_fd(), msg) {
+            *guard = None;
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    pub fn resize(&self, width: u32, height: u32, dpi: u32) -> io::Result<()> {
+        let mut guard = self.stream.lock().unwrap();
+        let stream = guard
+            .as_ref()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "bridge disconnected"))?;
+        let msg = protocol::encode_resize(width, height, dpi);
         if let Err(err) = protocol::send_msg_blocking(stream.as_fd(), msg) {
             *guard = None;
             return Err(err);
@@ -235,6 +253,16 @@ fn decode_event(tag: u8, payload: Vec<u8>, fd: Option<OwnedFd>) -> io::Result<Br
                 height,
                 timestamp_ns,
                 pixels,
+            })
+        }
+        TAG_DISPLAY_CONFIG => {
+            if payload.len() != 12 {
+                return Err(invalid("bad DisplayConfig payload size"));
+            }
+            Ok(BridgeEvent::DisplayConfig {
+                width: decode_u32(&payload[0..4]),
+                height: decode_u32(&payload[4..8]),
+                dpi: decode_u32(&payload[8..12]),
             })
         }
         other => Err(io::Error::new(

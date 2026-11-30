@@ -1,0 +1,479 @@
+diff --git a/src/venus/vkr_device.c b/src/venus/vkr_device.c
+index 7dac42a..dbd95ce 100644
+--- a/src/venus/vkr_device.c
++++ b/src/venus/vkr_device.c
+@@ -135,6 +135,7 @@ vkr_dispatch_vkCreateDevice(struct vn_dispatch_context *dispatch,
+    ext_count += physical_dev->KHR_external_memory_fd;
+    ext_count += physical_dev->EXT_external_memory_dma_buf;
+    ext_count += physical_dev->KHR_external_fence_fd;
++   ext_count += physical_dev->NV_linear_color_attachment;
+    if (ext_count > args->pCreateInfo->enabledExtensionCount) {
+       exts = malloc(sizeof(*exts) * ext_count);
+       if (!exts) {
+@@ -144,10 +145,13 @@ vkr_dispatch_vkCreateDevice(struct vn_dispatch_context *dispatch,
+ 
+       ext_count = 0;
+       bool has_external_memory_host = false;
++      bool has_linear_color_attachment = false;
+       for (uint32_t i = 0; i < args->pCreateInfo->enabledExtensionCount; i++) {
+          const char *name = args->pCreateInfo->ppEnabledExtensionNames[i];
+          if (!strcmp(name, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME))
+             has_external_memory_host = true;
++         if (!strcmp(name, VK_NV_LINEAR_COLOR_ATTACHMENT_EXTENSION_NAME))
++            has_linear_color_attachment = true;
+          exts[ext_count++] = name;
+       }
+ 
+@@ -161,6 +165,8 @@ vkr_dispatch_vkCreateDevice(struct vn_dispatch_context *dispatch,
+          exts[ext_count++] = "VK_EXT_external_memory_dma_buf";
+       if (physical_dev->KHR_external_fence_fd)
+          exts[ext_count++] = "VK_KHR_external_fence_fd";
++      if (physical_dev->NV_linear_color_attachment && !has_linear_color_attachment)
++         exts[ext_count++] = VK_NV_LINEAR_COLOR_ATTACHMENT_EXTENSION_NAME;
+ 
+       ((VkDeviceCreateInfo *)args->pCreateInfo)->ppEnabledExtensionNames = exts;
+       ((VkDeviceCreateInfo *)args->pCreateInfo)->enabledExtensionCount = ext_count;
+@@ -174,9 +180,20 @@ vkr_dispatch_vkCreateDevice(struct vn_dispatch_context *dispatch,
+       return;
+    }
+ 
++   VkPhysicalDeviceLinearColorAttachmentFeaturesNV linear_color_feat = {
++      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINEAR_COLOR_ATTACHMENT_FEATURES_NV,
++      .linearColorAttachment = VK_TRUE,
++   };
++   const void *orig_pnext = args->pCreateInfo->pNext;
++   if (physical_dev->NV_linear_color_attachment) {
++      linear_color_feat.pNext = (void *)orig_pnext;
++      ((VkDeviceCreateInfo *)args->pCreateInfo)->pNext = &linear_color_feat;
++   }
++
+    vn_replace_vkCreateDevice_args_handle(args);
+    args->ret = vk->CreateDevice(args->physicalDevice, args->pCreateInfo, NULL,
+                                 &dev->base.handle.device);
++   ((VkDeviceCreateInfo *)args->pCreateInfo)->pNext = orig_pnext;
+    if (args->ret != VK_SUCCESS) {
+       free(exts);
+       free(dev);
+diff --git a/src/venus/vkr_image.c b/src/venus/vkr_image.c
+index e1dee8e..cc3acc8 100644
+--- a/src/venus/vkr_image.c
++++ b/src/venus/vkr_image.c
+@@ -8,6 +8,65 @@
+ #include "vkr_image_gen.h"
+ #include "vkr_physical_device.h"
+ 
++static bool
++vkr_image_create_info_is_linear_mod_only(const VkImageCreateInfo *ci)
++{
++   if (ci->tiling == VK_IMAGE_TILING_LINEAR)
++      return true;
++   if (ci->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT) {
++      const VkImageDrmFormatModifierListCreateInfoEXT *mod_list = vkr_find_struct(
++         ci->pNext, VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT);
++      if (mod_list && mod_list->drmFormatModifierCount == 1 &&
++          mod_list->pDrmFormatModifiers && mod_list->pDrmFormatModifiers[0] == 0)
++         return true;
++      const VkImageDrmFormatModifierExplicitCreateInfoEXT *mod_exp = vkr_find_struct(
++         ci->pNext,
++         VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT);
++      if (mod_exp && mod_exp->drmFormatModifier == 0)
++         return true;
++   }
++   return false;
++}
++
++/* Host NVIDIA's VK_NV_linear_color_attachment requires >= 128-byte row pitch
++ * alignment (matching VK_IMAGE_TILING_LINEAR), but VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT
++ * with modifier 0 defaults to 32-byte pitch alignment and hits VK_ERROR_DEVICE_LOST
++ * when rendering to widths whose byte stride is not 128-byte aligned (e.g. 1360x900).
++ * Probe NVIDIA's VK_IMAGE_TILING_LINEAR pitch for the format/extent and enforce it
++ * via VkImageDrmFormatModifierExplicitCreateInfoEXT.
++ */
++static bool
++vkr_nv_probe_linear_row_pitch(struct vkr_device *dev,
++                              const VkImageCreateInfo *ci,
++                              VkDeviceSize *out_row_pitch)
++{
++   struct vn_device_proc_table *vk = &dev->proc_table;
++   VkImageCreateInfo probe_ci = *ci;
++   probe_ci.pNext = NULL;
++   probe_ci.flags = 0;
++   probe_ci.tiling = VK_IMAGE_TILING_LINEAR;
++   probe_ci.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
++
++   VkImage probe_img = VK_NULL_HANDLE;
++   if (vk->CreateImage(dev->base.handle.device, &probe_ci, NULL, &probe_img) !=
++       VK_SUCCESS)
++      return false;
++
++   const VkImageSubresource sub = {
++      .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
++      .mipLevel = 0,
++      .arrayLayer = 0,
++   };
++   VkSubresourceLayout lay = { 0 };
++   vk->GetImageSubresourceLayout(dev->base.handle.device, probe_img, &sub, &lay);
++   vk->DestroyImage(dev->base.handle.device, probe_img, NULL);
++
++   if (!lay.rowPitch)
++      return false;
++   *out_row_pitch = (lay.rowPitch + 127) & ~(VkDeviceSize)127;
++   return true;
++}
++
+ static void
+ vkr_dispatch_vkCreateImage(struct vn_dispatch_context *dispatch,
+                            struct vn_command_vkCreateImage *args)
+@@ -30,8 +89,68 @@ vkr_dispatch_vkCreateImage(struct vn_dispatch_context *dispatch,
+     * lack of a well-defined image layout.  But we never end up in that
+     * situation because the app does not consider the memory external.
+     */
+-
+-   vkr_image_create_and_add(dispatch->data, args);
++   struct vkr_device *dev = vkr_device_from_handle(args->device);
++   VkImageCreateInfo *ci = (VkImageCreateInfo *)args->pCreateInfo;
++   const bool strip_usage =
++      dev && ci && dev->physical_device->NV_linear_color_attachment &&
++      vkr_image_create_info_is_linear_mod_only(ci) &&
++      (ci->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) &&
++      (ci->usage & VKR_NV_LINEAR_UNSUPPORTED_USAGE_MASK);
++   VkImageUsageFlags orig_usage = 0;
++   if (strip_usage) {
++      orig_usage = ci->usage;
++      ci->usage &= ~VKR_NV_LINEAR_UNSUPPORTED_USAGE_MASK;
++   }
++
++   void *prev_mod_list = NULL;
++   const VkImageDrmFormatModifierListCreateInfoEXT *mod_list = NULL;
++   bool replaced_mod_list = false;
++   VkSubresourceLayout plane_layout = { 0 };
++   VkImageDrmFormatModifierExplicitCreateInfoEXT mod_explicit = { 0 };
++
++   if (dev && ci && dev->physical_device->NV_linear_color_attachment &&
++       ci->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT &&
++       (ci->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) &&
++       ci->imageType == VK_IMAGE_TYPE_2D && ci->mipLevels == 1 &&
++       ci->arrayLayers == 1 && ci->samples == VK_SAMPLE_COUNT_1_BIT) {
++      prev_mod_list = vkr_find_prev_struct(
++         ci, VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT);
++      if (prev_mod_list) {
++         mod_list = vkr_pnext_get_next(prev_mod_list);
++         VkDeviceSize aligned_pitch = 0;
++         if (mod_list && mod_list->drmFormatModifierCount == 1 &&
++             mod_list->pDrmFormatModifiers &&
++             mod_list->pDrmFormatModifiers[0] == 0 &&
++             vkr_nv_probe_linear_row_pitch(dev, ci, &aligned_pitch)) {
++            plane_layout = (VkSubresourceLayout){
++               .offset = 0,
++               .size = 0,
++               .rowPitch = aligned_pitch,
++               .arrayPitch = 0,
++               .depthPitch = 0,
++            };
++            mod_explicit = (VkImageDrmFormatModifierExplicitCreateInfoEXT){
++               .sType =
++                  VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
++               .pNext = mod_list->pNext,
++               .drmFormatModifier = 0,
++               .drmFormatModifierPlaneCount = 1,
++               .pPlaneLayouts = &plane_layout,
++            };
++            vkr_pnext_set_next(prev_mod_list, &mod_explicit);
++            replaced_mod_list = true;
++         }
++      }
++   }
++
++   struct vkr_image *img = vkr_image_create_and_add(dispatch->data, args);
++   if (replaced_mod_list)
++      vkr_pnext_set_next(prev_mod_list, mod_list);
++   if (strip_usage) {
++      ci->usage = orig_usage;
++      if (img)
++         img->stripped_nv_linear_usage = true;
++   }
+ }
+ 
+ static void
+@@ -176,7 +295,25 @@ static void
+ vkr_dispatch_vkCreateImageView(struct vn_dispatch_context *dispatch,
+                                struct vn_command_vkCreateImageView *args)
+ {
++   struct vkr_image *img =
++      args->pCreateInfo ? vkr_image_from_handle(args->pCreateInfo->image) : NULL;
++   VkImageViewUsageCreateInfo *usage_info = NULL;
++   VkImageUsageFlags orig_usage = 0;
++   if (img && img->stripped_nv_linear_usage) {
++      usage_info = vkr_find_struct(args->pCreateInfo->pNext,
++                                   VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO);
++      if (usage_info && (usage_info->usage & VKR_NV_LINEAR_UNSUPPORTED_USAGE_MASK)) {
++         orig_usage = usage_info->usage;
++         usage_info->usage &= ~VKR_NV_LINEAR_UNSUPPORTED_USAGE_MASK;
++      } else {
++         usage_info = NULL;
++      }
++   }
++
+    vkr_image_view_create_and_add(dispatch->data, args);
++
++   if (usage_info)
++      usage_info->usage = orig_usage;
+ }
+ 
+ static void
+diff --git a/src/venus/vkr_image.h b/src/venus/vkr_image.h
+index 70a9800..f5eca9b 100644
+--- a/src/venus/vkr_image.h
++++ b/src/venus/vkr_image.h
+@@ -10,6 +10,7 @@
+ 
+ struct vkr_image {
+    struct vkr_object base;
++   bool stripped_nv_linear_usage;
+ };
+ VKR_DEFINE_OBJECT_CAST(image, VK_OBJECT_TYPE_IMAGE, VkImage)
+ 
+diff --git a/src/venus/vkr_physical_device.c b/src/venus/vkr_physical_device.c
+index d4a128e..7432a11 100644
+--- a/src/venus/vkr_physical_device.c
++++ b/src/venus/vkr_physical_device.c
+@@ -11,6 +11,9 @@
+ #include "vkr_device.h"
+ #include "vkr_instance.h"
+ 
++#define VKR_PCI_VENDOR_ID_NVIDIA 0x10de
++#define VKR_PCI_VENDOR_ID_VIRTIO 0x1af4
++
+ #ifdef HAVE_LINUX_UDMABUF_H
+ #include <fcntl.h>
+ 
+@@ -328,6 +331,8 @@ vkr_physical_device_init_extensions(struct vkr_physical_device *physical_dev)
+          physical_dev->KHR_external_fence_fd = true;
+       else if (!strcmp(props->extensionName, "VK_EXT_external_memory_host"))
+          physical_dev->EXT_external_memory_host = true;
++      else if (!strcmp(props->extensionName, VK_NV_LINEAR_COLOR_ATTACHMENT_EXTENSION_NAME))
++         physical_dev->NV_linear_color_attachment = true;
+       else if (!strcmp(props->extensionName, "VK_KHR_portability_subset"))
+          physical_dev->KHR_portability_subset = true;
+ 
+@@ -357,6 +362,23 @@ vkr_physical_device_init_extensions(struct vkr_physical_device *physical_dev)
+          physical_dev->KHR_external_fence_fd = false;
+    }
+ 
++   if (physical_dev->NV_linear_color_attachment) {
++      if (!vk->GetPhysicalDeviceFeatures2 || !vk->GetPhysicalDeviceFormatProperties2) {
++         physical_dev->NV_linear_color_attachment = false;
++      } else {
++         VkPhysicalDeviceLinearColorAttachmentFeaturesNV lin_feat = {
++            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINEAR_COLOR_ATTACHMENT_FEATURES_NV,
++         };
++         VkPhysicalDeviceFeatures2 feat2 = {
++            .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
++            .pNext = &lin_feat,
++         };
++         vk->GetPhysicalDeviceFeatures2(handle, &feat2);
++         if (!lin_feat.linearColorAttachment)
++            physical_dev->NV_linear_color_attachment = false;
++      }
++   }
++
+    /* On macOS, VK_KHR_external_memory_fd is emulated with POSIX shm that is
+     * imported as host memory. Neither MoltenVK nor KosmicKrisp supports
+     * fd-based memory export natively.
+@@ -401,6 +423,13 @@ vkr_physical_device_init_properties(struct vkr_physical_device *physical_dev)
+ 
+    VkPhysicalDeviceProperties *props = &physical_dev->properties;
+    props->apiVersion = vkr_api_version_cap_minor(props->apiVersion, VKR_MAX_API_VERSION);
++   /* Mesa Venus vn_wsi_init() strips VK_EXT_physical_device_drm and DRM node
++    * properties whenever vendorID == 0x10de for non-gamescope apps, breaking
++    * vanilla guest Zink GBM render-node matching and KWin Vulkan validation.
++    * Remap vendorID while keeping deviceName, driverID, and driverVersion.
++    */
++   if (props->vendorID == VKR_PCI_VENDOR_ID_NVIDIA)
++      props->vendorID = VKR_PCI_VENDOR_ID_VIRTIO;
+ }
+ 
+ static inline void
+@@ -669,6 +698,75 @@ vkr_dispatch_vkGetPhysicalDeviceMemoryProperties(
+    *args->pMemoryProperties = physical_dev->memory_properties;
+ }
+ 
++static void
++vkr_physical_device_promote_linear_color_attachment(
++   struct vkr_physical_device *physical_dev,
++   VkPhysicalDevice handle,
++   VkFormat format,
++   VkFormatProperties *fp,
++   void *pNext)
++{
++   if (!physical_dev->NV_linear_color_attachment)
++      return;
++   if (!(fp->optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) ||
++       (fp->linearTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT))
++      return;
++
++   struct vn_physical_device_proc_table *vk = &physical_dev->proc_table;
++   VkFormatProperties3 probe_fp3 = {
++      .sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3,
++   };
++   VkFormatProperties2 probe_fp2 = {
++      .sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2,
++      .pNext = &probe_fp3,
++   };
++   vk->GetPhysicalDeviceFormatProperties2(handle, format, &probe_fp2);
++   if (!(probe_fp3.linearTilingFeatures &
++         VK_FORMAT_FEATURE_2_LINEAR_COLOR_ATTACHMENT_BIT_NV))
++      return;
++
++   const VkFormatFeatureFlags extra =
++      VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
++      (fp->optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT);
++   fp->linearTilingFeatures |= extra;
++
++   for (VkBaseOutStructure *s = pNext; s; s = s->pNext) {
++      switch (s->sType) {
++      case VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3: {
++         VkFormatProperties3 *fp3 = (VkFormatProperties3 *)s;
++         fp3->linearTilingFeatures |= (VkFormatFeatureFlags2)extra;
++         break;
++      }
++      case VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT: {
++         VkDrmFormatModifierPropertiesListEXT *l =
++            (VkDrmFormatModifierPropertiesListEXT *)s;
++         if (l->pDrmFormatModifierProperties) {
++            for (uint32_t i = 0; i < l->drmFormatModifierCount; i++) {
++               if (l->pDrmFormatModifierProperties[i].drmFormatModifier == 0)
++                  l->pDrmFormatModifierProperties[i].drmFormatModifierTilingFeatures |=
++                     extra;
++            }
++         }
++         break;
++      }
++      case VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_2_EXT: {
++         VkDrmFormatModifierPropertiesList2EXT *l =
++            (VkDrmFormatModifierPropertiesList2EXT *)s;
++         if (l->pDrmFormatModifierProperties) {
++            for (uint32_t i = 0; i < l->drmFormatModifierCount; i++) {
++               if (l->pDrmFormatModifierProperties[i].drmFormatModifier == 0)
++                  l->pDrmFormatModifierProperties[i].drmFormatModifierTilingFeatures |=
++                     (VkFormatFeatureFlags2)extra;
++            }
++         }
++         break;
++      }
++      default:
++         break;
++      }
++   }
++}
++
+ static void
+ vkr_dispatch_vkGetPhysicalDeviceFormatProperties(
+    UNUSED struct vn_dispatch_context *dispatch,
+@@ -681,6 +779,23 @@ vkr_dispatch_vkGetPhysicalDeviceFormatProperties(
+    vn_replace_vkGetPhysicalDeviceFormatProperties_args_handle(args);
+    vk->GetPhysicalDeviceFormatProperties(args->physicalDevice, args->format,
+                                          args->pFormatProperties);
++   vkr_physical_device_promote_linear_color_attachment(
++      physical_dev, args->physicalDevice, args->format, args->pFormatProperties, NULL);
++}
++
++static bool
++vkr_image_format_info_is_linear_mod(const VkPhysicalDeviceImageFormatInfo2 *info)
++{
++   if (info->tiling == VK_IMAGE_TILING_LINEAR)
++      return true;
++   if (info->tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT) {
++      const VkPhysicalDeviceImageDrmFormatModifierInfoEXT *mod_info = vkr_find_struct(
++         info->pNext,
++         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT);
++      if (mod_info && mod_info->drmFormatModifier == 0)
++         return true;
++   }
++   return false;
+ }
+ 
+ static void
+@@ -696,6 +811,16 @@ vkr_dispatch_vkGetPhysicalDeviceImageFormatProperties(
+    args->ret = vk->GetPhysicalDeviceImageFormatProperties(
+       args->physicalDevice, args->format, args->type, args->tiling, args->usage,
+       args->flags, args->pImageFormatProperties);
++   if (args->ret == VK_ERROR_FORMAT_NOT_SUPPORTED &&
++       physical_dev->NV_linear_color_attachment &&
++       args->tiling == VK_IMAGE_TILING_LINEAR &&
++       (args->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) &&
++       (args->usage & VKR_NV_LINEAR_UNSUPPORTED_USAGE_MASK)) {
++      args->ret = vk->GetPhysicalDeviceImageFormatProperties(
++         args->physicalDevice, args->format, args->type, args->tiling,
++         args->usage & ~VKR_NV_LINEAR_UNSUPPORTED_USAGE_MASK, args->flags,
++         args->pImageFormatProperties);
++   }
+ }
+ 
+ static void
+@@ -737,6 +862,8 @@ vkr_dispatch_vkGetPhysicalDeviceProperties2(
+ 
+    vn_replace_vkGetPhysicalDeviceProperties2_args_handle(args);
+    vk->GetPhysicalDeviceProperties2(args->physicalDevice, args->pProperties);
++   args->pProperties->properties.vendorID = physical_dev->properties.vendorID;
++   args->pProperties->properties.apiVersion = physical_dev->properties.apiVersion;
+ }
+ 
+ static void
+@@ -787,6 +914,9 @@ vkr_dispatch_vkGetPhysicalDeviceFormatProperties2(
+    vn_replace_vkGetPhysicalDeviceFormatProperties2_args_handle(args);
+    vk->GetPhysicalDeviceFormatProperties2(args->physicalDevice, args->format,
+                                           args->pFormatProperties);
++   vkr_physical_device_promote_linear_color_attachment(
++      physical_dev, args->physicalDevice, args->format,
++      &args->pFormatProperties->formatProperties, args->pFormatProperties->pNext);
+ }
+ 
+ static void
+@@ -801,6 +931,19 @@ vkr_dispatch_vkGetPhysicalDeviceImageFormatProperties2(
+    vn_replace_vkGetPhysicalDeviceImageFormatProperties2_args_handle(args);
+    args->ret = vk->GetPhysicalDeviceImageFormatProperties2(
+       args->physicalDevice, args->pImageFormatInfo, args->pImageFormatProperties);
++   if (args->ret == VK_ERROR_FORMAT_NOT_SUPPORTED &&
++       physical_dev->NV_linear_color_attachment && args->pImageFormatInfo &&
++       vkr_image_format_info_is_linear_mod(args->pImageFormatInfo) &&
++       (args->pImageFormatInfo->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) &&
++       (args->pImageFormatInfo->usage & VKR_NV_LINEAR_UNSUPPORTED_USAGE_MASK)) {
++      VkPhysicalDeviceImageFormatInfo2 *info =
++         (VkPhysicalDeviceImageFormatInfo2 *)args->pImageFormatInfo;
++      const VkImageUsageFlags orig_usage = info->usage;
++      info->usage &= ~VKR_NV_LINEAR_UNSUPPORTED_USAGE_MASK;
++      args->ret = vk->GetPhysicalDeviceImageFormatProperties2(
++         args->physicalDevice, info, args->pImageFormatProperties);
++      info->usage = orig_usage;
++   }
+ }
+ 
+ static void
+diff --git a/src/venus/vkr_physical_device.h b/src/venus/vkr_physical_device.h
+index c58af35..54962eb 100644
+--- a/src/venus/vkr_physical_device.h
++++ b/src/venus/vkr_physical_device.h
+@@ -10,6 +10,14 @@
+ 
+ #include "vn_protocol_renderer_util.h"
+ 
++/* Host NVIDIA's VK_NV_linear_color_attachment allows VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
++ * on linear / DRM_FORMAT_MOD_LINEAR images, but rejects INPUT_ATTACHMENT and
++ * ATTACHMENT_FEEDBACK_LOOP_EXT with VK_ERROR_FORMAT_NOT_SUPPORTED. Guest Mesa Zink
++ * unconditionally attaches those usage bits when rebinding render-target images.
++ */
++#define VKR_NV_LINEAR_UNSUPPORTED_USAGE_MASK \
++   (VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT | VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT)
++
+ struct vkr_physical_device {
+    struct vkr_object base;
+ 
+@@ -29,6 +37,7 @@ struct vkr_physical_device {
+    bool KHR_external_semaphore_fd;
+ 
+    bool EXT_external_memory_host;
++   bool NV_linear_color_attachment;
+ 
+    VkPhysicalDeviceMemoryProperties memory_properties;
+    bool mem_type_spoof;

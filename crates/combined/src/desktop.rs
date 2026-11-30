@@ -4,7 +4,7 @@ use crate::resize;
 pub(super) use capture::Capture;
 use cuda_scanout::buffer::DmabufBuffer;
 use std::{
-    sync::{Arc, Condvar, Mutex},
+    sync::{Arc, Condvar, Mutex, atomic::AtomicU32},
     time::{Duration, Instant},
 };
 use vvv_desktop::{CursorImage, DisplayLayout, Frame, Rect};
@@ -32,7 +32,6 @@ impl Scanout {
     }
 }
 
-#[derive(Default)]
 pub(super) struct Screen {
     pub(super) preferred_layout: Mutex<Option<DisplayLayout>>,
     #[cfg(feature = "combined")]
@@ -45,11 +44,36 @@ pub(super) struct Screen {
     output: std::sync::OnceLock<std::sync::Weak<dyn DesktopOutput>>,
     pub(super) cursor: Mutex<Option<Arc<CursorImage>>>,
     pub(super) pointer_position: Mutex<Option<(i32, i32)>>,
+    pub(super) display_dpi: AtomicU32,
     pub(super) displays: Mutex<resize::Handoff>,
     pub(super) display_changed: Condvar,
     latest: Mutex<Option<Scanout>>,
     changed: Condvar,
     pub(super) last_input: Mutex<Option<Instant>>,
+}
+
+impl Default for Screen {
+    fn default() -> Self {
+        Self {
+            preferred_layout: Mutex::new(None),
+            #[cfg(feature = "combined")]
+            observer_motion: Arc::new(tokio::sync::Notify::new()),
+            #[cfg(feature = "combined")]
+            views: std::sync::OnceLock::new(),
+            #[cfg(feature = "combined")]
+            seat: std::sync::OnceLock::new(),
+            #[cfg(feature = "combined")]
+            output: std::sync::OnceLock::new(),
+            cursor: Mutex::new(None),
+            pointer_position: Mutex::new(None),
+            display_dpi: AtomicU32::new(96),
+            displays: Mutex::new(resize::Handoff::default()),
+            display_changed: Condvar::new(),
+            latest: Mutex::new(None),
+            changed: Condvar::new(),
+            last_input: Mutex::new(None),
+        }
+    }
 }
 
 #[cfg(feature = "combined")]
@@ -82,8 +106,10 @@ impl Screen {
         if !handoff.accepts(id, buffer.width, buffer.height) {
             return;
         }
+        let prev_size = self.size();
+        let new_size = (buffer.width as u16, buffer.height as u16);
         self.publish(buffer, captured);
-        if handoff.active != Some(id) {
+        if handoff.active != Some(id) || new_size != prev_size {
             handoff.active = Some(id);
             handoff.pending = None;
             self.display_changed.notify_all();
