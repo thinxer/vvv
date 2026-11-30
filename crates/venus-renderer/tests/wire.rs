@@ -66,6 +66,32 @@ fn temp_pool_growth_reset_gc_and_saved_state() {
 }
 
 #[test]
+fn command_stream_rejects_truncated_and_unrepresentable_lengths() {
+    let (_, _, mut dec) = make_encoder_decoder();
+    let input = [1, 2, 3];
+    let mut output = [0xff; 3];
+    // SAFETY: The input and destination arrays are live and disjoint.
+    unsafe {
+        dec.set_stream(input.as_ptr(), input.len());
+        dec.read_u8_array(output.as_mut_ptr(), output.len());
+    }
+    assert!(dec.get_fatal());
+    assert_eq!(dec.remaining(), input.len());
+    assert_eq!(output, [0; 3]);
+
+    let (_, _, mut dec) = make_encoder_decoder();
+    let length = u64::MAX.to_le_bytes();
+    // SAFETY: The byte array stays readable while the decoder uses it.
+    unsafe { dec.set_stream(length.as_ptr(), length.len()) };
+    assert!(dec.read_cstr_temp().is_null());
+    assert!(dec.get_fatal());
+
+    let (_, _, mut dec) = make_encoder_decoder();
+    assert!(dec.alloc_raw(usize::MAX).is_null());
+    assert!(dec.get_fatal());
+}
+
+#[test]
 fn scalar_padding_packed_arrays_size_t_strings_and_c_arrays() {
     let (_fatal, enc, mut dec) = make_encoder_decoder();
     let mut buf = vec![0u8; 4096];
@@ -78,10 +104,10 @@ fn scalar_padding_packed_arrays_size_t_strings_and_c_arrays() {
         g.write_u16(0xcdef);
         // Packed u8 array: 5 bytes -> 8 bytes aligned.
         let bytes = [1u8, 2, 3, 4, 5];
-        g.write_u8_array(bytes.as_ptr(), bytes.len());
+        unsafe { g.write_u8_array(bytes.as_ptr(), bytes.len()); }
         // Packed u16 array: 3 * 2 = 6 bytes -> 8 bytes aligned.
         let shorts = [0x1111u16, 0x2222, 0x3333];
-        g.write_u16_array(shorts.as_ptr(), shorts.len());
+        unsafe { g.write_u16_array(shorts.as_ptr(), shorts.len()); }
         // size_t on wire is u64.
         g.write_u64(0x1234_5678_9abc_def0);
     }
@@ -90,10 +116,10 @@ fn scalar_padding_packed_arrays_size_t_strings_and_c_arrays() {
     assert_eq!(dec.read_u8(), 0xab);
     assert_eq!(dec.read_u16(), 0xcdef);
     let mut out_b = [0u8; 5];
-    dec.read_u8_array(out_b.as_mut_ptr(), 5);
+    unsafe { dec.read_u8_array(out_b.as_mut_ptr(), 5); }
     assert_eq!(out_b, [1, 2, 3, 4, 5]);
     let mut out_s = [0u16; 3];
-    dec.read_u16_array(out_s.as_mut_ptr(), 3);
+    unsafe { dec.read_u16_array(out_s.as_mut_ptr(), 3); }
     assert_eq!(out_s, [0x1111, 0x2222, 0x3333]);
     assert_eq!(dec.read_u64(), 0x1234_5678_9abc_def0);
     assert_eq!(dec.remaining(), 0);
@@ -637,7 +663,7 @@ fn c_array_params_decay_to_pointers_in_passthrough() {
         let mut g = enc.acquire().unwrap();
         g.write_u64(42);
         g.write_array_size(4);
-        g.write_f32_array(blend.as_ptr(), blend.len());
+        unsafe { g.write_f32_array(blend.as_ptr(), blend.len()); }
     }
     unsafe { dec.set_stream(wire.as_ptr(), 8 + 8 + 16) };
     let mut blend_args = Cmd_vkCmdSetBlendConstants::default();
@@ -661,7 +687,7 @@ fn c_array_params_decay_to_pointers_in_passthrough() {
         g.write_u32(2);
         g.write_u32(4);
         g.write_array_size(2);
-        g.write_i32_array(ops.as_ptr(), ops.len());
+        unsafe { g.write_i32_array(ops.as_ptr(), ops.len()); }
     }
     dec.reset();
     unsafe { dec.set_stream(wire.as_ptr(), 8 + 8 + 8 + 8 + 8) };

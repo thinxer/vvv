@@ -33,11 +33,6 @@ impl HandleLookup for NoopHandleLookup {
 }
 
 #[inline]
-fn align4(n: usize) -> usize {
-    (n + 3) & !3
-}
-
-#[inline]
 fn align8(n: usize) -> usize {
     (n + 7) & !7
 }
@@ -106,6 +101,9 @@ impl TempPool {
 
     #[inline]
     fn alloc_raw(&mut self, size: usize) -> *mut u8 {
+        if size > TEMP_POOL_MAX_SIZE {
+            return ptr::null_mut();
+        }
         let aligned = align8(size.max(1));
         let avail = if self.cur_byte.is_null() {
             0
@@ -199,7 +197,10 @@ impl CsDecoder {
     /// Sets the active input stream.
     ///
     /// # Safety
-    /// Caller guarantees `ptr..ptr+size` stays readable until `reset()` or `restore_state()`.
+    /// The range must be readable and valid for pointer arithmetic, and must remain
+    /// valid while active or saved. The caller must prevent concurrent writes while
+    /// the decoder reads it, including if the decoder moves to another thread.
+    /// The range must be disjoint from the decoder's temporary pool.
     #[inline]
     pub unsafe fn set_stream(&mut self, ptr: *const u8, size: usize) {
         self.cur = ptr;
@@ -300,28 +301,44 @@ impl CsDecoder {
         self.alloc_raw(bytes)
     }
 
+    /// # Safety
+    /// For nonzero `val_size`, `dst` must be writable for `val_size` bytes.
+    /// It may start at the stream cursor or must be disjoint from the bytes read.
     #[inline]
-    pub fn peek_bytes(&self, wire_size: usize, dst: *mut u8, val_size: usize) -> bool {
+    unsafe fn peek_bytes(&self, wire_size: usize, dst: *mut u8, val_size: usize) -> bool {
         debug_assert!(val_size <= wire_size);
         if wire_size > self.remaining() {
             self.set_fatal();
-            unsafe { ptr::write_bytes(dst, 0, val_size) };
+            if val_size != 0 {
+                unsafe { ptr::write_bytes(dst, 0, val_size) };
+            }
             return false;
         }
-        if self.cur != dst.cast_const() && val_size > 0 {
+        if self.cur != dst.cast_const() && val_size != 0 {
             unsafe { ptr::copy_nonoverlapping(self.cur, dst, val_size) };
         }
         true
     }
 
+    /// # Safety
+    /// The destination must satisfy the requirements of `peek_bytes`.
     #[inline]
-    pub fn read_bytes(&mut self, wire_size: usize, dst: *mut u8, val_size: usize) -> bool {
-        if self.peek_bytes(wire_size, dst, val_size) {
-            self.cur = unsafe { self.cur.add(wire_size) };
-            true
-        } else {
-            false
+    unsafe fn read_bytes(&mut self, wire_size: usize, dst: *mut u8, val_size: usize) -> bool {
+        if !unsafe { self.peek_bytes(wire_size, dst, val_size) } {
+            return false;
         }
+        if wire_size != 0 {
+            self.cur = unsafe { self.cur.add(wire_size) };
+        }
+        true
+    }
+
+    #[inline]
+    fn read_value<const N: usize>(&mut self, wire_size: usize) -> [u8; N] {
+        let mut bytes = [0; N];
+        // SAFETY: This stack array is writable and disjoint from the stream.
+        unsafe { self.read_bytes(wire_size, bytes.as_mut_ptr(), N) };
+        bytes
     }
 
     #[inline]
@@ -335,30 +352,22 @@ impl CsDecoder {
 
     #[inline]
     pub fn read_u8(&mut self) -> u8 {
-        let mut b = [0u8; 1];
-        self.read_bytes(4, b.as_mut_ptr(), 1);
-        b[0]
+        self.read_value::<1>(4)[0]
     }
 
     #[inline]
     pub fn read_u16(&mut self) -> u16 {
-        let mut b = [0u8; 2];
-        self.read_bytes(4, b.as_mut_ptr(), 2);
-        u16::from_le_bytes(b)
+        u16::from_le_bytes(self.read_value(4))
     }
 
     #[inline]
     pub fn read_u32(&mut self) -> u32 {
-        let mut b = [0u8; 4];
-        self.read_bytes(4, b.as_mut_ptr(), 4);
-        u32::from_le_bytes(b)
+        u32::from_le_bytes(self.read_value(4))
     }
 
     #[inline]
     pub fn read_i32(&mut self) -> i32 {
-        let mut b = [0u8; 4];
-        self.read_bytes(4, b.as_mut_ptr(), 4);
-        i32::from_le_bytes(b)
+        i32::from_le_bytes(self.read_value(4))
     }
 
     #[inline]
@@ -368,16 +377,12 @@ impl CsDecoder {
 
     #[inline]
     pub fn read_u64(&mut self) -> u64 {
-        let mut b = [0u8; 8];
-        self.read_bytes(8, b.as_mut_ptr(), 8);
-        u64::from_le_bytes(b)
+        u64::from_le_bytes(self.read_value(8))
     }
 
     #[inline]
     pub fn read_i64(&mut self) -> i64 {
-        let mut b = [0u8; 8];
-        self.read_bytes(8, b.as_mut_ptr(), 8);
-        i64::from_le_bytes(b)
+        i64::from_le_bytes(self.read_value(8))
     }
 
     #[inline]
@@ -388,7 +393,8 @@ impl CsDecoder {
     #[inline]
     pub fn peek_array_size(&self) -> u64 {
         let mut b = [0u8; 8];
-        self.peek_bytes(8, b.as_mut_ptr(), 8);
+        // SAFETY: This stack array is writable and disjoint from the stream.
+        unsafe { self.peek_bytes(8, b.as_mut_ptr(), 8) };
         u64::from_le_bytes(b)
     }
 
@@ -413,91 +419,121 @@ impl CsDecoder {
         self.read_u64() != 0
     }
 
-    pub fn read_u8_array(&mut self, dst: *mut u8, count: usize) {
-        let wire = align4(count);
-        self.read_bytes(wire, dst, count);
-    }
-
-    pub fn read_u16_array(&mut self, dst: *mut u16, count: usize) {
-        let Some(bytes) = count.checked_mul(2) else {
+    /// # Safety
+    /// The destination must be writable for `count` elements when nonzero.
+    /// It must start at the stream cursor or be disjoint from the bytes read.
+    unsafe fn read_array<T>(&mut self, dst: *mut T, count: usize) -> bool {
+        let Some(bytes) = std::mem::size_of::<T>().checked_mul(count) else {
             self.set_fatal();
-            return;
+            return false;
         };
-        let wire = align4(bytes);
-        self.read_bytes(wire, dst.cast::<u8>(), bytes);
-    }
-
-    pub fn read_u32_array(&mut self, dst: *mut u32, count: usize) {
-        let Some(bytes) = count.checked_mul(4) else {
+        let Some(wire_size) = bytes.checked_next_multiple_of(4) else {
             self.set_fatal();
-            return;
+            return false;
         };
-        self.read_bytes(bytes, dst.cast::<u8>(), bytes);
+        unsafe { self.read_bytes(wire_size, dst.cast(), bytes) }
     }
 
-    pub fn read_i32_array(&mut self, dst: *mut i32, count: usize) {
-        let Some(bytes) = count.checked_mul(4) else {
-            self.set_fatal();
-            return;
-        };
-        self.read_bytes(bytes, dst.cast::<u8>(), bytes);
+    /// Copies a packed byte array with four-byte wire alignment.
+    ///
+    /// ```compile_fail
+    /// use venus_renderer::cs::CsDecoder;
+    ///
+    /// fn copy_bytes(decoder: &mut CsDecoder) {
+    ///     let mut output = [0u8; 4];
+    ///     decoder.read_u8_array(output.as_mut_ptr(), output.len());
+    /// }
+    /// ```
+    ///
+    /// # Safety
+    /// The destination must be writable for `count` elements when nonzero.
+    /// It must start at the stream cursor or be disjoint from the bytes read.
+    pub unsafe fn read_u8_array(&mut self, dst: *mut u8, count: usize) {
+        unsafe { self.read_array(dst, count) };
     }
 
-    pub fn read_f32_array(&mut self, dst: *mut f32, count: usize) {
-        let Some(bytes) = count.checked_mul(4) else {
-            self.set_fatal();
-            return;
-        };
-        self.read_bytes(bytes, dst.cast::<u8>(), bytes);
+    /// # Safety
+    /// The destination must be writable for `count` elements when nonzero.
+    /// It must start at the stream cursor or be disjoint from the bytes read.
+    pub unsafe fn read_u16_array(&mut self, dst: *mut u16, count: usize) {
+        unsafe { self.read_array(dst, count) };
     }
 
-    pub fn read_u64_array(&mut self, dst: *mut u64, count: usize) {
-        let Some(bytes) = count.checked_mul(8) else {
-            self.set_fatal();
-            return;
-        };
-        self.read_bytes(bytes, dst.cast::<u8>(), bytes);
+    /// # Safety
+    /// The destination must be writable for `count` elements when nonzero.
+    /// It must start at the stream cursor or be disjoint from the bytes read.
+    pub unsafe fn read_u32_array(&mut self, dst: *mut u32, count: usize) {
+        unsafe { self.read_array(dst, count) };
     }
 
-    pub fn read_i64_array(&mut self, dst: *mut i64, count: usize) {
-        let Some(bytes) = count.checked_mul(8) else {
-            self.set_fatal();
-            return;
-        };
-        self.read_bytes(bytes, dst.cast::<u8>(), bytes);
+    /// # Safety
+    /// The destination must be writable for `count` elements when nonzero.
+    /// It must start at the stream cursor or be disjoint from the bytes read.
+    pub unsafe fn read_i32_array(&mut self, dst: *mut i32, count: usize) {
+        unsafe { self.read_array(dst, count) };
     }
 
-    pub fn read_f64_array(&mut self, dst: *mut f64, count: usize) {
-        let Some(bytes) = count.checked_mul(8) else {
-            self.set_fatal();
-            return;
-        };
-        self.read_bytes(bytes, dst.cast::<u8>(), bytes);
+    /// # Safety
+    /// The destination must be writable for `count` elements when nonzero.
+    /// It must start at the stream cursor or be disjoint from the bytes read.
+    pub unsafe fn read_f32_array(&mut self, dst: *mut f32, count: usize) {
+        unsafe { self.read_array(dst, count) };
     }
 
-    pub fn read_blob_array(&mut self, dst: *mut u8, bytes: usize) {
-        let wire = align4(bytes);
-        self.read_bytes(wire, dst, bytes);
+    /// # Safety
+    /// The destination must be writable for `count` elements when nonzero.
+    /// It must start at the stream cursor or be disjoint from the bytes read.
+    pub unsafe fn read_u64_array(&mut self, dst: *mut u64, count: usize) {
+        unsafe { self.read_array(dst, count) };
     }
 
-    pub fn read_char_array_into(&mut self, dst: *mut c_char, size: usize) {
+    /// # Safety
+    /// The destination must be writable for `count` elements when nonzero.
+    /// It must start at the stream cursor or be disjoint from the bytes read.
+    pub unsafe fn read_i64_array(&mut self, dst: *mut i64, count: usize) {
+        unsafe { self.read_array(dst, count) };
+    }
+
+    /// # Safety
+    /// The destination must be writable for `count` elements when nonzero.
+    /// It must start at the stream cursor or be disjoint from the bytes read.
+    pub unsafe fn read_f64_array(&mut self, dst: *mut f64, count: usize) {
+        unsafe { self.read_array(dst, count) };
+    }
+
+    /// # Safety
+    /// The destination must be writable for `bytes` bytes when nonzero.
+    /// It must start at the stream cursor or be disjoint from the bytes read.
+    pub unsafe fn read_blob_array(&mut self, dst: *mut u8, bytes: usize) {
+        unsafe { self.read_array(dst, bytes) };
+    }
+
+    /// # Safety
+    /// For nonzero `size`, the destination must be writable for `size` bytes.
+    /// It must start at the stream cursor or be disjoint from the bytes read.
+    pub unsafe fn read_char_array_into(&mut self, dst: *mut c_char, size: usize) {
         if size == 0 {
             self.set_fatal();
             return;
         }
-        let wire = align4(size);
-        if self.read_bytes(wire, dst.cast::<u8>(), size) {
+        if unsafe { self.read_array(dst, size) } {
             unsafe { *dst.add(size - 1) = 0 };
         }
     }
 
     pub fn read_cstr_temp(&mut self) -> *const c_char {
-        let size = self.read_array_size_unchecked() as usize;
+        let Ok(size) = usize::try_from(self.read_array_size_unchecked()) else {
+            self.set_fatal();
+            return ptr::null();
+        };
         if size == 0 {
             self.set_fatal();
             return ptr::null();
         }
-        let wire = align4(size);
+        let Some(wire) = size.checked_next_multiple_of(4) else {
+            self.set_fatal();
+            return ptr::null();
+        };
         if wire > self.remaining() {
             self.set_fatal();
             return ptr::null();
@@ -506,8 +542,11 @@ impl CsDecoder {
         if buf.is_null() {
             return ptr::null();
         }
-        self.read_bytes(wire, buf, size);
-        unsafe { *buf.add(size - 1) = 0 };
+        // SAFETY: The pool reserved size bytes disjoint from the input stream.
+        unsafe {
+            self.read_bytes(wire, buf, size);
+            *buf.add(size - 1) = 0;
+        }
         buf.cast::<c_char>()
     }
 
@@ -705,8 +744,11 @@ impl CsEncoderGuard<'_> {
         unsafe { self.s.cur.add(offset) }
     }
 
+    /// # Safety
+    /// For nonzero `val_size`, `src` must be readable for `val_size` bytes.
+    /// It may start at the stream cursor or must be disjoint from the copy destination.
     #[inline]
-    pub fn write_bytes(&mut self, wire_size: usize, src: *const u8, val_size: usize) {
+    unsafe fn write_bytes(&mut self, wire_size: usize, src: *const u8, val_size: usize) {
         debug_assert!(val_size <= wire_size);
         if wire_size > self.remaining() {
             self.set_fatal();
@@ -722,26 +764,29 @@ impl CsEncoderGuard<'_> {
     }
 
     #[inline]
+    fn write_value(&mut self, wire_size: usize, bytes: &[u8]) {
+        // SAFETY: Scalar callers supply a stack slice disjoint from the stream.
+        unsafe { self.write_bytes(wire_size, bytes.as_ptr(), bytes.len()) };
+    }
+
+    #[inline]
     pub fn write_u8(&mut self, v: u8) {
-        self.write_bytes(4, &v, 1);
+        self.write_value(4, &[v]);
     }
 
     #[inline]
     pub fn write_u16(&mut self, v: u16) {
-        let b = v.to_le_bytes();
-        self.write_bytes(4, b.as_ptr(), 2);
+        self.write_value(4, &v.to_le_bytes());
     }
 
     #[inline]
     pub fn write_u32(&mut self, v: u32) {
-        let b = v.to_le_bytes();
-        self.write_bytes(4, b.as_ptr(), 4);
+        self.write_value(4, &v.to_le_bytes());
     }
 
     #[inline]
     pub fn write_i32(&mut self, v: i32) {
-        let b = v.to_le_bytes();
-        self.write_bytes(4, b.as_ptr(), 4);
+        self.write_value(4, &v.to_le_bytes());
     }
 
     #[inline]
@@ -751,14 +796,12 @@ impl CsEncoderGuard<'_> {
 
     #[inline]
     pub fn write_u64(&mut self, v: u64) {
-        let b = v.to_le_bytes();
-        self.write_bytes(8, b.as_ptr(), 8);
+        self.write_value(8, &v.to_le_bytes());
     }
 
     #[inline]
     pub fn write_i64(&mut self, v: i64) {
-        let b = v.to_le_bytes();
-        self.write_bytes(8, b.as_ptr(), 8);
+        self.write_value(8, &v.to_le_bytes());
     }
 
     #[inline]
@@ -777,50 +820,99 @@ impl CsEncoderGuard<'_> {
         non_null
     }
 
-    pub fn write_u8_array(&mut self, src: *const u8, count: usize) {
-        self.write_bytes(align4(count), src, count);
+    /// # Safety
+    /// The source must be readable for `count` elements when nonzero.
+    /// It must start at the stream cursor or be disjoint from the copy destination.
+    unsafe fn write_array<T>(&mut self, src: *const T, count: usize) {
+        let Some(bytes) = std::mem::size_of::<T>().checked_mul(count) else {
+            self.set_fatal();
+            return;
+        };
+        let Some(wire_size) = bytes.checked_next_multiple_of(4) else {
+            self.set_fatal();
+            return;
+        };
+        unsafe { self.write_bytes(wire_size, src.cast(), bytes) };
     }
 
-    pub fn write_u16_array(&mut self, src: *const u16, count: usize) {
-        let bytes = count * 2;
-        self.write_bytes(align4(bytes), src.cast::<u8>(), bytes);
+    /// Copies a packed byte array with four-byte wire alignment.
+    ///
+    /// ```compile_fail
+    /// use venus_renderer::cs::CsEncoderGuard;
+    ///
+    /// fn copy_bytes(encoder: &mut CsEncoderGuard<'_>) {
+    ///     let input = [0u8; 4];
+    ///     encoder.write_u8_array(input.as_ptr(), input.len());
+    /// }
+    /// ```
+    ///
+    /// # Safety
+    /// The source must be readable for `count` elements when nonzero.
+    /// It must start at the stream cursor or be disjoint from the copy destination.
+    pub unsafe fn write_u8_array(&mut self, src: *const u8, count: usize) {
+        unsafe { self.write_array(src, count) };
     }
 
-    pub fn write_u32_array(&mut self, src: *const u32, count: usize) {
-        let bytes = count * 4;
-        self.write_bytes(bytes, src.cast::<u8>(), bytes);
+    /// # Safety
+    /// The source must be readable for `count` elements when nonzero.
+    /// It must start at the stream cursor or be disjoint from the copy destination.
+    pub unsafe fn write_u16_array(&mut self, src: *const u16, count: usize) {
+        unsafe { self.write_array(src, count) };
     }
 
-    pub fn write_i32_array(&mut self, src: *const i32, count: usize) {
-        let bytes = count * 4;
-        self.write_bytes(bytes, src.cast::<u8>(), bytes);
+    /// # Safety
+    /// The source must be readable for `count` elements when nonzero.
+    /// It must start at the stream cursor or be disjoint from the copy destination.
+    pub unsafe fn write_u32_array(&mut self, src: *const u32, count: usize) {
+        unsafe { self.write_array(src, count) };
     }
 
-    pub fn write_f32_array(&mut self, src: *const f32, count: usize) {
-        let bytes = count * 4;
-        self.write_bytes(bytes, src.cast::<u8>(), bytes);
+    /// # Safety
+    /// The source must be readable for `count` elements when nonzero.
+    /// It must start at the stream cursor or be disjoint from the copy destination.
+    pub unsafe fn write_i32_array(&mut self, src: *const i32, count: usize) {
+        unsafe { self.write_array(src, count) };
     }
 
-    pub fn write_u64_array(&mut self, src: *const u64, count: usize) {
-        let bytes = count * 8;
-        self.write_bytes(bytes, src.cast::<u8>(), bytes);
+    /// # Safety
+    /// The source must be readable for `count` elements when nonzero.
+    /// It must start at the stream cursor or be disjoint from the copy destination.
+    pub unsafe fn write_f32_array(&mut self, src: *const f32, count: usize) {
+        unsafe { self.write_array(src, count) };
     }
 
-    pub fn write_i64_array(&mut self, src: *const i64, count: usize) {
-        let bytes = count * 8;
-        self.write_bytes(bytes, src.cast::<u8>(), bytes);
+    /// # Safety
+    /// The source must be readable for `count` elements when nonzero.
+    /// It must start at the stream cursor or be disjoint from the copy destination.
+    pub unsafe fn write_u64_array(&mut self, src: *const u64, count: usize) {
+        unsafe { self.write_array(src, count) };
     }
 
-    pub fn write_f64_array(&mut self, src: *const f64, count: usize) {
-        let bytes = count * 8;
-        self.write_bytes(bytes, src.cast::<u8>(), bytes);
+    /// # Safety
+    /// The source must be readable for `count` elements when nonzero.
+    /// It must start at the stream cursor or be disjoint from the copy destination.
+    pub unsafe fn write_i64_array(&mut self, src: *const i64, count: usize) {
+        unsafe { self.write_array(src, count) };
     }
 
-    pub fn write_blob_array(&mut self, src: *const u8, bytes: usize) {
-        self.write_bytes(align4(bytes), src, bytes);
+    /// # Safety
+    /// The source must be readable for `count` elements when nonzero.
+    /// It must start at the stream cursor or be disjoint from the copy destination.
+    pub unsafe fn write_f64_array(&mut self, src: *const f64, count: usize) {
+        unsafe { self.write_array(src, count) };
     }
 
-    pub fn write_char_array(&mut self, src: *const c_char, size: usize) {
-        self.write_bytes(align4(size), src.cast::<u8>(), size);
+    /// # Safety
+    /// The source must be readable for `bytes` bytes when nonzero.
+    /// It must start at the stream cursor or be disjoint from the copy destination.
+    pub unsafe fn write_blob_array(&mut self, src: *const u8, bytes: usize) {
+        unsafe { self.write_array(src, bytes) };
+    }
+
+    /// # Safety
+    /// The source must be readable for `size` bytes when nonzero.
+    /// It must start at the stream cursor or be disjoint from the copy destination.
+    pub unsafe fn write_char_array(&mut self, src: *const c_char, size: usize) {
+        unsafe { self.write_array(src, size) };
     }
 }
