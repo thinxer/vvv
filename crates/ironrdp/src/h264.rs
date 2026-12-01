@@ -10,7 +10,8 @@ use yuv::{
 pub enum Encoder {
     ClearCodec,
     Nvenc(std::num::NonZeroU32),
-    /// Opt-in two-picture AVC444/AVC444v2 using independent main and auxiliary H.264 encoder sessions.
+    /// Experimental opt-in two-picture AVC444/AVC444v2 using independent main and auxiliary
+    /// H.264 encoder sessions (currently still triggers 0x200d on Windows App for macOS).
     Nvenc444(std::num::NonZeroU32),
 }
 
