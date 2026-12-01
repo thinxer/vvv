@@ -1272,17 +1272,52 @@ pub struct VhostDeviceAdapter<'a, B: VenusBackend, S: DisplaySink> {
 }
 
 impl<B: VenusBackend, S: DisplaySink> VhostHandler for VhostDeviceAdapter<'_, B, S> {
-    fn get_config(&self) -> VirtioGpuConfig {
-        VirtioGpuConfig {
+    fn advertised_features(&self) -> u64 {
+        (1u64 << VIRTIO_GPU_F_VIRGL)
+            | (1u64 << VIRTIO_GPU_F_EDID)
+            | (1u64 << VIRTIO_GPU_F_RESOURCE_UUID)
+            | (1u64 << VIRTIO_GPU_F_RESOURCE_BLOB)
+            | (1u64 << VIRTIO_GPU_F_CONTEXT_INIT)
+            | (1u64 << VHOST_USER_F_PROTOCOL_FEATURES)
+            | (1u64 << VIRTIO_F_VERSION_1)
+    }
+
+    fn protocol_features(&self) -> u64 {
+        crate::vhost::GPU_PROTOCOL_FEATURES
+    }
+
+    fn read_config(&self, offset: u32, dst: &mut [u8]) {
+        let cfg = VirtioGpuConfig {
             events_read: self.dev.events_read,
             events_clear: 0,
             num_scanouts: 1,
             num_capsets: 1,
+        };
+        let cfg_bytes = as_pod_bytes(&cfg);
+        let off = offset as usize;
+        for (i, slot) in dst.iter_mut().enumerate() {
+            *slot = cfg_bytes.get(off + i).copied().unwrap_or(0);
         }
     }
 
-    fn clear_config_events(&mut self, mask: u32) {
-        self.dev.events_read &= !mask;
+    fn write_config(&mut self, offset: u32, data: &[u8]) {
+        // VirtioGpuConfig bytes 4..8 are `events_clear` (W1C into `events_read`).
+        let mut clear_bytes = [0u8; 4];
+        let mut any_clear = false;
+        for (i, &b) in data.iter().enumerate() {
+            let cfg_off = offset as usize + i;
+            if (4..8).contains(&cfg_off) {
+                clear_bytes[cfg_off - 4] = b;
+                any_clear = true;
+            }
+        }
+        if any_clear {
+            self.dev.events_read &= !u32::from_le_bytes(clear_bytes);
+        }
+    }
+
+    fn shmem_region(&self) -> Option<(u8, u64)> {
+        Some((VIRTIO_GPU_SHM_ID_HOST_VISIBLE, HOST_VISIBLE_BAR_SIZE))
     }
 
     fn reset(&mut self, backend_req: Option<&dyn BackendReq>) {

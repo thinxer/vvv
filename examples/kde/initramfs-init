@@ -9,6 +9,8 @@
 /bin/busybox modprobe virtio_gpu
 /bin/busybox modprobe virtio_input
 /bin/busybox modprobe evdev
+/bin/busybox modprobe virtio_net
+/bin/busybox modprobe af_packet
 /bin/busybox mkdir -p /newroot
 /bin/busybox mount -t ext4 -o rw /dev/vda /newroot || exec /bin/busybox sh
 if [ -f /vvv-output-scale ]; then
@@ -25,6 +27,9 @@ fi
 if [ -f /50-vvv-powerkey.rules ] && [ -d /newroot/etc/polkit-1/rules.d ]; then
     /bin/busybox cp /50-vvv-powerkey.rules /newroot/etc/polkit-1/rules.d/50-vvv-powerkey.rules
     /bin/busybox chmod 644 /newroot/etc/polkit-1/rules.d/50-vvv-powerkey.rules
+fi
+if [ -x /newroot/usr/lib/systemd/systemd-resolved ] && [ ! -L /newroot/etc/resolv.conf ]; then
+    /bin/busybox ln -sf /run/systemd/resolve/stub-resolv.conf /newroot/etc/resolv.conf
 fi
 /bin/busybox sync
 exec /bin/busybox switch_root /newroot /sbin/init

@@ -16,7 +16,7 @@ Start the receiver first, then boot a guest in a second terminal (`vvv-bridge` o
   --kernel /path/to/kernel --disk /path/to/writable-session.img --initrd /path/to/initramfs
 ```
 
-`vvv serve` accepts `--avg-bitrate BPS`, `--max-fps HZ` (`24–120`, default `120`), and `--shm` (paired with `--shm` on `vvv guest` for CPU SHM capture). Supply a dedicated writable disk for this VM. The custom launcher opens it directly. Omit `--initrd` for a kernel that can boot the disk directly. The demo launches crosvm with its process sandbox disabled. The current launcher defaults to a Linux guest with root on `/dev/vda`; set `CROSVM_CMDLINE` for a different kernel command line. The guest needs virtio GPU, input and block support, and a Venus Vulkan driver. Run `vulkaninfo --summary` inside the guest and check the reported device and driver. Plasma-specific provisioning and DPI automation live in the optional [KDE example](examples/kde/README.md).
+`vvv serve` accepts `--avg-bitrate BPS`, `--max-fps HZ` (`24–120`, default `120`), and `--shm` (paired with `--shm` on `vvv guest` for CPU SHM capture). Supply a dedicated writable disk for this VM. The custom launcher opens it directly. Omit `--initrd` for a kernel that can boot the disk directly. The demo launches crosvm with its process sandbox disabled. The current launcher defaults to a Linux guest with root on `/dev/vda`; set `CROSVM_CMDLINE` for a different kernel command line. The guest needs virtio GPU, input, block, and (for networking) `virtio_net` + `af_packet` support, plus a Venus Vulkan driver. When `passt` is installed on the host, `vvv guest` automatically attaches an unprivileged `vhost-user-net` NIC (`vvv-bridge` spawns `passt -F <fd>` over an inherited UNIX socketpair, requiring no root, `CAP_NET_ADMIN`, TAP devices, or namespaces); pass `--no-net` to disable networking or `--tcp-ports SPEC` / `--udp-ports SPEC` (in `passt` syntax, e.g. `--tcp-ports 127.0.0.1/2222:22`) to forward host ports into the guest. Run `vulkaninfo --summary` inside the guest and check the reported device and driver. Plasma-specific provisioning and DPI automation live in the optional [KDE example](examples/kde/README.md).
 
 ## Integrate as Rust components
 
@@ -32,9 +32,9 @@ Start the receiver first, then boot a guest in a second terminal (`vvv-bridge` o
 | `vvv-desktop` | Shared frame, cursor, display layout, and takeover geometry types for producers and protocol adapters. |
 | `vvv-session` | `ViewerSeat` coordinates control, resize preferences, observer views and ownership changes across protocol adapters. |
 | `vvv-bridge-proto` | Dependency-free wire protocol, client, and shared `Dmabuf`/`VirtioInputEvent` types for `streamer.sock` (used by `vvv-remote` without pulling in GPU/Venus crates). |
-| `vvv-bridge` | Session-lifetime `vhost-user-gpu` and `virtio-input` daemon multiplexing scanouts, resizes, and input over `streamer.sock`. |
+| `vvv-bridge` | Session-lifetime `vhost-user-gpu`, `vhost-user-net` (unprivileged `passt`), and `virtio-input` daemon multiplexing scanouts, resizes, and input over `streamer.sock`. |
 | `venus-backend` | Minimal `VenusBackend` trait, fence channel, and mapped-backing primitives decoupling `venus-renderer` from `vhost-gpu`. |
-| `vhost-gpu` | Embedded `vhost-user-gpu` device server behind `VenusBackend` (plus feature-gated `virgl` fallback). |
+| `vhost-gpu` | Embedded `vhost-user-gpu` and `vhost-user-net` (`passt`) device servers sharing the `vhost-user`/split-vring layer (plus feature-gated `virgl` fallback). |
 | `venus-renderer` | Pure-Rust Venus Vulkan renderer implementing `VenusBackend` directly against host `libvulkan.so.1`. |
 | `cuda-scanout` | Rust CUDA frame, NV12/fit kernels, and direct CUDA DMA-BUF importer for GB10. |
 

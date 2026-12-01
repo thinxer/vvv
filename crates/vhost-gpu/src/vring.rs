@@ -292,6 +292,16 @@ impl SplitVring {
             && self.used_ptr.is_some()
     }
 
+    pub fn has_avail(&self) -> bool {
+        if !self.is_ready() {
+            return false;
+        }
+        let avail_ptr = self.avail_ptr.unwrap();
+        let avail_idx_atomic = unsafe { &*(avail_ptr.add(2).cast::<AtomicU16>()) };
+        let avail_idx = avail_idx_atomic.load(Ordering::Acquire);
+        self.next_avail != avail_idx
+    }
+
     pub fn drain_kick(&self) {
         use std::os::fd::AsRawFd;
         let Some(fd) = &self.kick_fd else {

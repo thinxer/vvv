@@ -22,7 +22,7 @@ unsafe extern "C" {
 
 const USAGE: &str =
     "vvv serve --protocol rdp|apple|both --session NAME [--dev-login] [--shm] [--avg-bitrate BPS] [--max-fps HZ] [-- RECEIVER_OPTIONS...]
-vvv guest --session NAME [--shm] [--kernel PATH --disk PATH [--initrd PATH] | --example kde]
+vvv guest --session NAME [--shm] [--no-net | --tcp-ports SPEC | --udp-ports SPEC] [--kernel PATH --disk PATH [--initrd PATH] | --example kde]
 vvv set-password --session NAME -- --user USER [--password-file PATH]
 vvv stop --session NAME [--guest | --receiver | --all] [--timeout SECS]";
 
@@ -73,6 +73,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut session = None;
     let mut dev = false;
     let mut shm = false;
+    let mut no_net = false;
+    let mut tcp_ports: Option<String> = None;
+    let mut udp_ports: Option<String> = None;
     let mut stop_target = None;
     let mut stop_timeout = Duration::from_secs(DEFAULT_STOP_TIMEOUT_SECS);
     let (mut kernel, mut disk, mut initrd, mut example) = (None, None, None, None);
@@ -96,6 +99,13 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             "--session" => session = Some(args.next().ok_or("missing session name")?),
             "--shm" if matches!(action.as_str(), "serve" | "guest") => shm = true,
+            "--no-net" if action == "guest" => no_net = true,
+            "--tcp-ports" if action == "guest" => {
+                tcp_ports = Some(args.next().ok_or("missing TCP port forwarding spec")?)
+            }
+            "--udp-ports" if action == "guest" => {
+                udp_ports = Some(args.next().ok_or("missing UDP port forwarding spec")?)
+            }
             "--guest" if action == "stop" => set_stop_target(&mut stop_target, StopTarget::Guest)?,
             "--receiver" if action == "stop" => {
                 set_stop_target(&mut stop_target, StopTarget::Receiver)?
@@ -178,8 +188,21 @@ fn main() -> Result<(), Box<dyn Error>> {
                     );
                 }
             };
+            if no_net && (tcp_ports.is_some() || udp_ports.is_some()) {
+                return Err("--no-net cannot be combined with --tcp-ports or --udp-ports".into());
+            }
             if shm {
                 cmd.env("VVV_BRIDGE_SHM", "1");
+            }
+            if no_net {
+                cmd.env("VVV_NET", "0");
+            } else {
+                if let Some(spec) = tcp_ports {
+                    cmd.env("VVV_NET", "1").env("VVV_NET_TCP_PORTS", spec);
+                }
+                if let Some(spec) = udp_ports {
+                    cmd.env("VVV_NET", "1").env("VVV_NET_UDP_PORTS", spec);
+                }
             }
             cmd
         }

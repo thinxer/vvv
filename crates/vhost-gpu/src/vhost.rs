@@ -1,10 +1,7 @@
 //! vhost-user wire protocol (`FrontendReq` server + `BackendReq` client).
 
 use crate::protocol::{
-    HOST_VISIBLE_BAR_SIZE, NUM_QUEUES, VHOST_USER_F_PROTOCOL_FEATURES, VIRTIO_F_VERSION_1,
-    VIRTIO_GPU_F_CONTEXT_INIT, VIRTIO_GPU_F_EDID, VIRTIO_GPU_F_RESOURCE_BLOB,
-    VIRTIO_GPU_F_RESOURCE_UUID, VIRTIO_GPU_F_VIRGL, VIRTIO_GPU_SHM_ID_HOST_VISIBLE,
-    VirtioGpuConfig, as_pod_bytes, read_pod,
+    NUM_QUEUES, as_pod_bytes, read_pod,
 };
 use crate::vring::{GuestMemory, SplitVring};
 use std::io;
@@ -52,14 +49,14 @@ const BE_SHMEM_MAP: u32 = 9;
 const BE_SHMEM_UNMAP: u32 = 10;
 
 // Protocol feature bits
-const PROTO_MQ: u64 = 0x0000_0001;
-const PROTO_REPLY_ACK: u64 = 0x0000_0008;
-const PROTO_BACKEND_REQ: u64 = 0x0000_0020;
-const PROTO_CONFIG: u64 = 0x0000_0200;
-const PROTO_RESET_DEVICE: u64 = 0x0000_2000;
-const PROTO_SHMEM: u64 = 0x0040_0000;
+pub const PROTO_MQ: u64 = 0x0000_0001;
+pub const PROTO_REPLY_ACK: u64 = 0x0000_0008;
+pub const PROTO_BACKEND_REQ: u64 = 0x0000_0020;
+pub const PROTO_CONFIG: u64 = 0x0000_0200;
+pub const PROTO_RESET_DEVICE: u64 = 0x0000_2000;
+pub const PROTO_SHMEM: u64 = 0x0040_0000;
 
-const SUPPORTED_PROTOCOL_FEATURES: u64 =
+pub const GPU_PROTOCOL_FEATURES: u64 =
     PROTO_MQ | PROTO_REPLY_ACK | PROTO_BACKEND_REQ | PROTO_CONFIG | PROTO_RESET_DEVICE | PROTO_SHMEM;
 
 #[repr(C)]
@@ -456,8 +453,17 @@ fn borrow_stream(s: &UnixStream) -> BorrowedFd<'_> {
 }
 
 pub trait VhostHandler {
-    fn get_config(&self) -> VirtioGpuConfig;
-    fn clear_config_events(&mut self, mask: u32);
+    fn advertised_features(&self) -> u64;
+    fn protocol_features(&self) -> u64;
+    fn queue_num(&self) -> u64 {
+        NUM_QUEUES as u64
+    }
+    fn read_config(&self, offset: u32, dst: &mut [u8]);
+    fn write_config(&mut self, _offset: u32, _data: &[u8]) {}
+    /// Optional shared memory BAR region `(shmid, size)` for `FE_GET_SHMEM_CONFIG`.
+    fn shmem_region(&self) -> Option<(u8, u64)> {
+        None
+    }
     fn reset(&mut self, backend_req: Option<&dyn BackendReq>);
     /// Called before guest memory regions are unmapped/replaced by `FE_SET_MEM_TABLE`.
     fn on_mem_table_changed(&mut self) {}
@@ -494,16 +500,6 @@ impl VhostState<()> {
 }
 
 impl<S> VhostState<S> {
-    pub fn advertised_features() -> u64 {
-        (1u64 << VIRTIO_GPU_F_VIRGL)
-            | (1u64 << VIRTIO_GPU_F_EDID)
-            | (1u64 << VIRTIO_GPU_F_RESOURCE_UUID)
-            | (1u64 << VIRTIO_GPU_F_RESOURCE_BLOB)
-            | (1u64 << VIRTIO_GPU_F_CONTEXT_INIT)
-            | (1u64 << VHOST_USER_F_PROTOCOL_FEATURES)
-            | (1u64 << VIRTIO_F_VERSION_1)
-    }
-
     pub fn reply_ack_enabled(&self) -> bool {
         self.protocol_features & PROTO_REPLY_ACK != 0
     }
@@ -522,24 +518,24 @@ impl<S> VhostState<S> {
         match hdr.request {
             FE_GET_FEATURES => {
                 let rep = VhostUserU64 {
-                    value: Self::advertised_features(),
+                    value: handler.advertised_features(),
                 };
                 Ok(Some(as_pod_bytes(&rep).to_vec()))
             }
             FE_SET_FEATURES => {
                 let req: VhostUserU64 = read_pod(payload).ok_or_else(invalid_msg)?;
-                self.acked_features = req.value & Self::advertised_features();
+                self.acked_features = req.value & handler.advertised_features();
                 Ok(None)
             }
             FE_GET_PROTOCOL_FEATURES => {
                 let rep = VhostUserU64 {
-                    value: SUPPORTED_PROTOCOL_FEATURES,
+                    value: handler.protocol_features(),
                 };
                 Ok(Some(as_pod_bytes(&rep).to_vec()))
             }
             FE_SET_PROTOCOL_FEATURES => {
                 let req: VhostUserU64 = read_pod(payload).ok_or_else(invalid_msg)?;
-                self.protocol_features = req.value & SUPPORTED_PROTOCOL_FEATURES;
+                self.protocol_features = req.value & handler.protocol_features();
                 let reply_ack = self.reply_ack_enabled();
                 if let Some(client) = &mut self.backend_req {
                     client.reply_ack = reply_ack;
@@ -549,7 +545,7 @@ impl<S> VhostState<S> {
             FE_SET_OWNER | FE_RESET_OWNER | FE_SET_LOG_BASE | FE_SET_LOG_FD => Ok(None),
             FE_GET_QUEUE_NUM => {
                 let rep = VhostUserU64 {
-                    value: NUM_QUEUES as u64,
+                    value: handler.queue_num(),
                 };
                 Ok(Some(as_pod_bytes(&rep).to_vec()))
             }
@@ -658,15 +654,13 @@ impl<S> VhostState<S> {
             }
             FE_GET_CONFIG => {
                 let req_cfg: VhostUserConfig = read_pod(payload).ok_or_else(invalid_msg)?;
-                let off = req_cfg.offset as usize;
                 let size = req_cfg.size as usize;
-                let cfg = handler.get_config();
-                let cfg_bytes = as_pod_bytes(&cfg);
-                let mut out = Vec::with_capacity(size_of::<VhostUserConfig>() + size);
-                out.extend_from_slice(as_pod_bytes(&req_cfg));
-                for i in 0..size {
-                    out.push(cfg_bytes.get(off + i).copied().unwrap_or(0));
+                if size > 4096 {
+                    return Err(invalid_msg());
                 }
+                let mut out = vec![0u8; size_of::<VhostUserConfig>() + size];
+                out[..size_of::<VhostUserConfig>()].copy_from_slice(as_pod_bytes(&req_cfg));
+                handler.read_config(req_cfg.offset, &mut out[size_of::<VhostUserConfig>()..]);
                 Ok(Some(out))
             }
             FE_SET_CONFIG => {
@@ -674,19 +668,7 @@ impl<S> VhostState<S> {
                 let data = payload
                     .get(size_of::<VhostUserConfig>()..)
                     .unwrap_or(&[]);
-                // VirtioGpuConfig bytes 4..8 are `events_clear` (W1C into `events_read`).
-                let mut clear_bytes = [0u8; 4];
-                let mut any_clear = false;
-                for (i, &b) in data.iter().enumerate() {
-                    let cfg_off = req_cfg.offset as usize + i;
-                    if (4..8).contains(&cfg_off) {
-                        clear_bytes[cfg_off - 4] = b;
-                        any_clear = true;
-                    }
-                }
-                if any_clear {
-                    handler.clear_config_events(u32::from_le_bytes(clear_bytes));
-                }
+                handler.write_config(req_cfg.offset, data);
                 Ok(None)
             }
             FE_RESET_DEVICE => {
@@ -710,9 +692,14 @@ impl<S> VhostState<S> {
             }
             FE_GET_SHMEM_CONFIG => {
                 let mut sizes = [0u64; 256];
-                sizes[usize::from(VIRTIO_GPU_SHM_ID_HOST_VISIBLE)] = HOST_VISIBLE_BAR_SIZE;
+                let nregions = if let Some((shmid, size)) = handler.shmem_region() {
+                    sizes[usize::from(shmid)] = size;
+                    1
+                } else {
+                    0
+                };
                 let cfg = VhostUserShMemConfig {
-                    nregions: 1,
+                    nregions,
                     padding: 0,
                     sizes,
                 };
@@ -827,9 +814,23 @@ fn invalid_msg() -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::{
+        HOST_VISIBLE_BAR_SIZE, VHOST_USER_F_PROTOCOL_FEATURES, VIRTIO_F_VERSION_1,
+        VIRTIO_GPU_F_CONTEXT_INIT, VIRTIO_GPU_F_EDID, VIRTIO_GPU_F_RESOURCE_BLOB,
+        VIRTIO_GPU_F_RESOURCE_UUID, VIRTIO_GPU_F_VIRGL, VIRTIO_GPU_SHM_ID_HOST_VISIBLE,
+        VirtioGpuConfig,
+    };
     use std::fs::File;
     use std::io::Write;
     use std::os::fd::FromRawFd;
+
+    const TEST_GPU_FEATURES: u64 = (1u64 << VIRTIO_GPU_F_VIRGL)
+        | (1u64 << VIRTIO_GPU_F_EDID)
+        | (1u64 << VIRTIO_GPU_F_RESOURCE_UUID)
+        | (1u64 << VIRTIO_GPU_F_RESOURCE_BLOB)
+        | (1u64 << VIRTIO_GPU_F_CONTEXT_INIT)
+        | (1u64 << VHOST_USER_F_PROTOCOL_FEATURES)
+        | (1u64 << VIRTIO_F_VERSION_1);
 
     struct DummyHandler {
         events_read: u32,
@@ -837,16 +838,41 @@ mod tests {
     }
 
     impl VhostHandler for DummyHandler {
-        fn get_config(&self) -> VirtioGpuConfig {
-            VirtioGpuConfig {
+        fn advertised_features(&self) -> u64 {
+            TEST_GPU_FEATURES
+        }
+        fn protocol_features(&self) -> u64 {
+            GPU_PROTOCOL_FEATURES
+        }
+        fn read_config(&self, offset: u32, dst: &mut [u8]) {
+            let cfg = VirtioGpuConfig {
                 events_read: self.events_read,
                 events_clear: 0,
                 num_scanouts: 1,
                 num_capsets: 1,
+            };
+            let cfg_bytes = as_pod_bytes(&cfg);
+            let off = offset as usize;
+            for (i, slot) in dst.iter_mut().enumerate() {
+                *slot = cfg_bytes.get(off + i).copied().unwrap_or(0);
             }
         }
-        fn clear_config_events(&mut self, mask: u32) {
-            self.events_read &= !mask;
+        fn write_config(&mut self, offset: u32, data: &[u8]) {
+            let mut clear_bytes = [0u8; 4];
+            let mut any_clear = false;
+            for (i, &b) in data.iter().enumerate() {
+                let cfg_off = offset as usize + i;
+                if (4..8).contains(&cfg_off) {
+                    clear_bytes[cfg_off - 4] = b;
+                    any_clear = true;
+                }
+            }
+            if any_clear {
+                self.events_read &= !u32::from_le_bytes(clear_bytes);
+            }
+        }
+        fn shmem_region(&self) -> Option<(u8, u64)> {
+            Some((VIRTIO_GPU_SHM_ID_HOST_VISIBLE, HOST_VISIBLE_BAR_SIZE))
         }
         fn reset(&mut self, _backend_req: Option<&dyn BackendReq>) {
             self.reset_called = true;
@@ -879,7 +905,7 @@ mod tests {
         assert_eq!(rep.hdr.request, FE_GET_FEATURES);
         assert_eq!(rep.hdr.flags, FLAG_VERSION_1 | FLAG_REPLY);
         let feats: VhostUserU64 = read_pod(&rep.payload).unwrap();
-        assert_eq!(feats.value, VhostState::<()>::advertised_features());
+        assert_eq!(feats.value, TEST_GPU_FEATURES);
 
         assert!(
             state
@@ -901,7 +927,7 @@ mod tests {
             .dispatch_message(
                 &hdr(FE_SET_PROTOCOL_FEATURES, FLAG_VERSION_1 | FLAG_NEED_REPLY, 8),
                 as_pod_bytes(&VhostUserU64 {
-                    value: SUPPORTED_PROTOCOL_FEATURES,
+                    value: GPU_PROTOCOL_FEATURES,
                 }),
                 vec![],
                 &mut handler,
@@ -1085,7 +1111,7 @@ mod tests {
             FE_SET_PROTOCOL_FEATURES,
             FLAG_VERSION_1 | FLAG_NEED_REPLY,
             as_pod_bytes(&VhostUserU64 {
-                value: SUPPORTED_PROTOCOL_FEATURES,
+                value: GPU_PROTOCOL_FEATURES,
             }),
             &[],
         )

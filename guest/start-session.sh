@@ -20,14 +20,10 @@ if [[ -z "${NODEVICE_SELECT:-}" && -z "${VK_LOADER_LAYERS_DISABLE:-}" ]]; then
     export NODEVICE_SELECT=1
 fi
 
-bridge_args=("$state")
-if [[ "${VVV_BRIDGE_SHM:-}" == "1" ]]; then
-    bridge_args+=(--shm)
-fi
-"$BRIDGE_BIN" "${bridge_args[@]}" 9>&- &
-bridge_pid=$!
+bridge_pid=""
 crosvm_pid=""
 timer_pid=""
+net_enabled=0
 
 stop_timer() {
     if [[ -n "$timer_pid" ]]; then
@@ -49,6 +45,53 @@ cleanup() {
     fi
 }
 trap cleanup EXIT
+
+net_mode="${VVV_NET:-auto}"
+case "$net_mode" in
+    0|false|off|no)
+        net_enabled=0
+        ;;
+    1|true|on|yes)
+        if ! command -v passt >/dev/null 2>&1; then
+            echo "Guest networking requested (VVV_NET=$net_mode) but 'passt' was not found in PATH" >&2
+            exit 1
+        fi
+        net_enabled=1
+        ;;
+    auto)
+        if command -v passt >/dev/null 2>&1; then
+            net_enabled=1
+        else
+            echo "vvv: 'passt' not found in PATH; booting guest without networking" >&2
+            net_enabled=0
+        fi
+        ;;
+    *)
+        echo "Unsupported VVV_NET=$net_mode (expected auto, 1, or 0)" >&2
+        exit 1
+        ;;
+esac
+
+bridge_args=("$state")
+if [[ "${VVV_BRIDGE_SHM:-}" == "1" ]]; then
+    bridge_args+=(--shm)
+fi
+
+if [[ "$net_enabled" -eq 1 ]]; then
+    bridge_args+=(--net)
+    if [[ -n "${VVV_NET_TCP_PORTS:-}" ]]; then
+        bridge_args+=(--net-tcp-ports "$VVV_NET_TCP_PORTS")
+    fi
+    if [[ -n "${VVV_NET_UDP_PORTS:-}" ]]; then
+        bridge_args+=(--net-udp-ports "$VVV_NET_UDP_PORTS")
+    fi
+    if [[ -n "${VVV_NET_MAC:-}" ]]; then
+        bridge_args+=(--net-mac "$VVV_NET_MAC")
+    fi
+fi
+
+"$BRIDGE_BIN" "${bridge_args[@]}" 9>&- &
+bridge_pid=$!
 
 graceful_timeout="${VVV_SHUTDOWN_TIMEOUT:-15}"
 shutdown_stage=0
@@ -111,7 +154,7 @@ for _ in $(seq 1 100); do
         echo "vvv-bridge exited before binding session sockets" >&2
         exit 1
     fi
-    if [[ -S "$state/gpu.sock" && -S "$state/mouse.sock" && -S "$state/keyboard.sock" && -S "$state/streamer.sock" ]]; then
+    if [[ -S "$state/gpu.sock" && -S "$state/mouse.sock" && -S "$state/keyboard.sock" && -S "$state/streamer.sock" ]] && [[ "$net_enabled" -eq 0 || -S "$state/net.sock" ]]; then
         ready=1
         break
     fi
@@ -130,6 +173,11 @@ else
     source examples/kde/prepare.sh
 fi
 export CROSVM_VHOST_GPU_SOCK="$state/gpu.sock" CROSVM_MOUSE_SOCK="$state/mouse.sock" CROSVM_KEYBOARD_SOCK="$state/keyboard.sock"
+if [[ "$net_enabled" -eq 1 ]]; then
+    export CROSVM_VHOST_NET_SOCK="$state/net.sock"
+else
+    unset CROSVM_VHOST_NET_SOCK
+fi
 export CROSVM_CPUS=4 CROSVM_MEM=4096
 
 if [[ ! -w /dev/kvm ]]; then
