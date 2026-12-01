@@ -1,12 +1,12 @@
 # vvv
 
-vvv is a Rust integration demo for running Vulkan-capable guests under stock crosvm/KVM and serving their desktops from NVIDIA Linux hosts. Guest Vulkan uses virtio-gpu and Mesa Venus backed by an embedded `vhost-user-gpu` device (`vvv-bridge`) and pure-Rust Venus renderer (`venus-renderer`). On the remote-display path, `vvv-bridge` delivers guest DMA-BUF scanouts over `streamer.sock`; the host receiver imports each DMA-BUF through NVIDIA EGL into CUDA for NVENC Apple Screen Sharing High Performance (HEVC) and RDP (H.264) without `LD_PRELOAD` or CPU frame copies. Pass `--shm` on the receiver (and `vvv guest`) to explicitly select CPU SHM scanout capture instead.
+vvv is a Rust integration demo for running Vulkan-capable guests under stock crosvm/KVM and serving their desktops from NVIDIA Linux hosts. Guest Vulkan uses virtio-gpu and Mesa Venus backed by an embedded `vhost-user-gpu` device (`vvv-bridge`) and pure-Rust Venus renderer (`venus-renderer`). On the remote-display path, `vvv-bridge` delivers guest DMA-BUF scanouts over `streamer.sock`; the host receiver imports each DMA-BUF directly into CUDA via `cuImportExternalMemory` (with lazy NVIDIA EGL fallback for tiled modifiers or non-Tegra GPUs) for NVENC Apple Screen Sharing High Performance (HEVC) and RDP (H.264) without `LD_PRELOAD` or CPU frame copies. Pass `--shm` on the receiver (and `vvv guest`) to explicitly select CPU SHM scanout capture instead.
 
 The tested platform is AArch64 Linux with NVIDIA GB10 (`nvidia-drm.modeset=1` and DRM render-node access). An isolated guest enumerated **Virtio-GPU Venus (NVIDIA GB10)**, ran KWin/Zink and `vkcube`, and delivered DMA-BUF scanouts through `vvv-bridge` to the NVENC receiver.
 
 ## Bring your own guest
 
-From a fresh Linux checkout with Podman, run `tools/verify/run` to build and test. See [verification](docs/verification.md) for the GPU smoke test, CPU-only Venus CI, and host DRM prerequisites, and [Venus host workarounds](docs/venus-host-workarounds.md) for NVIDIA + Venus contract details. Run `./build.sh` to build the workspace launcher, bridge daemon, and combined receiver. The full build needs libclang and a C compiler. The reusable Apple protocol crate builds separately with Cargo. VM launch requires a stock `gpu`-enabled crosvm binary and host Vulkan (`libvulkan.so.1`); `virglrenderer` (`VVV_VENUS_BACKEND=virgl`) is optional for fallback/CTS comparison.
+From a fresh Linux checkout with Podman, run `tools/verify/run` to build and test. See [verification](docs/verification.md) for the GPU smoke test, CPU-only Venus CI, and host DRM prerequisites, and [Venus host workarounds](docs/venus-host-workarounds.md) for NVIDIA + Venus contract details. Run `./build.sh` to build the workspace launcher, bridge daemon, and combined receiver. `./build.sh` needs only a C compiler (for RDP's `aws-lc-sys`); `libclang` is only required when running `cargo test` ABI parity checks (`vvv-nvenc-driver` and `venus-renderer`), and the reusable Apple protocol crate builds with pure Cargo. VM launch requires a stock `gpu`-enabled crosvm binary and host Vulkan (`libvulkan.so.1`); `virglrenderer` (`VVV_VENUS_BACKEND=virgl`) is optional for fallback/CTS comparison.
 
 Start the receiver first, then boot a guest in a second terminal (`vvv-bridge` owns the guest's `vhost-user-gpu` and `virtio-input` sockets for the VM lifetime, so `vvv serve` can be restarted independently of `vvv guest`):
 
@@ -33,9 +33,9 @@ Start the receiver first, then boot a guest in a second terminal (`vvv-bridge` o
 | `vvv-bridge` | Session-lifetime `vhost-user-gpu` and `virtio-input` daemon multiplexing scanouts, resizes, and input over `streamer.sock`. |
 | `vhost-gpu` | Embedded `vhost-user-gpu` device server behind the `VenusBackend` boundary (and optional `VirglVenusBackend` fallback). |
 | `venus-renderer` | Pure-Rust Venus Vulkan renderer implementing `VenusBackend` directly against host `libvulkan.so.1`. |
-| `cuda-scanout` | Rust CUDA frame, NV12/fit kernels, and NVIDIA EGL-to-CUDA DMA-BUF importer. |
+| `cuda-scanout` | Rust CUDA frame, NV12/fit kernels, and direct CUDA DMA-BUF importer (with lazy NVIDIA EGL fallback). |
 
-Use local Cargo path dependencies. These demo APIs may change. Cargo generates NVENC bindings in its build directory when compiling the SDK. The receiver CLI and SDK use the same server implementation. A runnable [embedding example](crates/combined/examples/embed.rs) starts the service with caller-managed shutdown.
+Use local Cargo path dependencies. These demo APIs may change. `vvv-nvenc-driver` ships checked-in NVENC API 13 bindings verified against the header by `cargo test -p vvv-nvenc-driver --test abi`. The receiver CLI and SDK use the same server implementation. A runnable [embedding example](crates/combined/examples/embed.rs) starts the service with caller-managed shutdown.
 
 ## Remote desktop behavior
 

@@ -8,7 +8,7 @@
     unnecessary_transmutes
 )]
 pub mod sys {
-    include!(concat!(env!("OUT_DIR"), "/nvenc.rs"));
+    include!("generated.rs");
 }
 
 use anyhow::{Context, Result, ensure};

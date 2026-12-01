@@ -13,7 +13,6 @@ pub use h264::Encoder;
 use ironrdp_displaycontrol::pdu::DisplayControlMonitorLayout;
 use ironrdp_server::*;
 use std::{
-    ffi::c_void,
     net::SocketAddr,
     num::{NonZeroU16, NonZeroUsize},
     sync::{
@@ -28,7 +27,6 @@ use tokio::{
 };
 use tokio_rustls::{TlsAcceptor, rustls};
 
-type Callback = extern "C" fn(*mut c_void, u32, i32, i32);
 #[repr(u32)]
 pub enum Event {
     Reset,
@@ -145,12 +143,6 @@ impl Session {
             }
         }
     }
-}
-
-// A wheel detent is 120 RDP units and 15 pixels in VirtioInputSocket.
-fn wheel_pixels(units: i32) -> i32 {
-    let pixels = units / 8;
-    if pixels == 0 { units.signum() } else { pixels }
 }
 
 impl RdpServerInputHandler for Session {
@@ -706,6 +698,60 @@ pub fn start(
     )
 }
 
+struct EphemeralP256Key(aws_lc_rs::signature::EcdsaKeyPair);
+
+impl rcgen::PublicKeyData for EphemeralP256Key {
+    fn der_bytes(&self) -> &[u8] {
+        aws_lc_rs::signature::KeyPair::public_key(&self.0).as_ref()
+    }
+
+    fn algorithm(&self) -> &'static rcgen::SignatureAlgorithm {
+        &rcgen::PKCS_ECDSA_P256_SHA256
+    }
+}
+
+impl rcgen::SigningKey for EphemeralP256Key {
+    fn sign(&self, msg: &[u8]) -> std::result::Result<Vec<u8>, rcgen::Error> {
+        let rng = aws_lc_rs::rand::SystemRandom::new();
+        let sig = self
+            .0
+            .sign(&rng, msg)
+            .map_err(|_| rcgen::Error::RemoteKeyError)?;
+        Ok(sig.as_ref().to_vec())
+    }
+}
+
+fn build_tls_acceptor() -> Result<TlsAcceptor> {
+    use aws_lc_rs::rand::SecureRandom as _;
+    let key_pair = aws_lc_rs::signature::EcdsaKeyPair::generate(
+        &aws_lc_rs::signature::ECDSA_P256_SHA256_ASN1_SIGNING,
+    )
+    .map_err(|_| anyhow::anyhow!("generate ephemeral P-256 TLS key"))?;
+    let pkcs8 = key_pair
+        .to_pkcs8v1()
+        .map_err(|_| anyhow::anyhow!("encode ephemeral P-256 PKCS#8 key"))?;
+    let mut serial = [0u8; 16];
+    aws_lc_rs::rand::SystemRandom::new()
+        .fill(&mut serial)
+        .map_err(|_| anyhow::anyhow!("generate TLS certificate serial"))?;
+    serial[0] &= 0x7f;
+    if serial[0] == 0 {
+        serial[0] = 1;
+    }
+    let mut params = rcgen::CertificateParams::new(vec!["vvv-streamer".into()])?;
+    params.serial_number = Some(rcgen::SerialNumber::from_slice(&serial));
+    let signing_key = EphemeralP256Key(key_pair);
+    let cert = params.self_signed(&signing_key)?;
+    let key = rustls::pki_types::PrivatePkcs8KeyDer::from(pkcs8.as_ref().to_vec());
+    let tls = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()?
+    .with_no_client_auth()
+    .with_single_cert(vec![cert.der().clone()], key.into())?;
+    Ok(TlsAcceptor::from(Arc::new(tls)))
+}
+
 pub fn start_on(
     addr: SocketAddr,
     handler: EventHandler,
@@ -715,15 +761,7 @@ pub fn start_on(
 ) -> Result<Receiver> {
     let listener = std::net::TcpListener::bind(addr).context("bind RDP listener")?;
     listener.set_nonblocking(true)?;
-    let cert = rcgen::generate_simple_self_signed(vec!["vvv-streamer".into()])?;
-    let key = rustls::pki_types::PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der());
-    let tls = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()?
-    .with_no_client_auth()
-    .with_single_cert(vec![cert.cert.der().clone()], key.into())?;
-    let tls = TlsAcceptor::from(Arc::new(tls));
+    let tls = build_tls_acceptor()?;
     let (frames, frame_rx) = watch::channel::<Option<Frame>>(None);
     let (cursor, cursor_rx) = watch::channel(DisplayUpdate::DefaultPointer);
     let refresh_hz = Arc::new(AtomicU32::new(vvv_desktop::DEFAULT_REFRESH_HZ));
@@ -761,47 +799,6 @@ pub fn start_on(
     })
 }
 
-#[unsafe(no_mangle)]
-extern "C" fn iron_start(
-    port: u16,
-    ctx: *mut c_void,
-    callback: Callback,
-    managed: bool,
-    encoder: u8,
-) -> *mut Receiver {
-    let encoder = match encoder {
-        0 => Encoder::ClearCodec,
-        1 => Encoder::Nvenc(cuda_scanout::DEFAULT_AVG_BITRATE),
-        _ => return std::ptr::null_mut(),
-    };
-    let address = ctx as usize;
-    match start(
-        port,
-        Arc::new(move |event, a, b| {
-            let (event, a, b) = match event {
-                Event::Wheel120 => (
-                    Event::Wheel,
-                    wheel_pixels(a),
-                    wheel_pixels(b.saturating_neg()),
-                ),
-                event => (event, a, b),
-            };
-            callback(address as *mut c_void, event as u32, a, b)
-        }),
-        managed,
-        encoder,
-    ) {
-        Ok(server) => Box::into_raw(Box::new(server)),
-        Err(error) => {
-            eprintln!("IronRDP startup: {error:#}");
-            std::ptr::null_mut()
-        }
-    }
-}
-#[unsafe(no_mangle)]
-unsafe extern "C" fn iron_stop(server: *mut Receiver) {
-    drop(unsafe { Box::from_raw(server) });
-}
 impl Receiver {
     /// Updates the refresh-rate hint (clamped to [`MIN_REFRESH_HZ..=MAX_REFRESH_HZ`](vvv_desktop::MAX_REFRESH_HZ))
     /// used when configuring or reconfiguring the NVENC H.264 stream.
@@ -849,6 +846,11 @@ mod lifecycle_tests {
         drop(done);
         assert!(receiver.finished().await.unwrap_err().to_string().contains("without reporting"));
     }
+
+    #[test]
+    fn self_signed_tls_acceptor_uses_aws_lc_rs() {
+        build_tls_acceptor().expect("build self-signed TLS acceptor with aws_lc_rs");
+    }
 }
 
 impl Drop for Receiver {
@@ -860,21 +862,6 @@ impl Drop for Receiver {
             let _ = worker.join();
         }
     }
-}
-#[unsafe(no_mangle)]
-unsafe extern "C" fn iron_frame(
-    server: *const Receiver,
-    w: u32,
-    h: u32,
-    stride: u32,
-    data: *const u8,
-) {
-    if w == 0 || h == 0 || w > 8192 || h > 8192 || stride < w * 4 || data.is_null() {
-        return;
-    }
-    let len = stride as usize * (h as usize - 1) + w as usize * 4;
-    let bytes = Bytes::copy_from_slice(unsafe { std::slice::from_raw_parts(data, len) });
-    unsafe { &*server }.frame(w, h, stride, bytes);
 }
 impl Receiver {
     pub fn shared_gpu_frame(&self, buffer: Arc<cuda_scanout::buffer::DmabufBuffer>) {
@@ -905,30 +892,6 @@ impl Receiver {
             },
         )));
     }
-}
-#[unsafe(no_mangle)]
-unsafe extern "C" fn iron_cursor(
-    server: *const Receiver,
-    w: u32,
-    h: u32,
-    stride: u32,
-    data: *const u8,
-    origin_x: i32,
-    origin_y: i32,
-    mouse_x: i32,
-    mouse_y: i32,
-) {
-    let bytes = if w == 0 || h == 0 || data.is_null() {
-        &[][..]
-    } else {
-        if w > 384 || h > 384 || stride < w * 4 {
-            return;
-        }
-        unsafe {
-            std::slice::from_raw_parts(data, stride as usize * (h as usize - 1) + w as usize * 4)
-        }
-    };
-    unsafe { &*server }.cursor(w, h, stride, bytes, origin_x, origin_y, mouse_x, mouse_y);
 }
 impl Receiver {
     pub fn refresh_views(&self) {

@@ -14,6 +14,7 @@ pub const CU_RESOURCE_TYPE_ARRAY: u32 = 0;
 pub const CU_TR_ADDRESS_MODE_CLAMP: u32 = 1;
 pub const CU_TR_FILTER_MODE_POINT: u32 = 0;
 pub const CU_TRSF_READ_AS_INTEGER: u32 = 1;
+pub const CU_EXTERNAL_MEMORY_HANDLE_TYPE_DMABUF_FD: u32 = 9;
 
 #[repr(C)]
 #[derive(Default)]
@@ -77,6 +78,27 @@ pub struct TextureDesc {
     pub reserved: [i32; 12],
 }
 
+#[repr(C)]
+#[derive(Default)]
+pub struct ExternalMemoryHandleDesc {
+    pub handle_type: u32,
+    pub _pad0: u32,
+    pub fd: i32,
+    pub _pad1: i32,
+    pub _pad2: u64,
+    pub size: u64,
+    pub flags: u32,
+    pub reserved: [u32; 16],
+}
+#[repr(C)]
+#[derive(Default)]
+pub struct ExternalMemoryBufferDesc {
+    pub offset: u64,
+    pub size: u64,
+    pub flags: u32,
+    pub reserved: [u32; 16],
+}
+
 const _: () = {
     assert!(size_of::<ResourceDesc>() == 144);
     assert!(offset_of!(ResourceDesc, res) == 8);
@@ -84,6 +106,15 @@ const _: () = {
     assert!(size_of::<TextureDesc>() == 104);
     assert!(offset_of!(TextureDesc, filter_mode) == 12);
     assert!(offset_of!(TextureDesc, flags) == 16);
+    assert!(size_of::<ExternalMemoryHandleDesc>() == 104);
+    assert!(offset_of!(ExternalMemoryHandleDesc, fd) == 8);
+    assert!(offset_of!(ExternalMemoryHandleDesc, size) == 24);
+    assert!(offset_of!(ExternalMemoryHandleDesc, flags) == 32);
+    assert!(offset_of!(ExternalMemoryHandleDesc, reserved) == 36);
+    assert!(size_of::<ExternalMemoryBufferDesc>() == 88);
+    assert!(offset_of!(ExternalMemoryBufferDesc, size) == 8);
+    assert!(offset_of!(ExternalMemoryBufferDesc, flags) == 16);
+    assert!(offset_of!(ExternalMemoryBufferDesc, reserved) == 20);
 };
 
 macro_rules! driver {
@@ -115,6 +146,9 @@ driver! {
     alloc:"cuMemAlloc_v2"(*mut u64,usize), free:"cuMemFree_v2"(u64),
     htod:"cuMemcpyHtoD_v2"(u64,*const c_void,usize),
     sync:"cuCtxSynchronize"(),
+    import_ext_mem:"cuImportExternalMemory"(*mut usize,*const ExternalMemoryHandleDesc),
+    ext_mem_map_buf:"cuExternalMemoryGetMappedBuffer"(*mut u64,usize,*const ExternalMemoryBufferDesc),
+    destroy_ext_mem:"cuDestroyExternalMemory"(usize),
     unregister:"cuGraphicsUnregisterResource"(usize),
     egl_register:"cuGraphicsEGLRegisterImage"(*mut usize,*mut c_void,u32),
     egl_frame:"cuGraphicsResourceGetMappedEglFrame"(*mut EglFrame,usize,u32,u32),

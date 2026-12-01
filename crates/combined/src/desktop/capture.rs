@@ -35,7 +35,7 @@ impl GuestCapture {
                 let Some(importer) = self.dmabuf.as_mut() else {
                     return Ok(());
                 };
-                importer
+                let imported = importer
                     .import(
                         buf_id,
                         File::from(fd),
@@ -55,6 +55,7 @@ impl GuestCapture {
                         height = dmabuf.height,
                         fourcc = %String::from_utf8_lossy(&fourcc),
                         modifier = format_args!("{:#x}", dmabuf.modifier),
+                        import_path = imported.import_path(),
                         "imported GPU DMA-BUF scanout into CUDA"
                     );
                 }

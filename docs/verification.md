@@ -6,9 +6,9 @@ On a Linux checkout with rootless Podman, run:
 tools/verify/run
 ```
 
-The initial run downloads a Rust toolchain image, libclang and the locked Cargo dependencies. Container storage, the Cargo cache and build output stay inside the checkout. The check builds the launcher and combined receiver, runs the hardware-independent workspace tests, checks the Apple-only remote SDK, and builds an external Apple protocol consumer. GitHub Actions runs this command on pushes and pull requests. The full receiver build requires libclang. The Apple protocol consumer has no NVENC, bindgen or RDP dependency.
+The initial run downloads a Rust toolchain image, libclang and the locked Cargo dependencies. Container storage, the Cargo cache and build output stay inside the checkout. The check builds the launcher and combined receiver, runs the hardware-independent workspace tests, checks the Apple-only remote SDK, and builds an external Apple protocol consumer. GitHub Actions runs this command on pushes and pull requests. Building the full receiver via `./build.sh` needs only a C compiler (for RDP's `aws-lc-sys`), while `libclang-dev` in `tools/verify/Containerfile` is only used by the `cargo test` ABI parity checks (`vvv-nvenc-driver` and `venus-renderer`). The Apple protocol consumer has no NVENC, bindgen or RDP dependency.
 
-`./build.sh` also works with a native Rust toolchain and libclang. It selects the existing workspace toolchain when available. The host GPU checks below require native binaries compatible with the host system libraries.
+`./build.sh` also works natively with a Rust toolchain and a C compiler (zero build-time `libclang`). It selects the existing workspace toolchain when available. The host GPU checks below require native binaries compatible with the host system libraries.
 
 ## CPU-only Venus verification
 
@@ -35,7 +35,7 @@ Before a Venus upstream sync, run the CTS job locally or dispatch **Compare Venu
 
 With these prerequisites active (see [Venus host workarounds](venus-host-workarounds.md) for driver/WSI details):
 
-- Host NVIDIA Vulkan advertises `VK_EXT_external_memory_dma_buf`, guest KWin renders via Zink on `Virtio-GPU Venus (NVIDIA GB10)`, and `vvv-bridge` forwards scanout DMA-BUFs directly over `streamer.sock` (`vvv-remote` caches EGL-to-CUDA imports per buffer ID and feeds NVENC without `LD_PRELOAD` or CPU frame copies).
+- Host NVIDIA Vulkan advertises `VK_EXT_external_memory_dma_buf`, guest KWin renders via Zink on `Virtio-GPU Venus (NVIDIA GB10)`, and `vvv-bridge` forwards scanout DMA-BUFs directly over `streamer.sock` (`vvv-remote` imports linear DMA-BUFs directly into CUDA via `cuImportExternalMemory`, with lazy NVIDIA EGL fallback for tiled modifiers or non-Tegra GPUs, and feeds NVENC without `LD_PRELOAD` or CPU frame copies).
 
 Both the bridge and receiver require GPU DMA-BUF capture by default and fail fast instead of silently falling back to CPU copies. Pass `--shm` on both `vvv serve` and `vvv guest` (or `vvv-bridge`) to explicitly select CPU SHM scanout capture via `vvv-bridge`.
 

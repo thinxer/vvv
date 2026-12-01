@@ -6,7 +6,7 @@ license = "MIT"
 publish = false
 
 [lib]
-crate-type = ["staticlib","rlib"]
+crate-type = ["rlib"]
 
 [dependencies]
 vvv-desktop = { path = "../desktop" }
@@ -19,8 +19,9 @@ bytes = "1"
 ironrdp-server = { git = "https://github.com/Devolutions/IronRDP", rev = "e0727394c0c5ef172a13617594e1b2db90e006f7", default-features = false, features = ["egfx"] }
 ironrdp-displaycontrol = { git = "https://github.com/Devolutions/IronRDP", rev = "e0727394c0c5ef172a13617594e1b2db90e006f7" }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "macros", "time"] }
-tokio-rustls = {version = "0.26", default-features = false, features=["ring","tls12"]}
-rcgen = "0.14"
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+rcgen = { version = "0.14", default-features = false }
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 ironrdp-egfx = { git = "https://github.com/Devolutions/IronRDP", rev = "e0727394c0c5ef172a13617594e1b2db90e006f7" }
 ironrdp-dvc = { git = "https://github.com/Devolutions/IronRDP", rev = "e0727394c0c5ef172a13617594e1b2db90e006f7" }
 ironrdp-pdu = { git = "https://github.com/Devolutions/IronRDP", rev = "e0727394c0c5ef172a13617594e1b2db90e006f7" }
