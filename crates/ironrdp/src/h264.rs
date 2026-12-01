@@ -27,6 +27,40 @@ impl Encoder {
     }
 }
 
+pub(crate) trait VideoEncoder: Send {
+    fn full_chroma(&self) -> Option<bool>;
+    fn set_fps(&mut self, fps: u32);
+    fn set_bitrate(&mut self, target: u32);
+    fn encode_frame(&mut self, frame: &crate::SubmitFrame<'_>) -> Result<(&[u8], Option<&[u8]>)>;
+}
+
+pub(crate) trait VideoEncoderFactory: Send + Sync {
+    fn create(
+        &self,
+        width: u16,
+        height: u16,
+        avg_bitrate: std::num::NonZeroU32,
+        fps: u32,
+        full_chroma: Option<bool>,
+    ) -> Option<Box<dyn VideoEncoder>>;
+}
+
+pub(crate) struct NvencFactory;
+
+impl VideoEncoderFactory for NvencFactory {
+    fn create(
+        &self,
+        width: u16,
+        height: u16,
+        avg_bitrate: std::num::NonZeroU32,
+        fps: u32,
+        full_chroma: Option<bool>,
+    ) -> Option<Box<dyn VideoEncoder>> {
+        H264::new(width, height, avg_bitrate, fps, full_chroma)
+            .map(|h| Box::new(h) as Box<dyn VideoEncoder>)
+    }
+}
+
 pub struct H264 {
     encoder: Nvenc,
     views: Option<crate::avc444::Views>,
@@ -125,6 +159,24 @@ impl H264 {
         )?;
         self.encoder
             .encode(self.nv12.y_plane.borrow(), self.nv12.uv_plane.borrow())
+    }
+}
+
+impl VideoEncoder for H264 {
+    fn full_chroma(&self) -> Option<bool> {
+        H264::full_chroma(self)
+    }
+
+    fn set_fps(&mut self, fps: u32) {
+        H264::set_fps(self, fps);
+    }
+
+    fn set_bitrate(&mut self, target: u32) {
+        H264::set_bitrate(self, target);
+    }
+
+    fn encode_frame(&mut self, frame: &crate::SubmitFrame<'_>) -> Result<(&[u8], Option<&[u8]>)> {
+        H264::encode_frame(self, frame)
     }
 }
 

@@ -74,3 +74,60 @@ impl Views {
         Ok(size)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bytes::Bytes;
+    use rdp_server::PixelFormat;
+    use std::num::{NonZeroU16, NonZeroUsize};
+
+    fn make_bitmap(w: u16, h: u16) -> BitmapUpdate {
+        let mut data = vec![0u8; usize::from(w) * usize::from(h) * 4];
+        for y in 0..usize::from(h) {
+            for x in 0..usize::from(w) {
+                let off = (y * usize::from(w) + x) * 4;
+                data[off] = ((x * 17 + y * 5) & 0xff) as u8;
+                data[off + 1] = ((x * 3 + y * 29) & 0xff) as u8;
+                data[off + 2] = ((x * 41 + y * 13) & 0xff) as u8;
+                data[off + 3] = 0xff;
+            }
+        }
+        BitmapUpdate {
+            x: 0,
+            y: 0,
+            width: NonZeroU16::new(w).unwrap(),
+            height: NonZeroU16::new(h).unwrap(),
+            format: PixelFormat::BgrX32,
+            data: Bytes::from(data),
+            stride: NonZeroUsize::new(usize::from(w) * 4).unwrap(),
+        }
+    }
+
+    #[test]
+    fn packs_v1_and_v2_chroma_with_macroblock_padding() {
+        let bmp = make_bitmap(18, 14);
+        let expected_size = 32 * 16;
+
+        for v2 in [false, true] {
+            let mut views = Views::new(18, 14, v2);
+            let luma_size = views.pack(&bmp).unwrap();
+            assert_eq!(luma_size, expected_size);
+            assert_eq!(views.main.len(), expected_size * 3 / 2);
+            assert_eq!(views.auxiliary.len(), expected_size * 3 / 2);
+
+            // Right-edge padding repeats the rightmost visible pixel across macroblock width 32.
+            assert_eq!(views.main[18..32], [views.main[17]; 14]);
+            // Auxiliary planes carry distinct chroma residuals.
+            assert!(views.auxiliary[..luma_size].iter().any(|&b| b != 0));
+            assert!(views.auxiliary[luma_size..].iter().any(|&b| b != 0));
+        }
+
+        // v1 and v2 pack auxiliary chroma at distinct offsets.
+        let mut v1 = Views::new(18, 14, false);
+        let mut v2 = Views::new(18, 14, true);
+        v1.pack(&bmp).unwrap();
+        v2.pack(&bmp).unwrap();
+        assert_ne!(v1.auxiliary, v2.auxiliary);
+    }
+}

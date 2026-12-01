@@ -11,13 +11,18 @@ pub(super) struct Feedback {
 }
 
 impl Feedback {
+    #[cfg(test)]
     pub fn new(ceiling: u32) -> Self {
+        Self::new_at(ceiling, Instant::now())
+    }
+
+    pub fn new_at(ceiling: u32, now: Instant) -> Self {
         Self {
             ceiling,
             target: ceiling,
             pending: None,
             streak: 0,
-            last_change: Instant::now(),
+            last_change: now,
         }
     }
 
@@ -83,5 +88,48 @@ mod tests {
             f.ack(id, 0, now);
         }
         assert_eq!(f.target, 6_500_000);
+    }
+
+    #[test]
+    fn suspend_ack_cooldown_and_floor_clamp() {
+        let t0 = Instant::now();
+        let mut f = Feedback::new_at(300_000, t0);
+        let mut now = t0 + Duration::from_secs(2);
+
+        // Two slow acks followed by SUSPEND_ACK (u32::MAX) resets streak without reducing rate.
+        for id in 0..2 {
+            f.sent(id, now);
+            now += Duration::from_millis(120);
+            f.ack(id, 0, now);
+        }
+        f.sent(2, now);
+        now += Duration::from_millis(200);
+        f.ack(2, u32::MAX, now);
+        assert_eq!(f.target, 300_000);
+
+        // Three slow acks reduce target, clamped to floor 256_000.
+        for id in 3..6 {
+            f.sent(id, now);
+            now += Duration::from_millis(120);
+            f.ack(id, 0, now);
+        }
+        assert_eq!(f.target, 256_000);
+
+        // Within 1s cooldown, another 3 slow acks do not change target even with higher ceiling.
+        let mut g = Feedback::new_at(8_000_000, t0);
+        let mut now = t0 + Duration::from_secs(2);
+        for id in 0..3 {
+            g.sent(id, now);
+            now += Duration::from_millis(120);
+            g.ack(id, 0, now);
+        }
+        assert_eq!(g.target, 6_000_000);
+        // Only +400ms later (< 1s cooldown) another 3 slow acks cannot reduce further.
+        for id in 3..6 {
+            g.sent(id, now);
+            now += Duration::from_millis(120);
+            g.ack(id, 0, now);
+        }
+        assert_eq!(g.target, 6_000_000);
     }
 }

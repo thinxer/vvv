@@ -254,4 +254,61 @@ mod tests {
         }
         Ok(())
     }
+
+    #[test]
+    fn sans_io_input_covers_unicode_motion_wheel_and_extended_scancodes() {
+        use std::sync::{Arc, Mutex};
+
+        struct SharedDev(Arc<Mutex<Vec<Vec<(u16, u16, i32)>>>>);
+        impl InputDevice for SharedDev {
+            fn send(&mut self, events: &[(u16, u16, i32)]) {
+                self.0.lock().unwrap().push(events.to_vec());
+            }
+        }
+
+        let k_events = Arc::new(Mutex::new(Vec::new()));
+        let t_events = Arc::new(Mutex::new(Vec::new()));
+        let mut input = Input::from_devices(
+            Box::new(SharedDev(k_events.clone())),
+            Box::new(SharedDev(t_events.clone())),
+        );
+        input.size = (1000, 500);
+
+        // Unicode uppercase 'A' synthesizes Shift (42) down, 'a' (30) down/up, Shift up.
+        input.event(Event::Unicode, i32::from(b'A'), 0);
+        // If Shift is already held, Shift is not pressed/released around 'B'.
+        input.event(Event::Key, 42, 1);
+        input.event(Event::Unicode, i32::from(b'B'), 0);
+        // Extended scancode Left Super (0x15b -> 125).
+        input.event(Event::Key, 0x15b, 1);
+        input.event(Event::Key, 0x15b, 0);
+
+        assert_eq!(
+            k_events.lock().unwrap().as_slice(),
+            &[
+                vec![(1, 42, 1)],
+                vec![(1, 30, 1)],
+                vec![(1, 30, 0)],
+                vec![(1, 42, 0)],
+                vec![(1, 42, 1)],
+                vec![(1, 48, 1)],
+                vec![(1, 48, 0)],
+                vec![(1, 125, 1)],
+                vec![(1, 125, 0)],
+            ]
+        );
+
+        // Motion clamps negative/oversized positions and maps to [0, 32767].
+        input.event(Event::Move, 2000, -10);
+        input.event(Event::Relative, -500, 249);
+        assert_eq!(input.position, (1500, 239));
+        // Wheel (legacy) and Wheel120 emit scroll reports on tablet.
+        input.event(Event::Wheel, 1, -2);
+        input.event(Event::Wheel120, -120, 120);
+
+        let t_ev = t_events.lock().unwrap();
+        assert_eq!(t_ev[0], [(3, 0, 32767), (3, 1, 0)]);
+        assert_eq!(t_ev[1][0], (3, 0, 32767));
+        assert!(t_ev.len() >= 4);
+    }
 }
