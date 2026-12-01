@@ -678,6 +678,12 @@ impl CsEncoder {
         Self::seek_locked(&self.fatal, &mut s, pos);
     }
 
+    #[cfg(test)]
+    pub(crate) fn position(&self) -> usize {
+        let s = self.stream.lock().unwrap();
+        unsafe { s.cur.offset_from(s.base.add(s.offset)) as usize }
+    }
+
     pub fn check_stream(&self, res_id: u32) -> bool {
         let mut s = self.stream.lock().unwrap();
         if !s.base.is_null() && s.res_id == res_id {

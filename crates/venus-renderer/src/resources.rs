@@ -74,10 +74,14 @@ fn last_errno() -> i32 {
     unsafe { *libc::__errno_location() }
 }
 
+enum MappedBacking {
+    Mmap { ptr: *mut u8, len: usize },
+    Heap { ptr: *mut u8, len: usize, cap: usize },
+}
+
 /// Shared memory mapping owned by a context resource / ring / encoder stream.
 pub struct MappedMemory {
-    ptr: *mut u8,
-    len: usize,
+    backing: MappedBacking,
 }
 
 // SAFETY: Writes/reads use guest-synchronized atomic / command-stream subranges.
@@ -94,26 +98,52 @@ impl MappedMemory {
             return Err(-last_errno());
         }
         Ok(Self {
-            ptr: ptr.cast::<u8>(),
-            len,
+            backing: MappedBacking::Mmap {
+                ptr: ptr.cast::<u8>(),
+                len,
+            },
+        })
+    }
+
+    pub fn from_zeroed_vec(len: usize) -> Result<Self, i32> {
+        if len == 0 {
+            return Err(-libc::EINVAL);
+        }
+        let mut buf = vec![0u8; len];
+        let ptr = buf.as_mut_ptr();
+        let cap = buf.capacity();
+        std::mem::forget(buf);
+        Ok(Self {
+            backing: MappedBacking::Heap { ptr, len, cap },
         })
     }
 
     #[inline]
     pub fn as_mut_ptr(&self) -> *mut u8 {
-        self.ptr
+        match self.backing {
+            MappedBacking::Mmap { ptr, .. } | MappedBacking::Heap { ptr, .. } => ptr,
+        }
     }
 
     #[inline]
     pub fn len(&self) -> usize {
-        self.len
+        match self.backing {
+            MappedBacking::Mmap { len, .. } | MappedBacking::Heap { len, .. } => len,
+        }
     }
 }
 
 impl Drop for MappedMemory {
     fn drop(&mut self) {
-        if !self.ptr.is_null() && self.len > 0 {
-            unsafe { libc::munmap(self.ptr.cast::<c_void>(), self.len) };
+        match self.backing {
+            MappedBacking::Mmap { ptr, len } => {
+                if !ptr.is_null() && len > 0 {
+                    unsafe { libc::munmap(ptr.cast::<c_void>(), len) };
+                }
+            }
+            MappedBacking::Heap { ptr, len, cap } => {
+                unsafe { drop(Vec::from_raw_parts(ptr, len, cap)) };
+            }
         }
     }
 }

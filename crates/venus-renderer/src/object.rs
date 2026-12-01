@@ -245,3 +245,56 @@ impl HandleLookup for ObjectTable {
             .map_or(0, |e| e.handle)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn object_table_lifecycle_and_handle_lookup() {
+        let tbl = ObjectTable::new();
+        assert!(!tbl.reserve_check(0));
+        assert!(tbl.reserve_check(10));
+        assert!(tbl.has_type(0, VK_OBJECT_TYPE_INSTANCE));
+        assert_eq!(tbl.resolve_handle(0, VK_OBJECT_TYPE_INSTANCE), 0);
+        assert!(!tbl.insert(0, VK_OBJECT_TYPE_INSTANCE, 0x100, ObjectPayload::Simple { dev_id: 1 }));
+
+        assert!(tbl.insert(10, VK_OBJECT_TYPE_IMAGE, 0xaaa, ObjectPayload::Image {
+            dev_id: 1,
+            stripped_nv_linear_usage: true,
+        }));
+        assert!(!tbl.reserve_check(10));
+        assert!(!tbl.insert(10, VK_OBJECT_TYPE_IMAGE, 0xbbb, ObjectPayload::Simple { dev_id: 1 }));
+        assert!(tbl.has_type(10, VK_OBJECT_TYPE_IMAGE));
+        assert!(!tbl.has_type(10, VK_OBJECT_TYPE_DEVICE));
+        assert!(tbl.validate_handle(10, VK_OBJECT_TYPE_IMAGE));
+        assert!(!tbl.validate_handle(10, VK_OBJECT_TYPE_DEVICE));
+        assert_eq!(tbl.resolve_handle(10, VK_OBJECT_TYPE_IMAGE), 0xaaa);
+        assert_eq!(tbl.resolve_handle(10, VK_OBJECT_TYPE_DEVICE), 0);
+        assert!(tbl.get_image_stripped(10));
+
+        // Mismatched type preserves entry.
+        assert!(tbl.remove_typed(VK_OBJECT_TYPE_DEVICE, 10).is_none());
+        assert!(tbl.get_entry(10).is_some());
+        assert_eq!(tbl.remove_typed(VK_OBJECT_TYPE_IMAGE, 10).unwrap().handle, 0xaaa);
+        assert!(tbl.get_entry(10).is_none());
+
+        assert!(tbl.insert(20, VK_OBJECT_TYPE_COMMAND_BUFFER, 0x200, ObjectPayload::CommandBuffer {
+            dev_id: 7,
+            pool_id: 8,
+        }));
+        assert!(tbl.insert(21, VK_OBJECT_TYPE_DESCRIPTOR_SET, 0x210, ObjectPayload::DescriptorSet {
+            dev_id: 7,
+            pool_id: 9,
+        }));
+        assert_eq!(tbl.get_command_buffer_info(20), Some((7, 8)));
+        assert_eq!(tbl.get_descriptor_set_pool(21), Some(9));
+
+        tbl.remove_ids(&[20]);
+        assert!(tbl.get_entry(20).is_none());
+        assert!(tbl.get_entry(21).is_some());
+
+        tbl.clear();
+        assert!(tbl.get_entry(21).is_none());
+    }
+}

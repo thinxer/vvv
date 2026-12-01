@@ -49,6 +49,10 @@ pub struct RustVenusBackend {
 impl RustVenusBackend {
     pub fn new() -> Result<Self, i32> {
         let vulkan = Arc::new(VulkanLibrary::load()?);
+        Self::with_vulkan(vulkan)
+    }
+
+    pub fn with_vulkan(vulkan: Arc<VulkanLibrary>) -> Result<Self, i32> {
         let fences = FenceChannel::new()?;
         Ok(Self {
             vulkan,
@@ -56,6 +60,15 @@ impl RustVenusBackend {
             contexts: HashMap::new(),
             resources: HashMap::new(),
         })
+    }
+
+    pub fn with_vulkan_in_memory(vulkan: Arc<VulkanLibrary>) -> Self {
+        Self {
+            vulkan,
+            fences: FenceChannel::in_memory(),
+            contexts: HashMap::new(),
+            resources: HashMap::new(),
+        }
     }
 }
 
@@ -67,7 +80,7 @@ impl Drop for RustVenusBackend {
 
 impl VenusBackend for RustVenusBackend {
     fn fence_fd(&self) -> Option<&OwnedFd> {
-        Some(&self.fences.event_fd)
+        self.fences.event_fd.as_ref()
     }
 
     fn take_retired_fences(&mut self) -> Vec<RetiredFence> {

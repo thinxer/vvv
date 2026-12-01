@@ -53,6 +53,20 @@ impl VulkanLibrary {
             global_procs,
         })
     }
+
+    pub unsafe fn from_get_instance_proc_addr(
+        get_instance_proc_addr: PFN_vkGetInstanceProcAddr,
+    ) -> Result<Self, i32> {
+        if get_instance_proc_addr.is_none() {
+            return Err(-libc::EINVAL);
+        }
+        let global_procs = unsafe { init_global_proc_table(get_instance_proc_addr) };
+        Ok(Self {
+            handle: ptr::null_mut(),
+            get_instance_proc_addr,
+            global_procs,
+        })
+    }
 }
 
 impl Drop for VulkanLibrary {

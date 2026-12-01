@@ -93,6 +93,16 @@ impl VenusContext {
         self.resources.read().unwrap().get(&res_id).cloned()
     }
 
+    pub fn attach_mapped_resource(&self, res_id: u32, mem: Arc<MappedMemory>) {
+        self.resources.write().unwrap().insert(
+            res_id,
+            Arc::new(ContextResource::Mapped {
+                mem,
+                fd_type: BlobFdType::Shm,
+            }),
+        );
+    }
+
     pub fn lookup_ring(&self, ring_id: u64) -> Option<Arc<VenusRing>> {
         self.rings
             .lock()
@@ -131,6 +141,13 @@ impl VenusContext {
         } else {
             None
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_wait_ring_seqno_for_test(&self, ring_id: u64, seqno: u32) {
+        let mut g = self.wait_ring.0.lock().unwrap();
+        g.id = ring_id;
+        g.seqno = seqno;
     }
 
     pub fn on_ring_fatal(&self) {
@@ -1168,4 +1185,359 @@ impl VenusDispatch for ContextDispatcher {
         dispatch_vkCmdCopyMemoryIndirectKHR(Cmd_vkCmdCopyMemoryIndirectKHR);
         dispatch_vkCmdCopyMemoryToImageIndirectKHR(Cmd_vkCmdCopyMemoryToImageIndirectKHR);
     );
+}
+
+#[cfg(test)]
+pub(crate) mod test_icd {
+    use core::ffi::{c_char, c_void, CStr};
+    use std::ptr;
+    use std::sync::Arc;
+
+    use crate::generated::vk_sys::*;
+    use crate::vulkan::VulkanLibrary;
+
+    const MOCK_INSTANCE: usize = 0x1001;
+    const MOCK_PHYS: usize = 0x2001;
+
+    unsafe extern "C" fn enum_instance_version(p_api_version: *mut u32) -> VkResult {
+        unsafe { *p_api_version = VK_API_VERSION_1_3 };
+        VK_SUCCESS
+    }
+
+    unsafe extern "C" fn create_instance(
+        _p_create_info: *const VkInstanceCreateInfo,
+        _p_allocator: *const VkAllocationCallbacks,
+        p_instance: *mut VkInstance,
+    ) -> VkResult {
+        unsafe { *p_instance = MOCK_INSTANCE as VkInstance };
+        VK_SUCCESS
+    }
+
+    unsafe extern "C" fn destroy_instance(
+        _instance: VkInstance,
+        _p_allocator: *const VkAllocationCallbacks,
+    ) {
+    }
+
+    unsafe extern "C" fn enum_physical_devices(
+        _instance: VkInstance,
+        p_count: *mut u32,
+        p_devices: *mut VkPhysicalDevice,
+    ) -> VkResult {
+        if p_devices.is_null() {
+            unsafe { *p_count = 1 };
+            return VK_SUCCESS;
+        }
+        unsafe {
+            let cap = *p_count;
+            if cap == 0 {
+                return VK_INCOMPLETE;
+            }
+            *p_count = 1;
+            *p_devices = MOCK_PHYS as VkPhysicalDevice;
+        }
+        VK_SUCCESS
+    }
+
+    unsafe extern "C" fn get_phys_props(
+        _phys: VkPhysicalDevice,
+        p_props: *mut VkPhysicalDeviceProperties,
+    ) {
+        let mut props = VkPhysicalDeviceProperties::default();
+        props.apiVersion = VK_API_VERSION_1_3;
+        props.vendorID = 0x1af4;
+        props.deviceID = 0x1050;
+        for (i, &b) in b"mock-venus\0".iter().enumerate() {
+            props.deviceName[i] = b as c_char;
+        }
+        unsafe { *p_props = props };
+    }
+
+    pub unsafe extern "C" fn mock_get_instance_proc_addr(
+        instance: VkInstance,
+        p_name: *const c_char,
+    ) -> *const c_void {
+        if p_name.is_null() {
+            return ptr::null();
+        }
+        let name = unsafe { CStr::from_ptr(p_name) }.to_bytes();
+        if instance.is_null() {
+            match name {
+                b"vkEnumerateInstanceVersion" => {
+                    return enum_instance_version as *const () as *const c_void;
+                }
+                b"vkCreateInstance" => {
+                    return create_instance as *const () as *const c_void;
+                }
+                _ => return ptr::null(),
+            }
+        }
+        match name {
+            b"vkDestroyInstance" => destroy_instance as *const () as *const c_void,
+            b"vkEnumeratePhysicalDevices" => enum_physical_devices as *const () as *const c_void,
+            b"vkGetPhysicalDeviceProperties" => get_phys_props as *const () as *const c_void,
+            _ => ptr::null(),
+        }
+    }
+
+    pub fn mock_vulkan() -> Arc<VulkanLibrary> {
+        Arc::new(unsafe {
+            VulkanLibrary::from_get_instance_proc_addr(Some(mock_get_instance_proc_addr))
+                .expect("build mock VulkanLibrary")
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::ffi::CStr;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::Arc;
+    use vhost_gpu::backend::VenusBackend as _;
+
+    use super::test_icd::mock_vulkan;
+    use super::*;
+    use crate::backend::RustVenusBackend;
+    use crate::generated::info::{VN_VK_XML_VERSION, VN_WIRE_FORMAT_VERSION};
+    use crate::generated::wire_commands::VK_COMMAND_GENERATE_REPLY_BIT_EXT;
+    use crate::generated::wire_structs::{
+        vn_encode_VkCommandStreamDescriptionMESA, vn_encode_VkInstanceCreateInfo,
+    };
+
+    fn write_set_reply(enc: &CsEncoder, res_id: u32, offset: usize, size: usize) {
+        let stream = VkCommandStreamDescriptionMESA {
+            resourceId: res_id,
+            offset,
+            size,
+        };
+        let mut g = enc.acquire().unwrap();
+        g.write_i32(VK_COMMAND_TYPE_vkSetReplyCommandStreamMESA_EXT);
+        g.write_i32(0);
+        g.write_simple_pointer(true);
+        unsafe { vn_encode_VkCommandStreamDescriptionMESA(&mut g, &stream) };
+    }
+
+    fn write_seek_reply(enc: &CsEncoder, position: usize) {
+        let mut g = enc.acquire().unwrap();
+        g.write_i32(VK_COMMAND_TYPE_vkSeekReplyCommandStreamMESA_EXT);
+        g.write_i32(0);
+        g.write_u64(position as u64);
+    }
+
+    #[test]
+    fn backend_with_mock_vulkan_reports_venus_capset_and_zeroes_unknown() {
+        let mut backend = RustVenusBackend::with_vulkan_in_memory(mock_vulkan());
+        assert!(backend.fence_fd().is_none());
+        assert_eq!(backend.get_capset_info(4), (0, 160));
+        assert_eq!(backend.get_capset_info(99), (0, 0));
+
+        let mut cap = vec![0xffu8; 160];
+        backend.fill_caps(4, 0, &mut cap);
+        let wire_ver = u32::from_le_bytes(cap[0..4].try_into().unwrap());
+        let xml_ver = u32::from_le_bytes(cap[4..8].try_into().unwrap());
+        assert_eq!(wire_ver, VN_WIRE_FORMAT_VERSION);
+        assert_eq!(xml_ver, VN_VK_XML_VERSION);
+
+        let mut unknown = vec![0xaa; 64];
+        backend.fill_caps(99, 0, &mut unknown);
+        assert!(unknown.iter().all(|&b| b == 0));
+
+        assert!(backend.ctx_create(1, 4, b"mock").is_ok());
+        assert!(backend.ctx_create(1, 4, b"dup").is_err());
+        backend.ctx_destroy(1);
+    }
+
+    #[test]
+    fn context_submit_cmd_runs_instance_enum_and_execute_streams_with_mock_icd() {
+        let ctx = VenusContext::new(1, b"mock-ctx", mock_vulkan(), FenceChannel::in_memory());
+        let reply_mem = Arc::new(MappedMemory::from_zeroed_vec(4096).unwrap());
+        ctx.attach_mapped_resource(1, reply_mem.clone());
+
+        let fatal = Arc::new(AtomicBool::new(false));
+        let cmd_enc = CsEncoder::new(fatal);
+        let mut cmd_buf = vec![0u32; 512];
+        unsafe {
+            cmd_enc.set_stream(
+                0,
+                cmd_buf.as_mut_ptr().cast::<u8>(),
+                cmd_buf.len() * 4,
+                0,
+                cmd_buf.len() * 4,
+            );
+        }
+
+        write_set_reply(&cmd_enc, 1, 0, 4096);
+        // vkCreateInstance(guest_id = 10)
+        {
+            let ci = VkInstanceCreateInfo {
+                sType: VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+                ..Default::default()
+            };
+            let mut g = cmd_enc.acquire().unwrap();
+            g.write_i32(VK_COMMAND_TYPE_vkCreateInstance_EXT);
+            g.write_i32(VK_COMMAND_GENERATE_REPLY_BIT_EXT as i32);
+            g.write_simple_pointer(true);
+            unsafe { vn_encode_VkInstanceCreateInfo(&mut g, &ci) };
+            g.write_simple_pointer(false); // pAllocator
+            g.write_simple_pointer(true); // pInstance
+            g.write_u64(10);
+        }
+        // vkEnumeratePhysicalDevices count query + array query ([101])
+        for (count, ptr_val) in [(0u32, None), (1u32, Some(101u64))] {
+            let mut g = cmd_enc.acquire().unwrap();
+            g.write_i32(VK_COMMAND_TYPE_vkEnumeratePhysicalDevices_EXT);
+            g.write_i32(VK_COMMAND_GENERATE_REPLY_BIT_EXT as i32);
+            g.write_u64(10);
+            g.write_simple_pointer(true);
+            g.write_u32(count);
+            if let Some(pd_id) = ptr_val {
+                g.write_array_size(1);
+                g.write_u64(pd_id);
+            } else {
+                g.write_array_size(0);
+            }
+        }
+        let words_written = cmd_enc.position() / 4;
+        assert!(ctx.submit_cmd(&cmd_buf[..words_written]).is_ok());
+
+        // Inspect decoded reply buffer (4-byte alignment per scalar/array).
+        let rep = unsafe { std::slice::from_raw_parts(reply_mem.as_mut_ptr(), 256) };
+        // Reply 1: vkCreateInstance -> cmd(4), ret(4), ptr(8)=1, handle(8)=10.
+        assert_eq!(i32::from_le_bytes(rep[0..4].try_into().unwrap()), VK_COMMAND_TYPE_vkCreateInstance_EXT);
+        assert_eq!(i32::from_le_bytes(rep[4..8].try_into().unwrap()), VK_SUCCESS);
+        assert_eq!(u64::from_le_bytes(rep[16..24].try_into().unwrap()), 10);
+        // Reply 2: count-only EnumeratePhysicalDevices -> cmd(4), ret(4), ptr(8), count(4)=1, arr(8)=0 (offset 24..52).
+        assert_eq!(
+            i32::from_le_bytes(rep[24..28].try_into().unwrap()),
+            VK_COMMAND_TYPE_vkEnumeratePhysicalDevices_EXT
+        );
+        assert_eq!(i32::from_le_bytes(rep[28..32].try_into().unwrap()), VK_SUCCESS);
+        assert_eq!(u32::from_le_bytes(rep[40..44].try_into().unwrap()), 1);
+        assert_eq!(u64::from_le_bytes(rep[44..52].try_into().unwrap()), 0);
+        // Reply 3: array EnumeratePhysicalDevices -> cmd(4), ret(4), ptr(8), count(4)=1, arr(8)=1, pd(8)=101.
+        assert_eq!(u64::from_le_bytes(rep[80..88].try_into().unwrap()), 101);
+
+        let pd = ctx.objects.get_physical_device(101).expect("physical device registered");
+        let dev_name = unsafe { CStr::from_ptr(pd.properties.deviceName.as_ptr()) };
+        assert_eq!(dev_name, c"mock-venus");
+
+        // Secondary stream via vkExecuteCommandStreamsMESA writing reply at offset 256.
+        let sec_mem = Arc::new(MappedMemory::from_zeroed_vec(512).unwrap());
+        ctx.attach_mapped_resource(2, sec_mem.clone());
+        let sec_enc = CsEncoder::new(Arc::new(AtomicBool::new(false)));
+        unsafe { sec_enc.set_stream(2, sec_mem.as_mut_ptr(), 512, 0, 512) };
+        {
+            let mut g = sec_enc.acquire().unwrap();
+            g.write_i32(VK_COMMAND_TYPE_vkEnumerateInstanceVersion_EXT);
+            g.write_i32(VK_COMMAND_GENERATE_REPLY_BIT_EXT as i32);
+            g.write_simple_pointer(true);
+        }
+        let sec_size = sec_enc.position();
+
+        let outer_enc = CsEncoder::new(Arc::new(AtomicBool::new(false)));
+        let mut outer_words = vec![0u32; 128];
+        unsafe {
+            outer_enc.set_stream(
+                0,
+                outer_words.as_mut_ptr().cast::<u8>(),
+                outer_words.len() * 4,
+                0,
+                outer_words.len() * 4,
+            );
+        }
+        {
+            let desc = VkCommandStreamDescriptionMESA {
+                resourceId: 2,
+                offset: 0,
+                size: sec_size,
+            };
+            let mut g = outer_enc.acquire().unwrap();
+            g.write_i32(VK_COMMAND_TYPE_vkExecuteCommandStreamsMESA_EXT);
+            g.write_i32(0);
+            g.write_u32(1); // streamCount
+            g.write_array_size(1);
+            unsafe { vn_encode_VkCommandStreamDescriptionMESA(&mut g, &desc) };
+            g.write_array_size(1);
+            g.write_u64(256); // pReplyPositions[0]
+            g.write_u32(0); // dependencyCount
+            g.write_array_size(0);
+            g.write_u32(0); // flags
+        }
+        assert!(ctx.submit_cmd(&outer_words[..outer_enc.position() / 4]).is_ok());
+        let ver_rep = unsafe { std::slice::from_raw_parts(reply_mem.as_mut_ptr().add(256), 20) };
+        assert_eq!(
+            i32::from_le_bytes(ver_rep[0..4].try_into().unwrap()),
+            VK_COMMAND_TYPE_vkEnumerateInstanceVersion_EXT
+        );
+        assert_eq!(i32::from_le_bytes(ver_rep[4..8].try_into().unwrap()), VK_SUCCESS);
+        assert_eq!(u32::from_le_bytes(ver_rep[16..20].try_into().unwrap()), VK_API_VERSION_1_3);
+
+        // Nested vkExecuteCommandStreamsMESA is fatal and locks out subsequent submit_cmd.
+        let nested_mem = Arc::new(MappedMemory::from_zeroed_vec(512).unwrap());
+        ctx.attach_mapped_resource(3, nested_mem.clone());
+        let nested_enc = CsEncoder::new(Arc::new(AtomicBool::new(false)));
+        unsafe { nested_enc.set_stream(3, nested_mem.as_mut_ptr(), 512, 0, 512) };
+        {
+            let desc = VkCommandStreamDescriptionMESA {
+                resourceId: 2,
+                offset: 0,
+                size: sec_size,
+            };
+            let mut g = nested_enc.acquire().unwrap();
+            g.write_i32(VK_COMMAND_TYPE_vkExecuteCommandStreamsMESA_EXT);
+            g.write_i32(0);
+            g.write_u32(1);
+            g.write_array_size(1);
+            unsafe { vn_encode_VkCommandStreamDescriptionMESA(&mut g, &desc) };
+            g.write_array_size(0);
+            g.write_u32(0);
+            g.write_array_size(0);
+            g.write_u32(0);
+        }
+        outer_enc.seek_stream(0);
+        {
+            let desc = VkCommandStreamDescriptionMESA {
+                resourceId: 3,
+                offset: 0,
+                size: nested_enc.position(),
+            };
+            let mut g = outer_enc.acquire().unwrap();
+            g.write_i32(VK_COMMAND_TYPE_vkExecuteCommandStreamsMESA_EXT);
+            g.write_i32(0);
+            g.write_u32(1);
+            g.write_array_size(1);
+            unsafe { vn_encode_VkCommandStreamDescriptionMESA(&mut g, &desc) };
+            g.write_array_size(0);
+            g.write_u32(0);
+            g.write_array_size(0);
+            g.write_u32(0);
+        }
+        assert_eq!(
+            ctx.submit_cmd(&outer_words[..outer_enc.position() / 4]),
+            Err(-libc::EINVAL)
+        );
+        assert!(ctx.get_fatal());
+        assert_eq!(ctx.submit_cmd(&[]), Err(-libc::EINVAL));
+    }
+
+    #[test]
+    fn fatal_dispatch_command_marks_context_fatal() {
+        let ctx = VenusContext::new(2, b"fatal-ctx", mock_vulkan(), FenceChannel::in_memory());
+        let fatal = Arc::new(AtomicBool::new(false));
+        let enc = CsEncoder::new(fatal);
+        let mut words = vec![0u32; 32];
+        unsafe {
+            enc.set_stream(0, words.as_mut_ptr().cast::<u8>(), 128, 0, 128);
+        }
+        write_seek_reply(&enc, 0);
+        // vkDeviceWaitIdle is in fatal_dispatch! and sets ctx.set_fatal().
+        {
+            let mut g = enc.acquire().unwrap();
+            g.write_i32(VK_COMMAND_TYPE_vkDeviceWaitIdle_EXT);
+            g.write_i32(VK_COMMAND_GENERATE_REPLY_BIT_EXT as i32);
+            g.write_u64(0);
+        }
+        assert_eq!(ctx.submit_cmd(&words[..enc.position() / 4]), Err(-libc::EINVAL));
+        assert!(ctx.get_fatal());
+    }
 }

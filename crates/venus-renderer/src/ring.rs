@@ -247,6 +247,11 @@ impl VenusRing {
         unsafe { (*self.status_ptr).fetch_and(!bits, Ordering::SeqCst) };
     }
 
+    #[inline]
+    pub fn load_status(&self) -> u32 {
+        unsafe { (*self.status_ptr).load(Ordering::Acquire) }
+    }
+
     pub fn notify(&self) {
         let _wg = self.wake_mutex.lock().unwrap();
         self.pending_notify.store(true, Ordering::Release);
@@ -317,37 +322,118 @@ fn read_ring_bytes(buf_ptr: *const u8, buf_size: usize, cur: &mut u32, dst: &mut
     *cur = cur.wrapping_add(n as u32);
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum RingStep {
+    Idle,
+    Processed { commands: usize, new_head: u32 },
+    Fatal,
+}
+
+pub fn check_ring_idle(ring: &VenusRing, cur: u32, since_last_submit: Duration) -> bool {
+    let idle_dur = Duration::from_nanos(ring.idle_timeout_ns);
+    if since_last_submit >= idle_dur {
+        ring.pending_notify.store(false, Ordering::Release);
+        ring.set_status_bits(VK_RING_STATUS_IDLE_BIT_MESA as u32);
+        let same = cur == ring.load_tail();
+        if !same {
+            ring.unset_status_bits(VK_RING_STATUS_IDLE_BIT_MESA as u32);
+        }
+        same
+    } else {
+        false
+    }
+}
+
+pub fn step_ring_once(
+    ring: &Arc<VenusRing>,
+    ctx: &Arc<VenusContext>,
+    dec: &mut CsDecoder,
+    cmd_buf: &mut [u8],
+    cur: &mut u32,
+) -> RingStep {
+    let tail = ring.load_tail();
+    let cmd_size = tail.wrapping_sub(*cur) as usize;
+    if cmd_size != 0 {
+        if cmd_size > ring.buf_size {
+            eprintln!(
+                "venus-renderer: ring {} cmd_size({}) > buf_size({})",
+                ring.id, cmd_size, ring.buf_size
+            );
+            ring.set_status_bits(VK_RING_STATUS_FATAL_BIT_MESA as u32);
+            ctx.on_ring_fatal();
+            return RingStep::Fatal;
+        }
+        let ring_head = *cur;
+        read_ring_bytes(ring.buf_ptr, ring.buf_size, cur, &mut cmd_buf[..cmd_size]);
+
+        if dec.get_fatal() || ctx.get_fatal() {
+            ring.set_status_bits(VK_RING_STATUS_FATAL_BIT_MESA as u32);
+            ctx.on_ring_fatal();
+            return RingStep::Fatal;
+        }
+        let buf_start = cmd_buf.as_ptr();
+        unsafe { dec.set_stream(buf_start, cmd_size) };
+        let mut disp = ContextDispatcher {
+            ctx: ctx.clone(),
+            ring: Some(ring.clone()),
+        };
+        let mut commands = 0usize;
+        let mut new_head = ring_head;
+        let mut failed = false;
+        while dec.has_command() {
+            unsafe { vn_dispatch_command(&mut disp, dec, &ring.encoder) };
+            if dec.get_fatal() || ctx.get_fatal() {
+                dec.reset();
+                failed = true;
+                break;
+            }
+            commands += 1;
+            let consumed = unsafe { dec.cur_ptr().offset_from(buf_start) as u32 };
+            new_head = ring_head.wrapping_add(consumed);
+            ring.store_head(new_head);
+            ctx.on_ring_seqno_update(ring.id, new_head);
+        }
+        dec.reset();
+        if failed {
+            ring.set_status_bits(VK_RING_STATUS_FATAL_BIT_MESA as u32);
+            ctx.on_ring_fatal();
+            return RingStep::Fatal;
+        }
+        RingStep::Processed { commands, new_head }
+    } else {
+        if let Some(wait_seqno) = ctx.get_wait_ring_seqno(ring.id) {
+            let tail_now = ring.load_tail();
+            if !seqno_ge(tail_now, wait_seqno) {
+                eprintln!(
+                    "venus-renderer: ring {} seqno({}) unable to reach wait seqno({})",
+                    ring.id, tail_now, wait_seqno
+                );
+                ring.set_status_bits(VK_RING_STATUS_FATAL_BIT_MESA as u32);
+                ctx.on_ring_fatal();
+                return RingStep::Fatal;
+            }
+        }
+        RingStep::Idle
+    }
+}
+
 fn ring_thread(ring: Arc<VenusRing>, weak_ctx: Weak<VenusContext>, fatal: Arc<AtomicBool>) {
     if let Some(prio) = ring.prio {
         unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, prio) };
     }
 
-    let mut dec = CsDecoder::new(fatal.clone());
+    let mut dec = CsDecoder::new(fatal);
     let mut cmd_buf = vec![0u8; ring.buf_size];
     let mut cur: u32 = 0;
     let mut last_submit = Instant::now();
     let mut relax_iter = 0u32;
-    let idle_dur = Duration::from_nanos(ring.idle_timeout_ns);
-    let mut failed = false;
 
     while ring.started.load(Ordering::Acquire) {
         let Some(ctx) = weak_ctx.upgrade() else {
             break;
         };
 
-        let wait = if last_submit.elapsed() >= idle_dur {
-            ring.pending_notify.store(false, Ordering::Release);
-            ring.set_status_bits(VK_RING_STATUS_IDLE_BIT_MESA as u32);
-            let same = cur == ring.load_tail();
-            if !same {
-                ring.unset_status_bits(VK_RING_STATUS_IDLE_BIT_MESA as u32);
-            }
-            same
-        } else {
-            false
-        };
-
-        if wait {
+        if check_ring_idle(&ring, cur, last_submit.elapsed()) {
             let mut wg = ring.wake_mutex.lock().unwrap();
             while ring.started.load(Ordering::Acquire)
                 && !ring.pending_notify.load(Ordering::Acquire)
@@ -363,68 +449,13 @@ fn ring_thread(ring: Arc<VenusRing>, weak_ctx: Weak<VenusContext>, fatal: Arc<At
             relax_iter = 0;
         }
 
-        let tail = ring.load_tail();
-        let cmd_size = tail.wrapping_sub(cur) as usize;
-        if cmd_size != 0 {
-            if cmd_size > ring.buf_size {
-                eprintln!(
-                    "venus-renderer: ring {} cmd_size({}) > buf_size({})",
-                    ring.id, cmd_size, ring.buf_size
-                );
-                failed = true;
-                break;
+        match step_ring_once(&ring, &ctx, &mut dec, &mut cmd_buf, &mut cur) {
+            RingStep::Processed { .. } => {
+                last_submit = Instant::now();
+                relax_iter = 0;
             }
-            let ring_head = cur;
-            read_ring_bytes(ring.buf_ptr, ring.buf_size, &mut cur, &mut cmd_buf[..cmd_size]);
-
-            if dec.get_fatal() {
-                failed = true;
-                break;
-            }
-            let buf_start = cmd_buf.as_ptr();
-            unsafe { dec.set_stream(buf_start, cmd_size) };
-            let mut disp = ContextDispatcher {
-                ctx: ctx.clone(),
-                ring: Some(ring.clone()),
-            };
-            while dec.has_command() {
-                unsafe { vn_dispatch_command(&mut disp, &mut dec, &ring.encoder) };
-                if dec.get_fatal() {
-                    dec.reset();
-                    failed = true;
-                    break;
-                }
-                let consumed = unsafe { dec.cur_ptr().offset_from(buf_start) as u32 };
-                let cur_ring_head = ring_head.wrapping_add(consumed);
-                ring.store_head(cur_ring_head);
-                ctx.on_ring_seqno_update(ring.id, cur_ring_head);
-            }
-            dec.reset();
-            if failed {
-                break;
-            }
-            last_submit = Instant::now();
-            relax_iter = 0;
-        } else {
-            if let Some(wait_seqno) = ctx.get_wait_ring_seqno(ring.id) {
-                let tail_now = ring.load_tail();
-                if !seqno_ge(tail_now, wait_seqno) {
-                    eprintln!(
-                        "venus-renderer: ring {} seqno({}) unable to reach wait seqno({})",
-                        ring.id, tail_now, wait_seqno
-                    );
-                    failed = true;
-                    break;
-                }
-            }
-            relax(&mut relax_iter);
-        }
-    }
-
-    if failed {
-        ring.set_status_bits(VK_RING_STATUS_FATAL_BIT_MESA as u32);
-        if let Some(ctx) = weak_ctx.upgrade() {
-            ctx.on_ring_fatal();
+            RingStep::Idle => relax(&mut relax_iter),
+            RingStep::Fatal => break,
         }
     }
 }
@@ -528,5 +559,232 @@ fn monitor_thread(state: Arc<(Mutex<MonitorState>, Condvar)>, weak_ctx: Weak<Ven
         if !g.started {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::test_icd::mock_vulkan;
+    use crate::generated::wire_structs::vn_encode_VkCommandStreamDescriptionMESA;
+    use crate::queue::FenceChannel;
+
+    #[test]
+    fn ring_layout_validation_and_seqno_wraparound() {
+        let valid = VkRingCreateInfoMESA {
+            sType: VK_STRUCTURE_TYPE_RING_CREATE_INFO_MESA,
+            pNext: ptr::null(),
+            flags: 0,
+            resourceId: 1,
+            offset: 64,
+            size: 320,
+            headOffset: 0,
+            tailOffset: 4,
+            statusOffset: 8,
+            extraOffset: 16,
+            extraSize: 16,
+            bufferOffset: 64,
+            bufferSize: 256,
+            idleTimeout: 1000,
+        };
+        let layout = RingLayout::validate(1024, &valid).unwrap();
+        assert_eq!(layout.head_off, 64);
+        assert_eq!(layout.buf_off, 128);
+        assert_eq!(layout.buf_size, 256);
+
+        // Out of bounds
+        assert!(RingLayout::validate(300, &valid).is_none());
+        // Unaligned offset
+        assert!(RingLayout::validate(1024, &VkRingCreateInfoMESA { headOffset: 2, ..valid }).is_none());
+        // Overlapping head and tail
+        assert!(RingLayout::validate(1024, &VkRingCreateInfoMESA { tailOffset: 0, ..valid }).is_none());
+        // Non-power-of-two, zero, and oversized buffers
+        assert!(RingLayout::validate(1024, &VkRingCreateInfoMESA { bufferSize: 192, ..valid }).is_none());
+        assert!(RingLayout::validate(1024, &VkRingCreateInfoMESA { bufferSize: 0, ..valid }).is_none());
+        assert!(
+            RingLayout::validate(
+                64 * 1024 * 1024,
+                &VkRingCreateInfoMESA {
+                    size: 33 * 1024 * 1024,
+                    bufferSize: 32 * 1024 * 1024,
+                    ..valid
+                }
+            )
+            .is_none()
+        );
+
+        assert!(seqno_ge(0, 0));
+        assert!(seqno_ge(10, 5));
+        assert!(!seqno_ge(5, 10));
+        assert!(seqno_ge(0, u32::MAX));
+        assert!(!seqno_ge(u32::MAX, 0));
+        assert!(seqno_ge(i32::MAX as u32, 0));
+        assert!(!seqno_ge((i32::MAX as u32).wrapping_add(1), 0));
+    }
+
+    #[test]
+    fn read_ring_bytes_wraps_around_buffer_end() {
+        let mut buf = [0u8; 16];
+        for (i, b) in buf.iter_mut().enumerate() {
+            *b = i as u8;
+        }
+        let mut cur = 12u32;
+        let mut dst = [0u8; 8];
+        read_ring_bytes(buf.as_ptr(), buf.len(), &mut cur, &mut dst);
+        assert_eq!(dst, [12, 13, 14, 15, 0, 1, 2, 3]);
+        assert_eq!(cur, 20);
+    }
+
+    #[test]
+    fn synchronous_ring_step_processes_wraparound_idle_overflow_and_wait_errors() {
+        let ctx = VenusContext::new(1, b"ring-ctx", mock_vulkan(), FenceChannel::in_memory());
+        let reply_mem = Arc::new(MappedMemory::from_zeroed_vec(4096).unwrap());
+        let ring_mem = Arc::new(MappedMemory::from_zeroed_vec(512).unwrap());
+        ctx.attach_mapped_resource(1, reply_mem.clone());
+        ctx.attach_mapped_resource(2, ring_mem.clone());
+
+        let info = VkRingCreateInfoMESA {
+            sType: VK_STRUCTURE_TYPE_RING_CREATE_INFO_MESA,
+            pNext: ptr::null(),
+            flags: 0,
+            resourceId: 2,
+            offset: 0,
+            size: 256,
+            headOffset: 0,
+            tailOffset: 4,
+            statusOffset: 8,
+            extraOffset: 16,
+            extraSize: 16,
+            bufferOffset: 64,
+            bufferSize: 128,
+            idleTimeout: 50_000, // 50us
+        };
+        let layout = RingLayout::validate(ring_mem.len(), &info).unwrap();
+        let ring = VenusRing::create(
+            7,
+            2,
+            ring_mem.clone(),
+            &layout,
+            ctx.fatal.clone(),
+            info.idleTimeout,
+            false,
+            None,
+        )
+        .unwrap();
+
+        // Pre-advance cur near the end of 128B ring buffer to force wraparound copy.
+        let mut cur = 96u32;
+        ring.store_head(cur);
+        unsafe { (*ring.tail_ptr.cast_mut()).store(cur, Ordering::Release) };
+
+        let mut dec = CsDecoder::new(ctx.fatal.clone());
+        let mut cmd_buf = vec![0u8; layout.buf_size];
+
+        // Idle timeout elapsed when cur == tail marks IDLE_BIT and requests sleep.
+        assert!(check_ring_idle(&ring, cur, Duration::from_micros(60)));
+        assert_ne!(ring.load_status() & (VK_RING_STATUS_IDLE_BIT_MESA as u32), 0);
+
+        // Encode 3 commands into staging memory: SetReply + SeekReply(0) + EnumerateInstanceExtensionProperties.
+        let mut staging = vec![0u8; 128];
+        let st_enc = CsEncoder::new(Arc::new(AtomicBool::new(false)));
+        unsafe { st_enc.set_stream(0, staging.as_mut_ptr(), staging.len(), 0, staging.len()) };
+        {
+            let desc = VkCommandStreamDescriptionMESA {
+                resourceId: 1,
+                offset: 0,
+                size: 4096,
+            };
+            let mut g = st_enc.acquire().unwrap();
+            g.write_i32(VK_COMMAND_TYPE_vkSetReplyCommandStreamMESA_EXT);
+            g.write_i32(0);
+            g.write_simple_pointer(true);
+            unsafe { vn_encode_VkCommandStreamDescriptionMESA(&mut g, &desc) };
+        }
+        {
+            let mut g = st_enc.acquire().unwrap();
+            g.write_i32(VK_COMMAND_TYPE_vkSeekReplyCommandStreamMESA_EXT);
+            g.write_i32(0);
+            g.write_u64(0);
+        }
+        {
+            let mut g = st_enc.acquire().unwrap();
+            g.write_i32(VK_COMMAND_TYPE_vkEnumerateInstanceExtensionProperties_EXT);
+            g.write_i32(VK_COMMAND_GENERATE_REPLY_BIT_EXT as i32);
+            g.write_array_size(0); // pLayerName = null
+            g.write_simple_pointer(true);
+            g.write_u32(0);
+            g.write_array_size(0); // pProperties = null
+        }
+        let n = st_enc.position();
+        assert!(n > 32 && n < 128); // Ensures write wraps past offset 128!
+
+        // Copy staged commands into ring buffer at cur % 128 (= 96), wrapping around to 0..
+        for i in 0..n {
+            unsafe {
+                *ring_mem
+                    .as_mut_ptr()
+                    .add(layout.buf_off + ((cur as usize + i) & (layout.buf_size - 1))) =
+                    staging[i];
+            }
+        }
+        let new_tail = cur.wrapping_add(n as u32);
+        unsafe { (*ring.tail_ptr.cast_mut()).store(new_tail, Ordering::Release) };
+
+        // Idle check sees tail != cur, clears IDLE_BIT and returns false.
+        assert!(!check_ring_idle(&ring, cur, Duration::from_secs(1)));
+        assert_eq!(ring.load_status() & (VK_RING_STATUS_IDLE_BIT_MESA as u32), 0);
+
+        let step = step_ring_once(&ring, &ctx, &mut dec, &mut cmd_buf, &mut cur);
+        assert_eq!(
+            step,
+            RingStep::Processed {
+                commands: 3,
+                new_head: new_tail
+            }
+        );
+        assert_eq!(ring.load_head(), new_tail);
+        assert_eq!(cur, new_tail);
+
+        let rep = unsafe { std::slice::from_raw_parts(reply_mem.as_mut_ptr(), 32) };
+        assert_eq!(
+            i32::from_le_bytes(rep[0..4].try_into().unwrap()),
+            VK_COMMAND_TYPE_vkEnumerateInstanceExtensionProperties_EXT
+        );
+        assert_eq!(i32::from_le_bytes(rep[4..8].try_into().unwrap()), VK_SUCCESS);
+        assert_eq!(u32::from_le_bytes(rep[16..20].try_into().unwrap()), 2);
+
+        // Overflow (tail - cur > buf_size) returns Fatal and sets FATAL bit + ctx fatal.
+        unsafe {
+            (*ring.tail_ptr.cast_mut()).store(cur.wrapping_add(layout.buf_size as u32 + 4), Ordering::Release);
+        }
+        assert_eq!(
+            step_ring_once(&ring, &ctx, &mut dec, &mut cmd_buf, &mut cur),
+            RingStep::Fatal
+        );
+        assert_ne!(ring.load_status() & (VK_RING_STATUS_FATAL_BIT_MESA as u32), 0);
+        assert!(ctx.get_fatal());
+
+        // Separate ring/context: wait_ring_seqno beyond current tail returns Fatal.
+        let ctx2 = VenusContext::new(2, b"wait-ctx", mock_vulkan(), FenceChannel::in_memory());
+        let ring2_mem = Arc::new(MappedMemory::from_zeroed_vec(512).unwrap());
+        let ring2 = VenusRing::create(
+            8,
+            2,
+            ring2_mem,
+            &layout,
+            ctx2.fatal.clone(),
+            info.idleTimeout,
+            false,
+            None,
+        )
+        .unwrap();
+        let mut cur2 = 0u32;
+        ctx2.set_wait_ring_seqno_for_test(8, 100);
+        assert_eq!(
+            step_ring_once(&ring2, &ctx2, &mut dec, &mut cmd_buf, &mut cur2),
+            RingStep::Fatal
+        );
+        assert_ne!(ring2.load_status() & (VK_RING_STATUS_FATAL_BIT_MESA as u32), 0);
+        assert!(ctx2.get_fatal());
     }
 }

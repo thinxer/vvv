@@ -16,7 +16,7 @@ use crate::object::{ObjectPayload, ObjectTable};
 
 /// Async fence retirement notifier wired to `vhost_gpu::VenusBackend::fence_fd`.
 pub struct FenceChannel {
-    pub event_fd: OwnedFd,
+    pub event_fd: Option<OwnedFd>,
     retired: Mutex<Vec<RetiredFence>>,
 }
 
@@ -27,25 +27,36 @@ impl FenceChannel {
             return Err(-unsafe { *libc::__errno_location() });
         }
         Ok(Arc::new(Self {
-            event_fd: unsafe { OwnedFd::from_raw_fd(fd) },
+            event_fd: Some(unsafe { OwnedFd::from_raw_fd(fd) }),
             retired: Mutex::new(Vec::new()),
         }))
     }
 
+    pub fn in_memory() -> Arc<Self> {
+        Arc::new(Self {
+            event_fd: None,
+            retired: Mutex::new(Vec::new()),
+        })
+    }
+
     pub fn push(&self, fence: RetiredFence) {
         self.retired.lock().unwrap().push(fence);
-        let one: u64 = 1;
-        unsafe {
-            libc::write(self.event_fd.as_raw_fd(), (&one as *const u64).cast(), 8);
+        if let Some(fd) = &self.event_fd {
+            let one: u64 = 1;
+            unsafe {
+                libc::write(fd.as_raw_fd(), (&one as *const u64).cast(), 8);
+            }
         }
     }
 
     pub fn drain(&self) -> Vec<RetiredFence> {
-        let mut val = 0u64;
-        loop {
-            let n = unsafe { libc::read(self.event_fd.as_raw_fd(), (&mut val as *mut u64).cast(), 8) };
-            if n <= 0 {
-                break;
+        if let Some(fd) = &self.event_fd {
+            let mut val = 0u64;
+            loop {
+                let n = unsafe { libc::read(fd.as_raw_fd(), (&mut val as *mut u64).cast(), 8) };
+                if n <= 0 {
+                    break;
+                }
             }
         }
         std::mem::take(&mut *self.retired.lock().unwrap())
