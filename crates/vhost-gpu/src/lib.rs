@@ -3,7 +3,6 @@
 pub mod backend;
 pub mod device;
 pub mod edid;
-pub mod net;
 pub mod protocol;
 pub mod vhost;
 pub mod vring;
@@ -12,7 +11,6 @@ pub use backend::VenusBackend;
 #[cfg(feature = "virgl")]
 pub use backend::VirglVenusBackend;
 pub use device::{DisplaySink, DmabufInfo, VirtioGpuDevice, VhostDeviceAdapter};
-pub use net::{PasstConfig, VhostNetServer, derive_session_mac, parse_mac};
 use rustix::event::{PollFd, PollFlags};
 use std::fs;
 use std::io;

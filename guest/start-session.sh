@@ -21,6 +21,7 @@ if [[ -z "${NODEVICE_SELECT:-}" && -z "${VK_LOADER_LAYERS_DISABLE:-}" ]]; then
 fi
 
 bridge_pid=""
+passt_pid=""
 crosvm_pid=""
 timer_pid=""
 net_enabled=0
@@ -43,26 +44,43 @@ cleanup() {
         kill "$bridge_pid" 2>/dev/null || true
         wait "$bridge_pid" 2>/dev/null || true
     fi
+    if [[ -n "$passt_pid" ]] && kill -0 "$passt_pid" 2>/dev/null; then
+        kill "$passt_pid" 2>/dev/null || true
+        wait "$passt_pid" 2>/dev/null || true
+    fi
+    rm -f "$state/net.sock" "$state/net.sock.repair"
 }
 trap cleanup EXIT
 
+find_vhost_passt() {
+    local cand
+    for cand in "${VVV_PASST_BIN:-}" "$PWD/.local/bin/passt" "$(command -v passt 2>/dev/null || true)"; do
+        if [[ -n "$cand" && -x "$cand" ]] && "$cand" --help 2>&1 | grep -q -- '--vhost-user'; then
+            printf '%s\n' "$cand"
+            return 0
+        fi
+    done
+    return 1
+}
+
+PASST_BIN=""
 net_mode="${VVV_NET:-auto}"
 case "$net_mode" in
     0|false|off|no)
         net_enabled=0
         ;;
     1|true|on|yes)
-        if ! command -v passt >/dev/null 2>&1; then
-            echo "Guest networking requested (VVV_NET=$net_mode) but 'passt' was not found in PATH" >&2
+        if ! PASST_BIN=$(find_vhost_passt); then
+            echo "Guest networking requested (VVV_NET=$net_mode) but no passt with --vhost-user was found (check .local/bin/passt or VVV_PASST_BIN)" >&2
             exit 1
         fi
         net_enabled=1
         ;;
     auto)
-        if command -v passt >/dev/null 2>&1; then
+        if PASST_BIN=$(find_vhost_passt); then
             net_enabled=1
         else
-            echo "vvv: 'passt' not found in PATH; booting guest without networking" >&2
+            echo "vvv: no passt with --vhost-user found; booting guest without networking" >&2
             net_enabled=0
         fi
         ;;
@@ -72,22 +90,41 @@ case "$net_mode" in
         ;;
 esac
 
+if [[ "$net_enabled" -eq 1 ]]; then
+    rm -f "$state/net.sock" "$state/net.sock.repair"
+    passt_args=(
+        --vhost-user
+        -f -q -e
+        -s "$state/net.sock"
+        -P /dev/null
+        -t "${VVV_NET_TCP_PORTS:-none}"
+        -u "${VVV_NET_UDP_PORTS:-none}"
+    )
+    "$PASST_BIN" "${passt_args[@]}" 9>&- &
+    passt_pid=$!
+
+    passt_ready=0
+    for _ in $(seq 1 100); do
+        if ! kill -0 "$passt_pid" 2>/dev/null; then
+            wait "$passt_pid" || true
+            echo "passt exited before binding $state/net.sock" >&2
+            exit 1
+        fi
+        if [[ -S "$state/net.sock" ]]; then
+            passt_ready=1
+            break
+        fi
+        sleep 0.05
+    done
+    if [[ "$passt_ready" -ne 1 ]]; then
+        echo "Timed out waiting for passt vhost-user socket in $state" >&2
+        exit 1
+    fi
+fi
+
 bridge_args=("$state")
 if [[ "${VVV_BRIDGE_SHM:-}" == "1" ]]; then
     bridge_args+=(--shm)
-fi
-
-if [[ "$net_enabled" -eq 1 ]]; then
-    bridge_args+=(--net)
-    if [[ -n "${VVV_NET_TCP_PORTS:-}" ]]; then
-        bridge_args+=(--net-tcp-ports "$VVV_NET_TCP_PORTS")
-    fi
-    if [[ -n "${VVV_NET_UDP_PORTS:-}" ]]; then
-        bridge_args+=(--net-udp-ports "$VVV_NET_UDP_PORTS")
-    fi
-    if [[ -n "${VVV_NET_MAC:-}" ]]; then
-        bridge_args+=(--net-mac "$VVV_NET_MAC")
-    fi
 fi
 
 "$BRIDGE_BIN" "${bridge_args[@]}" 9>&- &
@@ -154,7 +191,7 @@ for _ in $(seq 1 100); do
         echo "vvv-bridge exited before binding session sockets" >&2
         exit 1
     fi
-    if [[ -S "$state/gpu.sock" && -S "$state/mouse.sock" && -S "$state/keyboard.sock" && -S "$state/streamer.sock" ]] && [[ "$net_enabled" -eq 0 || -S "$state/net.sock" ]]; then
+    if [[ -S "$state/gpu.sock" && -S "$state/mouse.sock" && -S "$state/keyboard.sock" && -S "$state/streamer.sock" ]]; then
         ready=1
         break
     fi
@@ -178,7 +215,7 @@ if [[ "$net_enabled" -eq 1 ]]; then
 else
     unset CROSVM_VHOST_NET_SOCK
 fi
-export CROSVM_CPUS=4 CROSVM_MEM=4096
+export CROSVM_CPUS="${CROSVM_CPUS:-8}" CROSVM_MEM="${CROSVM_MEM:-16384}"
 
 if [[ ! -w /dev/kvm ]]; then
     sg kvm -c 'exec guest/run-crosvm.sh' 9>&- &

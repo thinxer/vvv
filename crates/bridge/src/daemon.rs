@@ -15,10 +15,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-use vhost_gpu::{
-    DisplaySink, DmabufInfo, PasstConfig, VenusBackend, VhostGpuServer, VhostNetServer,
-    derive_session_mac,
-};
+use vhost_gpu::{DisplaySink, DmabufInfo, VenusBackend, VhostGpuServer};
 use vvv_bridge_proto::{
     Dmabuf, VirtioInputEvent,
     input::{EV_KEY, KEY_POWER, encode_report, iter_events},
@@ -859,27 +856,9 @@ fn open_venus_backend() -> Result<Box<dyn VenusBackend + Send>, Box<dyn Error>> 
     }
 }
 
-/// Optional unprivileged `vhost-user-net` configuration backed by a `passt` child over a socketpair.
-#[derive(Clone, Debug, Default)]
-pub struct NetBridgeConfig {
-    pub tcp_ports: Option<String>,
-    pub udp_ports: Option<String>,
-    pub mac: Option<[u8; 6]>,
-}
-
 pub fn run_with_power_button(
     session_dir: &Path,
     shm: bool,
-    stop: &AtomicBool,
-    power_button: &AtomicBool,
-) -> Result<(), Box<dyn Error>> {
-    run_with_options(session_dir, shm, None, stop, power_button)
-}
-
-pub fn run_with_options(
-    session_dir: &Path,
-    shm: bool,
-    net: Option<NetBridgeConfig>,
     stop: &AtomicBool,
     power_button: &AtomicBool,
 ) -> Result<(), Box<dyn Error>> {
@@ -887,19 +866,6 @@ pub fn run_with_options(
     let gpu_path = dir.join("gpu.sock");
     let backend = open_venus_backend()?;
     let mut vhost_gpu = VhostGpuServer::bind_with_backend(gpu_path.clone(), backend, shm)?;
-
-    let mut vhost_net = match net {
-        Some(cfg) => {
-            let mac = cfg.mac.unwrap_or_else(|| derive_session_mac(&dir));
-            let net_path = dir.join("net.sock");
-            let passt_cfg = PasstConfig {
-                tcp_ports: cfg.tcp_ports,
-                udp_ports: cfg.udp_ports,
-            };
-            Some(VhostNetServer::bind_passt(net_path, mac, &passt_cfg)?)
-        }
-        None => None,
-    };
 
     let state = Rc::new(RefCell::new(BridgeState::new()));
     state
@@ -945,11 +911,8 @@ pub fn run_with_options(
 
         let (streamer_in, streamer_out) = {
             let st = state.borrow();
-            let mut fds = Vec::with_capacity(18);
+            let mut fds = Vec::with_capacity(11);
             vhost_gpu.push_poll_fds(&mut fds);
-            if let Some(net) = &vhost_net {
-                net.push_poll_fds(&mut fds);
-            }
             fds.push(PollFd::new(&mouse_listener, PollFlags::IN));
             fds.push(PollFd::new(&keyboard_listener, PollFlags::IN));
             fds.push(PollFd::new(&streamer_listener, PollFlags::IN));
@@ -1014,9 +977,6 @@ pub fn run_with_options(
         }
 
         vhost_gpu.poll_once(&mut sink)?;
-        if let Some(net) = &mut vhost_net {
-            net.poll_once()?;
-        }
 
         {
             let mut st = state.borrow_mut();
