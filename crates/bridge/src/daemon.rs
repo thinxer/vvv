@@ -22,6 +22,20 @@ use vhost_gpu::{DisplaySink, DmabufInfo, VenusBackend, VhostGpuServer};
 use crate::Dmabuf;
 
 const MAX_CONTROL_QUEUE: usize = 256;
+const EV_KEY: u16 = 1;
+const KEY_POWER: u16 = 116;
+
+fn build_power_button_packet() -> [u8; 32] {
+    let mut packet = [0u8; 32];
+    packet[0..2].copy_from_slice(&EV_KEY.to_le_bytes());
+    packet[2..4].copy_from_slice(&KEY_POWER.to_le_bytes());
+    packet[4..8].copy_from_slice(&1i32.to_le_bytes());
+    // 8..16: SYN_REPORT (all zeros)
+    packet[16..18].copy_from_slice(&EV_KEY.to_le_bytes());
+    packet[18..20].copy_from_slice(&KEY_POWER.to_le_bytes());
+    // 20..24: value 0, 24..32: SYN_REPORT (all zeros)
+    packet
+}
 
 fn monotonic_ns() -> u64 {
     let mut ts = libc::timespec {
@@ -527,6 +541,16 @@ impl BridgeState {
         self.apply_writes(writes);
     }
 
+    fn press_power_button(&mut self) -> bool {
+        self.core.pressed_keys.remove(&KEY_POWER);
+        if self.keyboard_stream.is_none() {
+            return false;
+        }
+        let packet = build_power_button_packet();
+        write_virtio(&mut self.keyboard_stream, &packet);
+        self.keyboard_stream.is_some()
+    }
+
     fn enqueue_control_flush<F>(&mut self, op: F)
     where
         F: FnOnce(&mut BridgeCore<SharedFd>) -> Vec<VirtioWrite>,
@@ -754,6 +778,16 @@ fn open_venus_backend() -> Result<Box<dyn VenusBackend + Send>, Box<dyn Error>> 
 }
 
 pub fn run(session_dir: &Path, shm: bool, stop: &AtomicBool) -> Result<(), Box<dyn Error>> {
+    let power_button = AtomicBool::new(false);
+    run_with_power_button(session_dir, shm, stop, &power_button)
+}
+
+pub fn run_with_power_button(
+    session_dir: &Path,
+    shm: bool,
+    stop: &AtomicBool,
+    power_button: &AtomicBool,
+) -> Result<(), Box<dyn Error>> {
     let dir = std::path::absolute(session_dir)?;
     let gpu_path = dir.join("gpu.sock");
     let backend = open_venus_backend()?;
@@ -789,6 +823,18 @@ pub fn run(session_dir: &Path, shm: bool, stop: &AtomicBool) -> Result<(), Box<d
     };
 
     while !stop.load(Ordering::Acquire) && !vhost_gpu.guest_exited() {
+        if power_button.swap(false, Ordering::AcqRel) {
+            let mut st = state.borrow_mut();
+            accept_latest(&keyboard_listener, &mut st.keyboard_stream)?;
+            if st.press_power_button() {
+                eprintln!("vvv-bridge: sent power button event to guest");
+            } else {
+                eprintln!(
+                    "vvv-bridge: power button requested but keyboard socket is not connected"
+                );
+            }
+        }
+
         let (streamer_in, streamer_out) = {
             let st = state.borrow();
             let mut fds = Vec::with_capacity(9);
@@ -1204,5 +1250,32 @@ mod tests {
         assert_eq!(fail.writes[0].device, InputDevice::Keyboard);
         assert_eq!(&fail.writes[0].bytes[..8], &[1, 0, 45, 0, 0, 0, 0, 0]);
         assert!(!core.is_connected());
+    }
+
+    #[test]
+    fn power_button_packet_and_delivery() -> io::Result<()> {
+        let packet = build_power_button_packet();
+        assert_eq!(packet.len(), 32);
+        // EV_KEY=1, KEY_POWER=116, press=1, SYN_REPORT, release=0, SYN_REPORT
+        assert_eq!(&packet[0..8], &[1, 0, 116, 0, 1, 0, 0, 0]);
+        assert_eq!(&packet[8..16], &[0; 8]);
+        assert_eq!(&packet[16..24], &[1, 0, 116, 0, 0, 0, 0, 0]);
+        assert_eq!(&packet[24..32], &[0; 8]);
+
+        let mut st = BridgeState::new();
+        assert!(!st.press_power_button());
+
+        let (kb_tx, mut kb_rx) = UnixStream::pair()?;
+        kb_rx.set_nonblocking(true)?;
+        st.keyboard_stream = Some(kb_tx);
+        st.core.pressed_keys.insert(KEY_POWER);
+        assert!(st.press_power_button());
+        assert!(!st.core.pressed_keys.contains(&KEY_POWER));
+
+        let mut got = [0u8; 64];
+        let n = kb_rx.read(&mut got)?;
+        assert_eq!(n, 32);
+        assert_eq!(&got[..32], &packet);
+        Ok(())
     }
 }

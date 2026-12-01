@@ -6,8 +6,6 @@ DISK="${CROSVM_DISK:-$ROOT/guest/alpine-arm64.img}"
 CPUS="${CROSVM_CPUS:-2}"
 MEM="${CROSVM_MEM:-1024}"
 CMDLINE="${CROSVM_CMDLINE:-console=ttyS0 root=/dev/vda rw}"
-CTRL_SOCK="${CROSVM_CTRL_SOCK:-$ROOT/guest/crosvm.sock}"
-rm -f "$CTRL_SOCK"
 MOUSE_ARGS=(--display-window-mouse)
 if [ -n "${CROSVM_MOUSE_SOCK:-}" ]; then
   MOUSE_ARGS=(--input "custom[path=$CROSVM_MOUSE_SOCK,config-path=$ROOT/guest/virtio-tablet.json]")
@@ -32,7 +30,6 @@ if [[ -n ${CROSVM_INITRD-"$ROOT/guest/initramfs-arm64.img"} ]]; then
 fi
 exec "${CROSVM_BIN:-$ROOT/crosvm/target/debug/crosvm}" run \
   --disable-sandbox \
-  --socket "$CTRL_SOCK" \
   --cpus "$CPUS" \
   --mem "$MEM" \
   --block "$DISK" \

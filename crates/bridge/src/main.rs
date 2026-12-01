@@ -6,16 +6,27 @@ use std::{
 };
 
 static STOP: AtomicBool = AtomicBool::new(false);
+static POWER_BUTTON: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn handle_signal(_sig: libc::c_int) {
     STOP.store(true, Ordering::Release);
 }
 
+extern "C" fn handle_power_button(_sig: libc::c_int) {
+    POWER_BUTTON.store(true, Ordering::Release);
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
-        libc::signal(libc::SIGINT, handle_signal as *const () as libc::sighandler_t);
+        // Preserve inherited SIG_IGN on SIGINT when backgrounded under start-session.sh
+        // so interactive Ctrl-C triggers two-phase shutdown instead of killing vvv-bridge early.
+        let prev_int = libc::signal(libc::SIGINT, handle_signal as *const () as libc::sighandler_t);
+        if prev_int == libc::SIG_IGN {
+            libc::signal(libc::SIGINT, libc::SIG_IGN);
+        }
         libc::signal(libc::SIGTERM, handle_signal as *const () as libc::sighandler_t);
+        libc::signal(libc::SIGUSR1, handle_power_button as *const () as libc::sighandler_t);
     }
     let mut session_dir: Option<PathBuf> = None;
     let mut shm = false;
@@ -29,5 +40,5 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     let session_dir = session_dir.ok_or("usage: vvv-bridge SESSION_DIR [--shm]")?;
-    vvv_bridge::run(&session_dir, shm, &STOP)
+    vvv_bridge::run_with_power_button(&session_dir, shm, &STOP, &POWER_BUTTON)
 }

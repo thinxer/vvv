@@ -14,10 +14,12 @@ export CROSVM_INITRD="$state/kde-initramfs.img"
     cp examples/kde/initramfs-init "$staging/init"
     chmod 755 "$staging/init"
     cp examples/kde/vvv-output-scale{,.desktop} "$staging/"
+    cp examples/kde/vvv-powerkey.conf "$staging/"
+    cp examples/kde/50-vvv-powerkey.rules "$staging/"
     cp --reflink=auto guest/initramfs-arm64.img "$staging/image"
     cd "$staging"
     truncate -s %4 image
-    printf '%s\n' init vvv-output-scale vvv-output-scale.desktop | cpio --quiet -o -H newc >> image
+    printf '%s\n' init vvv-output-scale vvv-output-scale.desktop vvv-powerkey.conf 50-vvv-powerkey.rules | cpio --quiet -o -H newc >> image
     mv image "$CROSVM_INITRD"
 )
 export CROSVM_DISK="$state/kde.img"

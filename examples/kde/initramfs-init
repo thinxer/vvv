@@ -17,4 +17,14 @@ if [ -f /vvv-output-scale ]; then
     /bin/busybox chmod 755 /newroot/usr/local/bin/vvv-output-scale
     /bin/busybox cp /vvv-output-scale.desktop /newroot/etc/xdg/autostart/vvv-output-scale.desktop
 fi
+if [ -f /vvv-powerkey.conf ]; then
+    /bin/busybox mkdir -p /newroot/etc/systemd/logind.conf.d
+    /bin/busybox cp /vvv-powerkey.conf /newroot/etc/systemd/logind.conf.d/vvv-powerkey.conf
+    /bin/busybox chmod 644 /newroot/etc/systemd/logind.conf.d/vvv-powerkey.conf
+fi
+if [ -f /50-vvv-powerkey.rules ] && [ -d /newroot/etc/polkit-1/rules.d ]; then
+    /bin/busybox cp /50-vvv-powerkey.rules /newroot/etc/polkit-1/rules.d/50-vvv-powerkey.rules
+    /bin/busybox chmod 644 /newroot/etc/polkit-1/rules.d/50-vvv-powerkey.rules
+fi
+/bin/busybox sync
 exec /bin/busybox switch_root /newroot /sbin/init
