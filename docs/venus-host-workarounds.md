@@ -26,7 +26,7 @@ Every host-side change sits at a contract mismatch between adjacent layers. They
 | # | Fix & Location | Category | Root Cause Owner | NVIDIA-only? | Current Status |
 | --- | --- | --- | --- | --- | --- |
 | 1 | `systemd.setenv=MESA_LOADER_DRIVER_OVERRIDE=zink` ([`guest/run-crosvm.sh`](../guest/run-crosvm.sh)) | **Necessary** (config) | Upstream Mesa loader | No (all GPUs) | Active |
-| 2 | `XR24`/`XB24` -> `AR24`/`AB24` in lazy EGL fallback ([`crates/cuda-scanout/src/dmabuf.rs`](../crates/cuda-scanout/src/dmabuf.rs)) | **Necessary** (fallback only) | NVIDIA CUDA EGL interop | Yes | Bypassed on GB10/Thor via `CU_EXTERNAL_MEMORY_HANDLE_TYPE_DMABUF_FD`; retained only for lazy EGL fallback on non-Tegra GPUs or tiled modifiers |
+| 2 | `XR24`/`XB24` -> `AR24`/`AB24` in CUDA EGL interop | **Eliminated** | NVIDIA CUDA EGL interop | Yes | Direct `CU_EXTERNAL_MEMORY_HANDLE_TYPE_DMABUF_FD` import on GB10 replaced the `libEGL` path completely |
 | 3 | `vendorID` `0x10de` -> `0x1af4` (`remap_vendor_id` in `nvidia_quirks.rs` / `physical_device.rs`) | **Workaround** (upstream policy) | Upstream Mesa Venus | Yes | Active |
 | 4a | Enable & promote `VK_NV_linear_color_attachment` (`probe_nv_linear_color_attachment`, `promote_linear_color_attachment`) | **Capability shim** | `virtio-gpu` linear scanout + Venus + NVIDIA Vulkan | Yes | Active |
 | 4b | Strip `INPUT_ATTACHMENT` / `ATTACHMENT_FEEDBACK_LOOP` on linear color attachments (`NV_LINEAR_UNSUPPORTED_USAGE_MASK`) | **Workaround** (lossy for feedback loops) | Mesa Zink usage flags + NVIDIA linear limits | Yes | Active |
@@ -47,11 +47,9 @@ Disabling `vrend` leaves only `CAPSET_VENUS` (Vulkan) without `CAPSET_VIRGL` (`v
 
 When `CROSVM_VHOST_GPU_SOCK` is set, [`guest/run-crosvm.sh`](../guest/run-crosvm.sh) appends `systemd.setenv=MESA_LOADER_DRIVER_OVERRIDE=zink` to the kernel command line (unless `MESA_LOADER_DRIVER_OVERRIDE=` is already specified). Using a standard kernel/systemd mechanism propagates the override cleanly into `user@*.service` and Plasma Wayland while keeping the guest disk image unmodified, and is vendor-independent (required for NVIDIA, AMD, and Intel hosts alike).
 
-#### #2: CUDA EGL Fourcc Remap (Fallback Only, `crates/cuda-scanout/src/dmabuf.rs`)
+#### #2: CUDA EGL Fourcc Remap (Eliminated)
 
-KWin scans out opaque `XR24` (`XRGB8888`) / `XB24` buffers via `SET_SCANOUT_BLOB`. On the primary linear path, `cuda-scanout` imports the DMA-BUF fd directly into CUDA via `cuImportExternalMemory(CU_EXTERNAL_MEMORY_HANDLE_TYPE_DMABUF_FD)`, avoiding `libEGL.so.1` and Mesa/LLVM completely. On non-Tegra GPUs or non-linear modifiers that fall back lazily to `libEGL`, NVIDIA's `cuGraphicsEGLRegisterImage()` rejects `XR24` and `XB24` with `CUDA_ERROR_INVALID_VALUE`, while accepting `AR24` and `AB24` which share the exact same 32-bit byte layout (ignoring the alpha byte).
-
-In that lazy EGL fallback, [`egl_fourcc_for_cuda()`](../crates/cuda-scanout/src/dmabuf.rs) translates `XR24 -> AR24` and `XB24 -> AB24` strictly for `EGL_LINUX_DRM_FOURCC_EXT`, preserves the true guest `fourcc` on `ImportedDmabuf`, and `ImportedDmabuf::read_bgra()` forces `px[3] = 255` for opaque formats.
+KWin scans out opaque `XR24` (`XRGB8888`) / `XB24` buffers via `SET_SCANOUT_BLOB`. Previously, importing them through `libEGL` + `cuGraphicsEGLRegisterImage()` rejected `XR24`/`XB24` with `CUDA_ERROR_INVALID_VALUE`, requiring remapping to `AR24`/`AB24`. Targeting GB10 directly with `cuImportExternalMemory(CU_EXTERNAL_MEMORY_HANDLE_TYPE_DMABUF_FD)` in [`crates/cuda-scanout/src/dmabuf.rs`](../crates/cuda-scanout/src/dmabuf.rs) removed the `libEGL.so.1` path and texture fallback completely; `ImportedDmabuf::read_bgra()` preserves opaque alpha (`px[3] = 255`) for `XR24`/`XB24`.
 
 ---
 
@@ -126,5 +124,5 @@ On NVIDIA driver `580.178.04`, calling `vkWaitForFences()` on an unsignaled `SYN
 
 ## Long-Term Elimination Paths
 
-1. **Direct DMA-BUF -> CUDA external memory (`CU_EXTERNAL_MEMORY_HANDLE_TYPE_DMABUF_FD`):** Implemented for linear DMA-BUFs in [`crates/cuda-scanout/src/dmabuf.rs`](../crates/cuda-scanout/src/dmabuf.rs), removing `libEGL.so.1` from the runtime `.so` graph on GB10/Thor while retaining lazy EGL fallback for non-Tegra desktop GPUs and tiled modifiers.
+1. **Direct DMA-BUF -> CUDA external memory (`CU_EXTERNAL_MEMORY_HANDLE_TYPE_DMABUF_FD`):** Completed for linear DMA-BUFs on GB10 in [`crates/cuda-scanout/src/dmabuf.rs`](../crates/cuda-scanout/src/dmabuf.rs), removing `libEGL.so.1` and Mesa/LLVM from the receiver runtime completely.
 2. **Eliminate linear scanouts (`#4a`, `#4b`, `#5`) completely:** Either negotiate host tiled DRM modifiers end-to-end across `virtio-gpu` (requiring guest kernel and Mesa changes, breaking the unmodified-guest constraint today), or back non-CPU-mapped `MOD_0` scanout images in `venus-renderer` with host-optimal (block-linear) `VkImage`s and resolve/share those directly with CUDA/NVENC.

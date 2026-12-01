@@ -15,7 +15,7 @@ The Rust receiver connects to `vvv-bridge` (`streamer.sock`) to receive guest DM
 
 The protocol and transport live in `apple-screen-sharing`. The `vvv-nvenc` crate supplies the HEVC strip encoder. Both video encoders use `vvv-nvenc-driver` for the generated NVIDIA bindings and driver session lifetime. The `vvv-combined` process runs natively and loads the host driver libraries.
 
-By default, the receiver imports each `AB24`/`XB24` DMA-BUF scanout once through NVIDIA EGL (`EGL_LINUX_DMA_BUF_EXT`) into CUDA (`cuGraphicsEGLRegisterImage`), blits it into a device-local frame after waiting on `DMA_BUF_IOCTL_EXPORT_SYNC_FILE`, and converts each HEVC tile to BT.709 NV12 on the GPU for NVENC. Standard framebuffer requests can read back the GPU frame. There is no automatic fallback to CPU copies; pass `--shm` on `vvv serve` and `vvv guest` to explicitly select CPU SHM scanout capture via `vvv-bridge`.
+By default, the receiver imports each linear `AB24`/`XB24` (`AR24`/`XR24`) DMA-BUF scanout once directly into CUDA via `cuImportExternalMemory` (`CU_EXTERNAL_MEMORY_HANDLE_TYPE_DMABUF_FD` on GB10), blits it into a device-local frame after waiting on `DMA_BUF_IOCTL_EXPORT_SYNC_FILE`, and converts each HEVC tile to BT.709 NV12 on the GPU for NVENC. Standard framebuffer requests can read back the GPU frame. There is no automatic fallback to CPU copies; pass `--shm` on `vvv serve` and `vvv guest` to explicitly select CPU SHM scanout capture via `vvv-bridge`.
 
 Pass `-- --apple-444` to select NVENC HEVC 4:4:4 for a compatible HP viewer. This mode uses CPU conversion of the captured pixels and requires NVENC HEVC Range Extensions support. The default 4:2:0 path retains device-side conversion.
 

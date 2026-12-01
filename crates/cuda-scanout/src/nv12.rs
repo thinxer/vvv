@@ -11,34 +11,32 @@ pub enum ColorSpace {
     Bt601Limited = 2,
 }
 
-fn kernels() -> Result<&'static (usize, usize)> {
-    static PAIR: OnceLock<Result<(usize, usize), String>> = OnceLock::new();
-    PAIR.get_or_init(|| {
-        (|| -> Result<_> {
-            let d = driver()?;
-            let _ctx = d.enter()?;
-            let mut module = 0;
-            let (mut linear, mut tex) = (0, 0);
-            unsafe {
-                ok(
-                    (d.load_module)(&mut module, concat!(include_str!("nv12.ptx"), "\0").as_ptr()),
-                    "load NV12 kernels",
-                )?;
-                ok(
-                    (d.function)(&mut linear, module, c"to_nv12_linear".as_ptr().cast()),
-                    "find to_nv12_linear kernel",
-                )?;
-                ok(
-                    (d.function)(&mut tex, module, c"to_nv12_tex".as_ptr().cast()),
-                    "find to_nv12_tex kernel",
-                )?;
-            }
-            Ok((linear, tex))
-        })()
-        .map_err(|e| e.to_string())
-    })
-    .as_ref()
-    .map_err(|e| anyhow::anyhow!("{e}"))
+fn kernel() -> Result<usize> {
+    static KERNEL: OnceLock<Result<usize, String>> = OnceLock::new();
+    KERNEL
+        .get_or_init(|| {
+            (|| -> Result<_> {
+                let d = driver()?;
+                let _ctx = d.enter()?;
+                let mut module = 0;
+                let mut linear = 0;
+                unsafe {
+                    ok(
+                        (d.load_module)(&mut module, concat!(include_str!("nv12.ptx"), "\0").as_ptr()),
+                        "load NV12 kernels",
+                    )?;
+                    ok(
+                        (d.function)(&mut linear, module, c"to_nv12_linear".as_ptr().cast()),
+                        "find to_nv12_linear kernel",
+                    )?;
+                }
+                Ok(linear)
+            })()
+            .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .copied()
+        .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 pub struct Nv12Surface {
@@ -110,7 +108,9 @@ impl Nv12Surface {
             }
         }
 
-        let &(k_linear, k_tex) = kernels()?;
+        let k_linear = kernel()?;
+        let mut src_ptr = src.ptr;
+        let mut s_pitch = src.pitch as i32;
         let mut dst_ptr = self.ptr;
         let mut dst_pitch = self.pitch as i32;
         let mut dst_width = self.width as i32;
@@ -124,92 +124,44 @@ impl Nv12Surface {
         let d = driver()?;
         let _ctx = d.enter()?;
         let arg = |p: *const c_void| p.cast_mut();
-        match src {
-            GpuSource::Linear {
-                ptr: src_ptr,
-                pitch: src_pitch,
-                ..
-            } => {
-                let mut s_pitch = src_pitch as i32;
-                let mut args = [
-                    arg((&raw const src_ptr).cast()),
-                    arg((&raw mut s_pitch).cast()),
-                    arg((&raw mut dst_ptr).cast()),
-                    arg((&raw mut dst_pitch).cast()),
-                    arg((&raw mut dst_width).cast()),
-                    arg((&raw mut dst_height).cast()),
-                    arg((&raw mut s_width).cast()),
-                    arg((&raw mut s_top).cast()),
-                    arg((&raw mut s_rows).cast()),
-                    arg((&raw mut is_bgra).cast()),
-                    arg((&raw mut color_mode).cast()),
-                    arg((&raw mut badge_ptr).cast()),
-                    arg((&raw mut bx).cast()),
-                    arg((&raw mut by).cast()),
-                    arg((&raw mut bw).cast()),
-                    arg((&raw mut bh).cast()),
-                    arg((&raw mut badge_stride).cast()),
-                ];
-                unsafe {
-                    ok(
-                        (d.launch)(
-                            k_linear,
-                            self.width.div_ceil(32),
-                            self.height.div_ceil(16),
-                            1,
-                            16,
-                            8,
-                            1,
-                            0,
-                            0,
-                            args.as_mut_ptr(),
-                            ptr::null_mut(),
-                        ),
-                        "convert linear source to NV12",
-                    )?;
-                }
-            }
-            GpuSource::Texture { tex_obj, .. } => {
-                let mut tex = tex_obj;
-                let mut args = [
-                    arg((&raw mut tex).cast()),
-                    arg((&raw mut dst_ptr).cast()),
-                    arg((&raw mut dst_pitch).cast()),
-                    arg((&raw mut dst_width).cast()),
-                    arg((&raw mut dst_height).cast()),
-                    arg((&raw mut s_width).cast()),
-                    arg((&raw mut s_top).cast()),
-                    arg((&raw mut s_rows).cast()),
-                    arg((&raw mut is_bgra).cast()),
-                    arg((&raw mut color_mode).cast()),
-                    arg((&raw mut badge_ptr).cast()),
-                    arg((&raw mut bx).cast()),
-                    arg((&raw mut by).cast()),
-                    arg((&raw mut bw).cast()),
-                    arg((&raw mut bh).cast()),
-                    arg((&raw mut badge_stride).cast()),
-                ];
-                unsafe {
-                    ok(
-                        (d.launch)(
-                            k_tex,
-                            self.width.div_ceil(32),
-                            self.height.div_ceil(16),
-                            1,
-                            16,
-                            8,
-                            1,
-                            0,
-                            0,
-                            args.as_mut_ptr(),
-                            ptr::null_mut(),
-                        ),
-                        "convert texture source to NV12",
-                    )?;
-                }
-            }
+        let mut args = [
+            arg((&raw mut src_ptr).cast()),
+            arg((&raw mut s_pitch).cast()),
+            arg((&raw mut dst_ptr).cast()),
+            arg((&raw mut dst_pitch).cast()),
+            arg((&raw mut dst_width).cast()),
+            arg((&raw mut dst_height).cast()),
+            arg((&raw mut s_width).cast()),
+            arg((&raw mut s_top).cast()),
+            arg((&raw mut s_rows).cast()),
+            arg((&raw mut is_bgra).cast()),
+            arg((&raw mut color_mode).cast()),
+            arg((&raw mut badge_ptr).cast()),
+            arg((&raw mut bx).cast()),
+            arg((&raw mut by).cast()),
+            arg((&raw mut bw).cast()),
+            arg((&raw mut bh).cast()),
+            arg((&raw mut badge_stride).cast()),
+        ];
+        unsafe {
+            ok(
+                (d.launch)(
+                    k_linear,
+                    self.width.div_ceil(32),
+                    self.height.div_ceil(16),
+                    1,
+                    16,
+                    8,
+                    1,
+                    0,
+                    0,
+                    args.as_mut_ptr(),
+                    ptr::null_mut(),
+                ),
+                "convert linear source to NV12",
+            )?;
+            ok((d.sync)(), "finish NV12 conversion")
         }
-        unsafe { ok((d.sync)(), "finish NV12 conversion") }
     }
 }
 
@@ -324,7 +276,7 @@ mod tests {
         // Fill frame with BGRA red = [0, 0, 255, 255] so BGRX->RGB interprets [B=0, G=0, R=255].
         let bgra = [0u8, 0, 255, 255].repeat((w * h) as usize);
         upload_rgba(&frame, &bgra)?;
-        let src = GpuSource::Linear {
+        let src = GpuSource {
             ptr: frame.device_ptr(),
             pitch: frame.pitch as u32,
             width: w,

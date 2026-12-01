@@ -13,41 +13,27 @@ pub use driver::alloc_stats;
 use driver::*;
 pub use nv12::{ColorSpace, Nv12Surface, Nv12Tile};
 
-/// GPU-resident source image accepted by `to_nv12` and `fit` kernels.
+/// Linear GPU-resident source image accepted by `to_nv12` and `fit` kernels.
 #[derive(Clone, Copy, Debug)]
-pub enum GpuSource {
-    Linear {
-        ptr: u64,
-        pitch: u32,
-        width: u32,
-        height: u32,
-        bgra: bool,
-    },
-    Texture {
-        tex_obj: u64,
-        width: u32,
-        height: u32,
-        bgra: bool,
-    },
+pub struct GpuSource {
+    pub ptr: u64,
+    pub pitch: u32,
+    pub width: u32,
+    pub height: u32,
+    pub bgra: bool,
 }
 
 impl GpuSource {
     pub fn width(self) -> u32 {
-        match self {
-            Self::Linear { width, .. } | Self::Texture { width, .. } => width,
-        }
+        self.width
     }
 
     pub fn height(self) -> u32 {
-        match self {
-            Self::Linear { height, .. } | Self::Texture { height, .. } => height,
-        }
+        self.height
     }
 
     pub fn is_bgra(self) -> bool {
-        match self {
-            Self::Linear { bgra, .. } | Self::Texture { bgra, .. } => bgra,
-        }
+        self.bgra
     }
 }
 
@@ -64,7 +50,7 @@ impl Frame {
     }
 
     pub fn gpu_source(&self) -> GpuSource {
-        GpuSource::Linear {
+        GpuSource {
             ptr: self.ptr,
             pitch: self.pitch as u32,
             width: self.width.into(),

@@ -35,7 +35,7 @@ Before a Venus upstream sync, run the CTS job locally or dispatch **Compare Venu
 
 With these prerequisites active (see [Venus host workarounds](venus-host-workarounds.md) for driver/WSI details):
 
-- Host NVIDIA Vulkan advertises `VK_EXT_external_memory_dma_buf`, guest KWin renders via Zink on `Virtio-GPU Venus (NVIDIA GB10)`, and `vvv-bridge` forwards scanout DMA-BUFs directly over `streamer.sock` (`vvv-remote` imports linear DMA-BUFs directly into CUDA via `cuImportExternalMemory`, with lazy NVIDIA EGL fallback for tiled modifiers or non-Tegra GPUs, and feeds NVENC without `LD_PRELOAD` or CPU frame copies).
+- Host NVIDIA Vulkan advertises `VK_EXT_external_memory_dma_buf`, guest KWin renders via Zink on `Virtio-GPU Venus (NVIDIA GB10)`, and `vvv-bridge` forwards scanout DMA-BUFs directly over `streamer.sock` (`vvv-remote` imports linear DMA-BUFs directly into CUDA via `cuImportExternalMemory` and feeds NVENC without `LD_PRELOAD` or CPU frame copies).
 
 Both the bridge and receiver require GPU DMA-BUF capture by default and fail fast instead of silently falling back to CPU copies. Pass `--shm` on both `vvv serve` and `vvv guest` (or `vvv-bridge`) to explicitly select CPU SHM scanout capture via `vvv-bridge`.
 

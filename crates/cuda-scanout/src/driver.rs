@@ -10,10 +10,6 @@ use std::{
     },
 };
 
-pub const CU_RESOURCE_TYPE_ARRAY: u32 = 0;
-pub const CU_TR_ADDRESS_MODE_CLAMP: u32 = 1;
-pub const CU_TR_FILTER_MODE_POINT: u32 = 0;
-pub const CU_TRSF_READ_AS_INTEGER: u32 = 1;
 pub const CU_EXTERNAL_MEMORY_HANDLE_TYPE_DMABUF_FD: u32 = 9;
 
 #[repr(C)]
@@ -33,49 +29,6 @@ pub struct Copy2D {
     pub dst: CopySide,
     pub width: usize,
     pub height: usize,
-}
-#[repr(C)]
-#[derive(Default)]
-pub struct EglFrame {
-    pub array: [usize; 3],
-    pub width: u32,
-    pub height: u32,
-    pub depth: u32,
-    pub pitch: u32,
-    pub plane_count: u32,
-    pub num_channels: u32,
-    pub frame_type: i32,
-    pub egl_color_format: i32,
-    pub cu_format: i32,
-}
-#[repr(C)]
-pub struct ResourceDesc {
-    pub res_type: u32,
-    pub res: [usize; 16],
-    pub flags: u32,
-}
-impl Default for ResourceDesc {
-    fn default() -> Self {
-        Self {
-            res_type: 0,
-            res: [0; 16],
-            flags: 0,
-        }
-    }
-}
-#[repr(C)]
-#[derive(Default)]
-pub struct TextureDesc {
-    pub address_mode: [u32; 3],
-    pub filter_mode: u32,
-    pub flags: u32,
-    pub max_anisotropy: u32,
-    pub mipmap_filter_mode: u32,
-    pub mipmap_level_bias: f32,
-    pub min_mipmap_level_clamp: f32,
-    pub max_mipmap_level_clamp: f32,
-    pub border_color: [f32; 4],
-    pub reserved: [i32; 12],
 }
 
 #[repr(C)]
@@ -100,12 +53,6 @@ pub struct ExternalMemoryBufferDesc {
 }
 
 const _: () = {
-    assert!(size_of::<ResourceDesc>() == 144);
-    assert!(offset_of!(ResourceDesc, res) == 8);
-    assert!(offset_of!(ResourceDesc, flags) == 136);
-    assert!(size_of::<TextureDesc>() == 104);
-    assert!(offset_of!(TextureDesc, filter_mode) == 12);
-    assert!(offset_of!(TextureDesc, flags) == 16);
     assert!(size_of::<ExternalMemoryHandleDesc>() == 104);
     assert!(offset_of!(ExternalMemoryHandleDesc, fd) == 8);
     assert!(offset_of!(ExternalMemoryHandleDesc, size) == 24);
@@ -149,11 +96,6 @@ driver! {
     import_ext_mem:"cuImportExternalMemory"(*mut usize,*const ExternalMemoryHandleDesc),
     ext_mem_map_buf:"cuExternalMemoryGetMappedBuffer"(*mut u64,usize,*const ExternalMemoryBufferDesc),
     destroy_ext_mem:"cuDestroyExternalMemory"(usize),
-    unregister:"cuGraphicsUnregisterResource"(usize),
-    egl_register:"cuGraphicsEGLRegisterImage"(*mut usize,*mut c_void,u32),
-    egl_frame:"cuGraphicsResourceGetMappedEglFrame"(*mut EglFrame,usize,u32,u32),
-    tex_create:"cuTexObjectCreate"(*mut u64,*const ResourceDesc,*const TextureDesc,*const c_void),
-    tex_destroy:"cuTexObjectDestroy"(u64),
     load_module:"cuModuleLoadData"(*mut usize,*const u8),
     function:"cuModuleGetFunction"(*mut usize,usize,*const u8),
     launch:"cuLaunchKernel"(usize,u32,u32,u32,u32,u32,u32,u32,usize,*mut *mut c_void,*mut *mut c_void),

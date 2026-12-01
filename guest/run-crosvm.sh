@@ -6,10 +6,6 @@ DISK="${CROSVM_DISK:-$ROOT/guest/alpine-arm64.img}"
 CPUS="${CROSVM_CPUS:-2}"
 MEM="${CROSVM_MEM:-1024}"
 CMDLINE="${CROSVM_CMDLINE:-console=ttyS0 root=/dev/vda rw}"
-# Support local crosvm binaries built with the virgl_renderer feature.
-if [[ -d "$ROOT/runtime/lib" ]]; then
-  export LD_LIBRARY_PATH="$ROOT/runtime/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-fi
 CTRL_SOCK="${CROSVM_CTRL_SOCK:-$ROOT/guest/crosvm.sock}"
 rm -f "$CTRL_SOCK"
 MOUSE_ARGS=(--display-window-mouse)

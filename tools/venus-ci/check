@@ -35,7 +35,7 @@ crosvm_source=$cache/crosvm
 checkout "$crosvm_source" https://github.com/google/crosvm.git f4ef01fabd83f3c7ac8db34cace20d893a059347
 git -C "$crosvm_source" submodule update --init --depth 1 third_party/minijail
 cargo build --locked --manifest-path "$crosvm_source/Cargo.toml" --bin crosvm \
-    --no-default-features --features gpu
+    --no-default-features
 cargo build --locked -p vvv-bridge
 
 shopt -s nullglob

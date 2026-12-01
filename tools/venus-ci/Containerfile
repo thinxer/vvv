@@ -5,7 +5,7 @@ RUN arch="$(dpkg --print-architecture)" \
     && apt-get install -y --no-install-recommends \
         "linux-image-$arch" "mesa-vulkan-drivers=$MESA_VERSION" \
         busybox-static ca-certificates cmake cpio gcc git glslang-tools kmod \
-        libcap-dev libclang-dev libvulkan1 libwayland-dev meson ninja-build \
-        pkg-config python3 python3-mako wayland-protocols \
+        libcap-dev libclang-dev libvulkan1 meson ninja-build \
+        pkg-config python3 python3-mako \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /workspace

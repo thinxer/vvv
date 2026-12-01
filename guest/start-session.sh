@@ -14,9 +14,6 @@ BRIDGE_BIN="${VVV_BRIDGE_BIN:-$PWD/target/release/vvv-bridge}"
 
 if [[ -z "${VK_DRIVER_FILES:-}" && -f /usr/share/vulkan/icd.d/nvidia_icd.json ]]; then
     export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/nvidia_icd.json
-    if [[ -z "${__EGL_VENDOR_LIBRARY_FILENAMES:-}" && -f /usr/share/glvnd/egl_vendor.d/10_nvidia.json ]]; then
-        export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/10_nvidia.json
-    fi
 fi
 if [[ -z "${NODEVICE_SELECT:-}" && -z "${VK_LOADER_LAYERS_DISABLE:-}" ]]; then
     export NODEVICE_SELECT=1
