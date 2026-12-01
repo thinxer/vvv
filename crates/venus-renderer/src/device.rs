@@ -90,19 +90,13 @@ impl VenusDevice {
             return Some(fence);
         }
         let Some(create_fn) = self.proc_table.CreateFence else { return None };
-        let export_info = VkExportFenceCreateInfo {
-            sType: VK_STRUCTURE_TYPE_EXPORT_FENCE_CREATE_INFO,
-            pNext: ptr::null(),
-            handleTypes: VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT as u32,
-        };
-        let pnext = if self.physical_device.khr_external_fence_fd {
-            (&export_info as *const VkExportFenceCreateInfo).cast()
-        } else {
-            ptr::null()
-        };
+        // Internal queue-timeline fences are only waited on via `vkWaitForFences()`
+        // and never exported as `sync_fd`. Keep them non-exportable (`pNext = null`),
+        // because NVIDIA's Vulkan driver falls back to a 10 ms blind `ppoll` sleep when
+        // `vkWaitForFences()` waits on a `SYNC_FD`-exportable fence.
         let ci = VkFenceCreateInfo {
             sType: VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
-            pNext: pnext,
+            pNext: ptr::null(),
             flags: 0,
         };
         let mut fence: VkFence = 0;
@@ -1276,4 +1270,102 @@ pub fn dispatch_write_resource_descriptor_mesa(
     };
     args.ret = unsafe { f(args.device, 1, args.pResource, &desc) };
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
+
+    const MOCK_FENCE_HANDLE: VkFence = 0x1234_5678;
+
+    static CREATE_CALLS: AtomicU32 = AtomicU32::new(0);
+    static CREATE_PNEXT_WAS_NULL: AtomicBool = AtomicBool::new(false);
+    static CREATE_STYPE: AtomicI32 = AtomicI32::new(0);
+    static CREATE_FLAGS: AtomicU32 = AtomicU32::new(u32::MAX);
+    static RESET_CALLS: AtomicU32 = AtomicU32::new(0);
+    static RESET_COUNT: AtomicU32 = AtomicU32::new(0);
+    static RESET_HANDLE: AtomicU64 = AtomicU64::new(0);
+
+    unsafe extern "C" fn mock_create_fence(
+        _device: VkDevice,
+        p_create_info: *const VkFenceCreateInfo,
+        _p_allocator: *const VkAllocationCallbacks,
+        p_fence: *mut VkFence,
+    ) -> VkResult {
+        CREATE_CALLS.fetch_add(1, Ordering::Relaxed);
+        let ci = unsafe { &*p_create_info };
+        CREATE_STYPE.store(ci.sType, Ordering::Relaxed);
+        CREATE_PNEXT_WAS_NULL.store(ci.pNext.is_null(), Ordering::Relaxed);
+        CREATE_FLAGS.store(ci.flags, Ordering::Relaxed);
+        unsafe { *p_fence = MOCK_FENCE_HANDLE };
+        VK_SUCCESS
+    }
+
+    unsafe extern "C" fn mock_reset_fences(
+        _device: VkDevice,
+        fence_count: u32,
+        p_fences: *const VkFence,
+    ) -> VkResult {
+        RESET_CALLS.fetch_add(1, Ordering::Relaxed);
+        RESET_COUNT.store(fence_count, Ordering::Relaxed);
+        if fence_count > 0 && !p_fences.is_null() {
+            RESET_HANDLE.store(unsafe { *p_fences }, Ordering::Relaxed);
+        }
+        VK_SUCCESS
+    }
+
+    #[test]
+    fn alloc_sync_fence_is_non_exportable_and_reuses_pool() {
+        let pd = Arc::new(VenusPhysicalDevice {
+            id: 1,
+            handle: ptr::null_mut(),
+            proc_table: PhysicalDeviceProcTable::default(),
+            properties: VkPhysicalDeviceProperties::default(),
+            api_version: VK_API_VERSION_1_3,
+            extensions: Vec::new(),
+            khr_external_memory_fd: false,
+            ext_external_memory_dma_buf: false,
+            khr_portability_subset: false,
+            khr_external_fence_fd: true,
+            ext_external_memory_host: false,
+            nv_linear_color_attachment: false,
+            memory_properties: VkPhysicalDeviceMemoryProperties::default(),
+            mem_type_spoof: false,
+            id_properties: VkPhysicalDeviceIDProperties::default(),
+            host_ptr_props: VkPhysicalDeviceExternalMemoryHostPropertiesEXT::default(),
+            is_dma_buf_fd_export_supported: false,
+            is_opaque_fd_export_supported: false,
+            queue_family_properties: Vec::new(),
+            devices: Mutex::new(Vec::new()),
+        });
+        let mut proc_table = DeviceProcTable::default();
+        proc_table.CreateFence = Some(mock_create_fence);
+        proc_table.ResetFences = Some(mock_reset_fences);
+        let dev = VenusDevice {
+            id: 2,
+            handle: ptr::null_mut(),
+            physical_device: pd,
+            proc_table,
+            queues: Mutex::new(Vec::new()),
+            free_syncs: Mutex::new(Vec::new()),
+            objects: Mutex::new(HashSet::new()),
+        };
+
+        let first = dev.alloc_sync_fence().expect("first sync fence");
+        assert_eq!(first, MOCK_FENCE_HANDLE);
+        assert_eq!(CREATE_CALLS.load(Ordering::Relaxed), 1);
+        assert_eq!(CREATE_STYPE.load(Ordering::Relaxed), VK_STRUCTURE_TYPE_FENCE_CREATE_INFO);
+        assert!(CREATE_PNEXT_WAS_NULL.load(Ordering::Relaxed));
+        assert_eq!(CREATE_FLAGS.load(Ordering::Relaxed), 0);
+        assert_eq!(RESET_CALLS.load(Ordering::Relaxed), 0);
+
+        dev.free_sync_fence(first);
+        let reused = dev.alloc_sync_fence().expect("reused sync fence");
+        assert_eq!(reused, first);
+        assert_eq!(CREATE_CALLS.load(Ordering::Relaxed), 1);
+        assert_eq!(RESET_CALLS.load(Ordering::Relaxed), 1);
+        assert_eq!(RESET_COUNT.load(Ordering::Relaxed), 1);
+        assert_eq!(RESET_HANDLE.load(Ordering::Relaxed), MOCK_FENCE_HANDLE);
+    }
 }

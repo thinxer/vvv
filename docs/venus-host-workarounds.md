@@ -33,6 +33,7 @@ Every host-side change sits at a contract mismatch between adjacent layers. They
 | 5 | Probe `LINEAR` pitch & splice 128B-aligned `MOD_0` explicit layout (`probe_linear_row_pitch`) | **Workaround** (driver bug) | NVIDIA driver `580.178.04` | Yes | Active |
 | 6 | `systemd.setenv=LIBGL_KOPPER_DISABLE=1` ([`guest/run-crosvm.sh`](../guest/run-crosvm.sh)) | **Workaround** (upstream bug) | Upstream Mesa Zink Kopper Wayland WSI + Qt6/KWin | No (all GPUs) | Active |
 | 7 | Floor NVIDIA `driverVersion` to `590.48.01` (`0x938c0040`) (`floor_driver_version_for_dmabuf_wsi`) | **Workaround** (upstream policy) | Upstream Mesa Venus `vn_wsi_init()` | Yes (`<= 590.48.0.63`) | Active |
+| 8 | Non-exportable internal timeline fences (`alloc_sync_fence` in [`device.rs`](../crates/venus-renderer/src/device.rs)) | **Workaround** (driver bug) | NVIDIA driver `580.178.04` | Yes (faster everywhere) | Active |
 
 ---
 
@@ -114,6 +115,12 @@ Setting `systemd.setenv=LIBGL_KOPPER_DISABLE=1` on the guest kernel command line
 Mesa `26.2.7` `vn_wsi_init()` checks `renderer_driver_version <= 0x938c003f` (`590.48.0.63`) on NVIDIA physical devices (`VK_DRIVER_ID_NVIDIA_PROPRIETARY`) and forces `wsi_device_options.sw_device = true`. On host NVIDIA `580.178.04`, that forces native Vulkan apps onto CPU readback `wl_shm` (under Wayland) or unthrottled `MIT-SHM` / `XPutImage` (under XWayland): Wayland `VK_PRESENT_MODE_FIFO_KHR` (`vkgears`) misses the frame budget (`30–41 FPS` at `60 Hz`), while XWayland Vulkan/GLX skips DRI3 `PresentPixmap` vsync (`~80–89 FPS` at `60 Hz`).
 
 When `is_nvidia` (`0x10de` prior to `#3` remap) and `nv_linear_color_attachment` quirks are active, [`floor_driver_version_for_dmabuf_wsi()`](../crates/venus-renderer/src/nvidia_quirks.rs) raises `VkPhysicalDeviceProperties::driverVersion` to `0x938c0040` (`590.48.01`) in both `GetPhysicalDeviceProperties` and `GetPhysicalDeviceProperties2`. This enables zero-copy `zwp_linux_dmabuf_v1` Wayland WSI and DRI3 `PresentPixmap` vsync locked to the virtual monitor's active EDID refresh rate (`24–120 Hz`, capped by `--max-fps`), while Mesa Venus continues overwriting the application-visible `driverVersion` with `26.2.7`.
+
+#### #8: Non-Exportable Internal Timeline Fences (`device.rs`)
+
+Unlike `virglrenderer/src/venus/vkr_queue.c`, [`VenusDevice::alloc_sync_fence()`](../crates/venus-renderer/src/device.rs) intentionally creates internal queue-timeline sync fences with `pNext = NULL` instead of chaining `VkExportFenceCreateInfo` (`VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT`). `venus-renderer` never calls `vkGetFenceFdKHR` on these internal fences — [`VenusQueue::submit_sync()`](../crates/venus-renderer/src/queue.rs) only passes them to `vkQueueSubmit(q, 0, NULL, fence)` and `queue_wait_thread()` waits on them via `vkWaitForFences()`.
+
+On NVIDIA driver `580.178.04`, calling `vkWaitForFences()` on an unsignaled `SYNC_FD`-exportable fence falls back to a 10 ms blind `ppoll` sleep instead of waiting on the NVIDIA sync fd with `POLLIN|POLLPRI`, stalling both KWin (`vkr-queue-4`) and 3D clients (`vkr-queue-*`) down to `~33–49 FPS` at `60 Hz`. Keeping internal sync fences non-exportable restores interrupt-driven fence waits while keeping `VK_KHR_external_fence_fd` enabled for guest `vkResetFenceResourceMESA`.
 
 ---
 
