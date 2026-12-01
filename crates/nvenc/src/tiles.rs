@@ -1,5 +1,5 @@
 // Modified for vvv from WayShare. SPDX-License-Identifier: Apache-2.0
-//! Backend-independent plumbing for the tiled sequence: change detection, picture planning,
+//! Backend-independent plumbing for the tiled sequence: picture planning,
 //! keyframe requests, bitrate coalescing and in-order delivery of submitted frames.
 
 use std::collections::VecDeque;
@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, bail};
 
 use super::plan::{Planner, TilePic};
-use super::{EncodeTimings, EncodedFrame, EncoderConfig, TILE_COUNT, TileLayout};
+use super::{EncodeTimings, EncodedFrame, EncoderConfig, TileLayout};
 use crate::capture::Frame;
 
 pub(super) trait Backend {
@@ -18,23 +18,8 @@ pub(super) trait Backend {
     fn submit(&mut self, frame: &Frame, pics: &[TilePic], meta: EncodedFrame) -> Result<()>;
     /// The oldest finished submission.
     fn receive(&mut self, timeout: Option<Duration>) -> Result<Option<EncodedFrame>>;
-    /// Delivers finished frames to `tx` directly (from another thread) instead of `receive`.
-    /// Returns false if unsupported.
-    fn set_output(&mut self, _tx: mpsc::Sender<Result<EncodedFrame>>) -> bool {
-        false
-    }
-    /// Whether `submit` would not block.
-    fn can_submit(&mut self) -> bool {
-        true
-    }
-    /// Change detection done by the backend (e.g. fused with conversion). `None`: not supported.
-    fn detect(&mut self, _frame: &Frame) -> Result<Option<[bool; TILE_COUNT]>> {
-        Ok(None)
-    }
-    /// Makes the next `detect` report every tile as changed.
-    fn reset_detection(&mut self) {}
-    /// Applies a new total bitrate. Returns true if this restarts the sequence (needs a refresh).
-    fn set_bitrate(&mut self, bps: u64) -> bool;
+    /// Applies a new total bitrate.
+    fn set_bitrate(&mut self, bps: u64);
     /// Updates the encoder frame rate hint without forcing a keyframe.
     fn set_fps(&mut self, _fps: u32) {}
 }
@@ -79,9 +64,7 @@ pub(super) struct Tiles<B> {
     /// In submission order: `Some` for frames with nothing to code, `None` while the backend
     /// works on a frame. Unused once an output channel is set.
     pending: VecDeque<Option<EncodedFrame>>,
-    /// Output channel for backends that can't deliver directly.
     output: Option<mpsc::Sender<Result<EncodedFrame>>>,
-    direct: bool,
     last_coded: Instant,
 }
 
@@ -107,7 +90,6 @@ impl<B: Backend> Tiles<B> {
             seq: 0,
             pending: VecDeque::new(),
             output: None,
-            direct: false,
             last_coded: Instant::now(),
         })
     }
@@ -136,17 +118,10 @@ impl<B: Backend> Tiles<B> {
         self.pending.len()
     }
 
-    pub(super) fn can_submit(&mut self) -> bool {
-        self.backend.can_submit()
-    }
-
     /// Sends coded frames to `tx` as soon as they finish; frames with nothing coded are
     /// dropped. `receive` then returns nothing.
     pub(super) fn set_output(&mut self, tx: mpsc::Sender<Result<EncodedFrame>>) {
-        self.direct = self.backend.set_output(tx.clone());
-        if !self.direct {
-            self.output = Some(tx);
-        }
+        self.output = Some(tx);
     }
 
     pub(super) fn submit(&mut self, frame: &Frame) -> Result<()> {
@@ -159,26 +134,9 @@ impl<B: Backend> Tiles<B> {
                 self.layout
             );
         }
-        let mut timings = EncodeTimings::default();
-        let t0 = Instant::now();
-        let detected = match self.backend.detect(frame) {
-            Ok(d) => d,
-            Err(e) => {
-                self.resync();
-                return Err(e);
-            }
-        };
-        let changed = match detected {
-            Some(c) => (0..self.layout.tile_count)
-                .filter(|&t| c[t])
-                .fold(0u8, |m, t| m | 1 << t),
-            _ => self.layout.tiles_touched(&frame.damage),
-        };
-        timings.diff = t0.elapsed();
-        if let Some(bps) = self.rate.take_due()
-            && self.backend.set_bitrate(bps)
-        {
-            self.planner.request_keyframe(None);
+        let changed = self.layout.tiles_touched(&frame.damage);
+        if let Some(bps) = self.rate.take_due() {
+            self.backend.set_bitrate(bps);
         }
         let seq = self.seq;
         self.seq += 1;
@@ -193,19 +151,18 @@ impl<B: Backend> Tiles<B> {
             seq,
             changed_tiles,
             tiles: Vec::new(),
-            timings,
+            timings: EncodeTimings::default(),
             presented: frame.presented,
             frame_size,
         };
-        let streaming = self.direct || self.output.is_some();
         if pics.is_empty() {
-            if !streaming {
+            if self.output.is_none() {
                 self.pending.push_back(Some(meta));
             }
             return Ok(());
         }
         if let Err(e) = self.backend.submit(frame, &pics, meta) {
-            self.resync();
+            self.planner.request_keyframe(None);
             return Err(e);
         }
         self.last_coded = Instant::now();
@@ -213,7 +170,7 @@ impl<B: Backend> Tiles<B> {
             while let Some(f) = self.backend.receive(Some(Duration::ZERO))? {
                 let _ = tx.send(Ok(f));
             }
-        } else if !self.direct {
+        } else {
             self.pending.push_back(None);
         }
         Ok(())
@@ -235,15 +192,9 @@ impl<B: Backend> Tiles<B> {
             Ok(None) => Ok(None),
             Err(e) => {
                 self.pending.pop_front();
-                self.resync();
+                self.planner.request_keyframe(None);
                 Err(e)
             }
         }
-    }
-
-    // References and the diff reference may be out of step after an error; restart cleanly.
-    fn resync(&mut self) {
-        self.planner.request_keyframe(None);
-        self.backend.reset_detection();
     }
 }

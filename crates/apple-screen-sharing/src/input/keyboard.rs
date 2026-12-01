@@ -17,7 +17,7 @@ pub const MOD_LEVEL3: u32 = 0x80;
 
 /// evdev codes with no meaning in the `evdev` xkb keycodes, rebound on demand to keysyms the
 /// base layout can't type.
-const SLOT_CODES: [u32; 5] = [195, 196, 197, 198, 199];
+pub const SLOT_CODES: [u32; 5] = [195, 196, 197, 198, 199];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ModTarget {

@@ -83,7 +83,14 @@ impl apple_screen_sharing::encode::EncoderFactory<capture::DmabufBuffer> for Enc
     }
 }
 impl EncoderConfig {
+    /// Verify the NVIDIA driver, CUDA primary context, and HEVC preset are available.
     pub fn check(&self) -> anyhow::Result<()> {
-        NvencEncoder::new(1280, 720, self).map(drop)
+        let session = vvv_nvenc_driver::Session::open()?;
+        let _ = session.preset_config(
+            vvv_nvenc_driver::guid::CODEC_HEVC,
+            vvv_nvenc_driver::guid::PRESET_P1,
+            vvv_nvenc_driver::sys::NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY,
+        )?;
+        Ok(())
     }
 }

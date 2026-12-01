@@ -82,16 +82,13 @@ impl Views {
         (index != 0 || self.promoting)
             .then(|| self.members[index].2.map_or(guest, |layout| layout.backing))
     }
-    pub fn apple_observing(&self) -> bool {
-        self.members.iter().skip(1).any(|v| v.1 == "Apple")
+    pub fn observing_protocol(&self, protocol: &str) -> bool {
+        self.members.iter().skip(1).any(|v| v.1 == protocol)
     }
-    pub fn rdp_observing(&self) -> bool {
-        self.members.iter().skip(1).any(|v| v.1 == "RDP")
-    }
-    pub fn apple_canvas(&self, guest: (u16, u16)) -> Option<(u16, u16)> {
+    pub fn canvas_for(&self, protocol: &str, guest: (u16, u16)) -> Option<(u16, u16)> {
         self.members
             .iter()
-            .position(|v| v.1 == "Apple")
+            .position(|v| v.1 == protocol)
             .and_then(|i| self.canvas(i, guest))
     }
 }
@@ -124,7 +121,7 @@ impl ViewerSeat {
         let mut state = self.state.lock().unwrap();
         state.next_id += 1;
         let id = state.next_id;
-        eprintln!(
+        tracing::info!(
             "{protocol} viewer {id} joined (primary={})",
             state.members.is_empty()
         );
@@ -148,7 +145,7 @@ impl ViewerSeat {
 impl ViewerSeat {
     fn handoff(&self, mut state: std::sync::MutexGuard<'_, State>, release: Action) {
         let resize = state.members.first().and_then(|m| {
-            eprintln!("{} viewer {} took control", m.protocol, m.id);
+            tracing::info!("{} viewer {} took control", m.protocol, m.id);
             Some((m.resize.clone(), m.preferred?))
         });
         let ticket = state.reserve();
@@ -336,7 +333,7 @@ mod tests {
         let apple = join("Apple");
         let rdp = join("RDP");
         assert!(!apple.observing() && rdp.observing());
-        assert!(seat.subscribe().borrow().rdp_observing());
+        assert!(seat.subscribe().borrow().observing_protocol("RDP"));
         assert!(apple.layout(DisplayLayout::from_rdp((1280, 720), None).with_refresh_hz(120)));
         assert!(!rdp.layout(DisplayLayout::from_rdp((900, 600), Some(150))));
         assert!(rdp.input(|| ()).is_none());
@@ -347,7 +344,7 @@ mod tests {
         assert!(apple.pointer(7, 2, (20, 20), || ()).is_some());
         assert!(rdp.pointer(1, 1, (20, 20), || ()).is_none());
         assert!(apple.observing() && !rdp.observing());
-        assert!(seat.subscribe().borrow().apple_observing());
+        assert!(seat.subscribe().borrow().observing_protocol("Apple"));
         // The old primary is still dragging. Repeated button masks cannot reclaim the seat.
         assert!(apple.pointer(7, 2, (20, 20), || ()).is_none());
         assert!(rdp.pointer(1, 1, (20, 20), || ()).is_none());

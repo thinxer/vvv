@@ -1,7 +1,3 @@
-use std::num::NonZeroU32;
-
-pub const DEFAULT_AVG_BITRATE: NonZeroU32 = NonZeroU32::new(8_000_000).unwrap();
-
 pub mod buffer;
 pub mod dmabuf;
 mod driver;
@@ -11,7 +7,7 @@ pub mod overlay;
 use anyhow::{Result, ensure};
 pub use driver::alloc_stats;
 use driver::*;
-pub use nv12::{ColorSpace, Nv12Surface, Nv12Tile};
+pub use nv12::{ColorSpace, Nv12Surface};
 
 /// Linear GPU-resident source image accepted by `to_nv12` and `fit` kernels.
 #[derive(Clone, Copy, Debug)]

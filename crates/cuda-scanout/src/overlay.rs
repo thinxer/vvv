@@ -6,8 +6,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
-pub use vvv_desktop::take_control::{BUTTON_X, BUTTON_Y};
-use vvv_desktop::take_control::{HEIGHT, LABEL, label_width};
+use vvv_desktop::take_control::{BUTTON_X, BUTTON_Y, HEIGHT, LABEL, label_width};
 
 #[derive(Clone, Copy)]
 enum Corner {
@@ -193,25 +192,40 @@ impl Stamp {
     }
 }
 
-// Five columns per glyph, low bit at the top.
+// Five columns per glyph, low bit at the top. Full uppercase ASCII A-Z, 0-9, and basic punctuation.
 fn glyph(c: u8) -> [u8; 5] {
-    match c {
+    match c.to_ascii_uppercase() {
         b'A' => [126, 17, 17, 17, 126],
+        b'B' => [127, 73, 73, 73, 54],
         b'C' => [62, 65, 65, 65, 34],
         b'D' => [127, 65, 65, 34, 28],
         b'E' => [127, 73, 73, 73, 65],
+        b'F' => [127, 9, 9, 9, 1],
+        b'G' => [62, 65, 73, 73, 122],
+        b'H' => [127, 8, 8, 8, 127],
         b'I' => [0, 65, 127, 65, 0],
+        b'J' => [32, 64, 65, 63, 1],
         b'K' => [127, 8, 20, 34, 65],
         b'L' => [127, 64, 64, 64, 64],
+        b'M' => [127, 2, 12, 2, 127],
         b'N' => [127, 2, 4, 8, 127],
         b'O' => [62, 65, 65, 65, 62],
         b'P' => [127, 9, 9, 9, 6],
+        b'Q' => [62, 65, 81, 33, 94],
         b'R' => [127, 9, 25, 41, 70],
         b'S' => [38, 73, 73, 73, 50],
         b'T' => [1, 1, 127, 1, 1],
+        b'U' => [63, 64, 64, 64, 63],
         b'V' => [31, 32, 64, 32, 31],
         b'W' => [63, 64, 56, 64, 63],
+        b'X' => [99, 20, 8, 20, 99],
+        b'Y' => [7, 8, 112, 8, 7],
+        b'Z' => [97, 81, 73, 69, 67],
         b'|' => [0, 0, 127, 0, 0],
+        b'-' => [8, 8, 8, 8, 8],
+        b':' => [0, 54, 54, 0, 0],
+        b'.' => [0, 96, 96, 0, 0],
+        b'/' => [32, 16, 8, 4, 2],
         b'0' => [62, 81, 73, 69, 62],
         b'1' => [0, 66, 127, 64, 0],
         b'2' => [66, 97, 81, 73, 70],
@@ -237,7 +251,8 @@ pub(crate) fn viewport(sw: usize, sh: usize, w: usize, h: usize) -> (usize, usiz
 
 pub use vvv_desktop::ObserverCursor;
 
-pub fn fit_bitmap(src: &[u8], stride: usize, sw: usize, sh: usize, w: usize, h: usize) -> Vec<u8> {
+#[cfg(test)]
+fn fit_bitmap(src: &[u8], stride: usize, sw: usize, sh: usize, w: usize, h: usize) -> Vec<u8> {
     fit_bitmap_with_cursor(src, stride, sw, sh, w, h, None)
 }
 pub fn fit_bitmap_with_cursor(
@@ -488,6 +503,62 @@ impl Drop for ObserverCanvas {
         {
             d.free_mem(self.cursor_ptr);
         }
+    }
+}
+
+/// Shared observer fit cache (GPU `ObserverCanvas` with CPU `fitted_cpu` fallback),
+/// deduplicated across Apple and RDP observer views.
+#[derive(Default)]
+pub struct ObserverFitCache {
+    canvas: Option<ObserverCanvas>,
+    last: Option<(
+        u64,
+        (u16, u16),
+        Option<(u64, (i32, i32))>,
+        Arc<crate::buffer::DmabufBuffer>,
+    )>,
+}
+
+impl ObserverFitCache {
+    pub fn clear(&mut self) {
+        self.canvas = None;
+        self.last = None;
+    }
+
+    pub fn fit_buffer(
+        &mut self,
+        seq: u64,
+        source: &crate::buffer::DmabufBuffer,
+        canvas_size: (u16, u16),
+        cursor: Option<&ObserverCursor>,
+    ) -> Result<Arc<crate::buffer::DmabufBuffer>> {
+        let cursor_key = cursor.map(|c| c.key());
+        if let Some((prev_seq, prev_size, prev_cursor, cached)) = &self.last
+            && (*prev_seq, *prev_size, *prev_cursor) == (seq, canvas_size, cursor_key)
+        {
+            return Ok(cached.clone());
+        }
+        let fitted = if source.is_gpu() {
+            let need_new = self
+                .canvas
+                .as_ref()
+                .is_none_or(|c| c.size() != canvas_size);
+            if need_new {
+                self.canvas = Some(ObserverCanvas::new(canvas_size.0, canvas_size.1)?);
+            }
+            let canvas = self.canvas.as_mut().unwrap();
+            source
+                .with_gpu_source(|src, badge| canvas.fit(src, badge, cursor))
+                .transpose()?;
+            Arc::new(crate::buffer::DmabufBuffer::from_fitted(
+                canvas.frame().clone(),
+            ))
+        } else {
+            self.canvas = None;
+            Arc::new(source.fitted_cpu(canvas_size.0, canvas_size.1, cursor)?)
+        };
+        self.last = Some((seq, canvas_size, cursor_key, fitted.clone()));
+        Ok(fitted)
     }
 }
 

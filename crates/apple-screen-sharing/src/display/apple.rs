@@ -31,16 +31,6 @@ impl RequestedMode {
             self.pixel_width as f64 / self.point_width as f64
         }
     }
-
-    /// Output mode for the compositor: pixel size at the client's Retina scale.
-    pub fn display_mode(&self) -> super::DisplayMode {
-        super::fit_mode(
-            self.pixel_width,
-            self.pixel_height,
-            self.refresh_hz,
-            self.scale(),
-        )
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -293,15 +283,6 @@ mod tests {
         assert_eq!(
             (p.pixel_width, p.pixel_height, p.scale()),
             (3840, 2160, 2.0)
-        );
-        assert_eq!(
-            p.display_mode(),
-            crate::display::DisplayMode {
-                width: 3840,
-                height: 2160,
-                refresh_hz: 60.0,
-                scale: 2.0
-            }
         );
     }
 

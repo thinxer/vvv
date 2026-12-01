@@ -52,7 +52,6 @@ pub struct HpServer<B: FrameBuffer> {
     hdr_encoder: Option<Arc<dyn EncoderFactory<B>>>,
     bitrate_cap: Option<u64>,
     audio: bool,
-    swap_keys: bool,
     media: Mutex<Option<Media>>,
 }
 
@@ -99,7 +98,6 @@ impl<B: FrameBuffer> HpServer<B> {
         encoder: Arc<dyn EncoderFactory<B>>,
         bitrate_cap: Option<u64>,
         audio: bool,
-        swap_keys: bool,
     ) -> Self {
         Self {
             external,
@@ -109,7 +107,6 @@ impl<B: FrameBuffer> HpServer<B> {
             hdr_encoder: None,
             bitrate_cap,
             audio,
-            swap_keys,
             media: Mutex::new(None),
         }
     }
@@ -172,25 +169,6 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
     fn configure(
         &self,
         session: SessionId,
-        peer: SocketAddr,
-        config: MediaStreamConfig,
-    ) -> Result<Option<MediaAnswer>> {
-        self.configure_on(session, self.media_bind, peer, config)
-    }
-
-    fn configure_on(
-        &self,
-        session: SessionId,
-        local: SocketAddr,
-        peer: SocketAddr,
-        config: MediaStreamConfig,
-    ) -> Result<Option<MediaAnswer>> {
-        self.configure_display_mode(session, local, peer, config, false)
-    }
-
-    fn configure_display_mode(
-        &self,
-        session: SessionId,
         local: SocketAddr,
         peer: SocketAddr,
         config: MediaStreamConfig,
@@ -244,17 +222,10 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
             hdr = hdr.is_some(),
             "HP answers built"
         );
-        let (send_key, recv_key) = if self.swap_keys {
-            (
-                config.video1.key_viewer_to_server,
-                config.video1.key_server_to_viewer,
-            )
-        } else {
-            (
-                config.video1.key_server_to_viewer,
-                config.video1.key_viewer_to_server,
-            )
-        };
+        let (send_key, recv_key) = (
+            config.video1.key_server_to_viewer,
+            config.video1.key_viewer_to_server,
+        );
         let peer_ip = canonical_ip(peer.ip());
         let mut video_peer = peer;
         video_peer.set_port(self.port);
@@ -299,17 +270,10 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
 
         slot.take();
         let audio = if self.audio {
-            let (a_send, a_recv) = if self.swap_keys {
-                (
-                    config.audio.key_viewer_to_server,
-                    config.audio.key_server_to_viewer,
-                )
-            } else {
-                (
-                    config.audio.key_server_to_viewer,
-                    config.audio.key_viewer_to_server,
-                )
-            };
+            let (a_send, a_recv) = (
+                config.audio.key_server_to_viewer,
+                config.audio.key_viewer_to_server,
+            );
             let params = crate::audio::sender::AudioParams {
                 peer: {
                     let mut addr = peer;

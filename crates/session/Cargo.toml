@@ -7,4 +7,5 @@ publish = false
 
 [dependencies]
 vvv-desktop = { path = "../desktop" }
-tokio = { version = "1", features = ["sync"] }
+tokio = { workspace = true, features = ["sync"] }
+tracing = { workspace = true }

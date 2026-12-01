@@ -2,7 +2,7 @@
 //! Single, synchronous HEVC picture sequence. CUDA and NVENC are loaded only on use.
 use anyhow::{Context, Result, ensure};
 use std::ptr;
-use vvv_nvenc_driver::{Handle, Session, sys::*};
+use vvv_nvenc_driver::{Handle, Session, guid, sys::*};
 
 #[derive(Default)]
 struct Slot {
@@ -24,65 +24,11 @@ pub(super) struct Nvidia {
     driver: Session,
 }
 
-// These identifiers come from nvEncodeAPI.h. The SDK defines them as static C aggregates.
-const CODEC: GUID = GUID {
-    Data1: 0x790cdc88,
-    Data2: 0x4522,
-    Data3: 0x4d7b,
-    Data4: [0x94, 0x25, 0xbd, 0xa9, 0x97, 0x5f, 0x76, 3],
-};
-const PRESET_P1: GUID = GUID {
-    Data1: 0xfc0a8d3e,
-    Data2: 0x45f8,
-    Data3: 0x4cf8,
-    Data4: [0x80, 0xc7, 0x29, 0x88, 0x71, 0x59, 0x0e, 0xbf],
-};
-const FREXT: GUID = GUID {
-    Data1: 0x51ec32b5,
-    Data2: 0x1b4c,
-    Data3: 0x453c,
-    Data4: [0x9c, 0xbd, 0xb6, 0x16, 0xbd, 0x62, 0x13, 0x41],
-};
-const MAIN10: GUID = GUID {
-    Data1: 0xfa4d2b6c,
-    Data2: 0x3a5b,
-    Data3: 0x411a,
-    Data4: [0x80, 0x18, 0x0a, 0x3f, 0x5e, 0x3c, 0x9b, 0xe5],
-};
-const MAIN: GUID = GUID {
-    Data1: 0xb514c39a,
-    Data2: 0xb55b,
-    Data3: 0x40fa,
-    Data4: [0x87, 0x8f, 0xf1, 0x25, 0x3b, 0x4d, 0xfd, 0xec],
-};
-
-macro_rules! call {
-    ($s:ident, $name:ident, $($arg:expr),*) => {{
-        let f = $s.driver.api().$name.context(concat!("missing NVIDIA function ", stringify!($name)))?;
-        let status = unsafe { f($($arg),*) };
-        ensure!(status == NV_ENC_SUCCESS, "{} returned NVIDIA status {}", stringify!($name),status);
-    }}
-}
-
 impl Nvidia {
     pub(super) fn open(layout: super::TileLayout, cfg: &super::EncoderConfig) -> Result<Self> {
         let full_chroma = cfg.chroma == super::Chroma::Yuv444;
         let tile_count = u32::try_from(layout.tile_count)?;
-        let mut s = Self {
-            format: match (cfg.color.transfer == super::Transfer::Pq, full_chroma) {
-                (true, true) => NV_ENC_BUFFER_FORMAT_YUV444_10BIT,
-                (true, false) => NV_ENC_BUFFER_FORMAT_YUV420_10BIT,
-                (false, true) => NV_ENC_BUFFER_FORMAT_YUV444,
-                (false, false) => NV_ENC_BUFFER_FORMAT_NV12,
-            },
-            driver: Session::open()?,
-            input: ptr::null_mut(),
-            slots: Default::default(),
-            tile_count,
-            config: Default::default(),
-            params: Default::default(),
-            pts: 0,
-        };
+        let driver = Session::open()?;
         let picture_rate = cfg.fps.saturating_mul(tile_count);
         tracing::info!(
             preset = "P1",
@@ -91,27 +37,17 @@ impl Nvidia {
             picture_rate,
             "Apple HEVC encoder configuration"
         );
-        let mut preset = NV_ENC_PRESET_CONFIG {
-            version: RUST_NV_ENC_PRESET_CONFIG_VER,
-            ..Default::default()
-        };
-        preset.presetCfg.version = RUST_NV_ENC_CONFIG_VER;
-        call!(
-            s,
-            nvEncGetEncodePresetConfigEx,
-            s.driver.handle(),
-            CODEC,
-            PRESET_P1,
+        let mut c = driver.preset_config(
+            guid::CODEC_HEVC,
+            guid::PRESET_P1,
             NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY,
-            &mut preset
-        );
-        let mut c = preset.presetCfg;
+        )?;
         c.profileGUID = if full_chroma {
-            FREXT
+            guid::PROFILE_HEVC_FREXT
         } else if cfg.color.transfer == super::Transfer::Pq {
-            MAIN10
+            guid::PROFILE_HEVC_MAIN10
         } else {
-            MAIN
+            guid::PROFILE_HEVC_MAIN
         };
         c.gopLength = u32::MAX;
         c.frameIntervalP = 1;
@@ -146,11 +82,10 @@ impl Nvidia {
             super::Transfer::Pq => 16,
         };
         vui.colourMatrix = NV_ENC_VUI_MATRIX_COEFFS_BT709;
-        s.config = c;
-        s.params = NV_ENC_INITIALIZE_PARAMS {
+        let params = NV_ENC_INITIALIZE_PARAMS {
             version: RUST_NV_ENC_INITIALIZE_PARAMS_VER,
-            encodeGUID: CODEC,
-            presetGUID: PRESET_P1,
+            encodeGUID: guid::CODEC_HEVC,
+            presetGUID: guid::PRESET_P1,
             tuningInfo: NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY,
             encodeWidth: layout.width,
             encodeHeight: layout.tile_height,
@@ -161,33 +96,37 @@ impl Nvidia {
             enablePTD: 1,
             ..Default::default()
         };
-        // Keep the borrowed config pointer local; the owning Rust object can move after open.
-        let mut params = s.params;
-        params.encodeConfig = &mut s.config;
-        call!(s, nvEncInitializeEncoder, s.driver.handle(), &mut params);
-        let mut input = NV_ENC_CREATE_INPUT_BUFFER {
-            version: RUST_NV_ENC_CREATE_INPUT_BUFFER_VER,
-            width: layout.width,
-            height: layout.tile_height,
-            bufferFmt: s.format,
-            ..Default::default()
-        };
-        call!(s, nvEncCreateInputBuffer, s.driver.handle(), &mut input);
-        s.input = input.inputBuffer;
-        let mut output = NV_ENC_CREATE_BITSTREAM_BUFFER {
-            version: RUST_NV_ENC_CREATE_BITSTREAM_BUFFER_VER,
-            ..Default::default()
+        driver.initialize_encoder(&params, &mut c)?;
+        let mut s = Self {
+            format: match (cfg.color.transfer == super::Transfer::Pq, full_chroma) {
+                (true, true) => NV_ENC_BUFFER_FORMAT_YUV444_10BIT,
+                (true, false) => NV_ENC_BUFFER_FORMAT_YUV420_10BIT,
+                (false, true) => NV_ENC_BUFFER_FORMAT_YUV444,
+                (false, false) => NV_ENC_BUFFER_FORMAT_NV12,
+            },
+            driver,
+            input: ptr::null_mut(),
+            slots: Default::default(),
+            tile_count,
+            config: c,
+            params,
+            pts: 0,
         };
         for slot in &mut s.slots {
-            call!(
-                s,
-                nvEncCreateBitstreamBuffer,
-                s.driver.handle(),
-                &mut output
-            );
-            slot.output = output.bitstreamBuffer;
+            slot.output = s.driver.create_bitstream_buffer()?;
         }
         Ok(s)
+    }
+
+    fn ensure_cpu_input(&mut self) -> Result<Handle> {
+        if self.input.is_null() {
+            self.input = self.driver.create_input_buffer(
+                self.params.encodeWidth,
+                self.params.encodeHeight,
+                self.format,
+            )?;
+        }
+        Ok(self.input)
     }
 
     pub(super) fn rate(&mut self, bitrate: u32) -> Result<()> {
@@ -195,13 +134,7 @@ impl Nvidia {
         ensure!(bitrate > 0, "invalid average bitrate");
         config.rcParams.vbvBufferSize = bitrate.div_ceil(self.params.frameRateNum);
         config.rcParams.averageBitRate = bitrate;
-        let mut p = NV_ENC_RECONFIGURE_PARAMS {
-            version: RUST_NV_ENC_RECONFIGURE_PARAMS_VER,
-            reInitEncodeParams: self.params,
-            ..Default::default()
-        };
-        p.reInitEncodeParams.encodeConfig = &mut config;
-        call!(self, nvEncReconfigureEncoder, self.driver.handle(), &mut p);
+        self.driver.reconfigure_encoder(&self.params, &mut config)?;
         self.config = config;
         Ok(())
     }
@@ -215,13 +148,7 @@ impl Nvidia {
         let mut config = self.config;
         params.frameRateNum = picture_rate;
         config.rcParams.vbvBufferSize = config.rcParams.averageBitRate.div_ceil(picture_rate);
-        let mut p = NV_ENC_RECONFIGURE_PARAMS {
-            version: RUST_NV_ENC_RECONFIGURE_PARAMS_VER,
-            reInitEncodeParams: params,
-            ..Default::default()
-        };
-        p.reInitEncodeParams.encodeConfig = &mut config;
-        call!(self, nvEncReconfigureEncoder, self.driver.handle(), &mut p);
+        self.driver.reconfigure_encoder(&params, &mut config)?;
         self.params = params;
         self.config = config;
         Ok(())
@@ -248,24 +175,14 @@ impl Nvidia {
                 && v.len() >= chroma_size,
             "invalid HEVC tile planes"
         );
-        let mut lock = NV_ENC_LOCK_INPUT_BUFFER {
-            version: RUST_NV_ENC_LOCK_INPUT_BUFFER_VER,
-            inputBuffer: self.input,
-            ..Default::default()
-        };
-        call!(self, nvEncLockInputBuffer, self.driver.handle(), &mut lock);
+        let input = self.ensure_cpu_input()?;
+        let lock = self.driver.lock_input_buffer(input)?;
         let pitch = lock.pitch as usize;
         if lock.bufferDataPtr.is_null() || pitch < w {
-            call!(
-                self,
-                nvEncUnlockInputBuffer,
-                self.driver.handle(),
-                self.input
-            );
+            self.driver.unlock_input_buffer(input)?;
             anyhow::bail!("invalid NVENC input surface");
         }
         // Each NV12 allocation has h luma rows and h/2 UV rows at the driver-supplied pitch.
-        // Write visible bytes only; padding can be uninitialized.
         for i in 0..h {
             let off = i.min(rows - 1) * w;
             unsafe {
@@ -301,13 +218,8 @@ impl Nvidia {
                 }
             }
         }
-        call!(
-            self,
-            nvEncUnlockInputBuffer,
-            self.driver.handle(),
-            self.input
-        );
-        self.submit_picture(0, self.input, 0, kind)?;
+        self.driver.unlock_input_buffer(input)?;
+        self.submit_picture(0, input, 0, kind)?;
         self.finish(0)
     }
 
@@ -325,12 +237,8 @@ impl Nvidia {
             rows >= 2 && rows <= h && rows % 2 == 0 && rgb.len() >= w * rows,
             "invalid PQ tile"
         );
-        let mut lock = NV_ENC_LOCK_INPUT_BUFFER {
-            version: RUST_NV_ENC_LOCK_INPUT_BUFFER_VER,
-            inputBuffer: self.input,
-            ..Default::default()
-        };
-        call!(self, nvEncLockInputBuffer, self.driver.handle(), &mut lock);
+        let input = self.ensure_cpu_input()?;
+        let lock = self.driver.lock_input_buffer(input)?;
         let pitch = lock.pitch as usize;
         let valid = !lock.bufferDataPtr.is_null() && pitch >= 2 * w && pitch % 2 == 0;
         if valid {
@@ -377,14 +285,9 @@ impl Nvidia {
                 }
             }
         }
-        call!(
-            self,
-            nvEncUnlockInputBuffer,
-            self.driver.handle(),
-            self.input
-        );
+        self.driver.unlock_input_buffer(input)?;
         ensure!(valid, "invalid 10-bit input surface");
-        self.submit_picture(0, self.input, 0, kind)?;
+        self.submit_picture(0, input, 0, kind)?;
         self.finish(0)
     }
 
@@ -403,23 +306,12 @@ impl Nvidia {
         if slot.surface.is_none() {
             let surface =
                 cuda_scanout::Nv12Surface::new(self.params.encodeWidth, self.params.encodeHeight)?;
-            let mut registration = NV_ENC_REGISTER_RESOURCE {
-                version: RUST_NV_ENC_REGISTER_RESOURCE_VER,
-                resourceType: NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR,
-                width: self.params.encodeWidth,
-                height: self.params.encodeHeight,
-                pitch: surface.pitch(),
-                resourceToRegister: surface.device_ptr() as Handle,
-                bufferFormat: NV_ENC_BUFFER_FORMAT_NV12,
-                ..Default::default()
-            };
-            call!(
-                self,
-                nvEncRegisterResource,
-                self.driver.handle(),
-                &mut registration
-            );
-            slot.registered = registration.registeredResource;
+            slot.registered = self.driver.register_cuda_nv12(
+                surface.device_ptr(),
+                self.params.encodeWidth,
+                self.params.encodeHeight,
+                surface.pitch(),
+            )?;
             slot.surface = Some(surface);
             if pic.tile == 0 {
                 tracing::info!(
@@ -439,14 +331,14 @@ impl Nvidia {
             .with_gpu_source(|src, badge| surface.convert(src, y, color, badge))
             .context("Apple HEVC GPU frame missing CUDA source")??;
         let pitch = surface.pitch();
-        let mut map = NV_ENC_MAP_INPUT_RESOURCE {
-            version: RUST_NV_ENC_MAP_INPUT_RESOURCE_VER,
-            registeredResource: slot.registered,
-            ..Default::default()
-        };
-        call!(self, nvEncMapInputResource, self.driver.handle(), &mut map);
-        slot.mapped = map.mappedResource;
-        self.submit_picture(pic.tile, map.mappedResource, pitch, pic.kind)
+        let (mapped, _) = self.driver.map_input_resource(slot.registered)?;
+        slot.mapped = mapped;
+        if let Err(err) = self.submit_picture(pic.tile, mapped, pitch, pic.kind) {
+            let _ = self.driver.unmap_input_resource(mapped);
+            self.slots[pic.tile].mapped = ptr::null_mut();
+            return Err(err);
+        }
+        Ok(())
     }
 
     fn submit_picture(
@@ -474,7 +366,7 @@ impl Nvidia {
             ..Default::default()
         };
         self.pts += 1;
-        call!(self, nvEncEncodePicture, self.driver.handle(), &mut pic);
+        self.driver.encode_picture(&mut pic)?;
         self.slots[index].pending = true;
         Ok(())
     }
@@ -482,12 +374,7 @@ impl Nvidia {
     pub(super) fn finish(&mut self, index: usize) -> Result<Vec<u8>> {
         let slot = &mut self.slots[index];
         ensure!(slot.pending, "NVENC tile has no pending output");
-        let mut bits = NV_ENC_LOCK_BITSTREAM {
-            version: RUST_NV_ENC_LOCK_BITSTREAM_VER,
-            outputBitstream: slot.output,
-            ..Default::default()
-        };
-        call!(self, nvEncLockBitstream, self.driver.handle(), &mut bits);
+        let bits = self.driver.lock_bitstream(slot.output)?;
         let data = if bits.bitstreamBufferPtr.is_null() || bits.bitstreamSizeInBytes == 0 {
             None
         } else {
@@ -498,25 +385,17 @@ impl Nvidia {
                 )
             }))
         };
-        call!(
-            self,
-            nvEncUnlockBitstream,
-            self.driver.handle(),
-            slot.output
-        );
+        self.driver.unlock_bitstream(slot.output)?;
         slot.pending = false;
         if !slot.mapped.is_null() {
-            call!(
-                self,
-                nvEncUnmapInputResource,
-                self.driver.handle(),
-                slot.mapped
-            );
+            let mapped = slot.mapped;
             slot.mapped = ptr::null_mut();
+            self.driver.unmap_input_resource(mapped)?;
         }
         data.context("empty NVENC bitstream")
     }
 }
+
 impl Drop for Nvidia {
     fn drop(&mut self) {
         // A failure midway through a batch can leave earlier submissions outstanding.
@@ -528,15 +407,9 @@ impl Drop for Nvidia {
         unsafe {
             for slot in &mut self.slots {
                 if !slot.mapped.is_null() {
-                    if let Some(f) = self.driver.api().nvEncUnmapInputResource {
-                        f(self.driver.handle(), slot.mapped);
-                    }
+                    let _ = self.driver.unmap_input_resource(slot.mapped);
                 }
-                if !slot.registered.is_null() {
-                    if let Some(f) = self.driver.api().nvEncUnregisterResource {
-                        f(self.driver.handle(), slot.registered);
-                    }
-                }
+                self.driver.unregister_resource(slot.registered);
                 self.driver.destroy_bitstream(slot.output);
             }
             self.driver.destroy_input(self.input);

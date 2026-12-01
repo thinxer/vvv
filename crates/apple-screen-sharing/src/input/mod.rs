@@ -21,18 +21,6 @@ pub type InputFactory =
 pub trait InputSink: Send {
     /// `mac_keycode` is `Some` only when the client set the use-keycode flag.
     fn key(&mut self, down: bool, keysym: u32, mac_keycode: Option<u16>) -> Result<()>;
-    /// Physical evdev code, without Mac modifier remapping.
-    fn physical_key(&mut self, _down: bool, _code: u32) -> Result<()> {
-        anyhow::bail!("physical input is unavailable")
-    }
-    /// Wheel deltas in 1/120 detent units; positive is right/up.
-    fn wheel(&mut self, _x: i32, _y: i32) -> Result<()> {
-        anyhow::bail!("wheel input is unavailable")
-    }
-    /// Side buttons 4 and 5, independent of the RFB button/wheel mask.
-    fn extra_button(&mut self, _button: u8, _down: bool) -> Result<()> {
-        anyhow::bail!("side buttons are unavailable")
-    }
     /// `buttons` as on the wire: bits 0-2 buttons, 3/4 wheel up/down, 5/6 wheel left/right.
     fn pointer(&mut self, x: i32, y: i32, buttons: u8) -> Result<()>;
     fn scroll(&mut self, ev: &ScrollEvent) -> Result<()>;
@@ -153,6 +141,25 @@ impl Event2 {
     }
 }
 
+/// Applies an already-parsed 16-byte key/mouse block (msgs 16 and 23/12). `flags` is the outer
+/// flags byte; `keycode_needs_bit1` is true when the client's version is above 10.
+pub fn apply_event_block<S: InputSink + ?Sized>(
+    sink: &mut S,
+    flags: u8,
+    ev: &crate::rfb::messages::EventBlock,
+    keycode_needs_bit1: bool,
+) -> Result<()> {
+    if let Some((down, keysym)) = ev.key {
+        let use_kvk = ev.mouse.is_none() && flags & 1 != 0 && (!keycode_needs_bit1 || flags & 2 != 0);
+        let kvk = use_kvk.then_some(ev.raw_kvk);
+        sink.key(down, keysym, kvk)?;
+    }
+    if let Some((buttons, x, y)) = ev.mouse {
+        sink.pointer(x as i32, y as i32, buttons)?;
+    }
+    Ok(())
+}
+
 /// Applies a decrypted 16-byte key/mouse block (msgs 16 and 23/12). `flags` is the outer
 /// flags byte; `keycode_needs_bit1` is true when the client's version is above 10.
 pub fn apply_block<S: InputSink + ?Sized>(
@@ -161,24 +168,8 @@ pub fn apply_block<S: InputSink + ?Sized>(
     b: &[u8; 16],
     keycode_needs_bit1: bool,
 ) -> Result<()> {
-    ensure!(
-        matches!(b[0], 0 | 0xff) && matches!(b[10], 0 | 0xff),
-        "decryption error: {b:02x?}"
-    );
-    let has_key = b[0] == 0xff;
-    let has_mouse = b[10] == 0xff;
-    if has_key {
-        let keysym = u32::from_be_bytes(b[2..6].try_into().unwrap());
-        let use_kvk = !has_mouse && flags & 1 != 0 && (!keycode_needs_bit1 || flags & 2 != 0);
-        let kvk = use_kvk.then(|| u16::from_be_bytes([b[14], b[15]]));
-        sink.key(b[1] != 0, keysym, kvk)?;
-    }
-    if has_mouse {
-        let x = i16::from_be_bytes([b[12], b[13]]) as i32;
-        let y = i16::from_be_bytes([b[14], b[15]]) as i32;
-        sink.pointer(x, y, b[11])?;
-    }
-    Ok(())
+    let ev = crate::rfb::messages::EventBlock::parse(b)?;
+    apply_event_block(sink, flags, &ev, keycode_needs_bit1)
 }
 
 /// Client msg 26 payload after the u16 size field: version, id length, id.

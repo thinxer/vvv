@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use crate::{GpuSource, dmabuf::ImportedDmabuf, overlay::Stamp};
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone)]
@@ -9,7 +9,6 @@ pub struct DmabufBuffer {
     pub height: u32,
     storage: Storage,
     badge: Option<Arc<Stamp>>,
-    pq10: Option<Arc<[u32]>>,
 }
 
 #[derive(Clone)]
@@ -46,26 +45,7 @@ impl DmabufBuffer {
             height,
             storage: Storage::Cpu(pixels.into()),
             badge: None,
-            pq10: None,
         })
-    }
-
-    /// Full-range A2B10G10R10 samples encoded in P3-D65 with the PQ transfer.
-    pub fn from_p3_pq10(width: u32, height: u32, pixels: Vec<u32>) -> Result<Self> {
-        ensure!(
-            pixels.len()
-                == (width as usize)
-                    .checked_mul(height as usize)
-                    .context("frame too large")?,
-            "invalid PQ plane"
-        );
-        let preview = pixels
-            .iter()
-            .flat_map(|&p| crate::hdr::to_bgrx(p))
-            .collect();
-        let mut frame = Self::from_bgrx(width, height, preview)?;
-        frame.pq10 = Some(pixels.into());
-        Ok(frame)
     }
 
     pub fn p3_pq10(&self) -> Result<Vec<u32>> {
@@ -73,16 +53,7 @@ impl DmabufBuffer {
             guard
                 .bytes()
                 .chunks_exact(4)
-                .enumerate()
-                .map(|(i, px)| {
-                    if let Some(raw) = &self.pq10 {
-                        let original = raw[i];
-                        if crate::hdr::to_bgrx(original)[..3] == px[..3] {
-                            return original;
-                        }
-                    }
-                    crate::hdr::from_bgrx(px)
-                })
+                .map(crate::hdr::from_bgrx)
                 .collect()
         })
     }
@@ -93,7 +64,6 @@ impl DmabufBuffer {
             height: dmabuf.height,
             storage: Storage::Dmabuf(dmabuf),
             badge: None,
-            pq10: None,
         }
     }
 
@@ -107,7 +77,6 @@ impl DmabufBuffer {
             height,
             storage: Storage::Fitted(frame),
             badge: None,
-            pq10: None,
         }
     }
 
@@ -117,16 +86,11 @@ impl DmabufBuffer {
             height: self.height,
             storage: self.storage.clone(),
             badge,
-            pq10: self.pq10.clone(),
         }
     }
 
     pub fn without_badge(&self) -> Self {
         self.with_badge(None)
-    }
-
-    pub fn badge(&self) -> Option<&Arc<Stamp>> {
-        self.badge.as_ref()
     }
 
     pub fn is_gpu(&self) -> bool {
@@ -167,18 +131,7 @@ impl DmabufBuffer {
                 cursor,
             )
         })?;
-        let mut frame = Self::from_bgrx(w.into(), h.into(), preview)?;
-        if let Some(src) = &self.pq10 {
-            let (left, top, fw, fh) = crate::overlay::viewport(sw, sh, dw, dh);
-            let mut fitted = vec![0; dw * dh];
-            for y in 0..fh {
-                for x in 0..fw {
-                    fitted[(top + y) * dw + left + x] = src[(y * sh / fh) * sw + x * sw / fw];
-                }
-            }
-            frame.pq10 = Some(fitted.into());
-        }
-        Ok(frame)
+        Self::from_bgrx(w.into(), h.into(), preview)
     }
 
     pub fn with_read<T>(&self, read: impl FnOnce(&ReadGuard<'_>) -> T) -> Result<T> {

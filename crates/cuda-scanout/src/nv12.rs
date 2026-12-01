@@ -46,8 +46,6 @@ pub struct Nv12Surface {
     pitch: u32,
 }
 
-pub type Nv12Tile = Nv12Surface;
-
 impl Nv12Surface {
     pub fn new(width: u32, height: u32) -> Result<Self> {
         ensure!(

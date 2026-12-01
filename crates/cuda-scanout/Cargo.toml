@@ -5,10 +5,7 @@ edition = "2024"
 license = "MIT"
 publish = false
 
-[lib]
-crate-type = ["rlib"]
-
 [dependencies]
 vvv-desktop = { path = "../desktop" }
-anyhow = "1"
-libloading = "0.8"
+anyhow = { workspace = true }
+libloading = { workspace = true }

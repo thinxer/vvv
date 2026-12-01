@@ -1,9 +1,6 @@
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
 
-use anyhow::{Context, Result, ensure};
-use tracing::info;
+use anyhow::{Result, ensure};
 
 pub const ENC_MEDIA_STREAM: i32 = 1010;
 pub const KEY_LEN: usize = 46;
@@ -66,34 +63,16 @@ pub trait HpBackend: Send + Sync {
     fn available(&self, _peer: IpAddr) -> bool {
         true
     }
+    /// Configure media for an accepted TCP connection, selecting SDR/HDR from display mode.
     /// `Ok(None)` sends no reply (screensharingd's behaviour when HP is not allowed).
     fn configure(
-        &self,
-        session: super::SessionId,
-        peer: SocketAddr,
-        config: MediaStreamConfig,
-    ) -> Result<Option<MediaAnswer>>;
-    /// Configure media for an accepted TCP connection, including its local endpoint.
-    fn configure_on(
-        &self,
-        session: super::SessionId,
-        _local: SocketAddr,
-        peer: SocketAddr,
-        config: MediaStreamConfig,
-    ) -> Result<Option<MediaAnswer>> {
-        self.configure(session, peer, config)
-    }
-    /// Select the transfer function from the requesting session's preferred display mode.
-    fn configure_display_mode(
         &self,
         session: super::SessionId,
         local: SocketAddr,
         peer: SocketAddr,
         config: MediaStreamConfig,
-        _hdr: bool,
-    ) -> Result<Option<MediaAnswer>> {
-        self.configure_on(session, local, peer, config)
-    }
+        hdr: bool,
+    ) -> Result<Option<MediaAnswer>>;
     /// Called only after the negotiated media answer has been written successfully.
     fn answer_sent(&self, _session: super::SessionId) {}
     /// False once media started by `session` has stopped on its own (e.g. RTCP timeout).
@@ -106,75 +85,6 @@ pub trait HpBackend: Send + Sync {
     }
     /// Stops media started by `session`, if any. Called on every session exit.
     fn stop(&self, _session: super::SessionId) {}
-    /// Client message 29, whole message. Advertising HP also advertises this message.
-    fn set_display_configuration(&self, _msg: &[u8]) -> Result<()> {
-        Ok(())
-    }
-}
-
-/// Answers nothing; saves each message 28/29 under `dir` for offline work.
-pub struct StubHpBackend {
-    dir: PathBuf,
-    ports: MediaPorts,
-    seq: AtomicU32,
-}
-
-impl StubHpBackend {
-    pub fn new(dir: PathBuf, udp_port: u16) -> Result<Self> {
-        std::fs::create_dir_all(&dir)?;
-        let ports = MediaPorts {
-            flags: 0,
-            audio_port: udp_port,
-            audio_flags: 1,
-            video1_port: udp_port,
-            video1_flags: 1,
-            video2_port: 0,
-            video2_flags: 0,
-        };
-        Ok(Self {
-            dir,
-            ports,
-            seq: AtomicU32::new(0),
-        })
-    }
-
-    fn save(&self, name: &str, bytes: &[u8]) -> Result<PathBuf> {
-        let n = self.seq.fetch_add(1, Ordering::Relaxed);
-        let path = self.dir.join(format!("{name}-{n}.bin"));
-        std::fs::write(&path, bytes).with_context(|| format!("writing {}", path.display()))?;
-        Ok(path)
-    }
-}
-
-impl HpBackend for StubHpBackend {
-    fn ports(&self) -> MediaPorts {
-        self.ports
-    }
-
-    fn configure(
-        &self,
-        _session: super::SessionId,
-        peer: SocketAddr,
-        config: MediaStreamConfig,
-    ) -> Result<Option<MediaAnswer>> {
-        let path = self.save("msg28", &config.encode())?;
-        info!(
-            %peer,
-            path = %path.display(),
-            session_id = ?config.session_id,
-            audio_offer = config.audio.offer.len(),
-            video1_offer = config.video1.offer.len(),
-            video2_offer = config.video2.as_ref().map(|s| s.offer.len()),
-            "stub HP backend saved MediaStreamConfiguration; not answering"
-        );
-        Ok(None)
-    }
-
-    fn set_display_configuration(&self, msg: &[u8]) -> Result<()> {
-        let path = self.save("msg29", msg)?;
-        info!(path = %path.display(), len = msg.len(), "stub HP backend saved SetDisplayConfiguration");
-        Ok(())
-    }
 }
 
 impl MediaStreamConfig {

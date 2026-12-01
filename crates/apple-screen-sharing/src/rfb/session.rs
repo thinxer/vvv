@@ -278,11 +278,6 @@ impl RfbStats {
     }
 }
 
-/// Mouse event (byte 10 = 0xFF) with any wheel bit (byte 11 bits 3-6) set.
-fn is_wheel_block(block: &[u8; 16]) -> bool {
-    block[10] == 0xFF && block[11] & 0x78 != 0
-}
-
 /// Aggregates input counts and decoded mouse data; key contents remain trace-only.
 #[derive(Default)]
 struct InputStats {
@@ -523,17 +518,8 @@ impl Session {
                 self.input_stats.pointer += 1;
                 input_result("pointer", self.input.pointer(x as i32, y as i32, buttons));
             }
-            ClientMessage::EncryptedEvent { flags, mut block } => {
-                ecb_decrypt(&self.auth_key, &mut block);
-                let raw_mouse = EventBlock::parse(&block).ok().and_then(|ev| ev.mouse);
-                record_mouse_stats(&mut self.input_stats, raw_mouse, false);
-                log_event_block("EncryptedEvent", flags, &block);
-                let r =
-                    input::apply_block(self.input.as_mut(), flags, &block, self.keycode_needs_bit1);
-                input_result("encrypted event", r);
-                self.input_stats.encrypted += 1;
-                self.input_stats.scroll += u64::from(is_wheel_block(&block));
-                self.input_stats.enc_keys += u64::from(block[0] == 0xFF);
+            ClientMessage::EncryptedEvent { flags, block } => {
+                self.apply_encrypted_event("EncryptedEvent", flags, block, false);
             }
             ClientMessage::EventMessage2 { hdr_flags, body } => {
                 match Event2::parse(hdr_flags, &body) {
@@ -541,23 +527,8 @@ impl Session {
                         self.input_stats.scroll += 1;
                         input_result("scroll", self.input.scroll(&ev))
                     }
-                    Ok(Event2::KeyMouse {
-                        flags, mut block, ..
-                    }) => {
-                        ecb_decrypt(&self.auth_key, &mut block);
-                        let raw_mouse = EventBlock::parse(&block).ok().and_then(|ev| ev.mouse);
-                        record_mouse_stats(&mut self.input_stats, raw_mouse, true);
-                        log_event_block("EventMessage2/V2", flags, &block);
-                        let r = input::apply_block(
-                            self.input.as_mut(),
-                            flags,
-                            &block,
-                            self.keycode_needs_bit1,
-                        );
-                        input_result("event2 key/mouse", r);
-                        self.input_stats.encrypted += 1;
-                        self.input_stats.scroll += u64::from(is_wheel_block(&block));
-                        self.input_stats.enc_keys += u64::from(block[0] == 0xFF);
+                    Ok(Event2::KeyMouse { flags, block, .. }) => {
+                        self.apply_encrypted_event("EventMessage2/V2", flags, block, true);
                     }
                     Ok(other) => debug!(?other, "EventMessage2 dropped"),
                     Err(e) => warn!("EventMessage2: {e:#}"),
@@ -652,9 +623,6 @@ impl Session {
                     }
                     Some(applied) => self.send_display_info(applied),
                     None => self.send_display_info(self.display_at(self.fb_size)),
-                }
-                if let Some(hp) = &self.cfg.hp {
-                    hp.set_display_configuration(&raw)?;
                 }
                 self.reoffer_hp(now);
             }
@@ -1112,7 +1080,7 @@ impl Session {
                     "MediaStreamConfiguration"
                 );
                 match blocking(|| {
-                    hp.configure_display_mode(
+                    hp.configure(
                         self.id,
                         self.local,
                         self.peer,
@@ -1180,6 +1148,43 @@ impl Session {
         self.inbound.set_decrypt_keys(key, iv);
         info!("stream encryption on (server to client)");
     }
+    fn apply_encrypted_event(
+        &mut self,
+        what: &str,
+        flags: u8,
+        mut block: [u8; 16],
+        event_message2: bool,
+    ) {
+        ecb_decrypt(&self.auth_key, &mut block);
+        self.input_stats.encrypted += 1;
+        match EventBlock::parse(&block) {
+            Ok(ev) => {
+                if let Some((down, keysym)) = ev.key {
+                    tracing::trace!(
+                        flags,
+                        down,
+                        keysym = format_args!("{keysym:#x}"),
+                        "{what} key"
+                    );
+                    self.input_stats.enc_keys += 1;
+                }
+                if let Some(mouse) = ev.mouse {
+                    let (buttons, x, y) = mouse;
+                    tracing::trace!(flags, buttons, x, y, "{what} pointer");
+                    record_mouse_stats(&mut self.input_stats, Some(mouse), event_message2);
+                    self.input_stats.scroll += u64::from(ev.is_wheel());
+                }
+                let r = input::apply_event_block(
+                    self.input.as_mut(),
+                    flags,
+                    &ev,
+                    self.keycode_needs_bit1,
+                );
+                input_result(what, r);
+            }
+            Err(e) => warn!("{what}: {e}"),
+        }
+    }
 }
 
 /// Runs blocking work (capture, encoder setup) without stalling other tasks on the runtime.
@@ -1226,24 +1231,6 @@ fn clamp((x, y, w, h): Rect, (fw, fh): (u16, u16)) -> Rect {
     }
 }
 
-fn log_event_block(what: &str, flags: u8, block: &[u8; 16]) {
-    match EventBlock::parse(block) {
-        Ok(ev) => {
-            if let Some((down, keysym)) = ev.key {
-                tracing::trace!(
-                    flags,
-                    down,
-                    keysym = format_args!("{keysym:#x}"),
-                    "{what} key"
-                );
-            }
-            if let Some((buttons, x, y)) = ev.mouse {
-                tracing::trace!(flags, buttons, x, y, "{what} pointer");
-            }
-        }
-        Err(e) => warn!("{what}: {e}"),
-    }
-}
 fn record_mouse_stats(stats: &mut InputStats, mouse: Option<(u8, i16, i16)>, event_message2: bool) {
     if let Some(mouse) = mouse {
         if event_message2 {
@@ -1501,7 +1488,9 @@ mod tests {
             &self,
             _: SessionId,
             _: SocketAddr,
+            _: SocketAddr,
             _: MediaStreamConfig,
+            _: bool,
         ) -> Result<Option<MediaAnswer>> {
             Ok(None)
         }
@@ -1945,7 +1934,9 @@ mod tests {
             &self,
             _: SessionId,
             _: SocketAddr,
+            _: SocketAddr,
             _: MediaStreamConfig,
+            _: bool,
         ) -> Result<Option<MediaAnswer>> {
             if self.2.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err(anyhow!("configure failed"));
@@ -2041,7 +2032,9 @@ mod tests {
                 &self,
                 _: SessionId,
                 _: SocketAddr,
+                _: SocketAddr,
                 _: MediaStreamConfig,
+                _: bool,
             ) -> Result<Option<MediaAnswer>> {
                 self.0.push("prepared".into());
                 Ok(Some(MediaAnswer::default()))
@@ -2079,7 +2072,9 @@ mod tests {
             &self,
             _: SessionId,
             _: SocketAddr,
+            _: SocketAddr,
             _: MediaStreamConfig,
+            _: bool,
         ) -> Result<Option<MediaAnswer>> {
             Ok(Some(MediaAnswer::default()))
         }
@@ -2162,7 +2157,9 @@ mod tests {
             &self,
             _: SessionId,
             _: SocketAddr,
+            _: SocketAddr,
             _: MediaStreamConfig,
+            _: bool,
         ) -> Result<Option<MediaAnswer>> {
             let n = self
                 .configurations

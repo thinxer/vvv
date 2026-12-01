@@ -6,8 +6,8 @@ license = "MIT AND Apache-2.0"
 publish = false
 
 [dependencies]
-anyhow = "1"
+anyhow = { workspace = true }
 apple-screen-sharing = { path = "../apple-screen-sharing" }
 cuda-scanout = { path = "../cuda-scanout" }
 vvv-nvenc-driver = { path = "../nvenc-driver" }
-tracing = "0.1"
+tracing = { workspace = true }

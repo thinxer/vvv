@@ -10,7 +10,6 @@ pub mod hp;
 pub mod input;
 pub mod rfb;
 pub mod server;
-pub mod setup;
 pub mod source;
 
 pub use encode::{EncoderFactory, VideoEncoder};

@@ -48,12 +48,6 @@ impl Session {
             "PQ encoding requires P3-D65 primaries and limited-range YCbCr"
         );
         let handle = Nvidia::open(layout, cfg)?;
-        let pixels = layout.width as usize * layout.height as usize;
-        let chroma_pixels = if cfg.chroma == Chroma::Yuv444 {
-            pixels
-        } else {
-            pixels / 4
-        };
         Ok(Self {
             chroma: cfg.chroma,
             hdr: cfg.color.transfer == Transfer::Pq,
@@ -61,9 +55,9 @@ impl Session {
             layout,
             full_range: cfg.color.full_range,
             coeffs: Coeffs::bt709(cfg.color.full_range),
-            y: vec![0; pixels],
-            u: vec![0; chroma_pixels],
-            v: vec![0; chroma_pixels],
+            y: Vec::new(),
+            u: Vec::new(),
+            v: Vec::new(),
             done: VecDeque::new(),
             stream: None,
         })
@@ -115,7 +109,7 @@ impl VideoEncoder for NvencEncoder {
     }
 
     fn can_submit(&mut self) -> bool {
-        self.tiles.can_submit()
+        true
     }
 
     fn wants_frame(&self) -> bool {
@@ -140,6 +134,17 @@ impl Backend for Session {
         let subsampling = if self.chroma == Chroma::Yuv420 { 2 } else { 1 };
         let pq = self.hdr.then(|| frame.buffer.p3_pq10()).transpose()?;
         if !gpu && pq.is_none() {
+            let pixels = width * self.layout.height as usize;
+            let chroma_pixels = if self.chroma == Chroma::Yuv444 {
+                pixels
+            } else {
+                pixels / 4
+            };
+            if self.y.len() != pixels {
+                self.y.resize(pixels, 0);
+                self.u.resize(chroma_pixels, 0);
+                self.v.resize(chroma_pixels, 0);
+            }
             frame.buffer.with_read(|pixels| {
                 bgrx_to_yuv(
                     pixels.bytes(),
@@ -232,11 +237,10 @@ impl Backend for Session {
     fn receive(&mut self, _: Option<Duration>) -> Result<Option<EncodedFrame>> {
         Ok(self.done.pop_front())
     }
-    fn set_bitrate(&mut self, bps: u64) -> bool {
+    fn set_bitrate(&mut self, bps: u64) {
         if let Err(e) = self.handle.rate(bps.min(u32::MAX as u64) as u32) {
             tracing::warn!(bps, "NVENC bitrate change failed: {e:#}");
         }
-        false
     }
     fn set_fps(&mut self, fps: u32) {
         if let Err(e) = self.handle.set_fps(fps) {

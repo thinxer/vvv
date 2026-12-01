@@ -6,8 +6,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
-anyhow = "1"
+anyhow = { workspace = true }
 apple-screen-sharing = { path = "../apple-screen-sharing" }
-clap = { version = "4", features = ["derive"] }
 vvv-nvenc = { path = "../nvenc" }
-tracing = "0.1"
+tracing = { workspace = true }
