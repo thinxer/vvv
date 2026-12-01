@@ -11,6 +11,8 @@
 /bin/busybox modprobe evdev
 /bin/busybox modprobe virtio_net
 /bin/busybox modprobe af_packet
+/bin/busybox modprobe fuse
+/bin/busybox modprobe overlay
 /bin/busybox mkdir -p /newroot
 /bin/busybox mount -t ext4 -o rw /dev/vda /newroot || exec /bin/busybox sh
 if [ -f /vvv-output-scale ]; then
