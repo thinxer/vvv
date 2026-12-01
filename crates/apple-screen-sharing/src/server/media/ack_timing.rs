@@ -95,18 +95,23 @@ impl SentTiles {
         });
     }
 
-    pub(super) fn retry_rtp(&mut self, ssrc: u32, sequence: u16) -> Option<Vec<u8>> {
+    pub(super) fn retry_rtp(
+        &mut self,
+        ssrc: u32,
+        sequence: u16,
+        now: std::time::Instant,
+    ) -> Option<Vec<u8>> {
         let slots = self.packets.get_mut(&ssrc)?;
         let index = usize::from(sequence) % slots.len();
         let packet = slots[index].as_mut()?;
         if packet.sequence != sequence
             || packet
                 .last_retry
-                .is_some_and(|t| t.elapsed() < Duration::from_millis(20))
+                .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(20))
         {
             return None;
         }
-        packet.last_retry = Some(std::time::Instant::now());
+        packet.last_retry = Some(now);
         Some(packet.bytes.clone())
     }
 
@@ -185,5 +190,52 @@ mod report_tests {
         assert_eq!(tiles.report_rtt(1, 7, 32768, at), None);
         assert_eq!(tiles.report_rtt(2, 8, 32768, at), None);
         assert_eq!(tiles.report_rtt(2, 7, 65536, at), None);
+    }
+}
+
+#[cfg(test)]
+mod retry_tests {
+    use super::*;
+
+    fn fake_rtp(ssrc: u32, seq: u16, payload: u8) -> Vec<u8> {
+        let mut pkt = vec![0x80, 96, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, payload];
+        pkt[2..4].copy_from_slice(&seq.to_be_bytes());
+        pkt[8..12].copy_from_slice(&ssrc.to_be_bytes());
+        pkt
+    }
+
+    #[test]
+    fn caches_rtp_by_ring_slot_and_enforces_20ms_cooldown() {
+        let mut tiles = SentTiles::new();
+        let ssrc = 0x1122_3344;
+        let t0 = std::time::Instant::now();
+
+        let p1 = fake_rtp(ssrc, 42, 0xaa);
+        tiles.remember_rtp(p1.clone());
+        assert_eq!(tiles.retry_rtp(ssrc, 42, t0), Some(p1.clone()));
+        assert_eq!(tiles.retry_rtp(999, 42, t0), None);
+        assert_eq!(tiles.retry_rtp(ssrc, 43, t0), None);
+
+        // Suppressed before 20 ms, allowed at 20 ms.
+        assert_eq!(
+            tiles.retry_rtp(ssrc, 42, t0 + Duration::from_millis(19)),
+            None
+        );
+        assert_eq!(
+            tiles.retry_rtp(ssrc, 42, t0 + Duration::from_millis(20)),
+            Some(p1)
+        );
+
+        // Ring slot wraparound (2048 slots) replaces old sequence cleanly.
+        let p2 = fake_rtp(ssrc, 42 + 2048, 0xbb);
+        tiles.remember_rtp(p2.clone());
+        assert_eq!(
+            tiles.retry_rtp(ssrc, 42, t0 + Duration::from_millis(50)),
+            None
+        );
+        assert_eq!(
+            tiles.retry_rtp(ssrc, 42 + 2048, t0 + Duration::from_millis(50)),
+            Some(p2)
+        );
     }
 }

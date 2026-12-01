@@ -799,6 +799,105 @@ fn repeat_frame<B: FrameBuffer>(
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum MediaAction {
+    SetBitrate(u64),
+    RequestKeyframe,
+    SendRetransmit(Vec<u8>),
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_rtcp_event(
+    ev: RtcpEvent,
+    arrival: Option<SystemTime>,
+    now: Instant,
+    start: Instant,
+    tile_count: usize,
+    rc: &mut RateController,
+    stats: &mut Stats,
+    sent: &mut SentTiles,
+    actions: &mut Vec<MediaAction>,
+) {
+    if let Some(bps) = rc.on_event(&ev, now.saturating_duration_since(start)) {
+        debug!(bps, "rate control: new target");
+        actions.push(MediaAction::SetBitrate(bps as u64));
+    }
+    match ev {
+        RtcpEvent::GenericNack {
+            media_ssrc,
+            sequences,
+        } => {
+            stats.last_nack = Some(now);
+            stats.nack_requests += sequences.len() as u64;
+            for sequence in sequences {
+                if let Some(packet) = sent.retry_rtp(media_ssrc, sequence, now) {
+                    actions.push(MediaAction::SendRetransmit(packet));
+                }
+            }
+        }
+        RtcpEvent::KeyframeRequest { .. } => {
+            stats.firs += 1;
+            if stats
+                .last_refresh
+                .is_none_or(|t| now.saturating_duration_since(t) >= FIR_DEDUPE)
+            {
+                info!("viewer requested a keyframe");
+                stats.last_refresh = Some(now);
+                actions.push(MediaAction::RequestKeyframe);
+            }
+        }
+        RtcpEvent::DonAck { don, .. } => {
+            stats.acks += 1;
+            let key = if tile_count == 1 {
+                don
+            } else {
+                u32::from(don as u16)
+            };
+            if let Some(ms) = arrival.and_then(|t| sent.ack(key, t)) {
+                stats.ack_ms.push(ms);
+                if let Some(at) = arrival {
+                    let gap = stats
+                        .last_ack_arrival
+                        .and_then(|prev| at.duration_since(prev).ok());
+                    // A burst starts after at least 5 ms without a matched ACK.
+                    if gap.is_none_or(|d| d >= Duration::from_millis(5)) {
+                        stats.ack_bursts += 1;
+                        if let Some(d) = gap {
+                            stats.burst_gaps_ms.push(d.as_secs_f64() * 1000.0);
+                        }
+                    }
+                    stats.last_ack_arrival = Some(at);
+                }
+            } else {
+                stats.unmatched += 1;
+            }
+        }
+        RtcpEvent::RateControl { ref data, .. } => {
+            if let Some(fb) = RateFeedback::parse(data) {
+                stats.feedback = Some(fb);
+            }
+        }
+        RtcpEvent::ReceiverReport { blocks, .. } | RtcpEvent::SenderReport { blocks, .. } => {
+            if let Some(at) = arrival {
+                for block in blocks {
+                    if let Some(ms) =
+                        sent.report_rtt(block.ssrc, block.last_sr, block.delay_since_last_sr, at)
+                    {
+                        stats.report_rtt_ms.push(ms);
+                    }
+                }
+            }
+        }
+        RtcpEvent::Sdes => {}
+        other => {
+            stats.other_rtcp += 1;
+            if stats.other_rtcp <= 20 {
+                info!(?other, "unhandled RTCP");
+            }
+        }
+    }
+}
+
 fn drain_rtcp<B: FrameBuffer>(
     sock: &UdpSocket,
     rx: &mut RtcpFeedback,
@@ -808,89 +907,36 @@ fn drain_rtcp<B: FrameBuffer>(
     stats: &mut Stats,
     sent: &Mutex<SentTiles>,
 ) {
+    let mut actions = Vec::new();
+    let tile_count = enc.layout().tile_count;
     for (ev, arrival) in rx.drain(sock) {
-        if let Some(bps) = rc.on_event(&ev, start.elapsed()) {
-            debug!(bps, "rate control: new target");
-            enc.set_bitrate(bps as u64);
+        let now = Instant::now();
+        actions.clear();
+        {
+            let mut ledger = sent.lock().unwrap();
+            handle_rtcp_event(
+                ev,
+                arrival,
+                now,
+                start,
+                tile_count,
+                rc,
+                stats,
+                &mut ledger,
+                &mut actions,
+            );
         }
-        match ev {
-            RtcpEvent::GenericNack {
-                media_ssrc,
-                sequences,
-            } => {
-                stats.last_nack = Some(Instant::now());
-                stats.nack_requests += sequences.len() as u64;
-                for sequence in sequences {
-                    let packet = sent.lock().unwrap().retry_rtp(media_ssrc, sequence);
-                    if let Some(packet) = packet
-                        && sock.send(&packet).is_ok()
-                    {
+        for action in actions.drain(..) {
+            match action {
+                MediaAction::SetBitrate(bps) => enc.set_bitrate(bps),
+                MediaAction::RequestKeyframe => enc.request_keyframe(None),
+                MediaAction::SendRetransmit(packet) => {
+                    if sock.send(&packet).is_ok() {
                         stats.retransmitted += 1;
                         if let Some(delay) = arrival.and_then(|at| at.elapsed().ok()) {
                             stats.repair_ms.push(delay.as_secs_f64() * 1000.0);
                         }
                     }
-                }
-            }
-            RtcpEvent::KeyframeRequest { .. } => {
-                stats.firs += 1;
-                if stats.last_refresh.is_none_or(|t| t.elapsed() >= FIR_DEDUPE) {
-                    info!("viewer requested a keyframe");
-                    enc.request_keyframe(None);
-                    stats.last_refresh = Some(Instant::now());
-                }
-            }
-            RtcpEvent::DonAck { don, .. } => {
-                stats.acks += 1;
-                let key = if enc.layout().tile_count == 1 {
-                    don
-                } else {
-                    u32::from(don as u16)
-                };
-                if let Some(ms) = arrival.and_then(|t| sent.lock().unwrap().ack(key, t)) {
-                    stats.ack_ms.push(ms);
-                    if let Some(at) = arrival {
-                        let gap = stats
-                            .last_ack_arrival
-                            .and_then(|prev| at.duration_since(prev).ok());
-                        // A burst starts after at least 5 ms without a matched ACK.
-                        if gap.is_none_or(|d| d >= Duration::from_millis(5)) {
-                            stats.ack_bursts += 1;
-                            if let Some(d) = gap {
-                                stats.burst_gaps_ms.push(d.as_secs_f64() * 1000.0);
-                            }
-                        }
-                        stats.last_ack_arrival = Some(at);
-                    }
-                } else {
-                    stats.unmatched += 1;
-                }
-            }
-            RtcpEvent::RateControl { ref data, .. } => {
-                if let Some(fb) = RateFeedback::parse(data) {
-                    stats.feedback = Some(fb);
-                }
-            }
-            RtcpEvent::ReceiverReport { blocks, .. } | RtcpEvent::SenderReport { blocks, .. } => {
-                if let Some(at) = arrival {
-                    let ledger = sent.lock().unwrap();
-                    for block in blocks {
-                        if let Some(ms) = ledger.report_rtt(
-                            block.ssrc,
-                            block.last_sr,
-                            block.delay_since_last_sr,
-                            at,
-                        ) {
-                            stats.report_rtt_ms.push(ms);
-                        }
-                    }
-                }
-            }
-            RtcpEvent::Sdes => {}
-            other => {
-                stats.other_rtcp += 1;
-                if stats.other_rtcp <= 20 {
-                    info!(?other, "unhandled RTCP");
                 }
             }
         }
@@ -1121,5 +1167,286 @@ mod tests {
         );
         assert_eq!(post_input.presented, None);
         assert_eq!(post_input.seq, 7);
+    }
+
+    #[test]
+    fn sans_io_nack_emits_retransmit_and_respects_cooldown() {
+        let start = Instant::now();
+        let mut rc = RateController::new(RateConfig::default());
+        let mut stats = Stats::default();
+        let mut sent = SentTiles::new();
+        let mut pkt = vec![0x80, 100, 0, 15, 0, 0, 0, 0, 0xaa, 0xbb, 0xcc, 0xdd, 1, 2, 3];
+        pkt[2..4].copy_from_slice(&15u16.to_be_bytes());
+        sent.remember_rtp(pkt.clone());
+
+        let mut actions = Vec::new();
+        let ev = RtcpEvent::GenericNack {
+            media_ssrc: 0xaabb_ccdd,
+            sequences: vec![15, 16],
+        };
+        handle_rtcp_event(
+            ev.clone(),
+            None,
+            start,
+            start,
+            1,
+            &mut rc,
+            &mut stats,
+            &mut sent,
+            &mut actions,
+        );
+        assert_eq!(actions, [MediaAction::SendRetransmit(pkt.clone())]);
+        assert_eq!(stats.nack_requests, 2);
+        assert_eq!(stats.last_nack, Some(start));
+
+        // Duplicate NACK at +10 ms is cooled down; at +20 ms retries cleanly.
+        actions.clear();
+        handle_rtcp_event(
+            ev.clone(),
+            None,
+            start + Duration::from_millis(10),
+            start,
+            1,
+            &mut rc,
+            &mut stats,
+            &mut sent,
+            &mut actions,
+        );
+        assert!(actions.is_empty());
+
+        handle_rtcp_event(
+            ev,
+            None,
+            start + Duration::from_millis(20),
+            start,
+            1,
+            &mut rc,
+            &mut stats,
+            &mut sent,
+            &mut actions,
+        );
+        assert_eq!(actions, [MediaAction::SendRetransmit(pkt)]);
+    }
+
+    #[test]
+    fn sans_io_fir_dedupes_within_window_and_burst_triggers_rate_backoff() {
+        let start = Instant::now();
+        let mut rc = RateController::new(RateConfig {
+            min_bps: 1_000_000,
+            start_bps: 10_000_000,
+            max_bps: 20_000_000,
+        });
+        let mut stats = Stats::default();
+        let mut sent = SentTiles::new();
+        let mut actions = Vec::new();
+        let fir = RtcpEvent::KeyframeRequest { ssrc: 7 };
+
+        // First FIR requests a keyframe; second at +200 ms is deduped.
+        handle_rtcp_event(
+            fir.clone(),
+            None,
+            start,
+            start,
+            1,
+            &mut rc,
+            &mut stats,
+            &mut sent,
+            &mut actions,
+        );
+        assert_eq!(actions, [MediaAction::RequestKeyframe]);
+
+        actions.clear();
+        handle_rtcp_event(
+            fir.clone(),
+            None,
+            start + Duration::from_millis(200),
+            start,
+            1,
+            &mut rc,
+            &mut stats,
+            &mut sent,
+            &mut actions,
+        );
+        assert!(actions.is_empty());
+
+        // Third FIR at +500 ms re-arms keyframe AND completes 3-FIR burst -> bitrate backoff.
+        handle_rtcp_event(
+            fir,
+            None,
+            start + Duration::from_millis(500),
+            start,
+            1,
+            &mut rc,
+            &mut stats,
+            &mut sent,
+            &mut actions,
+        );
+        assert_eq!(stats.firs, 3);
+        assert_eq!(
+            actions,
+            [
+                MediaAction::SetBitrate(7_000_000),
+                MediaAction::RequestKeyframe,
+            ]
+        );
+    }
+
+    #[test]
+    fn sans_io_don_ack_matching_and_burst_gaps() {
+        let start = Instant::now();
+        let mut rc = RateController::new(RateConfig::default());
+        let mut stats = Stats::default();
+        let mut sent = SentTiles::new();
+        let mut actions = Vec::new();
+        let base = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
+
+        sent.sent(0x1234_5678, base);
+        sent.sent(0x0000_0009, base + Duration::from_millis(2));
+        sent.sent(0x0000_000a, base + Duration::from_millis(10));
+
+        // Single-tile matches full 32-bit key.
+        handle_rtcp_event(
+            RtcpEvent::DonAck {
+                ssrc: 1,
+                don: 0x1234_5678,
+            },
+            Some(base + Duration::from_millis(4)),
+            start,
+            start,
+            1,
+            &mut rc,
+            &mut stats,
+            &mut sent,
+            &mut actions,
+        );
+        // Multi-tile matches low 16-bit key even when upper bits are set.
+        handle_rtcp_event(
+            RtcpEvent::DonAck {
+                ssrc: 1,
+                don: 0x00ff_0009,
+            },
+            Some(base + Duration::from_millis(6)),
+            start,
+            start,
+            4,
+            &mut rc,
+            &mut stats,
+            &mut sent,
+            &mut actions,
+        );
+        // Another ACK >= 5 ms later starts a second burst.
+        handle_rtcp_event(
+            RtcpEvent::DonAck {
+                ssrc: 1,
+                don: 0x0000_000a,
+            },
+            Some(base + Duration::from_millis(12)),
+            start,
+            start,
+            4,
+            &mut rc,
+            &mut stats,
+            &mut sent,
+            &mut actions,
+        );
+        // Unknown DON increments unmatched.
+        handle_rtcp_event(
+            RtcpEvent::DonAck {
+                ssrc: 1,
+                don: 0x9999,
+            },
+            Some(base + Duration::from_millis(15)),
+            start,
+            start,
+            4,
+            &mut rc,
+            &mut stats,
+            &mut sent,
+            &mut actions,
+        );
+
+        assert_eq!(stats.acks, 4);
+        assert_eq!(stats.unmatched, 1);
+        assert_eq!(stats.ack_ms, [4.0, 4.0, 2.0]);
+        assert_eq!(stats.ack_bursts, 2);
+        assert_eq!(stats.burst_gaps_ms, [6.0]);
+    }
+
+    #[test]
+    fn sans_io_receiver_report_computes_rtt_from_remembered_sr() {
+        let start = Instant::now();
+        let mut rc = RateController::new(RateConfig::default());
+        let mut stats = Stats::default();
+        let mut sent = SentTiles::new();
+        let mut actions = Vec::new();
+        let sent_at = SystemTime::UNIX_EPOCH + Duration::from_secs(50);
+
+        sent.remember_report(42, 0xabcd_0001, sent_at);
+        let ev = RtcpEvent::ReceiverReport {
+            ssrc: 7,
+            blocks: vec![rtcp::ReportBlock {
+                ssrc: 42,
+                last_sr: 0xabcd_0001,
+                delay_since_last_sr: 32_768, // 0.5 s
+                ..Default::default()
+            }],
+        };
+        handle_rtcp_event(
+            ev,
+            Some(sent_at + Duration::from_millis(512)),
+            start,
+            start,
+            1,
+            &mut rc,
+            &mut stats,
+            &mut sent,
+            &mut actions,
+        );
+        assert_eq!(stats.report_rtt_ms, [12.0]);
+    }
+
+    #[test]
+    fn sans_io_srtcp_rctl_roundtrip_emits_bitrate_action() {
+        let key = [0x33; KEY_LEN];
+        let mut tx = SrtpContext::new(&key);
+        let mut rx = RtcpFeedback::new(&key);
+        let start = Instant::now();
+        let mut rc = RateController::new(RateConfig {
+            min_bps: 1_000_000,
+            start_bps: 20_000_000,
+            max_bps: 60_000_000,
+        });
+        let mut stats = Stats::default();
+        let mut sent = SentTiles::new();
+
+        // Build RCTL APP packet reporting BWE = 10 Mbps.
+        let mut rctl = [0u8; 20];
+        rctl[0] = 0x80;
+        rctl[2..4].copy_from_slice(&4u16.to_be_bytes());
+        rctl[18..20].copy_from_slice(&10_000u16.to_be_bytes());
+        let mut pkt = vec![0x81, rtcp::PT_APP, 0, 7];
+        pkt.extend_from_slice(&7u32.to_be_bytes());
+        pkt.extend_from_slice(&rtcp::APP_RATE_CONTROL);
+        pkt.extend_from_slice(&rctl);
+        tx.protect_rtcp(&mut pkt).unwrap();
+
+        let now = start + Duration::from_secs(1);
+        let events = rx.accept(pkt, now);
+        let mut actions = Vec::new();
+        for ev in events {
+            handle_rtcp_event(
+                ev,
+                None,
+                now,
+                start,
+                1,
+                &mut rc,
+                &mut stats,
+                &mut sent,
+                &mut actions,
+            );
+        }
+        assert_eq!(actions, [MediaAction::SetBitrate(9_000_000)]);
+        assert_eq!(stats.feedback.unwrap().bwe_bps, 10_000_000);
     }
 }
