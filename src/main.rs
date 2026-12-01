@@ -216,15 +216,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
         ("set-password", None) => {
             ensure_state_dir(&state)?;
-            let mut args = options.iter_mut();
-            while let Some(flag) = args.next() {
-                if flag == "--password-file"
-                    && let Some(path) = args.next()
-                    && let Some(relative) = path.strip_prefix("/state/")
-                {
-                    *path = state.join(relative).to_string_lossy().into_owned();
-                }
-            }
             let mut cmd = Command::new(receiver);
             cmd.arg("set-password")
                 .arg("--srp-file")

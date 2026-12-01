@@ -6,14 +6,10 @@ DISK="${CROSVM_DISK:-$ROOT/guest/alpine-arm64.img}"
 CPUS="${CROSVM_CPUS:-2}"
 MEM="${CROSVM_MEM:-1024}"
 CMDLINE="${CROSVM_CMDLINE:-console=ttyS0 root=/dev/vda rw}"
-MOUSE_ARGS=(--display-window-mouse)
-if [ -n "${CROSVM_MOUSE_SOCK:-}" ]; then
-  MOUSE_ARGS=(--input "custom[path=$CROSVM_MOUSE_SOCK,config-path=$ROOT/guest/virtio-tablet.json]")
-fi
-KEYBOARD_ARGS=(--display-window-keyboard)
-if [ -n "${CROSVM_KEYBOARD_SOCK:-}" ]; then
-  KEYBOARD_ARGS=(--input "keyboard[path=$CROSVM_KEYBOARD_SOCK]")
-fi
+: "${CROSVM_MOUSE_SOCK:?set CROSVM_MOUSE_SOCK (launch via guest/start-session.sh)}"
+MOUSE_ARGS=(--input "custom[path=$CROSVM_MOUSE_SOCK,config-path=$ROOT/guest/virtio-tablet.json]")
+: "${CROSVM_KEYBOARD_SOCK:?set CROSVM_KEYBOARD_SOCK (launch via guest/start-session.sh)}"
+KEYBOARD_ARGS=(--input "keyboard[path=$CROSVM_KEYBOARD_SOCK]")
 : "${CROSVM_VHOST_GPU_SOCK:?set CROSVM_VHOST_GPU_SOCK (launch via guest/start-session.sh)}"
 GPU_ARGS=(--vhost-user "type=gpu,socket=$CROSVM_VHOST_GPU_SOCK,max-queue-size=256")
 case "$CMDLINE" in

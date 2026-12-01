@@ -14,7 +14,8 @@ name = "vvv-bridge"
 path = "src/main.rs"
 
 [dependencies]
-vhost-gpu = { path = "../vhost-gpu" }
+vvv-bridge-proto = { path = "../bridge-proto" }
+vhost-gpu = { path = "../vhost-gpu", features = ["virgl"] }
 venus-renderer = { path = "../venus-renderer" }
-libc = "0.2"
-rustix = { version = "1", features = ["event"] }
+libc = { workspace = true }
+rustix = { workspace = true }

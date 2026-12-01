@@ -1,13 +1,14 @@
-//! Framed AF_UNIX stream protocol with SCM_RIGHTS FD passing between `vvv-bridge` and `vvv-combined`.
+//! Framed AF_UNIX stream protocol with SCM_RIGHTS FD passing between `vvv-bridge` and `vvv-remote`.
+use crate::Dmabuf;
 use rustix::event::{PollFd, PollFlags, poll};
 use std::{
     io, mem,
     os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd},
     ptr,
 };
-use crate::Dmabuf;
 
 pub const HEADER_LEN: usize = 8;
+pub const PROTOCOL_VERSION: u16 = 1;
 pub const MAX_PAYLOAD_LEN: usize = 256 * 1024 * 1024;
 pub const MAX_INPUT_PAYLOAD: usize = 4096;
 
@@ -56,7 +57,7 @@ impl<F> OutMsg<F> {
         let mut bytes = Vec::with_capacity(HEADER_LEN + payload_len);
         bytes.push(tag);
         bytes.push(flags);
-        bytes.extend_from_slice(&0u16.to_le_bytes());
+        bytes.extend_from_slice(&PROTOCOL_VERSION.to_le_bytes());
         bytes.extend_from_slice(&(payload_len as u32).to_le_bytes());
         Self {
             bytes,
@@ -85,10 +86,6 @@ pub fn encode_import_dmabuf_with_fd<F>(buf_id: u64, dmabuf: &Dmabuf, fd: F) -> O
     msg.bytes.extend_from_slice(&dmabuf.offset.to_le_bytes());
     msg.bytes.extend_from_slice(&dmabuf.modifier.to_le_bytes());
     msg
-}
-
-pub fn encode_import_dmabuf(buf_id: u64, dmabuf: &Dmabuf, fd: OwnedFd) -> OutMsg {
-    encode_import_dmabuf_with_fd(buf_id, dmabuf, fd)
 }
 
 pub fn encode_destroy_dmabuf(buf_id: u64) -> OutMsg {
@@ -176,6 +173,13 @@ pub fn encode_resize(width: u32, height: u32, dpi: u32, refresh_hz: u32) -> OutM
 pub fn decode_header(hdr: &[u8; HEADER_LEN]) -> io::Result<(u8, u8, usize)> {
     let tag = hdr[0];
     let flags = hdr[1];
+    let version = u16::from_le_bytes([hdr[2], hdr[3]]);
+    if version != 0 && version != PROTOCOL_VERSION {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("unsupported bridge protocol version {version}"),
+        ));
+    }
     let len = u32::from_le_bytes(hdr[4..8].try_into().unwrap()) as usize;
     if len > MAX_PAYLOAD_LEN {
         return Err(io::Error::new(
@@ -503,11 +507,11 @@ mod tests {
         send_msg_blocking(tx.as_fd(), encode_cursor_hide())?;
         send_msg_blocking(
             tx.as_fd(),
-            encode_import_dmabuf(1, &dmabuf1, temp_fd(b"fd-one")?),
+            encode_import_dmabuf_with_fd(1, &dmabuf1, temp_fd(b"fd-one")?),
         )?;
         send_msg_blocking(
             tx.as_fd(),
-            encode_import_dmabuf(2, &dmabuf2, temp_fd(b"fd-two")?),
+            encode_import_dmabuf_with_fd(2, &dmabuf2, temp_fd(b"fd-two")?),
         )?;
         send_msg_blocking(tx.as_fd(), encode_present(0, 1, 123_456_789))?;
         send_msg_blocking(tx.as_fd(), encode_destroy_dmabuf(1))?;
@@ -573,6 +577,19 @@ mod tests {
 
         assert!(read_frame(rx.as_fd())?.is_none());
         Ok(())
+    }
+
+    #[test]
+    fn decode_header_rejects_unknown_protocol_version() {
+        let mut hdr = [0u8; HEADER_LEN];
+        hdr[0] = TAG_CURSOR_HIDE;
+        // Legacy version 0 and current version 1 are accepted.
+        assert!(decode_header(&hdr).is_ok());
+        hdr[2..4].copy_from_slice(&PROTOCOL_VERSION.to_le_bytes());
+        assert!(decode_header(&hdr).is_ok());
+        // Unknown version is rejected.
+        hdr[2..4].copy_from_slice(&2u16.to_le_bytes());
+        assert!(decode_header(&hdr).is_err());
     }
 
     #[test]

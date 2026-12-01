@@ -1,7 +1,4 @@
 //! Single-threaded poll daemon bridging crosvm vhost-user-gpu + virtio-input sockets to restartable `vvv-combined` streamers.
-use crate::protocol::{
-    self, DecodeFrame, InputDevice, OutMsg, StreamerCommand, decode_streamer_command,
-};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::{
     cell::RefCell,
@@ -19,22 +16,32 @@ use std::{
     },
 };
 use vhost_gpu::{DisplaySink, DmabufInfo, VenusBackend, VhostGpuServer};
-use crate::Dmabuf;
+use vvv_bridge_proto::{
+    Dmabuf, VirtioInputEvent,
+    input::{EV_KEY, KEY_POWER, encode_report, iter_events},
+    protocol::{
+        self, DecodeFrame, InputDevice, OutMsg, StreamerCommand, decode_streamer_command,
+    },
+};
 
 const MAX_CONTROL_QUEUE: usize = 256;
-const EV_KEY: u16 = 1;
-const KEY_POWER: u16 = 116;
+const MAX_VIRTIO_PENDING_BYTES: usize = 64 * 1024;
 
-fn build_power_button_packet() -> [u8; 32] {
-    let mut packet = [0u8; 32];
-    packet[0..2].copy_from_slice(&EV_KEY.to_le_bytes());
-    packet[2..4].copy_from_slice(&KEY_POWER.to_le_bytes());
-    packet[4..8].copy_from_slice(&1i32.to_le_bytes());
-    // 8..16: SYN_REPORT (all zeros)
-    packet[16..18].copy_from_slice(&EV_KEY.to_le_bytes());
-    packet[18..20].copy_from_slice(&KEY_POWER.to_le_bytes());
-    // 20..24: value 0, 24..32: SYN_REPORT (all zeros)
+fn build_power_button_packet() -> Vec<u8> {
+    let mut packet = encode_report(&[VirtioInputEvent::key(KEY_POWER, true)]);
+    packet.extend_from_slice(&encode_report(&[VirtioInputEvent::key(KEY_POWER, false)]));
     packet
+}
+
+fn dmabuf_from_info(info: &DmabufInfo) -> Dmabuf {
+    Dmabuf {
+        width: info.width,
+        height: info.height,
+        fourcc: info.fourcc,
+        stride: info.stride,
+        offset: info.offset,
+        modifier: info.modifier,
+    }
 }
 
 fn monotonic_ns() -> u64 {
@@ -442,15 +449,12 @@ impl<F: Clone> BridgeCore<F> {
             InputDevice::Keyboard => &mut self.pressed_keys,
             InputDevice::Tablet => &mut self.pressed_buttons,
         };
-        for chunk in payload.chunks_exact(8) {
-            let kind = u16::from_le_bytes([chunk[0], chunk[1]]);
-            let code = u16::from_le_bytes([chunk[2], chunk[3]]);
-            let value = i32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
-            if kind == 1 {
-                if value != 0 {
-                    held.insert(code);
+        for ev in iter_events(payload) {
+            if ev.kind == EV_KEY {
+                if ev.value != 0 {
+                    held.insert(ev.code);
                 } else {
-                    held.remove(&code);
+                    held.remove(&ev.code);
                 }
             }
         }
@@ -499,10 +503,75 @@ impl<F: Clone> BridgeCore<F> {
     }
 }
 
+struct VirtioStream {
+    stream: UnixStream,
+    pending: VecDeque<u8>,
+}
+
+impl VirtioStream {
+    fn new(stream: UnixStream) -> Self {
+        Self {
+            stream,
+            pending: VecDeque::new(),
+        }
+    }
+
+    fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// Flush queued bytes without blocking. Returns `false` if the stream errored/closed.
+    fn flush(&mut self) -> bool {
+        while !self.pending.is_empty() {
+            let slice = self.pending.as_slices().0;
+            match self.stream.write(slice) {
+                Ok(0) => return false,
+                Ok(n) => {
+                    self.pending.drain(..n);
+                }
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => return true,
+                Err(_) => return false,
+            }
+        }
+        true
+    }
+
+    /// Write an entire packet aligned to 8-byte `virtio_input_event` boundaries.
+    /// Any partial write remainder is buffered in `pending` so framing never desynchronizes;
+    /// if the queue is already full before starting a new packet, the whole new packet is dropped.
+    fn write_packet(&mut self, bytes: &[u8]) -> bool {
+        if !self.flush() {
+            return false;
+        }
+        if !self.pending.is_empty() {
+            if self.pending.len() + bytes.len() <= MAX_VIRTIO_PENDING_BYTES {
+                self.pending.extend(bytes);
+            }
+            return true;
+        }
+        let mut offset = 0;
+        while offset < bytes.len() {
+            match self.stream.write(&bytes[offset..]) {
+                Ok(0) => return false,
+                Ok(n) => offset += n,
+                Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                    // Always preserve the unwritten tail (even if partial) so 8-byte alignment holds.
+                    self.pending.extend(&bytes[offset..]);
+                    return true;
+                }
+                Err(_) => return false,
+            }
+        }
+        true
+    }
+}
+
 struct BridgeState {
     core: BridgeCore<SharedFd>,
-    mouse_stream: Option<UnixStream>,
-    keyboard_stream: Option<UnixStream>,
+    mouse_stream: Option<VirtioStream>,
+    keyboard_stream: Option<VirtioStream>,
     streamer_stream: Option<UnixStream>,
 }
 
@@ -523,6 +592,19 @@ impl BridgeState {
                 InputDevice::Tablet => &mut self.mouse_stream,
             };
             write_virtio(slot, &w.bytes);
+        }
+    }
+
+    fn flush_virtio(&mut self) {
+        if let Some(conn) = &mut self.mouse_stream
+            && !conn.flush()
+        {
+            self.mouse_stream = None;
+        }
+        if let Some(conn) = &mut self.keyboard_stream
+            && !conn.flush()
+        {
+            self.keyboard_stream = None;
         }
     }
 
@@ -669,13 +751,11 @@ impl BridgeState {
     }
 }
 
-fn write_virtio(slot: &mut Option<UnixStream>, bytes: &[u8]) {
-    let Some(stream) = slot.as_mut() else {
+fn write_virtio(slot: &mut Option<VirtioStream>, bytes: &[u8]) {
+    let Some(conn) = slot.as_mut() else {
         return;
     };
-    if let Err(err) = stream.write_all(bytes)
-        && err.kind() != io::ErrorKind::WouldBlock
-    {
+    if !conn.write_packet(bytes) {
         *slot = None;
     }
 }
@@ -684,15 +764,13 @@ fn build_release_packet(held: &mut BTreeSet<u16>) -> Option<Vec<u8>> {
     if held.is_empty() {
         return None;
     }
-    let mut packet = Vec::with_capacity(held.len() * 8 + 8);
-    for code in held.iter().copied() {
-        packet.extend_from_slice(&1u16.to_le_bytes());
-        packet.extend_from_slice(&code.to_le_bytes());
-        packet.extend_from_slice(&0i32.to_le_bytes());
-    }
+    let events: Vec<_> = held
+        .iter()
+        .copied()
+        .map(|code| VirtioInputEvent::key(code, false))
+        .collect();
     held.clear();
-    packet.extend_from_slice(&[0u8; 8]); // SYN_REPORT
-    Some(packet)
+    Some(encode_report(&events))
 }
 
 struct BridgeSink {
@@ -711,7 +789,8 @@ impl DisplaySink for BridgeSink {
     }
 
     fn import_dmabuf(&mut self, id: u64, dmabuf: &DmabufInfo, fd: BorrowedFd<'_>) -> io::Result<()> {
-        self.state.borrow_mut().import_dmabuf(id, dmabuf, fd)
+        let dmabuf = dmabuf_from_info(dmabuf);
+        self.state.borrow_mut().import_dmabuf(id, &dmabuf, fd)
     }
 
     fn frame_dmabuf(&mut self, display: u32, id: u64) -> io::Result<()> {
@@ -748,12 +827,12 @@ fn bind_unix(path: &Path) -> io::Result<UnixListener> {
     Ok(listener)
 }
 
-fn accept_latest(listener: &UnixListener, slot: &mut Option<UnixStream>) -> io::Result<()> {
+fn accept_latest(listener: &UnixListener, slot: &mut Option<VirtioStream>) -> io::Result<()> {
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
                 stream.set_nonblocking(true)?;
-                *slot = Some(stream);
+                *slot = Some(VirtioStream::new(stream));
             }
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -775,11 +854,6 @@ fn open_venus_backend() -> Result<Box<dyn VenusBackend + Send>, Box<dyn Error>> 
         )),
         Err(err) => Err(format!("invalid VVV_VENUS_BACKEND: {err}").into()),
     }
-}
-
-pub fn run(session_dir: &Path, shm: bool, stop: &AtomicBool) -> Result<(), Box<dyn Error>> {
-    let power_button = AtomicBool::new(false);
-    run_with_power_button(session_dir, shm, stop, &power_button)
 }
 
 pub fn run_with_power_button(
@@ -837,11 +911,21 @@ pub fn run_with_power_button(
 
         let (streamer_in, streamer_out) = {
             let st = state.borrow();
-            let mut fds = Vec::with_capacity(9);
+            let mut fds = Vec::with_capacity(11);
             vhost_gpu.push_poll_fds(&mut fds);
             fds.push(PollFd::new(&mouse_listener, PollFlags::IN));
             fds.push(PollFd::new(&keyboard_listener, PollFlags::IN));
             fds.push(PollFd::new(&streamer_listener, PollFlags::IN));
+            if let Some(conn) = &st.mouse_stream
+                && conn.has_pending()
+            {
+                fds.push(PollFd::new(&conn.stream, PollFlags::OUT));
+            }
+            if let Some(conn) = &st.keyboard_stream
+                && conn.has_pending()
+            {
+                fds.push(PollFd::new(&conn.stream, PollFlags::OUT));
+            }
             let streamer_idx = st.streamer_stream.as_ref().map(|stream| {
                 let idx = fds.len();
                 let mut flags = PollFlags::IN;
@@ -872,6 +956,7 @@ pub fn run_with_power_button(
             let mut st = state.borrow_mut();
             accept_latest(&mouse_listener, &mut st.mouse_stream)?;
             accept_latest(&keyboard_listener, &mut st.keyboard_stream)?;
+            st.flush_virtio();
             if streamer_in {
                 st.read_streamer_input()
             } else {
@@ -918,7 +1003,7 @@ pub fn run_with_power_button(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::read_frame;
+    use vvv_bridge_proto::protocol::read_frame;
     use std::io::Write;
     use std::os::fd::FromRawFd;
 
@@ -1083,7 +1168,7 @@ mod tests {
         let mut st = BridgeState::new();
         let (kb_tx, mut kb_rx) = UnixStream::pair()?;
         kb_rx.set_nonblocking(true)?;
-        st.keyboard_stream = Some(kb_tx);
+        st.keyboard_stream = Some(VirtioStream::new(kb_tx));
 
         let (tx, _rx) = UnixStream::pair()?;
         st.connect_streamer(tx)?;
@@ -1267,7 +1352,7 @@ mod tests {
 
         let (kb_tx, mut kb_rx) = UnixStream::pair()?;
         kb_rx.set_nonblocking(true)?;
-        st.keyboard_stream = Some(kb_tx);
+        st.keyboard_stream = Some(VirtioStream::new(kb_tx));
         st.core.pressed_keys.insert(KEY_POWER);
         assert!(st.press_power_button());
         assert!(!st.core.pressed_keys.contains(&KEY_POWER));
@@ -1275,7 +1360,62 @@ mod tests {
         let mut got = [0u8; 64];
         let n = kb_rx.read(&mut got)?;
         assert_eq!(n, 32);
-        assert_eq!(&got[..32], &packet);
+        assert_eq!(&got[..32], packet.as_slice());
+        Ok(())
+    }
+
+    #[test]
+    fn nonblocking_virtio_stream_preserves_alignment_across_partial_writes() -> io::Result<()> {
+        let (tx, mut rx) = UnixStream::pair()?;
+        tx.set_nonblocking(true)?;
+        rx.set_nonblocking(true)?;
+        let mut conn = VirtioStream::new(tx);
+        let packet = encode_report(&[
+            VirtioInputEvent::key(30, true),
+            VirtioInputEvent::key(31, true),
+            VirtioInputEvent::key(32, true),
+        ]);
+        assert_eq!(packet.len(), 32);
+
+        // Saturate the socket buffer until VirtioStream buffers a partial/pending tail.
+        let mut sent_packets = 0usize;
+        for _ in 0..20_000 {
+            let had_pending = conn.has_pending();
+            assert!(conn.write_packet(&packet));
+            if !had_pending {
+                sent_packets += 1;
+                if conn.has_pending() {
+                    break;
+                }
+            }
+        }
+        assert!(conn.has_pending(), "expected socket buffer saturation");
+
+        // Drain the receiver while flushing the buffered remainder.
+        let mut received = Vec::new();
+        let mut buf = [0u8; 4096];
+        loop {
+            while let Ok(n) = rx.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                received.extend_from_slice(&buf[..n]);
+            }
+            assert!(conn.flush());
+            if !conn.has_pending() {
+                while let Ok(n) = rx.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    received.extend_from_slice(&buf[..n]);
+                }
+                break;
+            }
+        }
+        assert_eq!(received.len(), sent_packets * packet.len());
+        for chunk in received.chunks_exact(packet.len()) {
+            assert_eq!(chunk, packet.as_slice());
+        }
         Ok(())
     }
 }

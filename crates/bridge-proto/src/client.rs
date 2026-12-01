@@ -1,8 +1,11 @@
 //! Streamer-side client for `vvv-bridge`'s `streamer.sock`.
-use crate::protocol::{
-    self, InputDevice, TAG_CURSOR_DMABUF, TAG_CURSOR_HIDE, TAG_CURSOR_SHM, TAG_DESTROY_DMABUF,
-    TAG_DISPLAY_CONFIG, TAG_IMPORT_DMABUF, TAG_PRESENT, TAG_SCANOUT_REMOVED, TAG_SHM_FRAME,
-    decode_i32, decode_u32, decode_u64,
+use crate::{
+    Dmabuf,
+    protocol::{
+        self, InputDevice, TAG_CURSOR_DMABUF, TAG_CURSOR_HIDE, TAG_CURSOR_SHM, TAG_DESTROY_DMABUF,
+        TAG_DISPLAY_CONFIG, TAG_IMPORT_DMABUF, TAG_PRESENT, TAG_SCANOUT_REMOVED, TAG_SHM_FRAME,
+        decode_i32, decode_u32, decode_u64,
+    },
 };
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::{
@@ -12,7 +15,6 @@ use std::{
     path::Path,
     sync::{Arc, Mutex},
 };
-use crate::Dmabuf;
 
 #[derive(Debug)]
 pub enum BridgeEvent {
