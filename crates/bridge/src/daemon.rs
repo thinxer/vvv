@@ -1,7 +1,6 @@
 //! Single-threaded poll daemon bridging crosvm vhost-user-gpu + virtio-input sockets to restartable `vvv-combined` streamers.
 use crate::protocol::{
-    self, HEADER_LEN, InputDevice, MAX_INPUT_PAYLOAD, OutMsg, TAG_INPUT, TAG_RESIZE,
-    decode_header, decode_u32,
+    self, DecodeFrame, InputDevice, OutMsg, StreamerCommand, decode_streamer_command,
 };
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::{
@@ -14,7 +13,10 @@ use std::{
     os::unix::net::{UnixListener, UnixStream},
     path::{Path, PathBuf},
     rc::Rc,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use vhost_gpu::{DisplaySink, DmabufInfo, VenusBackend, VhostGpuServer};
 use crate::Dmabuf;
@@ -32,9 +34,18 @@ fn monotonic_ns() -> u64 {
         .saturating_add(ts.tv_nsec as u64)
 }
 
-struct LiveDmabuf {
+#[derive(Clone)]
+struct SharedFd(Arc<OwnedFd>);
+
+impl AsFd for SharedFd {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+struct LiveDmabuf<F> {
     info: Dmabuf,
-    fd: OwnedFd,
+    fd: F,
 }
 
 #[derive(Clone)]
@@ -69,34 +80,47 @@ enum LiveCursor {
 }
 
 impl LiveCursor {
-    fn to_out_msg(&self) -> OutMsg {
+    fn to_out_msg<F>(&self) -> OutMsg<F> {
         match self {
-            Self::Dmabuf { buf_id, x, y } => protocol::encode_cursor_dmabuf(*buf_id, *x, *y),
+            Self::Dmabuf { buf_id, x, y } => {
+                protocol::encode_cursor_dmabuf(*buf_id, *x, *y).cast_no_fd()
+            }
             Self::Shm {
                 width,
                 height,
                 x,
                 y,
                 pixels,
-            } => protocol::encode_cursor_shm(*width, *height, *x, *y, pixels),
-            Self::Hidden => protocol::encode_cursor_hide(),
+            } => protocol::encode_cursor_shm(*width, *height, *x, *y, pixels).cast_no_fd(),
+            Self::Hidden => protocol::encode_cursor_hide().cast_no_fd(),
         }
     }
 }
 
-struct StreamerConn {
-    stream: UnixStream,
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct VirtioWrite {
+    device: InputDevice,
+    bytes: Vec<u8>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct StreamerFeedResult {
+    writes: Vec<VirtioWrite>,
+    resizes: Vec<(u32, u32, u32, u32)>,
+    disconnected: bool,
+}
+
+struct StreamerCore<F> {
     read_buf: Vec<u8>,
-    out_queue: VecDeque<OutMsg>,
+    out_queue: VecDeque<OutMsg<F>>,
     pending_presents: BTreeMap<u32, (u64, u64)>,
     pending_shm: BTreeMap<u32, (u32, u32, u64, Vec<u8>)>,
     pending_cursor: Option<LiveCursor>,
 }
 
-impl StreamerConn {
-    fn new(stream: UnixStream) -> Self {
+impl<F> Default for StreamerCore<F> {
+    fn default() -> Self {
         Self {
-            stream,
             read_buf: Vec::new(),
             out_queue: VecDeque::new(),
             pending_presents: BTreeMap::new(),
@@ -104,7 +128,9 @@ impl StreamerConn {
             pending_cursor: None,
         }
     }
+}
 
+impl<F> StreamerCore<F> {
     fn has_pending_output(&self) -> bool {
         !self.out_queue.is_empty()
             || !self.pending_presents.is_empty()
@@ -113,46 +139,59 @@ impl StreamerConn {
     }
 }
 
-struct BridgeState {
-    live_dmabufs: BTreeMap<u64, LiveDmabuf>,
+struct BridgeCore<F> {
+    live_dmabufs: BTreeMap<u64, LiveDmabuf<F>>,
     live_scanouts: BTreeMap<u32, LiveScanout>,
     live_cursor: Option<LiveCursor>,
     display_config: (u32, u32, u32, u32),
-    mouse_stream: Option<UnixStream>,
-    keyboard_stream: Option<UnixStream>,
     pressed_keys: BTreeSet<u16>,
     pressed_buttons: BTreeSet<u16>,
-    streamer: Option<StreamerConn>,
+    streamer: Option<StreamerCore<F>>,
 }
 
-impl BridgeState {
+impl<F: Clone> BridgeCore<F> {
     fn new() -> Self {
         Self {
             live_dmabufs: BTreeMap::new(),
             live_scanouts: BTreeMap::new(),
             live_cursor: None,
             display_config: (1280, 720, 96, 60),
-            mouse_stream: None,
-            keyboard_stream: None,
             pressed_keys: BTreeSet::new(),
             pressed_buttons: BTreeSet::new(),
             streamer: None,
         }
     }
 
-    fn connect_streamer(&mut self, stream: UnixStream) -> io::Result<()> {
-        if self.streamer.is_some() {
-            self.disconnect_streamer();
-        }
-        stream.set_nonblocking(true)?;
-        let mut conn = StreamerConn::new(stream);
+    fn set_initial_display_config(&mut self, cfg: (u32, u32, u32, u32)) {
+        self.display_config = cfg;
+    }
+
+    fn is_connected(&self) -> bool {
+        self.streamer.is_some()
+    }
+
+    fn has_pending_output(&self) -> bool {
+        self.streamer
+            .as_ref()
+            .is_some_and(StreamerCore::has_pending_output)
+    }
+
+    fn connect_streamer(&mut self) -> Vec<VirtioWrite> {
+        let writes = if self.streamer.is_some() {
+            self.disconnect_streamer()
+        } else {
+            Vec::new()
+        };
+        let mut conn = StreamerCore::default();
         let (w, h, dpi, refresh_hz) = self.display_config;
         conn.out_queue
-            .push_back(protocol::encode_display_config(w, h, dpi, refresh_hz));
+            .push_back(protocol::encode_display_config(w, h, dpi, refresh_hz).cast_no_fd());
         for (&buf_id, live) in &self.live_dmabufs {
-            let dup = live.fd.try_clone()?;
-            conn.out_queue
-                .push_back(protocol::encode_import_dmabuf(buf_id, &live.info, dup));
+            conn.out_queue.push_back(protocol::encode_import_dmabuf_with_fd(
+                buf_id,
+                &live.info,
+                live.fd.clone(),
+            ));
         }
         for (&scanout_id, scanout) in &self.live_scanouts {
             match scanout {
@@ -178,244 +217,126 @@ impl BridgeState {
             conn.pending_cursor = Some(cursor.clone());
         }
         self.streamer = Some(conn);
-        self.flush_streamer();
-        Ok(())
+        writes
     }
 
-    fn disconnect_streamer(&mut self) {
+    fn disconnect_streamer(&mut self) -> Vec<VirtioWrite> {
         self.streamer = None;
-        release_held(&mut self.keyboard_stream, &mut self.pressed_keys);
-        release_held(&mut self.mouse_stream, &mut self.pressed_buttons);
+        let mut writes = Vec::new();
+        if let Some(pkt) = build_release_packet(&mut self.pressed_keys) {
+            writes.push(VirtioWrite {
+                device: InputDevice::Keyboard,
+                bytes: pkt,
+            });
+        }
+        if let Some(pkt) = build_release_packet(&mut self.pressed_buttons) {
+            writes.push(VirtioWrite {
+                device: InputDevice::Tablet,
+                bytes: pkt,
+            });
+        }
+        writes
     }
 
-    fn enqueue_control(&mut self, msg: OutMsg) {
-        if self.streamer.is_none() {
-            return;
-        }
-        self.flush_streamer();
+    fn enqueue_control(&mut self, msg: OutMsg<F>) -> Vec<VirtioWrite> {
         let Some(conn) = &mut self.streamer else {
-            return;
+            return Vec::new();
         };
         if conn.out_queue.len() >= MAX_CONTROL_QUEUE {
             eprintln!("vvv-bridge: streamer control queue stalled, disconnecting");
-            self.disconnect_streamer();
-            return;
+            return self.disconnect_streamer();
         }
         conn.out_queue.push_back(msg);
+        Vec::new()
     }
 
-    fn flush_streamer(&mut self) {
-        let Some(conn) = &mut self.streamer else {
-            return;
-        };
-        let res = (|| -> io::Result<()> {
-            loop {
-                while let Some(mut front) = conn.out_queue.pop_front() {
-                    match protocol::send_msg_nonblocking(conn.stream.as_fd(), &mut front) {
-                        Ok(true) => {}
-                        Ok(false) => {
-                            conn.out_queue.push_front(front);
-                            return Ok(());
-                        }
-                        Err(err) => return Err(err),
-                    }
-                }
-                if let Some(&scanout_id) = conn.pending_presents.keys().next() {
-                    let (buf_id, timestamp_ns) = conn.pending_presents.remove(&scanout_id).unwrap();
-                    conn.out_queue.push_back(protocol::encode_present(
-                        scanout_id,
-                        buf_id,
-                        timestamp_ns,
-                    ));
-                } else if let Some(&scanout_id) = conn.pending_shm.keys().next() {
-                    let (width, height, timestamp_ns, pixels) =
-                        conn.pending_shm.remove(&scanout_id).unwrap();
-                    conn.out_queue.push_back(protocol::encode_shm_frame(
-                        scanout_id,
-                        width,
-                        height,
-                        timestamp_ns,
-                        &pixels,
-                    ));
-                } else if let Some(cursor) = conn.pending_cursor.take() {
-                    conn.out_queue.push_back(cursor.to_out_msg());
-                } else {
-                    return Ok(());
-                }
-            }
-        })();
-        if res.is_err() {
-            self.disconnect_streamer();
+    fn next_outbound(&mut self) -> Option<OutMsg<F>> {
+        let conn = self.streamer.as_mut()?;
+        if let Some(front) = conn.out_queue.pop_front() {
+            return Some(front);
         }
+        if let Some(&scanout_id) = conn.pending_presents.keys().next() {
+            let (buf_id, timestamp_ns) = conn.pending_presents.remove(&scanout_id).unwrap();
+            return Some(protocol::encode_present(scanout_id, buf_id, timestamp_ns).cast_no_fd());
+        }
+        if let Some(&scanout_id) = conn.pending_shm.keys().next() {
+            let (width, height, timestamp_ns, pixels) = conn.pending_shm.remove(&scanout_id).unwrap();
+            return Some(
+                protocol::encode_shm_frame(scanout_id, width, height, timestamp_ns, &pixels)
+                    .cast_no_fd(),
+            );
+        }
+        conn.pending_cursor.take().map(|c| c.to_out_msg())
     }
 
-    fn set_display_config(&mut self, width: u32, height: u32, dpi: u32, refresh_hz: u32) {
-        self.display_config = (width, height, dpi, refresh_hz);
-        self.enqueue_control(protocol::encode_display_config(width, height, dpi, refresh_hz));
-    }
-
-    fn read_streamer_input(&mut self) -> Vec<(u32, u32, u32, u32)> {
-        let mut disconnect = false;
-        let mut events = Vec::new();
-        let mut resizes = Vec::new();
+    fn requeue_outbound(&mut self, msg: OutMsg<F>) {
         if let Some(conn) = &mut self.streamer {
-            let mut tmp = [0u8; 4096];
-            loop {
-                match conn.stream.read(&mut tmp) {
-                    Ok(0) => {
-                        disconnect = true;
-                        break;
-                    }
-                    Ok(n) => conn.read_buf.extend_from_slice(&tmp[..n]),
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(_) => {
-                        disconnect = true;
-                        break;
-                    }
-                }
-            }
-            if !disconnect {
-                while conn.read_buf.len() >= HEADER_LEN {
-                    let hdr: [u8; HEADER_LEN] = conn.read_buf[..HEADER_LEN].try_into().unwrap();
-                    let Ok((tag, flags, len)) = decode_header(&hdr) else {
-                        disconnect = true;
-                        break;
-                    };
-                    match tag {
-                        TAG_INPUT => {
-                            if len == 0 || len > MAX_INPUT_PAYLOAD || len % 8 != 0 {
-                                disconnect = true;
-                                break;
-                            }
-                            let Ok(device) = InputDevice::from_flags(flags) else {
-                                disconnect = true;
-                                break;
-                            };
-                            if conn.read_buf.len() < HEADER_LEN + len {
-                                break;
-                            }
-                            let payload = conn.read_buf[HEADER_LEN..HEADER_LEN + len].to_vec();
-                            conn.read_buf.drain(..HEADER_LEN + len);
-                            events.push((device, payload));
-                        }
-                        TAG_RESIZE => {
-                            if flags != 0 || (len != 12 && len != 16) {
-                                disconnect = true;
-                                break;
-                            }
-                            if conn.read_buf.len() < HEADER_LEN + len {
-                                break;
-                            }
-                            let p = &conn.read_buf[HEADER_LEN..HEADER_LEN + len];
-                            let w = decode_u32(&p[0..4]);
-                            let h = decode_u32(&p[4..8]);
-                            let dpi = decode_u32(&p[8..12]);
-                            let refresh_hz = if len == 16 {
-                                decode_u32(&p[12..16])
-                            } else {
-                                60
-                            };
-                            conn.read_buf.drain(..HEADER_LEN + len);
-                            if !(320..=7680).contains(&w)
-                                || !(200..=4320).contains(&h)
-                                || !(48..=768).contains(&dpi)
-                                || !(24..=240).contains(&refresh_hz)
-                            {
-                                disconnect = true;
-                                break;
-                            }
-                            resizes.push((w, h, dpi, refresh_hz));
-                        }
-                        _ => {
-                            disconnect = true;
-                            break;
-                        }
-                    }
-                }
-            }
+            conn.out_queue.push_front(msg);
         }
-        if disconnect {
-            self.disconnect_streamer();
-            return Vec::new();
-        }
-        for (device, payload) in events {
-            self.forward_input(device, &payload);
-        }
-        resizes
     }
 
-    fn forward_input(&mut self, device: InputDevice, payload: &[u8]) {
-        let (stream, held) = match device {
-            InputDevice::Keyboard => (&mut self.keyboard_stream, &mut self.pressed_keys),
-            InputDevice::Tablet => (&mut self.mouse_stream, &mut self.pressed_buttons),
+    fn set_display_config(
+        &mut self,
+        width: u32,
+        height: u32,
+        dpi: u32,
+        refresh_hz: u32,
+    ) -> Vec<VirtioWrite> {
+        self.display_config = (width, height, dpi, refresh_hz);
+        self.enqueue_control(protocol::encode_display_config(width, height, dpi, refresh_hz).cast_no_fd())
+    }
+
+    fn import_dmabuf(&mut self, id: u64, dmabuf: &Dmabuf, fd: F) -> Vec<VirtioWrite> {
+        let writes = if self.streamer.is_some() {
+            self.enqueue_control(protocol::encode_import_dmabuf_with_fd(id, dmabuf, fd.clone()))
+        } else {
+            Vec::new()
         };
-        for chunk in payload.chunks_exact(8) {
-            let kind = u16::from_le_bytes([chunk[0], chunk[1]]);
-            let code = u16::from_le_bytes([chunk[2], chunk[3]]);
-            let value = i32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
-            if kind == 1 {
-                if value != 0 {
-                    held.insert(code);
-                } else {
-                    held.remove(&code);
-                }
-            }
-        }
-        write_virtio(stream, payload);
+        self.live_dmabufs
+            .insert(id, LiveDmabuf { info: *dmabuf, fd });
+        writes
     }
 
-    fn import_dmabuf(&mut self, id: u64, dmabuf: &Dmabuf, fd: BorrowedFd<'_>) -> io::Result<()> {
-        let live_fd = fd.try_clone_to_owned()?;
-        if self.streamer.is_some() {
-            let msg_fd = fd.try_clone_to_owned()?;
-            self.enqueue_control(protocol::encode_import_dmabuf(id, dmabuf, msg_fd));
-        }
-        self.live_dmabufs.insert(
-            id,
-            LiveDmabuf {
-                info: *dmabuf,
-                fd: live_fd,
-            },
-        );
-        Ok(())
-    }
-
-    fn frame_dmabuf(&mut self, display: u32, id: u64) -> io::Result<()> {
+    fn frame_dmabuf(&mut self, display: u32, id: u64, timestamp_ns: u64) -> io::Result<()> {
         if !self.live_dmabufs.contains_key(&id) {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("unknown DMA-BUF {id} on present"),
             ));
         }
-        let ts = monotonic_ns();
         self.live_scanouts.insert(
             display,
             LiveScanout::Dmabuf {
                 buf_id: id,
-                timestamp_ns: ts,
+                timestamp_ns,
             },
         );
         if let Some(conn) = &mut self.streamer {
             conn.pending_shm.remove(&display);
-            conn.pending_presents.insert(display, (id, ts));
+            conn.pending_presents.insert(display, (id, timestamp_ns));
         }
         Ok(())
     }
 
-    fn frame_shm(&mut self, display: u32, width: u32, height: u32, pixels: Vec<u8>) {
-        let ts = monotonic_ns();
+    fn frame_shm(
+        &mut self,
+        display: u32,
+        width: u32,
+        height: u32,
+        pixels: Vec<u8>,
+        timestamp_ns: u64,
+    ) {
         if let Some(conn) = &mut self.streamer {
             conn.pending_presents.remove(&display);
             conn.pending_shm
-                .insert(display, (width, height, ts, pixels.clone()));
+                .insert(display, (width, height, timestamp_ns, pixels.clone()));
         }
         self.live_scanouts.insert(
             display,
             LiveScanout::Shm {
                 width,
                 height,
-                timestamp_ns: ts,
+                timestamp_ns,
                 pixels,
             },
         );
@@ -454,7 +375,7 @@ impl BridgeState {
         self.live_cursor = Some(cursor);
     }
 
-    fn destroy_dmabuf(&mut self, id: u64) {
+    fn begin_destroy_dmabuf(&mut self, id: u64) -> Option<OutMsg<F>> {
         self.live_dmabufs.remove(&id);
         self.live_scanouts.retain(
             |_, s| !matches!(s, LiveScanout::Dmabuf { buf_id, .. } if *buf_id == id),
@@ -465,24 +386,261 @@ impl BridgeState {
         ) {
             self.live_cursor = Some(LiveCursor::Hidden);
         }
-        if let Some(conn) = &mut self.streamer {
-            conn.pending_presents.retain(|_, (buf_id, _)| *buf_id != id);
-            if matches!(
-                conn.pending_cursor,
-                Some(LiveCursor::Dmabuf { buf_id, .. }) if buf_id == id
-            ) {
-                conn.pending_cursor = Some(LiveCursor::Hidden);
+        let conn = self.streamer.as_mut()?;
+        conn.pending_presents.retain(|_, (buf_id, _)| *buf_id != id);
+        if matches!(
+            conn.pending_cursor,
+            Some(LiveCursor::Dmabuf { buf_id, .. }) if buf_id == id
+        ) {
+            conn.pending_cursor = Some(LiveCursor::Hidden);
+        }
+        Some(protocol::encode_destroy_dmabuf(id).cast_no_fd())
+    }
+
+    #[cfg(test)]
+    fn destroy_dmabuf(&mut self, id: u64) -> Vec<VirtioWrite> {
+        if let Some(msg) = self.begin_destroy_dmabuf(id) {
+            self.enqueue_control(msg)
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn begin_scanout_removed(&mut self, display: u32) -> Option<OutMsg<F>> {
+        self.live_scanouts.remove(&display);
+        let conn = self.streamer.as_mut()?;
+        conn.pending_presents.remove(&display);
+        conn.pending_shm.remove(&display);
+        Some(protocol::encode_scanout_removed(display).cast_no_fd())
+    }
+
+    #[cfg(test)]
+    fn scanout_removed(&mut self, display: u32) -> Vec<VirtioWrite> {
+        if let Some(msg) = self.begin_scanout_removed(display) {
+            self.enqueue_control(msg)
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn apply_input(&mut self, device: InputDevice, payload: &[u8]) -> VirtioWrite {
+        let held = match device {
+            InputDevice::Keyboard => &mut self.pressed_keys,
+            InputDevice::Tablet => &mut self.pressed_buttons,
+        };
+        for chunk in payload.chunks_exact(8) {
+            let kind = u16::from_le_bytes([chunk[0], chunk[1]]);
+            let code = u16::from_le_bytes([chunk[2], chunk[3]]);
+            let value = i32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+            if kind == 1 {
+                if value != 0 {
+                    held.insert(code);
+                } else {
+                    held.remove(&code);
+                }
             }
-            self.enqueue_control(protocol::encode_destroy_dmabuf(id));
+        }
+        VirtioWrite {
+            device,
+            bytes: payload.to_vec(),
+        }
+    }
+
+    fn feed_streamer_bytes(&mut self, chunk: &[u8]) -> StreamerFeedResult {
+        let mut out = StreamerFeedResult::default();
+        let Some(conn) = &mut self.streamer else {
+            return out;
+        };
+        conn.read_buf.extend_from_slice(chunk);
+        loop {
+            let buf = &self.streamer.as_ref().unwrap().read_buf;
+            match decode_streamer_command(buf) {
+                DecodeFrame::Incomplete => break,
+                DecodeFrame::Invalid(reason) => {
+                    eprintln!("vvv-bridge: invalid streamer frame ({reason}), disconnecting");
+                    out.resizes.clear();
+                    out.writes.extend(self.disconnect_streamer());
+                    out.disconnected = true;
+                    break;
+                }
+                DecodeFrame::Complete { value, consumed } => {
+                    self.streamer.as_mut().unwrap().read_buf.drain(..consumed);
+                    match value {
+                        StreamerCommand::Input { device, events } => {
+                            out.writes.push(self.apply_input(device, &events));
+                        }
+                        StreamerCommand::Resize {
+                            width,
+                            height,
+                            dpi,
+                            refresh_hz,
+                        } => {
+                            out.resizes.push((width, height, dpi, refresh_hz));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+struct BridgeState {
+    core: BridgeCore<SharedFd>,
+    mouse_stream: Option<UnixStream>,
+    keyboard_stream: Option<UnixStream>,
+    streamer_stream: Option<UnixStream>,
+}
+
+impl BridgeState {
+    fn new() -> Self {
+        Self {
+            core: BridgeCore::new(),
+            mouse_stream: None,
+            keyboard_stream: None,
+            streamer_stream: None,
+        }
+    }
+
+    fn apply_writes(&mut self, writes: Vec<VirtioWrite>) {
+        for w in writes {
+            let slot = match w.device {
+                InputDevice::Keyboard => &mut self.keyboard_stream,
+                InputDevice::Tablet => &mut self.mouse_stream,
+            };
+            write_virtio(slot, &w.bytes);
+        }
+    }
+
+    fn connect_streamer(&mut self, stream: UnixStream) -> io::Result<()> {
+        stream.set_nonblocking(true)?;
+        let writes = self.core.connect_streamer();
+        self.apply_writes(writes);
+        self.streamer_stream = Some(stream);
+        self.flush_streamer();
+        Ok(())
+    }
+
+    fn disconnect_streamer(&mut self) {
+        self.streamer_stream = None;
+        let writes = self.core.disconnect_streamer();
+        self.apply_writes(writes);
+    }
+
+    fn enqueue_control_flush<F>(&mut self, op: F)
+    where
+        F: FnOnce(&mut BridgeCore<SharedFd>) -> Vec<VirtioWrite>,
+    {
+        if self.core.is_connected() {
+            self.flush_streamer();
+        }
+        let writes = op(&mut self.core);
+        if !self.core.is_connected() {
+            self.streamer_stream = None;
+        }
+        self.apply_writes(writes);
+    }
+
+    fn flush_streamer(&mut self) {
+        let Some(stream) = &self.streamer_stream else {
+            return;
+        };
+        let res = (|| -> io::Result<()> {
+            while let Some(mut msg) = self.core.next_outbound() {
+                match protocol::send_msg_nonblocking(stream.as_fd(), &mut msg) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        self.core.requeue_outbound(msg);
+                        return Ok(());
+                    }
+                    Err(err) => return Err(err),
+                }
+            }
+            Ok(())
+        })();
+        if res.is_err() {
+            self.disconnect_streamer();
+        }
+    }
+
+    fn set_display_config(&mut self, width: u32, height: u32, dpi: u32, refresh_hz: u32) {
+        self.enqueue_control_flush(|core| core.set_display_config(width, height, dpi, refresh_hz));
+    }
+
+    fn read_streamer_input(&mut self) -> Vec<(u32, u32, u32, u32)> {
+        let mut tmp = [0u8; 4096];
+        let mut received = Vec::new();
+        let mut eof = false;
+        if let Some(stream) = &mut self.streamer_stream {
+            loop {
+                match stream.read(&mut tmp) {
+                    Ok(0) => {
+                        eof = true;
+                        break;
+                    }
+                    Ok(n) => received.extend_from_slice(&tmp[..n]),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => {
+                        eof = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if eof {
+            self.disconnect_streamer();
+            return Vec::new();
+        }
+        if received.is_empty() {
+            return Vec::new();
+        }
+        let res = self.core.feed_streamer_bytes(&received);
+        if res.disconnected {
+            self.streamer_stream = None;
+        }
+        self.apply_writes(res.writes);
+        res.resizes
+    }
+
+    #[cfg(test)]
+    fn forward_input(&mut self, device: InputDevice, payload: &[u8]) {
+        let write = self.core.apply_input(device, payload);
+        self.apply_writes(vec![write]);
+    }
+
+    fn import_dmabuf(&mut self, id: u64, dmabuf: &Dmabuf, fd: BorrowedFd<'_>) -> io::Result<()> {
+        let shared = SharedFd(Arc::new(fd.try_clone_to_owned()?));
+        self.enqueue_control_flush(|core| core.import_dmabuf(id, dmabuf, shared));
+        Ok(())
+    }
+
+    fn frame_dmabuf(&mut self, display: u32, id: u64) -> io::Result<()> {
+        self.core.frame_dmabuf(display, id, monotonic_ns())
+    }
+
+    fn frame_shm(&mut self, display: u32, width: u32, height: u32, pixels: Vec<u8>) {
+        self.core
+            .frame_shm(display, width, height, pixels, monotonic_ns());
+    }
+
+    fn cursor_dmabuf(&mut self, id: u64, x: i32, y: i32) -> io::Result<()> {
+        self.core.cursor_dmabuf(id, x, y)
+    }
+
+    fn cursor_shm(&mut self, width: u32, height: u32, pixels: &[u8], x: i32, y: i32) {
+        self.core.cursor_shm(width, height, pixels, x, y);
+    }
+
+    fn destroy_dmabuf(&mut self, id: u64) {
+        if let Some(msg) = self.core.begin_destroy_dmabuf(id) {
+            self.enqueue_control_flush(|core| core.enqueue_control(msg));
         }
     }
 
     fn scanout_removed(&mut self, display: u32) {
-        self.live_scanouts.remove(&display);
-        if let Some(conn) = &mut self.streamer {
-            conn.pending_presents.remove(&display);
-            conn.pending_shm.remove(&display);
-            self.enqueue_control(protocol::encode_scanout_removed(display));
+        if let Some(msg) = self.core.begin_scanout_removed(display) {
+            self.enqueue_control_flush(|core| core.enqueue_control(msg));
         }
     }
 }
@@ -498,9 +656,9 @@ fn write_virtio(slot: &mut Option<UnixStream>, bytes: &[u8]) {
     }
 }
 
-fn release_held(slot: &mut Option<UnixStream>, held: &mut BTreeSet<u16>) {
+fn build_release_packet(held: &mut BTreeSet<u16>) -> Option<Vec<u8>> {
     if held.is_empty() {
-        return;
+        return None;
     }
     let mut packet = Vec::with_capacity(held.len() * 8 + 8);
     for code in held.iter().copied() {
@@ -510,7 +668,7 @@ fn release_held(slot: &mut Option<UnixStream>, held: &mut BTreeSet<u16>) {
     }
     held.clear();
     packet.extend_from_slice(&[0u8; 8]); // SYN_REPORT
-    write_virtio(slot, &packet);
+    Some(packet)
 }
 
 struct BridgeSink {
@@ -602,7 +760,10 @@ pub fn run(session_dir: &Path, shm: bool, stop: &AtomicBool) -> Result<(), Box<d
     let mut vhost_gpu = VhostGpuServer::bind_with_backend(gpu_path.clone(), backend, shm)?;
 
     let state = Rc::new(RefCell::new(BridgeState::new()));
-    state.borrow_mut().display_config = vhost_gpu.display_config();
+    state
+        .borrow_mut()
+        .core
+        .set_initial_display_config(vhost_gpu.display_config());
     let mut sink = BridgeSink {
         state: state.clone(),
     };
@@ -635,13 +796,13 @@ pub fn run(session_dir: &Path, shm: bool, stop: &AtomicBool) -> Result<(), Box<d
             fds.push(PollFd::new(&mouse_listener, PollFlags::IN));
             fds.push(PollFd::new(&keyboard_listener, PollFlags::IN));
             fds.push(PollFd::new(&streamer_listener, PollFlags::IN));
-            let streamer_idx = st.streamer.as_ref().map(|conn| {
+            let streamer_idx = st.streamer_stream.as_ref().map(|stream| {
                 let idx = fds.len();
                 let mut flags = PollFlags::IN;
-                if conn.has_pending_output() {
+                if st.core.has_pending_output() {
                     flags |= PollFlags::OUT;
                 }
-                fds.push(PollFd::new(&conn.stream, flags));
+                fds.push(PollFd::new(stream, flags));
                 idx
             });
             if let Err(err) = poll(&mut fds, Some(&timeout)) {
@@ -700,7 +861,7 @@ pub fn run(session_dir: &Path, shm: bool, stop: &AtomicBool) -> Result<(), Box<d
                     Err(e) => return Err(e.into()),
                 }
             }
-            if streamer_out || st.streamer.as_ref().is_some_and(StreamerConn::has_pending_output) {
+            if streamer_out || st.core.has_pending_output() {
                 st.flush_streamer();
             }
         }
@@ -842,7 +1003,7 @@ mod tests {
 
         protocol::send_msg_blocking(rx.as_fd(), protocol::encode_resize(864, 1024, 192, 120))?;
         // Legacy 12-byte resize payload remains accepted with a 60 Hz default.
-        let mut legacy = protocol::OutMsg::new(TAG_RESIZE, 0, 12, None);
+        let mut legacy = protocol::OutMsg::new(protocol::TAG_RESIZE, 0, 12, None);
         legacy.bytes.extend_from_slice(&1280u32.to_le_bytes());
         legacy.bytes.extend_from_slice(&720u32.to_le_bytes());
         legacy.bytes.extend_from_slice(&96u32.to_le_bytes());
@@ -901,7 +1062,147 @@ mod tests {
         assert_eq!(n, 16);
         assert_eq!(&release[0..8], &[1, 0, 42, 0, 0, 0, 0, 0]);
         assert_eq!(&release[8..16], &[0; 8]);
-        assert!(st.pressed_keys.is_empty());
+        assert!(st.core.pressed_keys.is_empty());
         Ok(())
+    }
+
+    fn drain_core<F: Clone>(core: &mut BridgeCore<F>) -> Vec<OutMsg<F>> {
+        let mut out = Vec::new();
+        while let Some(msg) = core.next_outbound() {
+            out.push(msg);
+        }
+        out
+    }
+
+    #[test]
+    fn sans_io_bridge_core_replay_coalesce_partial_write_and_control_overflow() {
+        let mut core = BridgeCore::<u32>::new();
+        core.set_initial_display_config((1920, 1080, 144, 120));
+        let dmabuf = Dmabuf {
+            width: 1920,
+            height: 1080,
+            fourcc: u32::from_le_bytes(*b"AB24"),
+            stride: 7680,
+            offset: 0,
+            modifier: 42,
+        };
+        assert!(core.import_dmabuf(10, &dmabuf, 777).is_empty());
+        core.frame_dmabuf(0, 10, 10_000).unwrap();
+        core.cursor_dmabuf(10, 50, 60).unwrap();
+
+        // Connect replays display config, dmabuf import (cloned u32 fake fd), present, cursor.
+        assert!(core.connect_streamer().is_empty());
+        assert!(core.has_pending_output());
+        let msgs = drain_core(&mut core);
+        assert_eq!(msgs.len(), 4);
+        assert_eq!(msgs[0].bytes[0], protocol::TAG_DISPLAY_CONFIG);
+        assert_eq!(msgs[1].bytes[0], protocol::TAG_IMPORT_DMABUF);
+        assert_eq!(msgs[1].fd, Some(777));
+        assert_eq!(msgs[2].bytes[0], protocol::TAG_PRESENT);
+        assert_eq!(protocol::decode_u64(&msgs[2].bytes[protocol::HEADER_LEN + 12..]), 10_000);
+        assert_eq!(msgs[3].bytes[0], protocol::TAG_CURSOR_DMABUF);
+        assert!(!core.has_pending_output());
+
+        // Partial outbound write requeue stays ahead of coalesced presents.
+        core.frame_dmabuf(0, 10, 20_000).unwrap();
+        core.frame_dmabuf(0, 10, 30_000).unwrap();
+        let blocked = core.enqueue_control(protocol::encode_scanout_removed(1).cast_no_fd());
+        assert!(blocked.is_empty());
+        let mut first = core.next_outbound().unwrap();
+        assert_eq!(first.bytes[0], protocol::TAG_SCANOUT_REMOVED);
+        first.offset = 2;
+        core.requeue_outbound(first);
+        let resumed = core.next_outbound().unwrap();
+        assert_eq!((resumed.bytes[0], resumed.offset), (protocol::TAG_SCANOUT_REMOVED, 2));
+        let coalesced = drain_core(&mut core);
+        assert_eq!(coalesced.len(), 1);
+        assert_eq!(coalesced[0].bytes[0], protocol::TAG_PRESENT);
+        assert_eq!(
+            protocol::decode_u64(&coalesced[0].bytes[protocol::HEADER_LEN + 12..]),
+            30_000
+        );
+
+        // Destroying live dmabuf 10 purges its pending present and hides matching cursor.
+        core.frame_dmabuf(0, 10, 35_000).unwrap();
+        core.cursor_dmabuf(10, 1, 2).unwrap();
+        assert!(core.destroy_dmabuf(10).is_empty());
+        let after_destroy = drain_core(&mut core);
+        assert_eq!(
+            after_destroy.iter().map(|m| m.bytes[0]).collect::<Vec<_>>(),
+            vec![protocol::TAG_DESTROY_DMABUF, protocol::TAG_CURSOR_HIDE]
+        );
+
+        // Held keys + tablet buttons across MAX_CONTROL_QUEUE stall trigger disconnect + releases.
+        let key_down = [1u16.to_le_bytes(), 30u16.to_le_bytes(), 1u16.to_le_bytes(), 0u16.to_le_bytes()].concat();
+        let btn_down = [1u16.to_le_bytes(), 272u16.to_le_bytes(), 1u16.to_le_bytes(), 0u16.to_le_bytes()].concat();
+        let mut kframe = protocol::encode_input(InputDevice::Keyboard, &key_down).bytes;
+        kframe.extend_from_slice(&protocol::encode_input(InputDevice::Tablet, &btn_down).bytes);
+        // Feed byte-by-byte / split chunks to test incremental reassembly.
+        let split = kframe.len() / 2;
+        let f1 = core.feed_streamer_bytes(&kframe[..split]);
+        assert!(!f1.disconnected);
+        let f2 = core.feed_streamer_bytes(&kframe[split..]);
+        assert_eq!(f1.writes.len() + f2.writes.len(), 2);
+        assert!(core.pressed_keys.contains(&30));
+        assert!(core.pressed_buttons.contains(&272));
+
+        for _ in 0..MAX_CONTROL_QUEUE {
+            assert!(
+                core.enqueue_control(protocol::encode_scanout_removed(0).cast_no_fd())
+                    .is_empty()
+            );
+        }
+        let overflow_writes =
+            core.enqueue_control(protocol::encode_scanout_removed(0).cast_no_fd());
+        assert!(!core.is_connected());
+        assert_eq!(overflow_writes.len(), 2);
+        assert_eq!(overflow_writes[0].device, InputDevice::Keyboard);
+        assert_eq!(overflow_writes[1].device, InputDevice::Tablet);
+        assert!(core.pressed_keys.is_empty());
+        assert!(core.pressed_buttons.is_empty());
+    }
+
+    #[test]
+    fn sans_io_bridge_core_shm_cursor_and_malformed_streamer_disconnect() {
+        let mut core = BridgeCore::<u32>::new();
+        core.connect_streamer();
+        core.frame_shm(0, 2, 1, vec![0xaa; 8], 555);
+        core.cursor_shm(1, 1, &[1, 2, 3, 4], 9, -3);
+        let msgs = drain_core(&mut core);
+        assert_eq!(
+            msgs.iter().map(|m| m.bytes[0]).collect::<Vec<_>>(),
+            vec![
+                protocol::TAG_DISPLAY_CONFIG,
+                protocol::TAG_SHM_FRAME,
+                protocol::TAG_CURSOR_SHM,
+            ]
+        );
+        // Removing scanout clears pending SHM before next flush.
+        core.frame_shm(0, 2, 1, vec![0xbb; 8], 777);
+        assert!(core.scanout_removed(0).is_empty());
+        let after_rm = drain_core(&mut core);
+        assert_eq!(after_rm.len(), 1);
+        assert_eq!(after_rm[0].bytes[0], protocol::TAG_SCANOUT_REMOVED);
+
+        // Press key 45 then send malformed tag 250 -> disconnects and emits release write.
+        let mut combined = protocol::encode_input(
+            InputDevice::Keyboard,
+            &[1, 0, 45, 0, 1, 0, 0, 0],
+        )
+        .bytes;
+        combined.extend_from_slice(&protocol::encode_resize(1600, 900, 96, 60).bytes);
+        let ok = core.feed_streamer_bytes(&combined);
+        assert!(!ok.disconnected);
+        assert_eq!(ok.resizes, vec![(1600, 900, 96, 60)]);
+        assert_eq!(ok.writes.len(), 1);
+
+        let bad = [250u8, 0, 0, 0, 0, 0, 0, 0];
+        let fail = core.feed_streamer_bytes(&bad);
+        assert!(fail.disconnected);
+        assert!(fail.resizes.is_empty());
+        assert_eq!(fail.writes.len(), 1);
+        assert_eq!(fail.writes[0].device, InputDevice::Keyboard);
+        assert_eq!(&fail.writes[0].bytes[..8], &[1, 0, 45, 0, 0, 0, 0, 0]);
+        assert!(!core.is_connected());
     }
 }

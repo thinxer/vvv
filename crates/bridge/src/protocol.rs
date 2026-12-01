@@ -2,7 +2,7 @@
 use rustix::event::{PollFd, PollFlags, poll};
 use std::{
     io, mem,
-    os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd},
+    os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd},
     ptr,
 };
 use crate::Dmabuf;
@@ -43,15 +43,16 @@ impl InputDevice {
     }
 }
 
-/// Outgoing framed message queued on a non-blocking socket.
-pub struct OutMsg {
+/// Outgoing framed message queued on a non-blocking socket or sans-IO queue.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutMsg<F = OwnedFd> {
     pub bytes: Vec<u8>,
     pub offset: usize,
-    pub fd: Option<OwnedFd>,
+    pub fd: Option<F>,
 }
 
-impl OutMsg {
-    pub fn new(tag: u8, flags: u8, payload_len: usize, fd: Option<OwnedFd>) -> Self {
+impl<F> OutMsg<F> {
+    pub fn new(tag: u8, flags: u8, payload_len: usize, fd: Option<F>) -> Self {
         let mut bytes = Vec::with_capacity(HEADER_LEN + payload_len);
         bytes.push(tag);
         bytes.push(flags);
@@ -63,9 +64,18 @@ impl OutMsg {
             fd,
         }
     }
+
+    pub fn cast_no_fd<G>(self) -> OutMsg<G> {
+        debug_assert!(self.fd.is_none());
+        OutMsg {
+            bytes: self.bytes,
+            offset: self.offset,
+            fd: None,
+        }
+    }
 }
 
-pub fn encode_import_dmabuf(buf_id: u64, dmabuf: &Dmabuf, fd: OwnedFd) -> OutMsg {
+pub fn encode_import_dmabuf_with_fd<F>(buf_id: u64, dmabuf: &Dmabuf, fd: F) -> OutMsg<F> {
     let mut msg = OutMsg::new(TAG_IMPORT_DMABUF, 0, 36, Some(fd));
     msg.bytes.extend_from_slice(&buf_id.to_le_bytes());
     msg.bytes.extend_from_slice(&dmabuf.width.to_le_bytes());
@@ -75,6 +85,10 @@ pub fn encode_import_dmabuf(buf_id: u64, dmabuf: &Dmabuf, fd: OwnedFd) -> OutMsg
     msg.bytes.extend_from_slice(&dmabuf.offset.to_le_bytes());
     msg.bytes.extend_from_slice(&dmabuf.modifier.to_le_bytes());
     msg
+}
+
+pub fn encode_import_dmabuf(buf_id: u64, dmabuf: &Dmabuf, fd: OwnedFd) -> OutMsg {
+    encode_import_dmabuf_with_fd(buf_id, dmabuf, fd)
 }
 
 pub fn encode_destroy_dmabuf(buf_id: u64) -> OutMsg {
@@ -172,6 +186,92 @@ pub fn decode_header(hdr: &[u8; HEADER_LEN]) -> io::Result<(u8, u8, usize)> {
     Ok((tag, flags, len))
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum StreamerCommand {
+    Input { device: InputDevice, events: Vec<u8> },
+    Resize { width: u32, height: u32, dpi: u32, refresh_hz: u32 },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum DecodeFrame<T> {
+    Incomplete,
+    Complete { value: T, consumed: usize },
+    Invalid(String),
+}
+
+pub fn decode_streamer_command(buf: &[u8]) -> DecodeFrame<StreamerCommand> {
+    if buf.len() < HEADER_LEN {
+        return DecodeFrame::Incomplete;
+    }
+    let hdr: [u8; HEADER_LEN] = buf[..HEADER_LEN].try_into().unwrap();
+    let (tag, flags, len) = match decode_header(&hdr) {
+        Ok(parts) => parts,
+        Err(err) => return DecodeFrame::Invalid(err.to_string()),
+    };
+    match tag {
+        TAG_INPUT => {
+            if len == 0 || len > MAX_INPUT_PAYLOAD || len % 8 != 0 {
+                return DecodeFrame::Invalid(format!("invalid input payload length {len}"));
+            }
+            let Ok(device) = InputDevice::from_flags(flags) else {
+                return DecodeFrame::Invalid(format!("unknown input device flag {flags}"));
+            };
+            let Some(total) = HEADER_LEN.checked_add(len) else {
+                return DecodeFrame::Invalid("input length overflow".into());
+            };
+            if buf.len() < total {
+                return DecodeFrame::Incomplete;
+            }
+            DecodeFrame::Complete {
+                value: StreamerCommand::Input {
+                    device,
+                    events: buf[HEADER_LEN..total].to_vec(),
+                },
+                consumed: total,
+            }
+        }
+        TAG_RESIZE => {
+            if flags != 0 || (len != 12 && len != 16) {
+                return DecodeFrame::Invalid(format!(
+                    "invalid resize frame flags={flags} len={len}"
+                ));
+            }
+            let total = HEADER_LEN + len;
+            if buf.len() < total {
+                return DecodeFrame::Incomplete;
+            }
+            let p = &buf[HEADER_LEN..total];
+            let width = decode_u32(&p[0..4]);
+            let height = decode_u32(&p[4..8]);
+            let dpi = decode_u32(&p[8..12]);
+            let refresh_hz = if len == 16 {
+                decode_u32(&p[12..16])
+            } else {
+                60
+            };
+            if !(320..=7680).contains(&width)
+                || !(200..=4320).contains(&height)
+                || !(48..=768).contains(&dpi)
+                || !(24..=240).contains(&refresh_hz)
+            {
+                return DecodeFrame::Invalid(format!(
+                    "out-of-range resize {width}x{height}@{dpi}/{refresh_hz}Hz"
+                ));
+            }
+            DecodeFrame::Complete {
+                value: StreamerCommand::Resize {
+                    width,
+                    height,
+                    dpi,
+                    refresh_hz,
+                },
+                consumed: total,
+            }
+        }
+        other => DecodeFrame::Invalid(format!("unknown streamer tag {other}")),
+    }
+}
+
 #[repr(C)]
 union CmsgFdBuf {
     align: libc::cmsghdr,
@@ -181,7 +281,7 @@ union CmsgFdBuf {
 /// Send one framed message without blocking. Returns `Ok(true)` when completely sent,
 /// `Ok(false)` on `WouldBlock`. Clears `msg.fd` as soon as at least 1 byte is written so
 /// the FD is attached only to byte 0 of the message and never duplicated on partial writes.
-pub fn send_msg_nonblocking(fd: BorrowedFd<'_>, msg: &mut OutMsg) -> io::Result<bool> {
+pub fn send_msg_nonblocking<F: AsFd>(fd: BorrowedFd<'_>, msg: &mut OutMsg<F>) -> io::Result<bool> {
     while msg.offset < msg.bytes.len() {
         let slice = &msg.bytes[msg.offset..];
         let mut iov = libc::iovec {
@@ -194,7 +294,7 @@ pub fn send_msg_nonblocking(fd: BorrowedFd<'_>, msg: &mut OutMsg) -> io::Result<
         hdr.msg_iovlen = 1;
 
         let raw_attach = if msg.offset == 0 {
-            msg.fd.as_ref().map(AsRawFd::as_raw_fd)
+            msg.fd.as_ref().map(|f| f.as_fd().as_raw_fd())
         } else {
             None
         };
@@ -473,5 +573,88 @@ mod tests {
 
         assert!(read_frame(rx.as_fd())?.is_none());
         Ok(())
+    }
+
+    #[test]
+    fn decode_streamer_command_handles_incomplete_valid_and_invalid_frames() {
+        assert_eq!(decode_streamer_command(&[TAG_INPUT, 0, 0]), DecodeFrame::Incomplete);
+
+        let inp = encode_input(InputDevice::Tablet, &[1, 0, 16, 1, 1, 0, 0, 0]);
+        assert_eq!(
+            decode_streamer_command(&inp.bytes[..HEADER_LEN + 4]),
+            DecodeFrame::Incomplete
+        );
+        let mut concatenated = inp.bytes.clone();
+        concatenated.extend_from_slice(&encode_resize(1920, 1080, 144, 120).bytes);
+        assert_eq!(
+            decode_streamer_command(&concatenated),
+            DecodeFrame::Complete {
+                value: StreamerCommand::Input {
+                    device: InputDevice::Tablet,
+                    events: vec![1, 0, 16, 1, 1, 0, 0, 0],
+                },
+                consumed: HEADER_LEN + 8,
+            }
+        );
+        assert_eq!(
+            decode_streamer_command(&concatenated[HEADER_LEN + 8..]),
+            DecodeFrame::Complete {
+                value: StreamerCommand::Resize {
+                    width: 1920,
+                    height: 1080,
+                    dpi: 144,
+                    refresh_hz: 120,
+                },
+                consumed: HEADER_LEN + 16,
+            }
+        );
+
+        // Legacy 12-byte resize defaults refresh_hz to 60.
+        let mut legacy = OutMsg::<()>::new(TAG_RESIZE, 0, 12, None);
+        legacy.bytes.extend_from_slice(&1280u32.to_le_bytes());
+        legacy.bytes.extend_from_slice(&720u32.to_le_bytes());
+        legacy.bytes.extend_from_slice(&96u32.to_le_bytes());
+        assert_eq!(
+            decode_streamer_command(&legacy.bytes),
+            DecodeFrame::Complete {
+                value: StreamerCommand::Resize {
+                    width: 1280,
+                    height: 720,
+                    dpi: 96,
+                    refresh_hz: 60,
+                },
+                consumed: HEADER_LEN + 12,
+            }
+        );
+
+        // Reject invalid input sizes, unknown device flag, bad resize ranges/len, unknown tag.
+        assert!(matches!(
+            decode_streamer_command(&OutMsg::<()>::new(TAG_INPUT, 0, 0, None).bytes),
+            DecodeFrame::Invalid(_)
+        ));
+        assert!(matches!(
+            decode_streamer_command(&OutMsg::<()>::new(TAG_INPUT, 0, MAX_INPUT_PAYLOAD + 8, None).bytes),
+            DecodeFrame::Invalid(_)
+        ));
+        assert!(matches!(
+            decode_streamer_command(&OutMsg::<()>::new(TAG_INPUT, 0, 7, None).bytes),
+            DecodeFrame::Invalid(_)
+        ));
+        assert!(matches!(
+            decode_streamer_command(&OutMsg::<()>::new(TAG_INPUT, 9, 8, None).bytes),
+            DecodeFrame::Invalid(_)
+        ));
+        assert!(matches!(
+            decode_streamer_command(&encode_resize(100, 720, 96, 60).bytes),
+            DecodeFrame::Invalid(_)
+        ));
+        assert!(matches!(
+            decode_streamer_command(&OutMsg::<()>::new(TAG_RESIZE, 1, 16, None).bytes),
+            DecodeFrame::Invalid(_)
+        ));
+        assert!(matches!(
+            decode_streamer_command(&OutMsg::<()>::new(99, 0, 0, None).bytes),
+            DecodeFrame::Invalid(_)
+        ));
     }
 }

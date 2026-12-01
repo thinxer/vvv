@@ -27,23 +27,32 @@ struct VringUsedElem {
     len: u32,
 }
 
+enum RegionBacking {
+    Mmap { ptr: NonNull<u8>, len: usize },
+    Heap { ptr: *mut u8, len: usize, cap: usize },
+}
+
 pub struct MemoryRegion {
     pub guest_phys_addr: u64,
     pub memory_size: u64,
     pub user_addr: u64,
-    mmap_ptr: NonNull<u8>,
-    mmap_len: usize,
+    backing: RegionBacking,
     region_ptr: *mut u8,
 }
 
-// SAFETY: Mappings remain valid for the lifetime of MemoryRegion and are only accessed
-// from the vhost-user device thread owning GuestMemory.
+// SAFETY: Mappings/allocations remain valid for the lifetime of MemoryRegion and are only
+// accessed from the vhost-user device thread owning GuestMemory.
 unsafe impl Send for MemoryRegion {}
 
 impl Drop for MemoryRegion {
     fn drop(&mut self) {
-        unsafe {
-            libc::munmap(self.mmap_ptr.as_ptr().cast(), self.mmap_len);
+        match self.backing {
+            RegionBacking::Mmap { ptr, len } => unsafe {
+                libc::munmap(ptr.as_ptr().cast(), len);
+            },
+            RegionBacking::Heap { ptr, len, cap } => unsafe {
+                drop(Vec::from_raw_parts(ptr, len, cap));
+            },
         }
     }
 }
@@ -103,9 +112,36 @@ impl GuestMemory {
                 guest_phys_addr: gpa,
                 memory_size: size,
                 user_addr,
-                mmap_ptr,
-                mmap_len: map_len,
+                backing: RegionBacking::Mmap {
+                    ptr: mmap_ptr,
+                    len: map_len,
+                },
                 region_ptr,
+            });
+        }
+        Ok(Self { regions })
+    }
+
+    pub fn from_in_memory_regions(specs: &[(u64, usize, u64)]) -> io::Result<Self> {
+        let mut regions = Vec::with_capacity(specs.len());
+        for &(gpa, size, user_addr) in specs {
+            if size == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "zero-sized guest memory region",
+                ));
+            }
+            let mut buf = vec![0u8; size];
+            let ptr = buf.as_mut_ptr();
+            let len = buf.len();
+            let cap = buf.capacity();
+            std::mem::forget(buf);
+            regions.push(MemoryRegion {
+                guest_phys_addr: gpa,
+                memory_size: size as u64,
+                user_addr,
+                backing: RegionBacking::Heap { ptr, len, cap },
+                region_ptr: ptr,
             });
         }
         Ok(Self { regions })
@@ -727,5 +763,81 @@ mod tests {
         let resp = mem.gpa_to_ptr_mut(0x1000_5000, 64).unwrap();
         assert_eq!(unsafe { std::slice::from_raw_parts(resp, 3) }, b"OK!");
         assert_eq!(unsafe { std::slice::from_raw_parts(resp.add(0x20), 4) }, b"DONE");
+    }
+
+    #[test]
+    fn in_memory_regions_translation_and_vring_roundtrip() {
+        assert!(GuestMemory::from_in_memory_regions(&[(0x1000, 0, 0x2000)]).is_err());
+
+        // Two adjacent GPA regions (16 KiB + 16 KiB) mapped at distinct HVAs.
+        let mem = GuestMemory::from_in_memory_regions(&[
+            (0x1000_0000, 16384, 0x7f00_0000_0000),
+            (0x1000_4000, 16384, 0x7f00_1000_0000),
+        ])
+        .unwrap();
+        assert!(!mem.is_empty());
+
+        // Cross-region single-region gpa_to_ptr_mut fails, while read_gpa bridges across boundary.
+        assert!(mem.gpa_to_ptr_mut(0x1000_3ff8, 16).is_none());
+        let p0 = mem.gpa_to_ptr_mut(0x1000_3ff8, 8).unwrap();
+        let p1 = mem.gpa_to_ptr_mut(0x1000_4000, 8).unwrap();
+        unsafe {
+            ptr::copy_nonoverlapping(b"ABCDEFGH".as_ptr(), p0, 8);
+            ptr::copy_nonoverlapping(b"IJKLMNOP".as_ptr(), p1, 8);
+        }
+        let mut bridged = [0u8; 16];
+        mem.read_gpa(0x1000_3ff8, &mut bridged).unwrap();
+        assert_eq!(&bridged, b"ABCDEFGHIJKLMNOP");
+
+        // In-memory SplitVring roundtrip using HVA/GPA inside region 0 & region 1.
+        let mut vq = SplitVring::default();
+        vq.size = 8;
+        vq.set_addrs(
+            &mem,
+            0x7f00_0000_0000,
+            0x7f00_0000_2000,
+            0x7f00_0000_1000,
+        )
+        .unwrap();
+        vq.enabled = true;
+
+        let req_ptr = mem.gpa_to_ptr_mut(0x1000_4100, 12).unwrap();
+        unsafe { ptr::copy_nonoverlapping(b"in_mem_vring".as_ptr(), req_ptr, 12) };
+        let desc_base = mem.hva_to_ptr_mut(0x7f00_0000_0000, 128).unwrap().cast::<VringDesc>();
+        unsafe {
+            ptr::write(
+                desc_base.add(0),
+                VringDesc {
+                    addr: 0x1000_4100,
+                    len: 12,
+                    flags: VRING_DESC_F_NEXT,
+                    next: 1,
+                },
+            );
+            ptr::write(
+                desc_base.add(1),
+                VringDesc {
+                    addr: 0x1000_4200,
+                    len: 16,
+                    flags: VRING_DESC_F_WRITE,
+                    next: 0,
+                },
+            );
+            let avail_ptr = mem.hva_to_ptr_mut(0x7f00_0000_1000, 32).unwrap();
+            ptr::write(avail_ptr.add(4).cast::<u16>(), 0u16);
+            (&*avail_ptr.add(2).cast::<AtomicU16>()).store(1, Ordering::Release);
+        }
+
+        let chain = vq.pop_avail(&mem).unwrap().unwrap();
+        let (mut r, mut w) = chain.split();
+        let mut got = [0u8; 12];
+        r.read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"in_mem_vring");
+        w.write_all(b"OK").unwrap();
+        vq.push_used(chain.head, w.written());
+
+        let used_ptr = mem.hva_to_ptr_mut(0x7f00_0000_2000, 32).unwrap();
+        let used_idx = unsafe { (&*used_ptr.add(2).cast::<AtomicU16>()).load(Ordering::Acquire) };
+        assert_eq!(used_idx, 1);
     }
 }

@@ -3,7 +3,7 @@
 use crate::backend::{BlobFdType, CreateBlobArgs, VIRGL_RENDERER_FENCE_FLAG_MERGEABLE, VenusBackend, VirglBox};
 use crate::edid::build_edid;
 use crate::protocol::*;
-use crate::vhost::{BackendReqClient, VhostHandler};
+use crate::vhost::{BackendReq, VhostHandler};
 use crate::vring::{DescChain, GuestMemory, Reader, SplitVring, Writer};
 use std::collections::HashMap;
 use std::io;
@@ -234,7 +234,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
         height: u32,
         dpi: u32,
         refresh_rate: u32,
-        backend_req: Option<&BackendReqClient>,
+        backend_req: Option<&dyn BackendReq>,
     ) -> io::Result<()> {
         self.width = width;
         self.height = height;
@@ -249,7 +249,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
 
     pub fn reset_device(
         &mut self,
-        backend_req: Option<&BackendReqClient>,
+        backend_req: Option<&dyn BackendReq>,
         sink: &mut impl DisplaySink,
     ) {
         self.pending_fences.clear();
@@ -281,7 +281,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
         &mut self,
         mem: &GuestMemory,
         ctrlq: &mut SplitVring,
-        backend_req: Option<&BackendReqClient>,
+        backend_req: Option<&dyn BackendReq>,
         sink: &mut impl DisplaySink,
     ) -> io::Result<()> {
         let mut completed_any = false;
@@ -377,7 +377,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
         chain: DescChain,
         mem: &GuestMemory,
         ctrlq: &mut SplitVring,
-        backend_req: Option<&BackendReqClient>,
+        backend_req: Option<&dyn BackendReq>,
         sink: &mut impl DisplaySink,
     ) -> bool {
         let head = chain.head;
@@ -465,7 +465,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
         hdr: &VirtioGpuCtrlHdr,
         reader: &mut Reader<'_>,
         mem: &GuestMemory,
-        backend_req: Option<&BackendReqClient>,
+        backend_req: Option<&dyn BackendReq>,
         sink: &mut impl DisplaySink,
     ) -> GpuReply {
         match hdr.type_ {
@@ -719,7 +719,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
     fn cmd_unref(
         &mut self,
         res_id: u32,
-        backend_req: Option<&BackendReqClient>,
+        backend_req: Option<&dyn BackendReq>,
         sink: &mut impl DisplaySink,
     ) -> GpuReply {
         let Some(res) = self.resources.remove(&res_id) else {
@@ -1062,7 +1062,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
     fn cmd_map_blob(
         &mut self,
         cmd: &VirtioGpuResourceMapBlob,
-        backend_req: Option<&BackendReqClient>,
+        backend_req: Option<&dyn BackendReq>,
     ) -> GpuReply {
         let Some(Resource::Blob(blob)) = self.resources.get(&cmd.resource_id) else {
             return GpuReply::Err(VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID);
@@ -1103,7 +1103,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
     fn cmd_unmap_blob(
         &mut self,
         res_id: u32,
-        backend_req: Option<&BackendReqClient>,
+        backend_req: Option<&dyn BackendReq>,
     ) -> GpuReply {
         let Some(Resource::Blob(blob)) = self.resources.get_mut(&res_id) else {
             return GpuReply::Err(VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID);
@@ -1307,7 +1307,7 @@ impl<B: VenusBackend, S: DisplaySink> VhostHandler for VhostDeviceAdapter<'_, B,
         self.dev.events_read &= !mask;
     }
 
-    fn reset(&mut self, backend_req: Option<&BackendReqClient>) {
+    fn reset(&mut self, backend_req: Option<&dyn BackendReq>) {
         self.dev.reset_device(backend_req, self.sink);
     }
 }
@@ -1433,6 +1433,11 @@ mod tests {
         fences_created: Vec<(u32, u32, u32, u64)>,
         unreffed: Vec<u32>,
         dmabufs: HashMap<u32, OwnedFd>,
+        ctxs_created: Vec<(u32, u32, Vec<u8>)>,
+        ctxs_destroyed: Vec<u32>,
+        attached: Vec<(u32, u32)>,
+        detached: Vec<(u32, u32)>,
+        submits: Vec<(u32, Vec<u32>, Vec<u64>)>,
     }
 
     impl MockBackend {
@@ -1442,6 +1447,11 @@ mod tests {
                 fences_created: Vec::new(),
                 unreffed: Vec::new(),
                 dmabufs: HashMap::new(),
+                ctxs_created: Vec::new(),
+                ctxs_destroyed: Vec::new(),
+                attached: Vec::new(),
+                detached: Vec::new(),
+                submits: Vec::new(),
             }
         }
     }
@@ -1459,13 +1469,21 @@ mod tests {
         fn fill_caps(&self, _capset_id: u32, _version: u32, out: &mut [u8]) {
             out[..4].copy_from_slice(&4u32.to_le_bytes());
         }
-        fn ctx_create(&mut self, _ctx_id: u32, _ctx_flags: u32, _name: &[u8]) -> Result<(), i32> {
+        fn ctx_create(&mut self, ctx_id: u32, ctx_flags: u32, name: &[u8]) -> Result<(), i32> {
+            self.ctxs_created.push((ctx_id, ctx_flags, name.to_vec()));
             Ok(())
         }
-        fn ctx_destroy(&mut self, _ctx_id: u32) {}
-        fn ctx_attach_resource(&mut self, _ctx_id: u32, _res_id: u32) {}
-        fn ctx_detach_resource(&mut self, _ctx_id: u32, _res_id: u32) {}
-        fn submit_cmd(&mut self, _ctx_id: u32, _cmd: &[u32], _f: &[u64]) -> Result<(), i32> {
+        fn ctx_destroy(&mut self, ctx_id: u32) {
+            self.ctxs_destroyed.push(ctx_id);
+        }
+        fn ctx_attach_resource(&mut self, ctx_id: u32, res_id: u32) {
+            self.attached.push((ctx_id, res_id));
+        }
+        fn ctx_detach_resource(&mut self, ctx_id: u32, res_id: u32) {
+            self.detached.push((ctx_id, res_id));
+        }
+        fn submit_cmd(&mut self, ctx_id: u32, cmd: &[u32], f: &[u64]) -> Result<(), i32> {
+            self.submits.push((ctx_id, cmd.to_vec(), f.to_vec()));
             Ok(())
         }
         fn create_blob(&mut self, args: &CreateBlobArgs) -> Result<(), i32> {
@@ -1816,5 +1834,510 @@ mod tests {
         let resp: VirtioGpuRespGetEdid = read_pod(resp_bytes).unwrap();
         assert_eq!(resp.hdr.type_, VIRTIO_GPU_RESP_OK_EDID);
         assert_eq!(&resp.edid[..256], &build_edid(864, 1024, 192, 120));
+    }
+
+    #[derive(Default)]
+    struct MockBackendReq {
+        maps: std::sync::Mutex<Vec<(u8, u64, u64, bool)>>,
+        unmaps: std::sync::Mutex<Vec<(u8, u64, u64)>>,
+        config_changes: std::sync::Mutex<usize>,
+    }
+
+    impl BackendReq for MockBackendReq {
+        fn shmem_map(
+            &self,
+            shmid: u8,
+            shm_offset: u64,
+            len: u64,
+            _fd: BorrowedFd<'_>,
+            writable: bool,
+        ) -> io::Result<()> {
+            self.maps.lock().unwrap().push((shmid, shm_offset, len, writable));
+            Ok(())
+        }
+
+        fn shmem_unmap(&self, shmid: u8, shm_offset: u64, len: u64) -> io::Result<()> {
+            self.unmaps.lock().unwrap().push((shmid, shm_offset, len));
+            Ok(())
+        }
+
+        fn config_change(&self) -> io::Result<()> {
+            *self.config_changes.lock().unwrap() += 1;
+            Ok(())
+        }
+    }
+
+    fn enqueue_vring_req(
+        mem: &GuestMemory,
+        vq: &SplitVring,
+        slot: u16,
+        req: &[u8],
+        resp_len: u32,
+        avail_count: u16,
+    ) -> u64 {
+        let req_gpa = 0x1000_4000 + u64::from(slot) * 0x400;
+        let resp_gpa = req_gpa + 0x200;
+        let p_req = mem.gpa_to_ptr_mut(req_gpa, req.len()).unwrap();
+        let desc_base = mem
+            .hva_to_ptr_mut(vq.desc_addr, usize::from(vq.size) * 16)
+            .unwrap()
+            .cast::<crate::vring::VringDesc>();
+        let d0 = slot * 2;
+        let d1 = slot * 2 + 1;
+        unsafe {
+            ptr::copy_nonoverlapping(req.as_ptr(), p_req, req.len());
+            ptr::write(
+                desc_base.add(usize::from(d0)),
+                crate::vring::VringDesc {
+                    addr: req_gpa,
+                    len: req.len() as u32,
+                    flags: crate::vring::VRING_DESC_F_NEXT,
+                    next: d1,
+                },
+            );
+            ptr::write(
+                desc_base.add(usize::from(d1)),
+                crate::vring::VringDesc {
+                    addr: resp_gpa,
+                    len: resp_len,
+                    flags: crate::vring::VRING_DESC_F_WRITE,
+                    next: 0,
+                },
+            );
+            let avail_ptr = mem.hva_to_ptr_mut(vq.avail_addr, 64).unwrap();
+            ptr::write(avail_ptr.add(4 + usize::from(slot) * 2).cast::<u16>(), d0);
+            (&*avail_ptr.add(2).cast::<std::sync::atomic::AtomicU16>())
+                .store(avail_count, std::sync::atomic::Ordering::Release);
+        }
+        resp_gpa
+    }
+
+    fn used_idx(mem: &GuestMemory, used_hva: u64) -> u16 {
+        let p = mem.hva_to_ptr_mut(used_hva, 64).unwrap();
+        unsafe { (&*p.add(2).cast::<std::sync::atomic::AtomicU16>()).load(std::sync::atomic::Ordering::Acquire) }
+    }
+
+    #[test]
+    fn in_memory_ctrlq_and_cursorq_cover_venus_blobs_fences_and_reset() {
+        let mem = GuestMemory::from_in_memory_regions(&[(0x1000_0000, 128 * 1024, 0x7f00_0000_0000)])
+            .unwrap();
+        let mut ctrlq = SplitVring::default();
+        ctrlq.size = 32;
+        ctrlq
+            .set_addrs(&mem, 0x7f00_0000_0000, 0x7f00_0000_2000, 0x7f00_0000_1000)
+            .unwrap();
+        ctrlq.enabled = true;
+
+        let mut cursorq = SplitVring::default();
+        cursorq.size = 8;
+        cursorq
+            .set_addrs(&mem, 0x7f00_0000_a000, 0x7f00_0000_c000, 0x7f00_0000_b000)
+            .unwrap();
+        cursorq.enabled = true;
+
+        let mut dev = VirtioGpuDevice::new(MockBackend::new(), false);
+        let reqs = MockBackendReq::default();
+        let mut sink = TestSink::default();
+        let mut slot = 0u16;
+        fn submit(
+            mem: &GuestMemory,
+            ctrlq: &mut SplitVring,
+            slot: &mut u16,
+            dev: &mut VirtioGpuDevice<MockBackend>,
+            reqs: &MockBackendReq,
+            sink: &mut TestSink,
+            bytes: &[u8],
+            rlen: u32,
+        ) -> Vec<u8> {
+            let s = *slot;
+            *slot += 1;
+            let rgpa = enqueue_vring_req(mem, ctrlq, s, bytes, rlen, *slot);
+            dev.process_ctrlq(mem, ctrlq, Some(reqs), sink).unwrap();
+            unsafe {
+                std::slice::from_raw_parts(mem.gpa_to_ptr_mut(rgpa, rlen as usize).unwrap(), rlen as usize)
+                    .to_vec()
+            }
+        }
+
+        // 1. GET_DISPLAY_INFO, GET_CAPSET_INFO, GET_CAPSET
+        let r = submit(
+            &mem,
+            &mut ctrlq,
+            &mut slot,
+            &mut dev,
+            &reqs,
+            &mut sink,
+            as_pod_bytes(&VirtioGpuCtrlHdr {
+                type_: VIRTIO_GPU_CMD_GET_DISPLAY_INFO,
+                ..Default::default()
+            }),
+            size_of::<VirtioGpuRespDisplayInfo>() as u32,
+        );
+        let di: VirtioGpuRespDisplayInfo = read_pod(&r).unwrap();
+        assert_eq!(di.hdr.type_, VIRTIO_GPU_RESP_OK_DISPLAY_INFO);
+        assert_eq!((di.pmodes[0].r.width, di.pmodes[0].r.height), (1280, 720));
+
+        let r = submit(
+            &mem,
+            &mut ctrlq,
+            &mut slot,
+            &mut dev,
+            &reqs,
+            &mut sink,
+            as_pod_bytes(&VirtioGpuGetCapsetInfo {
+                hdr: VirtioGpuCtrlHdr {
+                    type_: VIRTIO_GPU_CMD_GET_CAPSET_INFO,
+                    ..Default::default()
+                },
+                capset_index: 0,
+                padding: 0,
+            }),
+            size_of::<VirtioGpuRespCapsetInfo>() as u32,
+        );
+        let ci: VirtioGpuRespCapsetInfo = read_pod(&r).unwrap();
+        assert_eq!((ci.capset_id, ci.capset_max_size), (VIRTIO_GPU_CAPSET_VENUS, 64));
+
+        let r = submit(
+            &mem,
+            &mut ctrlq,
+            &mut slot,
+            &mut dev,
+            &reqs,
+            &mut sink,
+            as_pod_bytes(&VirtioGpuGetCapset {
+                hdr: VirtioGpuCtrlHdr {
+                    type_: VIRTIO_GPU_CMD_GET_CAPSET,
+                    ..Default::default()
+                },
+                capset_id: VIRTIO_GPU_CAPSET_VENUS,
+                capset_version: 0,
+            }),
+            24 + 64,
+        );
+        assert_eq!(read_pod::<VirtioGpuCtrlHdr>(&r).unwrap().type_, VIRTIO_GPU_RESP_OK_CAPSET);
+        assert_eq!(u32::from_le_bytes(r[24..28].try_into().unwrap()), 4);
+
+        // 2. CTX_CREATE, RESOURCE_CREATE_BLOB, CTX_ATTACH_RESOURCE, MAP_BLOB, ASSIGN_UUID
+        let mut ctx_cmd = VirtioGpuCtxCreate {
+            hdr: VirtioGpuCtrlHdr {
+                type_: VIRTIO_GPU_CMD_CTX_CREATE,
+                ctx_id: 5,
+                ..Default::default()
+            },
+            nlen: 4,
+            context_init: VIRTIO_GPU_CAPSET_VENUS,
+            debug_name: [0; 64],
+        };
+        ctx_cmd.debug_name[..4].copy_from_slice(b"test");
+        let r = submit(&mem, &mut ctrlq, &mut slot, &mut dev, &reqs, &mut sink, as_pod_bytes(&ctx_cmd), 24);
+        assert_eq!(read_pod::<VirtioGpuCtrlHdr>(&r).unwrap().type_, VIRTIO_GPU_RESP_OK_NODATA);
+        assert_eq!(dev.backend.ctxs_created.len(), 1);
+
+        let create_blob = VirtioGpuResourceCreateBlob {
+            hdr: VirtioGpuCtrlHdr {
+                type_: VIRTIO_GPU_CMD_RESOURCE_CREATE_BLOB,
+                ctx_id: 5,
+                ..Default::default()
+            },
+            resource_id: 11,
+            blob_mem: VIRTIO_GPU_BLOB_MEM_HOST3D,
+            blob_flags: VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE | VIRTIO_GPU_BLOB_FLAG_USE_SHAREABLE,
+            nr_entries: 0,
+            blob_id: 1,
+            size: 4096,
+        };
+        let r = submit(&mem, &mut ctrlq, &mut slot, &mut dev, &reqs, &mut sink, as_pod_bytes(&create_blob), 24);
+        assert_eq!(read_pod::<VirtioGpuCtrlHdr>(&r).unwrap().type_, VIRTIO_GPU_RESP_OK_NODATA);
+
+        let r = submit(
+            &mem,
+            &mut ctrlq,
+            &mut slot,
+            &mut dev,
+            &reqs,
+            &mut sink,
+            as_pod_bytes(&VirtioGpuCtxResource {
+                hdr: VirtioGpuCtrlHdr {
+                    type_: VIRTIO_GPU_CMD_CTX_ATTACH_RESOURCE,
+                    ctx_id: 5,
+                    ..Default::default()
+                },
+                resource_id: 11,
+                padding: 0,
+            }),
+            24,
+        );
+        assert_eq!(read_pod::<VirtioGpuCtrlHdr>(&r).unwrap().type_, VIRTIO_GPU_RESP_OK_NODATA);
+        assert_eq!(dev.backend.attached, vec![(5, 11)]);
+
+        let r = submit(
+            &mem,
+            &mut ctrlq,
+            &mut slot,
+            &mut dev,
+            &reqs,
+            &mut sink,
+            as_pod_bytes(&VirtioGpuResourceMapBlob {
+                hdr: VirtioGpuCtrlHdr {
+                    type_: VIRTIO_GPU_CMD_RESOURCE_MAP_BLOB,
+                    ..Default::default()
+                },
+                resource_id: 11,
+                padding: 0,
+                offset: 0x2000,
+            }),
+            size_of::<VirtioGpuRespMapInfo>() as u32,
+        );
+        let mi: VirtioGpuRespMapInfo = read_pod(&r).unwrap();
+        assert_eq!((mi.hdr.type_, mi.map_info), (VIRTIO_GPU_RESP_OK_MAP_INFO, 1));
+        assert_eq!(*reqs.maps.lock().unwrap(), vec![(VIRTIO_GPU_SHM_ID_HOST_VISIBLE, 0x2000, 4096, true)]);
+
+        let r = submit(
+            &mem,
+            &mut ctrlq,
+            &mut slot,
+            &mut dev,
+            &reqs,
+            &mut sink,
+            as_pod_bytes(&VirtioGpuResourceAssignUuid {
+                hdr: VirtioGpuCtrlHdr {
+                    type_: VIRTIO_GPU_CMD_RESOURCE_ASSIGN_UUID,
+                    ..Default::default()
+                },
+                resource_id: 11,
+                padding: 0,
+            }),
+            size_of::<VirtioGpuRespResourceUuid>() as u32,
+        );
+        let uuid_resp: VirtioGpuRespResourceUuid = read_pod(&r).unwrap();
+        assert_eq!(uuid_resp.hdr.type_, VIRTIO_GPU_RESP_OK_RESOURCE_UUID);
+        assert_eq!(&uuid_resp.uuid[12..16], &11u32.to_be_bytes());
+
+        // 3. SUBMIT_3D with async ring fence defers completion until retire_fences
+        let used_before = used_idx(&mem, ctrlq.used_addr);
+        let mut sub_cmd = Vec::from(as_pod_bytes(&VirtioGpuCmdSubmit {
+            hdr: VirtioGpuCtrlHdr {
+                type_: VIRTIO_GPU_CMD_SUBMIT_3D,
+                flags: VIRTIO_GPU_FLAG_FENCE | VIRTIO_GPU_FLAG_INFO_RING_IDX,
+                fence_id: 42,
+                ctx_id: 5,
+                ring_idx: 2,
+                padding: [0; 3],
+            },
+            size: 16,
+            num_in_fences: 1,
+        }));
+        sub_cmd.extend_from_slice(&99u64.to_le_bytes()); // 1 in_fence
+        for w in [1u32, 2, 3, 4] {
+            sub_cmd.extend_from_slice(&w.to_le_bytes());
+        }
+        let s = slot;
+        slot += 1;
+        enqueue_vring_req(&mem, &ctrlq, s, &sub_cmd, 24, slot);
+        dev.process_ctrlq(&mem, &mut ctrlq, Some(&reqs), &mut sink).unwrap();
+        assert_eq!(used_idx(&mem, ctrlq.used_addr), used_before);
+        assert_eq!(dev.backend.submits, vec![(5, vec![1, 2, 3, 4], vec![99])]);
+        assert_eq!(dev.backend.fences_created, vec![(5, 1, 2, 42)]);
+
+        dev.backend.retired.push(RetiredFence {
+            ctx_id: 5,
+            ring_idx: 2,
+            fence_id: 42,
+        });
+        assert!(dev.retire_fences(&mut ctrlq));
+        assert_eq!(used_idx(&mem, ctrlq.used_addr), used_before + 1);
+
+        // 4. UNMAP_BLOB, CTX_DETACH_RESOURCE, UNREF, CTX_DESTROY
+        let r = submit(
+            &mem,
+            &mut ctrlq,
+            &mut slot,
+            &mut dev,
+            &reqs,
+            &mut sink,
+            as_pod_bytes(&VirtioGpuResourceUnmapBlob {
+                hdr: VirtioGpuCtrlHdr {
+                    type_: VIRTIO_GPU_CMD_RESOURCE_UNMAP_BLOB,
+                    ..Default::default()
+                },
+                resource_id: 11,
+                padding: 0,
+            }),
+            24,
+        );
+        assert_eq!(read_pod::<VirtioGpuCtrlHdr>(&r).unwrap().type_, VIRTIO_GPU_RESP_OK_NODATA);
+        assert_eq!(*reqs.unmaps.lock().unwrap(), vec![(VIRTIO_GPU_SHM_ID_HOST_VISIBLE, 0x2000, 4096)]);
+
+        submit(
+            &mem,
+            &mut ctrlq,
+            &mut slot,
+            &mut dev,
+            &reqs,
+            &mut sink,
+            as_pod_bytes(&VirtioGpuCtxResource {
+                hdr: VirtioGpuCtrlHdr {
+                    type_: VIRTIO_GPU_CMD_CTX_DETACH_RESOURCE,
+                    ctx_id: 5,
+                    ..Default::default()
+                },
+                resource_id: 11,
+                padding: 0,
+            }),
+            24,
+        );
+        assert_eq!(dev.backend.detached, vec![(5, 11)]);
+
+        submit(
+            &mem,
+            &mut ctrlq,
+            &mut slot,
+            &mut dev,
+            &reqs,
+            &mut sink,
+            as_pod_bytes(&VirtioGpuResourceUnref {
+                hdr: VirtioGpuCtrlHdr {
+                    type_: VIRTIO_GPU_CMD_RESOURCE_UNREF,
+                    ..Default::default()
+                },
+                resource_id: 11,
+                padding: 0,
+            }),
+            24,
+        );
+        assert!(dev.backend.unreffed.contains(&11));
+
+        submit(
+            &mem,
+            &mut ctrlq,
+            &mut slot,
+            &mut dev,
+            &reqs,
+            &mut sink,
+            as_pod_bytes(&VirtioGpuCtrlHdr {
+                type_: VIRTIO_GPU_CMD_CTX_DESTROY,
+                ctx_id: 5,
+                ..Default::default()
+            }),
+            24,
+        );
+        assert_eq!(dev.backend.ctxs_destroyed, vec![5]);
+
+        // 5. process_cursorq with 2D cursor resource (UPDATE_CURSOR + MOVE_CURSOR)
+        submit(
+            &mem,
+            &mut ctrlq,
+            &mut slot,
+            &mut dev,
+            &reqs,
+            &mut sink,
+            as_pod_bytes(&VirtioGpuResourceCreate2d {
+                hdr: VirtioGpuCtrlHdr {
+                    type_: VIRTIO_GPU_CMD_RESOURCE_CREATE_2D,
+                    ..Default::default()
+                },
+                resource_id: 22,
+                format: VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM,
+                width: 4,
+                height: 4,
+            }),
+            24,
+        );
+        enqueue_vring_req(
+            &mem,
+            &cursorq,
+            0,
+            as_pod_bytes(&VirtioGpuUpdateCursor {
+                hdr: VirtioGpuCtrlHdr {
+                    type_: VIRTIO_GPU_CMD_UPDATE_CURSOR,
+                    ..Default::default()
+                },
+                pos: VirtioGpuCursorPos {
+                    scanout_id: 0,
+                    x: 15,
+                    y: 25,
+                    padding: 0,
+                },
+                resource_id: 22,
+                hot_x: 0,
+                hot_y: 0,
+                padding: 0,
+            }),
+            24,
+            1,
+        );
+        enqueue_vring_req(
+            &mem,
+            &cursorq,
+            1,
+            as_pod_bytes(&VirtioGpuUpdateCursor {
+                hdr: VirtioGpuCtrlHdr {
+                    type_: VIRTIO_GPU_CMD_MOVE_CURSOR,
+                    ..Default::default()
+                },
+                pos: VirtioGpuCursorPos {
+                    scanout_id: 0,
+                    x: 30,
+                    y: 40,
+                    padding: 0,
+                },
+                resource_id: 22,
+                hot_x: 0,
+                hot_y: 0,
+                padding: 0,
+            }),
+            24,
+            2,
+        );
+        dev.process_cursorq(&mem, &mut cursorq, &mut sink).unwrap();
+        assert_eq!(used_idx(&mem, cursorq.used_addr), 2);
+        assert!(sink.cursor_shms.contains(&(4, 4, 15, 25)));
+        assert!(sink.cursor_shms.contains(&(4, 4, 30, 40)));
+
+        // 6. resize triggers MockBackendReq::config_change; create+map blob 12 then reset_device unmaps it.
+        dev.resize(1920, 1080, 96, 120, Some(&reqs)).unwrap();
+        assert_eq!(*reqs.config_changes.lock().unwrap(), 1);
+        submit(
+            &mem,
+            &mut ctrlq,
+            &mut slot,
+            &mut dev,
+            &reqs,
+            &mut sink,
+            as_pod_bytes(&VirtioGpuResourceCreateBlob {
+                hdr: VirtioGpuCtrlHdr {
+                    type_: VIRTIO_GPU_CMD_RESOURCE_CREATE_BLOB,
+                    ctx_id: 0,
+                    ..Default::default()
+                },
+                resource_id: 12,
+                blob_mem: VIRTIO_GPU_BLOB_MEM_HOST3D,
+                blob_flags: VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE,
+                nr_entries: 0,
+                blob_id: 2,
+                size: 8192,
+            }),
+            24,
+        );
+        submit(
+            &mem,
+            &mut ctrlq,
+            &mut slot,
+            &mut dev,
+            &reqs,
+            &mut sink,
+            as_pod_bytes(&VirtioGpuResourceMapBlob {
+                hdr: VirtioGpuCtrlHdr {
+                    type_: VIRTIO_GPU_CMD_RESOURCE_MAP_BLOB,
+                    ..Default::default()
+                },
+                resource_id: 12,
+                padding: 0,
+                offset: 0x4000,
+            }),
+            size_of::<VirtioGpuRespMapInfo>() as u32,
+        );
+        dev.reset_device(Some(&reqs), &mut sink);
+        assert!(reqs.unmaps.lock().unwrap().contains(&(VIRTIO_GPU_SHM_ID_HOST_VISIBLE, 0x4000, 8192)));
     }
 }

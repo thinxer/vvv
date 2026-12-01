@@ -51,7 +51,7 @@ impl<B: VenusBackend> VhostGpuServer<B> {
     }
 
     pub fn resize(&mut self, width: u32, height: u32, dpi: u32, refresh_rate: u32) -> io::Result<()> {
-        let req = self.conn.as_ref().and_then(|c| c.backend_req.as_ref());
+        let req = self.conn.as_ref().and_then(VhostState::backend_req);
         self.device.resize(width, height, dpi, refresh_rate, req)
     }
 
@@ -77,7 +77,7 @@ impl<B: VenusBackend> VhostGpuServer<B> {
                 Ok((stream, _)) => {
                     if let Some(mut old) = self.conn.take() {
                         self.device
-                            .reset_device(old.backend_req.as_ref(), sink);
+                            .reset_device(old.backend_req(), sink);
                         for q in &mut old.queues {
                             q.reset();
                         }
@@ -107,7 +107,7 @@ impl<B: VenusBackend> VhostGpuServer<B> {
             };
             if !alive {
                 self.device
-                    .reset_device(conn.backend_req.as_ref(), sink);
+                    .reset_device(conn.backend_req(), sink);
                 self.conn = None;
                 self.guest_exited = true;
                 return Ok(());
@@ -121,7 +121,7 @@ impl<B: VenusBackend> VhostGpuServer<B> {
             self.device.process_ctrlq(
                 &conn.mem,
                 &mut ctrl_slice[0],
-                conn.backend_req.as_ref(),
+                conn.backend_req.as_ref().map(|c| c as &dyn vhost::BackendReq),
                 sink,
             )?;
             self.device

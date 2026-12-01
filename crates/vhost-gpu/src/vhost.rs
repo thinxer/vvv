@@ -63,7 +63,7 @@ const SUPPORTED_PROTOCOL_FEATURES: u64 =
     PROTO_MQ | PROTO_REPLY_ACK | PROTO_BACKEND_REQ | PROTO_CONFIG | PROTO_RESET_DEVICE | PROTO_SHMEM;
 
 #[repr(C)]
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct VhostUserMsgHeader {
     pub request: u32,
     pub flags: u32,
@@ -326,6 +326,21 @@ fn send_message(
     Ok(())
 }
 
+pub trait BackendReq {
+    fn shmem_map(
+        &self,
+        shmid: u8,
+        shm_offset: u64,
+        len: u64,
+        fd: BorrowedFd<'_>,
+        writable: bool,
+    ) -> io::Result<()>;
+
+    fn shmem_unmap(&self, shmid: u8, shm_offset: u64, len: u64) -> io::Result<()>;
+
+    fn config_change(&self) -> io::Result<()>;
+}
+
 /// Synchronous client on the `SET_BACKEND_REQ_FD` Unix socket.
 pub struct BackendReqClient {
     stream: UnixStream,
@@ -333,7 +348,30 @@ pub struct BackendReqClient {
 }
 
 impl BackendReqClient {
-    pub fn shmem_map(
+    fn wait_ack(&self, req: u32) -> io::Result<()> {
+        let Some((hdr, payload, _fds)) = recv_message(borrow_stream(&self.stream))? else {
+            return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+        };
+        if hdr.flags & FLAG_REPLY == 0 || hdr.request != req {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("unexpected backend reply {} flags {:#x}", hdr.request, hdr.flags),
+            ));
+        }
+        let ack: VhostUserU64 = read_pod(&payload)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "short reply ack"))?;
+        if ack.value != 0 {
+            return Err(io::Error::other(format!(
+                "backend request {req} failed with {}",
+                ack.value as i64
+            )));
+        }
+        Ok(())
+    }
+}
+
+impl BackendReq for BackendReqClient {
+    fn shmem_map(
         &self,
         shmid: u8,
         shm_offset: u64,
@@ -363,7 +401,7 @@ impl BackendReqClient {
         Ok(())
     }
 
-    pub fn shmem_unmap(&self, shmid: u8, shm_offset: u64, len: u64) -> io::Result<()> {
+    fn shmem_unmap(&self, shmid: u8, shm_offset: u64, len: u64) -> io::Result<()> {
         let msg = VhostUserMMap {
             shmid,
             padding: [0; 7],
@@ -386,7 +424,7 @@ impl BackendReqClient {
         Ok(())
     }
 
-    pub fn config_change(&self) -> io::Result<()> {
+    fn config_change(&self) -> io::Result<()> {
         let need_reply = if self.reply_ack { FLAG_NEED_REPLY } else { 0 };
         send_message(
             borrow_stream(&self.stream),
@@ -400,27 +438,6 @@ impl BackendReqClient {
         }
         Ok(())
     }
-
-    fn wait_ack(&self, req: u32) -> io::Result<()> {
-        let Some((hdr, payload, _fds)) = recv_message(borrow_stream(&self.stream))? else {
-            return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
-        };
-        if hdr.flags & FLAG_REPLY == 0 || hdr.request != req {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("unexpected backend reply {} flags {:#x}", hdr.request, hdr.flags),
-            ));
-        }
-        let ack: VhostUserU64 = read_pod(&payload)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "short reply ack"))?;
-        if ack.value != 0 {
-            return Err(io::Error::other(format!(
-                "backend request {req} failed with {}",
-                ack.value as i64
-            )));
-        }
-        Ok(())
-    }
 }
 
 fn borrow_stream(s: &UnixStream) -> BorrowedFd<'_> {
@@ -430,11 +447,17 @@ fn borrow_stream(s: &UnixStream) -> BorrowedFd<'_> {
 pub trait VhostHandler {
     fn get_config(&self) -> VirtioGpuConfig;
     fn clear_config_events(&mut self, mask: u32);
-    fn reset(&mut self, backend_req: Option<&BackendReqClient>);
+    fn reset(&mut self, backend_req: Option<&dyn BackendReq>);
 }
 
-pub struct VhostState {
-    pub stream: UnixStream,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VhostReply {
+    pub hdr: VhostUserMsgHeader,
+    pub payload: Vec<u8>,
+}
+
+pub struct VhostState<S = UnixStream> {
+    pub stream: S,
     pub mem: GuestMemory,
     pub queues: [SplitVring; NUM_QUEUES],
     pub acked_features: u64,
@@ -443,20 +466,21 @@ pub struct VhostState {
     pub device_status: u64,
 }
 
-impl VhostState {
-    pub fn new(stream: UnixStream) -> io::Result<Self> {
-        stream.set_nonblocking(true)?;
-        Ok(Self {
-            stream,
+impl VhostState<()> {
+    pub fn in_memory() -> Self {
+        Self {
+            stream: (),
             mem: GuestMemory::default(),
             queues: [SplitVring::default(), SplitVring::default()],
             acked_features: 0,
             protocol_features: 0,
             backend_req: None,
             device_status: 0,
-        })
+        }
     }
+}
 
+impl<S> VhostState<S> {
     pub fn advertised_features() -> u64 {
         (1u64 << VIRTIO_GPU_F_VIRGL)
             | (1u64 << VIRTIO_GPU_F_EDID)
@@ -469,6 +493,261 @@ impl VhostState {
 
     pub fn reply_ack_enabled(&self) -> bool {
         self.protocol_features & PROTO_REPLY_ACK != 0
+    }
+
+    pub fn backend_req(&self) -> Option<&dyn BackendReq> {
+        self.backend_req.as_ref().map(|c| c as &dyn BackendReq)
+    }
+
+    fn dispatch_inner(
+        &mut self,
+        hdr: &VhostUserMsgHeader,
+        payload: &[u8],
+        mut fds: Vec<OwnedFd>,
+        handler: &mut dyn VhostHandler,
+    ) -> io::Result<Option<Vec<u8>>> {
+        match hdr.request {
+            FE_GET_FEATURES => {
+                let rep = VhostUserU64 {
+                    value: Self::advertised_features(),
+                };
+                Ok(Some(as_pod_bytes(&rep).to_vec()))
+            }
+            FE_SET_FEATURES => {
+                let req: VhostUserU64 = read_pod(payload).ok_or_else(invalid_msg)?;
+                self.acked_features = req.value & Self::advertised_features();
+                Ok(None)
+            }
+            FE_GET_PROTOCOL_FEATURES => {
+                let rep = VhostUserU64 {
+                    value: SUPPORTED_PROTOCOL_FEATURES,
+                };
+                Ok(Some(as_pod_bytes(&rep).to_vec()))
+            }
+            FE_SET_PROTOCOL_FEATURES => {
+                let req: VhostUserU64 = read_pod(payload).ok_or_else(invalid_msg)?;
+                self.protocol_features = req.value & SUPPORTED_PROTOCOL_FEATURES;
+                let reply_ack = self.reply_ack_enabled();
+                if let Some(client) = &mut self.backend_req {
+                    client.reply_ack = reply_ack;
+                }
+                Ok(None)
+            }
+            FE_SET_OWNER | FE_RESET_OWNER | FE_SET_LOG_BASE | FE_SET_LOG_FD => Ok(None),
+            FE_GET_QUEUE_NUM => {
+                let rep = VhostUserU64 {
+                    value: NUM_QUEUES as u64,
+                };
+                Ok(Some(as_pod_bytes(&rep).to_vec()))
+            }
+            FE_SET_MEM_TABLE => {
+                let tbl: VhostUserMemory = read_pod(payload).ok_or_else(invalid_msg)?;
+                let count = tbl.num_regions as usize;
+                let reg_off = size_of::<VhostUserMemory>();
+                let expected_len = reg_off + count * size_of::<VhostUserMemoryRegion>();
+                if count == 0
+                    || count > MAX_ATTACHED_FD_ENTRIES
+                    || payload.len() < expected_len
+                    || fds.len() != count
+                {
+                    return Err(invalid_msg());
+                }
+                let mut specs = Vec::with_capacity(count);
+                for i in 0..count {
+                    let start = reg_off + i * size_of::<VhostUserMemoryRegion>();
+                    let reg: VhostUserMemoryRegion =
+                        read_pod(&payload[start..]).ok_or_else(invalid_msg)?;
+                    specs.push((
+                        reg.guest_phys_addr,
+                        reg.memory_size,
+                        reg.user_addr,
+                        reg.mmap_offset,
+                        unsafe { BorrowedFd::borrow_raw(fds[i].as_raw_fd()) },
+                    ));
+                }
+                self.mem = GuestMemory::from_mmap_regions(&specs)?;
+                for q in &mut self.queues {
+                    q.resolve_ptrs(&self.mem)?;
+                }
+                Ok(None)
+            }
+            FE_SET_VRING_NUM => {
+                let st: VhostUserVringState = read_pod(payload).ok_or_else(invalid_msg)?;
+                let q = self.queue_mut(st.index)?;
+                q.size = u16::try_from(st.num).map_err(|_| invalid_msg())?;
+                Ok(None)
+            }
+            FE_SET_VRING_ADDR => {
+                let addr: VhostUserVringAddr = read_pod(payload).ok_or_else(invalid_msg)?;
+                let mem = &self.mem;
+                let q = self
+                    .queues
+                    .get_mut(addr.index as usize)
+                    .ok_or_else(invalid_msg)?;
+                q.set_addrs(mem, addr.descriptor, addr.used, addr.available)?;
+                Ok(None)
+            }
+            FE_SET_VRING_BASE => {
+                let st: VhostUserVringState = read_pod(payload).ok_or_else(invalid_msg)?;
+                let q = self.queue_mut(st.index)?;
+                q.next_avail = st.num as u16;
+                Ok(None)
+            }
+            FE_GET_VRING_BASE => {
+                let st: VhostUserVringState = read_pod(payload).ok_or_else(invalid_msg)?;
+                let q = self.queue_mut(st.index)?;
+                q.enabled = false;
+                let base = q.next_avail;
+                let rep = VhostUserVringState {
+                    index: st.index,
+                    num: u32::from(base),
+                };
+                Ok(Some(as_pod_bytes(&rep).to_vec()))
+            }
+            FE_SET_VRING_KICK => {
+                let u: VhostUserU64 = read_pod(payload).ok_or_else(invalid_msg)?;
+                let idx = (u.value & 0xff) as u32;
+                let nofd = (u.value & 0x100) != 0;
+                let q = self.queue_mut(idx)?;
+                q.kick_fd = if nofd { None } else { fds.drain(..).next() };
+                Ok(None)
+            }
+            FE_SET_VRING_CALL => {
+                let u: VhostUserU64 = read_pod(payload).ok_or_else(invalid_msg)?;
+                let idx = (u.value & 0xff) as u32;
+                let nofd = (u.value & 0x100) != 0;
+                let q = self.queue_mut(idx)?;
+                q.call_fd = if nofd { None } else { fds.drain(..).next() };
+                Ok(None)
+            }
+            FE_SET_VRING_ERR => Ok(None),
+            FE_SET_VRING_ENABLE => {
+                let st: VhostUserVringState = read_pod(payload).ok_or_else(invalid_msg)?;
+                let q = self.queue_mut(st.index)?;
+                q.enabled = st.num != 0;
+                Ok(None)
+            }
+            FE_SET_BACKEND_REQ_FD => {
+                let fd = fds.drain(..).next().ok_or_else(invalid_msg)?;
+                let stream = UnixStream::from(fd);
+                self.backend_req = Some(BackendReqClient {
+                    stream,
+                    reply_ack: self.reply_ack_enabled(),
+                });
+                Ok(None)
+            }
+            FE_GET_CONFIG => {
+                let req_cfg: VhostUserConfig = read_pod(payload).ok_or_else(invalid_msg)?;
+                let off = req_cfg.offset as usize;
+                let size = req_cfg.size as usize;
+                let cfg = handler.get_config();
+                let cfg_bytes = as_pod_bytes(&cfg);
+                let mut out = Vec::with_capacity(size_of::<VhostUserConfig>() + size);
+                out.extend_from_slice(as_pod_bytes(&req_cfg));
+                for i in 0..size {
+                    out.push(cfg_bytes.get(off + i).copied().unwrap_or(0));
+                }
+                Ok(Some(out))
+            }
+            FE_SET_CONFIG => {
+                let req_cfg: VhostUserConfig = read_pod(payload).ok_or_else(invalid_msg)?;
+                let data = payload
+                    .get(size_of::<VhostUserConfig>()..)
+                    .unwrap_or(&[]);
+                // VirtioGpuConfig bytes 4..8 are `events_clear` (W1C into `events_read`).
+                let mut clear_bytes = [0u8; 4];
+                let mut any_clear = false;
+                for (i, &b) in data.iter().enumerate() {
+                    let cfg_off = req_cfg.offset as usize + i;
+                    if (4..8).contains(&cfg_off) {
+                        clear_bytes[cfg_off - 4] = b;
+                        any_clear = true;
+                    }
+                }
+                if any_clear {
+                    handler.clear_config_events(u32::from_le_bytes(clear_bytes));
+                }
+                Ok(None)
+            }
+            FE_RESET_DEVICE => {
+                let req = self.backend_req.as_ref().map(|c| c as &dyn BackendReq);
+                handler.reset(req);
+                for q in &mut self.queues {
+                    q.reset();
+                }
+                Ok(None)
+            }
+            FE_SET_STATUS => {
+                let req: VhostUserU64 = read_pod(payload).ok_or_else(invalid_msg)?;
+                self.device_status = req.value;
+                Ok(None)
+            }
+            FE_GET_STATUS => {
+                let rep = VhostUserU64 {
+                    value: self.device_status,
+                };
+                Ok(Some(as_pod_bytes(&rep).to_vec()))
+            }
+            FE_GET_SHMEM_CONFIG => {
+                let mut sizes = [0u64; 256];
+                sizes[usize::from(VIRTIO_GPU_SHM_ID_HOST_VISIBLE)] = HOST_VISIBLE_BAR_SIZE;
+                let cfg = VhostUserShMemConfig {
+                    nregions: 1,
+                    padding: 0,
+                    sizes,
+                };
+                Ok(Some(as_pod_bytes(&cfg).to_vec()))
+            }
+            other => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("unsupported vhost-user request {other}"),
+            )),
+        }
+    }
+
+    pub(crate) fn dispatch_message(
+        &mut self,
+        hdr: &VhostUserMsgHeader,
+        payload: &[u8],
+        fds: Vec<OwnedFd>,
+        handler: &mut dyn VhostHandler,
+    ) -> io::Result<Option<VhostReply>> {
+        let out = self.dispatch_inner(hdr, payload, fds, handler)?;
+        let need_reply = self.reply_ack_enabled() && (hdr.flags & FLAG_NEED_REPLY != 0);
+        let reply_bytes = match out {
+            Some(bytes) => Some(bytes),
+            None if need_reply => Some(as_pod_bytes(&VhostUserU64 { value: 0 }).to_vec()),
+            None => None,
+        };
+        Ok(reply_bytes.map(|payload| VhostReply {
+            hdr: VhostUserMsgHeader {
+                request: hdr.request,
+                flags: FLAG_VERSION_1 | FLAG_REPLY,
+                size: payload.len() as u32,
+            },
+            payload,
+        }))
+    }
+
+    fn queue_mut(&mut self, index: u32) -> io::Result<&mut SplitVring> {
+        self.queues
+            .get_mut(index as usize)
+            .ok_or_else(invalid_msg)
+    }
+}
+
+impl VhostState<UnixStream> {
+    pub fn new(stream: UnixStream) -> io::Result<Self> {
+        stream.set_nonblocking(true)?;
+        Ok(Self {
+            stream,
+            mem: GuestMemory::default(),
+            queues: [SplitVring::default(), SplitVring::default()],
+            acked_features: 0,
+            protocol_features: 0,
+            backend_req: None,
+            device_status: 0,
+        })
     }
 
     /// Process all immediately pending vhost-user requests; returns `Ok(false)` on clean EOF.
@@ -491,230 +770,23 @@ impl VhostState {
                 return Ok(true);
             }
 
-            let Some((hdr, payload, mut fds)) = recv_message(borrow_stream(&self.stream))? else {
+            let Some((hdr, payload, fds)) = recv_message(borrow_stream(&self.stream))? else {
                 return Ok(false);
             };
-            let mut replied = false;
-
-            let err_res = (|| -> io::Result<()> {
-                match hdr.request {
-                    FE_GET_FEATURES => {
+            match self.dispatch_message(&hdr, &payload, fds, handler) {
+                Ok(Some(rep)) => self.send_reply(rep.hdr.request, &rep.payload)?,
+                Ok(None) => {}
+                Err(err) => {
+                    if self.reply_ack_enabled() && (hdr.flags & FLAG_NEED_REPLY != 0) {
                         let rep = VhostUserU64 {
-                            value: Self::advertised_features(),
+                            value: (-libc::EINVAL as i64) as u64,
                         };
-                        self.send_reply(hdr.request, as_pod_bytes(&rep))?;
-                        replied = true;
+                        let _ = self.send_reply(hdr.request, as_pod_bytes(&rep));
                     }
-                    FE_SET_FEATURES => {
-                        let req: VhostUserU64 = read_pod(&payload).ok_or_else(invalid_msg)?;
-                        self.acked_features = req.value & Self::advertised_features();
-                    }
-                    FE_GET_PROTOCOL_FEATURES => {
-                        let rep = VhostUserU64 {
-                            value: SUPPORTED_PROTOCOL_FEATURES,
-                        };
-                        self.send_reply(hdr.request, as_pod_bytes(&rep))?;
-                        replied = true;
-                    }
-                    FE_SET_PROTOCOL_FEATURES => {
-                        let req: VhostUserU64 = read_pod(&payload).ok_or_else(invalid_msg)?;
-                        self.protocol_features = req.value & SUPPORTED_PROTOCOL_FEATURES;
-                        let reply_ack = self.reply_ack_enabled();
-                        if let Some(client) = &mut self.backend_req {
-                            client.reply_ack = reply_ack;
-                        }
-                    }
-                    FE_SET_OWNER | FE_RESET_OWNER | FE_SET_LOG_BASE | FE_SET_LOG_FD => {}
-                    FE_GET_QUEUE_NUM => {
-                        let rep = VhostUserU64 {
-                            value: NUM_QUEUES as u64,
-                        };
-                        self.send_reply(hdr.request, as_pod_bytes(&rep))?;
-                        replied = true;
-                    }
-                    FE_SET_MEM_TABLE => {
-                        let tbl: VhostUserMemory = read_pod(&payload).ok_or_else(invalid_msg)?;
-                        let count = tbl.num_regions as usize;
-                        let reg_off = size_of::<VhostUserMemory>();
-                        let expected_len = reg_off + count * size_of::<VhostUserMemoryRegion>();
-                        if count == 0
-                            || count > MAX_ATTACHED_FD_ENTRIES
-                            || payload.len() < expected_len
-                            || fds.len() != count
-                        {
-                            return Err(invalid_msg());
-                        }
-                        let mut specs = Vec::with_capacity(count);
-                        for i in 0..count {
-                            let start = reg_off + i * size_of::<VhostUserMemoryRegion>();
-                            let reg: VhostUserMemoryRegion =
-                                read_pod(&payload[start..]).ok_or_else(invalid_msg)?;
-                            specs.push((
-                                reg.guest_phys_addr,
-                                reg.memory_size,
-                                reg.user_addr,
-                                reg.mmap_offset,
-                                unsafe { BorrowedFd::borrow_raw(fds[i].as_raw_fd()) },
-                            ));
-                        }
-                        self.mem = GuestMemory::from_mmap_regions(&specs)?;
-                        for q in &mut self.queues {
-                            q.resolve_ptrs(&self.mem)?;
-                        }
-                    }
-                    FE_SET_VRING_NUM => {
-                        let st: VhostUserVringState = read_pod(&payload).ok_or_else(invalid_msg)?;
-                        let q = self.queue_mut(st.index)?;
-                        q.size = u16::try_from(st.num).map_err(|_| invalid_msg())?;
-                    }
-                    FE_SET_VRING_ADDR => {
-                        let addr: VhostUserVringAddr =
-                            read_pod(&payload).ok_or_else(invalid_msg)?;
-                        let mem = &self.mem;
-                        let q = self.queues.get_mut(addr.index as usize).ok_or_else(invalid_msg)?;
-                        q.set_addrs(mem, addr.descriptor, addr.used, addr.available)?;
-                    }
-                    FE_SET_VRING_BASE => {
-                        let st: VhostUserVringState = read_pod(&payload).ok_or_else(invalid_msg)?;
-                        let q = self.queue_mut(st.index)?;
-                        q.next_avail = st.num as u16;
-                    }
-                    FE_GET_VRING_BASE => {
-                        let st: VhostUserVringState = read_pod(&payload).ok_or_else(invalid_msg)?;
-                        let q = self.queue_mut(st.index)?;
-                        q.enabled = false;
-                        let base = q.next_avail;
-                        let rep = VhostUserVringState {
-                            index: st.index,
-                            num: u32::from(base),
-                        };
-                        self.send_reply(hdr.request, as_pod_bytes(&rep))?;
-                        replied = true;
-                    }
-                    FE_SET_VRING_KICK => {
-                        let u: VhostUserU64 = read_pod(&payload).ok_or_else(invalid_msg)?;
-                        let idx = (u.value & 0xff) as u32;
-                        let nofd = (u.value & 0x100) != 0;
-                        let q = self.queue_mut(idx)?;
-                        q.kick_fd = if nofd { None } else { fds.drain(..).next() };
-                    }
-                    FE_SET_VRING_CALL => {
-                        let u: VhostUserU64 = read_pod(&payload).ok_or_else(invalid_msg)?;
-                        let idx = (u.value & 0xff) as u32;
-                        let nofd = (u.value & 0x100) != 0;
-                        let q = self.queue_mut(idx)?;
-                        q.call_fd = if nofd { None } else { fds.drain(..).next() };
-                    }
-                    FE_SET_VRING_ERR => {
-                        // Optional error eventfd; nothing special needed beyond accepting it cleanly.
-                    }
-                    FE_SET_VRING_ENABLE => {
-                        let st: VhostUserVringState = read_pod(&payload).ok_or_else(invalid_msg)?;
-                        let q = self.queue_mut(st.index)?;
-                        q.enabled = st.num != 0;
-                    }
-                    FE_SET_BACKEND_REQ_FD => {
-                        let fd = fds.drain(..).next().ok_or_else(invalid_msg)?;
-                        let stream = UnixStream::from(fd);
-                        self.backend_req = Some(BackendReqClient {
-                            stream,
-                            reply_ack: self.reply_ack_enabled(),
-                        });
-                    }
-                    FE_GET_CONFIG => {
-                        let req_cfg: VhostUserConfig =
-                            read_pod(&payload).ok_or_else(invalid_msg)?;
-                        let off = req_cfg.offset as usize;
-                        let size = req_cfg.size as usize;
-                        let cfg = handler.get_config();
-                        let cfg_bytes = as_pod_bytes(&cfg);
-                        let mut out = Vec::with_capacity(size_of::<VhostUserConfig>() + size);
-                        out.extend_from_slice(as_pod_bytes(&req_cfg));
-                        for i in 0..size {
-                            out.push(cfg_bytes.get(off + i).copied().unwrap_or(0));
-                        }
-                        self.send_reply(hdr.request, &out)?;
-                        replied = true;
-                    }
-                    FE_SET_CONFIG => {
-                        let req_cfg: VhostUserConfig =
-                            read_pod(&payload).ok_or_else(invalid_msg)?;
-                        let data = payload
-                            .get(size_of::<VhostUserConfig>()..)
-                            .unwrap_or(&[]);
-                        // VirtioGpuConfig bytes 4..8 are `events_clear` (W1C into `events_read`).
-                        let mut clear_bytes = [0u8; 4];
-                        let mut any_clear = false;
-                        for (i, &b) in data.iter().enumerate() {
-                            let cfg_off = req_cfg.offset as usize + i;
-                            if (4..8).contains(&cfg_off) {
-                                clear_bytes[cfg_off - 4] = b;
-                                any_clear = true;
-                            }
-                        }
-                        if any_clear {
-                            handler.clear_config_events(u32::from_le_bytes(clear_bytes));
-                        }
-                    }
-                    FE_RESET_DEVICE => {
-                        handler.reset(self.backend_req.as_ref());
-                        for q in &mut self.queues {
-                            q.reset();
-                        }
-                    }
-                    FE_SET_STATUS => {
-                        let req: VhostUserU64 = read_pod(&payload).ok_or_else(invalid_msg)?;
-                        self.device_status = req.value;
-                    }
-                    FE_GET_STATUS => {
-                        let rep = VhostUserU64 {
-                            value: self.device_status,
-                        };
-                        self.send_reply(hdr.request, as_pod_bytes(&rep))?;
-                        replied = true;
-                    }
-                    FE_GET_SHMEM_CONFIG => {
-                        let mut sizes = [0u64; 256];
-                        sizes[usize::from(VIRTIO_GPU_SHM_ID_HOST_VISIBLE)] = HOST_VISIBLE_BAR_SIZE;
-                        let cfg = VhostUserShMemConfig {
-                            nregions: 1,
-                            padding: 0,
-                            sizes,
-                        };
-                        self.send_reply(hdr.request, as_pod_bytes(&cfg))?;
-                        replied = true;
-                    }
-                    other => {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            format!("unsupported vhost-user request {other}"),
-                        ));
-                    }
+                    return Err(err);
                 }
-                Ok(())
-            })();
-
-            let need_reply = self.reply_ack_enabled() && (hdr.flags & FLAG_NEED_REPLY != 0);
-            if let Err(err) = err_res {
-                if need_reply && !replied {
-                    let rep = VhostUserU64 {
-                        value: (-libc::EINVAL as i64) as u64,
-                    };
-                    let _ = self.send_reply(hdr.request, as_pod_bytes(&rep));
-                }
-                return Err(err);
-            }
-            if need_reply && !replied {
-                let rep = VhostUserU64 { value: 0 };
-                self.send_reply(hdr.request, as_pod_bytes(&rep))?;
             }
         }
-    }
-
-    fn queue_mut(&mut self, index: u32) -> io::Result<&mut SplitVring> {
-        self.queues
-            .get_mut(index as usize)
-            .ok_or_else(invalid_msg)
     }
 
     fn send_reply(&self, request: u32, payload: &[u8]) -> io::Result<()> {
@@ -756,9 +828,218 @@ mod tests {
         fn clear_config_events(&mut self, mask: u32) {
             self.events_read &= !mask;
         }
-        fn reset(&mut self, _backend_req: Option<&BackendReqClient>) {
+        fn reset(&mut self, _backend_req: Option<&dyn BackendReq>) {
             self.reset_called = true;
         }
+    }
+
+    #[test]
+    fn sans_io_vhost_dispatch_covers_features_vrings_config_and_reply_ack() {
+        let mut state = VhostState::in_memory();
+        state.mem = GuestMemory::from_in_memory_regions(&[(
+            0x1000_0000,
+            65536,
+            0x7f00_0000_0000,
+        )])
+        .unwrap();
+        let mut handler = DummyHandler {
+            events_read: 0b101,
+            reset_called: false,
+        };
+        let hdr = |request: u32, flags: u32, size: usize| VhostUserMsgHeader {
+            request,
+            flags,
+            size: size as u32,
+        };
+
+        let rep = state
+            .dispatch_message(&hdr(FE_GET_FEATURES, FLAG_VERSION_1, 0), &[], vec![], &mut handler)
+            .unwrap()
+            .unwrap();
+        assert_eq!(rep.hdr.request, FE_GET_FEATURES);
+        assert_eq!(rep.hdr.flags, FLAG_VERSION_1 | FLAG_REPLY);
+        let feats: VhostUserU64 = read_pod(&rep.payload).unwrap();
+        assert_eq!(feats.value, VhostState::<()>::advertised_features());
+
+        assert!(
+            state
+                .dispatch_message(
+                    &hdr(FE_SET_FEATURES, FLAG_VERSION_1, 8),
+                    as_pod_bytes(&VhostUserU64 {
+                        value: feats.value | (1 << 60),
+                    }),
+                    vec![],
+                    &mut handler,
+                )
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(state.acked_features, feats.value);
+
+        // Enable PROTO_REPLY_ACK with FLAG_NEED_REPLY -> replies immediately with 0-ack.
+        let rep = state
+            .dispatch_message(
+                &hdr(FE_SET_PROTOCOL_FEATURES, FLAG_VERSION_1 | FLAG_NEED_REPLY, 8),
+                as_pod_bytes(&VhostUserU64 {
+                    value: SUPPORTED_PROTOCOL_FEATURES,
+                }),
+                vec![],
+                &mut handler,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(rep.hdr.request, FE_SET_PROTOCOL_FEATURES);
+        assert_eq!(read_pod::<VhostUserU64>(&rep.payload).unwrap().value, 0);
+        assert!(state.reply_ack_enabled());
+
+        let rep = state
+            .dispatch_message(
+                &hdr(FE_SET_STATUS, FLAG_VERSION_1 | FLAG_NEED_REPLY, 8),
+                as_pod_bytes(&VhostUserU64 { value: 0x0f }),
+                vec![],
+                &mut handler,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(read_pod::<VhostUserU64>(&rep.payload).unwrap().value, 0);
+
+        let rep = state
+            .dispatch_message(&hdr(FE_GET_STATUS, FLAG_VERSION_1, 0), &[], vec![], &mut handler)
+            .unwrap()
+            .unwrap();
+        assert_eq!(read_pod::<VhostUserU64>(&rep.payload).unwrap().value, 0x0f);
+
+        let rep = state
+            .dispatch_message(&hdr(FE_GET_QUEUE_NUM, FLAG_VERSION_1, 0), &[], vec![], &mut handler)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            read_pod::<VhostUserU64>(&rep.payload).unwrap().value,
+            NUM_QUEUES as u64
+        );
+
+        let rep = state
+            .dispatch_message(&hdr(FE_GET_SHMEM_CONFIG, FLAG_VERSION_1, 0), &[], vec![], &mut handler)
+            .unwrap()
+            .unwrap();
+        let shmem: VhostUserShMemConfig = read_pod(&rep.payload).unwrap();
+        assert_eq!(shmem.nregions, 1);
+        assert_eq!(
+            shmem.sizes[usize::from(VIRTIO_GPU_SHM_ID_HOST_VISIBLE)],
+            HOST_VISIBLE_BAR_SIZE
+        );
+
+        // Configure vring 0 via NUM, ADDR, BASE, ENABLE, then GET_VRING_BASE disables and returns base.
+        assert!(
+            state
+                .dispatch_message(
+                    &hdr(FE_SET_VRING_NUM, FLAG_VERSION_1, 8),
+                    as_pod_bytes(&VhostUserVringState { index: 0, num: 16 }),
+                    vec![],
+                    &mut handler,
+                )
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            state
+                .dispatch_message(
+                    &hdr(FE_SET_VRING_ADDR, FLAG_VERSION_1, size_of::<VhostUserVringAddr>()),
+                    as_pod_bytes(&VhostUserVringAddr {
+                        index: 0,
+                        flags: 0,
+                        descriptor: 0x7f00_0000_0000,
+                        used: 0x7f00_0000_2000,
+                        available: 0x7f00_0000_1000,
+                        log: 0,
+                    }),
+                    vec![],
+                    &mut handler,
+                )
+                .unwrap()
+                .is_none()
+        );
+        state
+            .dispatch_message(
+                &hdr(FE_SET_VRING_BASE, FLAG_VERSION_1, 8),
+                as_pod_bytes(&VhostUserVringState { index: 0, num: 7 }),
+                vec![],
+                &mut handler,
+            )
+            .unwrap();
+        state
+            .dispatch_message(
+                &hdr(FE_SET_VRING_ENABLE, FLAG_VERSION_1, 8),
+                as_pod_bytes(&VhostUserVringState { index: 0, num: 1 }),
+                vec![],
+                &mut handler,
+            )
+            .unwrap();
+        assert!(state.queues[0].is_ready());
+
+        let rep = state
+            .dispatch_message(
+                &hdr(FE_GET_VRING_BASE, FLAG_VERSION_1, 8),
+                as_pod_bytes(&VhostUserVringState { index: 0, num: 0 }),
+                vec![],
+                &mut handler,
+            )
+            .unwrap()
+            .unwrap();
+        let got_base: VhostUserVringState = read_pod(&rep.payload).unwrap();
+        assert_eq!((got_base.index, got_base.num), (0, 7));
+        assert!(!state.queues[0].enabled);
+
+        // GET_CONFIG / SET_CONFIG / RESET_DEVICE / unsupported request
+        let mut get_cfg = Vec::from(as_pod_bytes(&VhostUserConfig {
+            offset: 0,
+            size: 16,
+            flags: 0,
+        }));
+        get_cfg.resize(12 + 16, 0);
+        let rep = state
+            .dispatch_message(&hdr(FE_GET_CONFIG, FLAG_VERSION_1, get_cfg.len()), &get_cfg, vec![], &mut handler)
+            .unwrap()
+            .unwrap();
+        assert_eq!(read_pod::<VirtioGpuConfig>(&rep.payload[12..]).unwrap().events_read, 0b101);
+
+        let mut clr_cfg = Vec::from(as_pod_bytes(&VhostUserConfig {
+            offset: 4,
+            size: 4,
+            flags: 0,
+        }));
+        clr_cfg.extend_from_slice(&0b100u32.to_le_bytes());
+        state
+            .dispatch_message(&hdr(FE_SET_CONFIG, FLAG_VERSION_1, clr_cfg.len()), &clr_cfg, vec![], &mut handler)
+            .unwrap();
+        assert_eq!(handler.events_read, 0b001);
+
+        state
+            .dispatch_message(&hdr(FE_RESET_DEVICE, FLAG_VERSION_1, 0), &[], vec![], &mut handler)
+            .unwrap();
+        assert!(handler.reset_called);
+        assert_eq!(state.queues[0].size, 16);
+        assert_eq!(state.queues[0].desc_addr, 0);
+
+        // SET_MEM_TABLE without FDs and unsupported request return errors.
+        assert!(
+            state
+                .dispatch_message(
+                    &hdr(FE_SET_MEM_TABLE, FLAG_VERSION_1, 8),
+                    as_pod_bytes(&VhostUserMemory {
+                        num_regions: 1,
+                        padding1: 0,
+                    }),
+                    vec![],
+                    &mut handler,
+                )
+                .is_err()
+        );
+        assert!(
+            state
+                .dispatch_message(&hdr(999, FLAG_VERSION_1, 0), &[], vec![], &mut handler)
+                .is_err()
+        );
     }
 
     #[test]
