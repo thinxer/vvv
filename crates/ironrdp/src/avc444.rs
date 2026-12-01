@@ -1,6 +1,6 @@
 //! MS-RDPEGFX 3.3.8.3: split a full chroma image into two 4:2:0 pictures.
 use anyhow::Result;
-use ironrdp_server::BitmapUpdate;
+use rdp_server::BitmapUpdate;
 use yuv::{
     YuvChromaSubsampling, YuvConversionMode, YuvPlanarImageMut, YuvRange, YuvStandardMatrix,
     bgra_to_yuv444,

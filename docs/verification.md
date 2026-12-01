@@ -6,9 +6,9 @@ On a Linux checkout with rootless Podman, run:
 tools/verify/run
 ```
 
-The initial run downloads a Rust toolchain image, libclang and the locked Cargo dependencies. Container storage, the Cargo cache and build output stay inside the checkout. The check builds the launcher and combined receiver, runs the hardware-independent workspace tests, checks the Apple-only remote SDK, and builds an external Apple protocol consumer. GitHub Actions runs this command on pushes and pull requests. Building the full receiver via `./build.sh` needs only a C compiler (for RDP's `aws-lc-sys`), while `libclang-dev` in `tools/verify/Containerfile` is only used by the `cargo test` ABI parity checks (`vvv-nvenc-driver` and `venus-renderer`). The Apple protocol consumer has no NVENC, bindgen or RDP dependency.
+The initial run downloads a Rust toolchain image, libclang and the locked Cargo dependencies. Container storage, the Cargo cache and build output stay inside the checkout. The check builds the launcher and combined receiver, runs the hardware-independent workspace tests, checks the Apple-only remote SDK, and builds an external Apple protocol consumer. GitHub Actions runs this command on pushes and pull requests. Building the full receiver via `./build.sh` is pure Cargo/Rust (zero C compiler needed), while `libclang-dev` in `tools/verify/Containerfile` is only used by the `cargo test` ABI parity checks (`vvv-nvenc-driver` and `venus-renderer`). The Apple protocol consumer has no NVENC, bindgen or RDP dependency.
 
-`./build.sh` also works natively with a Rust toolchain and a C compiler (zero build-time `libclang`). It selects the existing workspace toolchain when available. The host GPU checks below require native binaries compatible with the host system libraries.
+`./build.sh` also works natively with only a Rust toolchain (zero C compiler and zero build-time `libclang`). It selects the existing workspace toolchain when available. The host GPU checks below require native binaries compatible with the host system libraries.
 
 ## CPU-only Venus verification
 

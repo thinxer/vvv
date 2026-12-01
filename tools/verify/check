@@ -13,7 +13,7 @@ cp Cargo.lock "$consumer/"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 cargo run --release --offline --manifest-path "$consumer/Cargo.toml"
 deps=$(cargo tree --offline --manifest-path "$consumer/Cargo.toml" --prefix none)
-if grep -Eq '^(cuda-scanout|vvv-nvenc[^ ]*|bindgen|ironrdp[^ ]*) v' <<< "$deps"; then
+if grep -Eq '^(cuda-scanout|vvv-nvenc[^ ]*|bindgen|ironrdp[^ ]*|rdp-server) v' <<< "$deps"; then
     echo "Apple protocol consumer pulled in a GPU or RDP dependency" >&2
     exit 1
 fi

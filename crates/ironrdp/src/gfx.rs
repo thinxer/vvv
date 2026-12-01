@@ -1,18 +1,21 @@
 //! One EGFX surface and flow-control window per RDP connection.
 use crate::h264::{Encoder, H264};
 use anyhow::{Context, Result};
-use ironrdp_core::{Encode, EncodeResult, WriteCursor};
+use ironrdp_core::{Encode, EncodeResult, WriteCursor, impl_as_any};
+use ironrdp_dvc::{DvcMessage, DvcProcessor, DvcServerProcessor};
 use ironrdp_egfx::pdu::{CapabilitiesAdvertisePdu, CapabilitySet};
 use ironrdp_egfx::server::MixedTilePayload;
 use ironrdp_egfx::server::{GraphicsPipelineHandler, GraphicsPipelineServer};
 use ironrdp_graphics::clearcodec::ClearCodecEncoder;
 use ironrdp_graphics::diff::{Rect, find_different_rects_sub};
+use ironrdp_pdu::PduResult;
 use ironrdp_pdu::geometry::ExclusiveRectangle;
-use ironrdp_server::*;
 use ironrdp_svc::{ChannelFlags, SvcEncode, SvcMessage};
+use rdp_server::{BitmapUpdate, ChannelSender};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
+use tokio::sync::Notify;
 
 // The server's event queue is unbounded. Keep at most one frame queued behind
 // the writer even when a client suspends frame acknowledgements.
@@ -39,7 +42,32 @@ impl Drop for LastFragment {
         self.wake.notify_one();
     }
 }
-use tokio::sync::{Notify, mpsc};
+
+pub(crate) struct GfxDvcBridge {
+    inner: Arc<Mutex<GraphicsPipelineServer>>,
+}
+
+impl_as_any!(GfxDvcBridge);
+
+impl DvcProcessor for GfxDvcBridge {
+    fn channel_name(&self) -> &str {
+        ironrdp_egfx::CHANNEL_NAME
+    }
+
+    fn start(&mut self, channel_id: u32) -> PduResult<Vec<DvcMessage>> {
+        self.inner.lock().unwrap().start(channel_id)
+    }
+
+    fn process(&mut self, channel_id: u32, payload: &[u8]) -> PduResult<Vec<DvcMessage>> {
+        self.inner.lock().unwrap().process(channel_id, payload)
+    }
+
+    fn close(&mut self, channel_id: u32) {
+        self.inner.lock().unwrap().close(channel_id);
+    }
+}
+
+impl DvcServerProcessor for GfxDvcBridge {}
 
 struct Handler(
     Arc<Notify>,
@@ -78,8 +106,8 @@ impl GraphicsPipelineHandler for Handler {
 #[derive(Clone)]
 pub struct Graphics {
     pub wake: Arc<Notify>,
-    pipeline: GfxServerHandle,
-    events: Arc<Mutex<Option<mpsc::UnboundedSender<ServerEvent>>>>,
+    pipeline: Arc<Mutex<GraphicsPipelineServer>>,
+    channels: Arc<Mutex<Option<ChannelSender>>>,
     started: Instant,
     queued: Arc<AtomicBool>,
     codec: Arc<Mutex<ClearCodecEncoder>>,
@@ -178,7 +206,7 @@ impl Graphics {
         Self {
             wake,
             pipeline: Arc::new(Mutex::new(server)),
-            events: Default::default(),
+            channels: Default::default(),
             started: Instant::now(),
             queued: Default::default(),
             codec: Default::default(),
@@ -186,6 +214,16 @@ impl Graphics {
             encoder,
             fps,
             video: Default::default(),
+        }
+    }
+
+    pub(crate) fn attach(&self, sender: ChannelSender) {
+        *self.channels.lock().unwrap() = Some(sender);
+    }
+
+    pub(crate) fn dvc_bridge(&self) -> GfxDvcBridge {
+        GfxDvcBridge {
+            inner: self.pipeline.clone(),
         }
     }
 
@@ -334,41 +372,18 @@ impl Graphics {
             })
             .with_flags(ChannelFlags::SHOW_PROTOCOL),
         );
-        self.events
+        self.channels
             .lock()
             .unwrap()
             .as_ref()
-            .context("missing server event sender")?
-            .send(ServerEvent::Egfx(EgfxServerMessage::SendMessages {
-                messages,
-            }))
+            .context("missing RDP channel sender")?
+            .send_dvc_raw(messages)
             .map_err(|_| anyhow::anyhow!("EGFX receiver stopped"))?;
         Ok((Submission::Sent, rendered_bitmap))
     }
 
     pub fn ready(&self) -> bool {
         self.pipeline.lock().unwrap().is_ready()
-    }
-}
-
-impl ServerEventSender for Graphics {
-    fn set_sender(&mut self, sender: mpsc::UnboundedSender<ServerEvent>) {
-        *self.events.lock().unwrap() = Some(sender);
-    }
-}
-impl GfxServerFactory for Graphics {
-    fn build_gfx_handler(&self) -> Box<dyn GraphicsPipelineHandler> {
-        Box::new(Handler(
-            self.wake.clone(),
-            Vec::new(),
-            self.feedback.clone(),
-        ))
-    }
-    fn build_server_with_handle(&self) -> Option<(GfxDvcBridge, GfxServerHandle)> {
-        Some((
-            GfxDvcBridge::new(self.pipeline.clone()),
-            self.pipeline.clone(),
-        ))
     }
 }
 

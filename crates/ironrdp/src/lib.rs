@@ -6,12 +6,12 @@ mod gfx;
 mod h264;
 mod nvenc;
 use anyhow::{Context, Result};
-use async_trait::async_trait;
 use bytes::Bytes;
 use gfx::{Graphics, Submission};
 pub use h264::Encoder;
 use ironrdp_displaycontrol::pdu::DisplayControlMonitorLayout;
-use ironrdp_server::*;
+use ironrdp_displaycontrol::server::{DisplayControlHandler, DisplayControlServer};
+use rdp_server::*;
 use std::{
     net::SocketAddr,
     num::{NonZeroU16, NonZeroUsize},
@@ -145,7 +145,7 @@ impl Session {
     }
 }
 
-impl RdpServerInputHandler for Session {
+impl InputHandler for Session {
     fn keyboard(&mut self, event: KeyboardEvent) {
         use KeyboardEvent::*;
         match event {
@@ -261,29 +261,48 @@ fn frame_size(f: &Frame) -> DesktopSize {
     }
 }
 
+fn align_guest_size(encoder: Encoder, width: u16, height: u16) -> DesktopSize {
+    // At the u16 limit use the closest representable even dimension.
+    let align = |value: u16| {
+        if encoder != Encoder::ClearCodec {
+            value.saturating_add(1) & !1
+        } else {
+            value
+        }
+    };
+    DesktopSize {
+        width: align(width),
+        height: align(height),
+    }
+}
+
 struct Display {
-    gfx: Graphics,
     frames: Frames,
     cursor: Cursor,
     session: Session,
+    gfx: Graphics,
     size: Arc<Mutex<DesktopSize>>,
     initial: bool,
     managed: bool,
     encoder: Encoder,
 }
-impl Display {
-    fn guest_size(&self, width: u16, height: u16) -> DesktopSize {
-        // At the u16 limit use the closest representable even dimension.
-        let align = |value: u16| {
-            if self.encoder != Encoder::ClearCodec {
-                value.saturating_add(1) & !1
-            } else {
-                value
+
+struct DisplayControl {
+    session: Session,
+    encoder: Encoder,
+}
+
+impl DisplayControlHandler for DisplayControl {
+    fn monitor_layout(&self, layout: DisplayControlMonitorLayout) {
+        if let Some(primary) = layout.monitors().iter().find(|m| m.is_primary()) {
+            let (w, h) = primary.dimensions();
+            if let (Ok(w), Ok(h)) = (u16::try_from(w), u16::try_from(h)) {
+                let size = align_guest_size(self.encoder, w, h);
+                self.session.layout(vvv_desktop::DisplayLayout::from_rdp(
+                    (size.width, size.height),
+                    primary.device_scale_factor().and(primary.desktop_scale_factor()),
+                ));
             }
-        };
-        DesktopSize {
-            width: align(width),
-            height: align(height),
         }
     }
 }
@@ -319,9 +338,8 @@ struct Updates {
     size: Arc<Mutex<DesktopSize>>,
 }
 
-#[async_trait]
-impl RdpServerDisplayUpdates for Updates {
-    async fn next_update(&mut self) -> ServerResult<Option<DisplayUpdate>> {
+impl DisplayUpdates for Updates {
+    async fn next_update(&mut self) -> rdp_server::Result<Option<DisplayUpdate>> {
         if std::mem::take(&mut self.select_cursor) {
             return Ok(Some(DisplayUpdate::CachedPointer(0)));
         }
@@ -390,7 +408,7 @@ impl RdpServerDisplayUpdates for Updates {
                                     if self.observer_canvas.as_ref().is_none_or(|c| c.size() != canvas_size) {
                                         self.observer_canvas = Some(
                                             cuda_scanout::overlay::ObserverCanvas::new(canvas_size.0, canvas_size.1)
-                                                .map_err(|e| ServerError::custom("allocate observer canvas", std::io::Error::other(e)))?,
+                                                .map_err(rdp_server::Error::custom)?,
                                         );
                                         self.observer_fitted_key = None;
                                     }
@@ -398,7 +416,7 @@ impl RdpServerDisplayUpdates for Updates {
                                     if self.observer_fitted_key.as_ref() != Some(&key) {
                                         buf.with_gpu_source(|src, badge| oc.fit(src, badge, cursor.as_ref()))
                                             .unwrap()
-                                            .map_err(|e| ServerError::custom("fit observer frame", std::io::Error::other(e)))?;
+                                            .map_err(rdp_server::Error::custom)?;
                                         self.observer_fitted_key = Some(key.clone());
                                     }
                                     SubmitFrame::Observer(oc)
@@ -436,7 +454,7 @@ impl RdpServerDisplayUpdates for Updates {
                                                     })?
                                                 }),
                                         }
-                                        .map_err(|e| ServerError::custom("fit observer frame", std::io::Error::other(e)))?;
+                                        .map_err(rdp_server::Error::custom)?;
                                         self.observer_bitmap = Some((key.clone(), fitted.clone()));
                                         fitted
                                     };
@@ -460,13 +478,13 @@ impl RdpServerDisplayUpdates for Updates {
                                             )
                                         })
                                         .and_then(|r| r)
-                                        .map_err(|e| ServerError::custom("read GPU buffer", std::io::Error::other(e)))?;
+                                        .map_err(rdp_server::Error::custom)?;
                                     SubmitFrame::Bitmap(fallback_bitmap.insert(bmp))
                                 }
                                 Frame::Bitmap(_, b) => SubmitFrame::Bitmap(b),
                             }
                         };
-                        match self.gfx.submit(&submit, self.last_clearcodec_bitmap.as_ref()).map_err(|e| ServerError::custom("submit frame", std::io::Error::other(e)))? {
+                        match self.gfx.submit(&submit, self.last_clearcodec_bitmap.as_ref()).map_err(rdp_server::Error::custom)? {
                             (Submission::Bitmap, _) => {
                                 // EGFX resets its own output and surface. Only legacy
                                 // bitmap clients need a core RDP reactivation on resize.
@@ -480,7 +498,7 @@ impl RdpServerDisplayUpdates for Updates {
                                     *size = actual;
                                     return Ok(Some(DisplayUpdate::Resize(actual)));
                                 }
-                                return Ok(Some(DisplayUpdate::Bitmap(submit.bitmap().map_err(|e| ServerError::custom("bitmap readback", std::io::Error::other(e)))?)));
+                                return Ok(Some(DisplayUpdate::Bitmap(submit.bitmap().map_err(rdp_server::Error::custom)?)));
                             }
                             (Submission::Sent, rendered_bitmap) => {
                                 self.retry_frame = false;
@@ -496,8 +514,9 @@ impl RdpServerDisplayUpdates for Updates {
     }
 }
 
-#[async_trait]
-impl RdpServerDisplay for Display {
+impl DisplayHandler for Display {
+    type Updates = Updates;
+
     async fn size(&mut self) -> DesktopSize {
         *self.size.lock().unwrap()
     }
@@ -506,7 +525,7 @@ impl RdpServerDisplay for Display {
         if self.initial && self.managed {
             self.initial = false;
             let client_size = size;
-            let size = self.guest_size(size.width, size.height);
+            let size = align_guest_size(self.encoder, size.width, size.height);
             if !self
                 .session
                 .layout(vvv_desktop::DisplayLayout::from_rdp(
@@ -534,13 +553,13 @@ impl RdpServerDisplay for Display {
         }
         self.size().await
     }
-    async fn updates(&mut self) -> ServerResult<Box<dyn RdpServerDisplayUpdates>> {
+    async fn updates(&mut self) -> rdp_server::Result<Self::Updates> {
         self.session.activate();
         let mut frames = self.frames.clone();
         let mut cursor = self.cursor.clone();
         frames.mark_changed();
         cursor.mark_changed();
-        Ok(Box::new(Updates {
+        Ok(Updates {
             session: self.session.clone(),
             observer_canvas: None,
             observer_bitmap: None,
@@ -561,20 +580,7 @@ impl RdpServerDisplay for Display {
             frames,
             cursor,
             size: self.size.clone(),
-        }))
-    }
-    fn request_layout(&mut self, layout: DisplayControlMonitorLayout) {
-        if let Some(primary) = layout.monitors().iter().find(|m| m.is_primary()) {
-            let (w, h) = primary.dimensions();
-            if let (Ok(w), Ok(h)) = (u16::try_from(w), u16::try_from(h)) {
-                let size = self.guest_size(w, h);
-                self.session
-                    .layout(vvv_desktop::DisplayLayout::from_rdp(
-                        (size.width, size.height),
-                        primary.device_scale_factor().and(primary.desktop_scale_factor()),
-                    ));
-            }
-        }
+        })
     }
 }
 
@@ -601,9 +607,14 @@ async fn serve(
     mut stopped: oneshot::Receiver<()>,
     seat: Option<Arc<ViewerSeat>>,
 ) -> Result<()> {
-    let addr = listener.local_addr()?;
     let listener = TcpListener::from_std(listener)?;
     let mut peers = tokio::task::JoinSet::new();
+    let mut server_config = ServerConfig::new(tls);
+    server_config.honor_client_desktop_size = managed.then_some(DesktopSize {
+        width: 8192,
+        height: 8192,
+    });
+    let server_config = Arc::new(server_config);
     loop {
         let (stream, peer) = tokio::select! {
             _ = &mut stopped => break,
@@ -614,15 +625,15 @@ async fn serve(
             peers.abort_all();
             while peers.join_next().await.is_some() {}
         }
-        let (frame_rx, cursor_rx, tls, handler, seat, refresh_hz) = (
+        let (frame_rx, cursor_rx, server_config, handler, seat, refresh_hz) = (
             frame_rx.clone(),
             cursor_rx.clone(),
-            tls.clone(),
+            server_config.clone(),
             handler.clone(),
             seat.clone(),
             refresh_hz.clone(),
         );
-        peers.spawn_local(async move {
+        peers.spawn(async move {
         if let Err(error) = stream.set_nodelay(true) {
             eprintln!("IronRDP peer {peer}: {error}");
             return;
@@ -656,17 +667,10 @@ async fn serve(
             managed,
             encoder,
         };
-        let mut server = RdpServer::builder()
-            .with_addr(addr)
-            .with_tls(tls.clone())
-            .with_input_handler(session.clone())
-            .with_display_handler(display)
-            .with_gfx_factory(Some(Box::new(gfx)))
-            .with_honor_client_desktop_size(managed.then_some(DesktopSize {
-                width: 8192,
-                height: 8192,
-            }))
-            .build();
+        let display_control = DisplayControl {
+            session: session.clone(),
+            encoder,
+        };
         tokio::select! {
             _ = async {
                 tokio::time::sleep(std::time::Duration::from_secs(30)).await;
@@ -674,7 +678,11 @@ async fn serve(
                     std::future::pending::<()>().await;
                 }
             } => (),
-            res = server.run_connection(stream) => if let Err(error) = res { eprintln!("IronRDP peer {peer}: {error:#}"); },
+            res = serve_connection(stream, &server_config, session.clone(), display, |registry, ctx| {
+                gfx.attach(ctx.channels);
+                registry.add_dynamic_channel(gfx.dvc_bridge());
+                registry.add_dynamic_channel(DisplayControlServer::new(Box::new(display_control)));
+            }) => if let Err(error) = res { eprintln!("IronRDP peer {peer}: {error:#}"); },
         }
         });
     }
@@ -698,11 +706,29 @@ pub fn start(
     )
 }
 
-struct EphemeralP256Key(aws_lc_rs::signature::EcdsaKeyPair);
+struct EphemeralP256Key {
+    signing: p256::ecdsa::SigningKey,
+    public_sec1: Box<[u8]>,
+}
+
+impl EphemeralP256Key {
+    fn generate() -> Self {
+        let signing = p256::ecdsa::SigningKey::random(&mut rand_core::OsRng);
+        let public_sec1 = signing
+            .verifying_key()
+            .to_encoded_point(false)
+            .as_bytes()
+            .into();
+        Self {
+            signing,
+            public_sec1,
+        }
+    }
+}
 
 impl rcgen::PublicKeyData for EphemeralP256Key {
     fn der_bytes(&self) -> &[u8] {
-        aws_lc_rs::signature::KeyPair::public_key(&self.0).as_ref()
+        &self.public_sec1
     }
 
     fn algorithm(&self) -> &'static rcgen::SignatureAlgorithm {
@@ -712,44 +738,40 @@ impl rcgen::PublicKeyData for EphemeralP256Key {
 
 impl rcgen::SigningKey for EphemeralP256Key {
     fn sign(&self, msg: &[u8]) -> std::result::Result<Vec<u8>, rcgen::Error> {
-        let rng = aws_lc_rs::rand::SystemRandom::new();
-        let sig = self
-            .0
-            .sign(&rng, msg)
-            .map_err(|_| rcgen::Error::RemoteKeyError)?;
-        Ok(sig.as_ref().to_vec())
+        use p256::ecdsa::signature::Signer as _;
+        let sig: p256::ecdsa::DerSignature = self.signing.sign(msg);
+        Ok(sig.as_bytes().to_vec())
     }
 }
 
-fn build_tls_acceptor() -> Result<TlsAcceptor> {
-    use aws_lc_rs::rand::SecureRandom as _;
-    let key_pair = aws_lc_rs::signature::EcdsaKeyPair::generate(
-        &aws_lc_rs::signature::ECDSA_P256_SHA256_ASN1_SIGNING,
-    )
-    .map_err(|_| anyhow::anyhow!("generate ephemeral P-256 TLS key"))?;
-    let pkcs8 = key_pair
-        .to_pkcs8v1()
-        .map_err(|_| anyhow::anyhow!("encode ephemeral P-256 PKCS#8 key"))?;
+fn generate_self_signed_tls() -> Result<(rustls::pki_types::CertificateDer<'static>, TlsAcceptor)> {
+    use p256::pkcs8::EncodePrivateKey as _;
+    use rand_core::RngCore as _;
+
+    let signing_key = EphemeralP256Key::generate();
+    let pkcs8 = signing_key.signing.to_pkcs8_der()?;
     let mut serial = [0u8; 16];
-    aws_lc_rs::rand::SystemRandom::new()
-        .fill(&mut serial)
-        .map_err(|_| anyhow::anyhow!("generate TLS certificate serial"))?;
+    rand_core::OsRng.fill_bytes(&mut serial);
     serial[0] &= 0x7f;
     if serial[0] == 0 {
         serial[0] = 1;
     }
     let mut params = rcgen::CertificateParams::new(vec!["vvv-streamer".into()])?;
     params.serial_number = Some(rcgen::SerialNumber::from_slice(&serial));
-    let signing_key = EphemeralP256Key(key_pair);
     let cert = params.self_signed(&signing_key)?;
-    let key = rustls::pki_types::PrivatePkcs8KeyDer::from(pkcs8.as_ref().to_vec());
+    let cert_der = cert.der().clone();
+    let key = rustls::pki_types::PrivatePkcs8KeyDer::from(pkcs8.as_bytes().to_vec());
     let tls = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
+        rustls_rustcrypto::provider(),
     ))
     .with_safe_default_protocol_versions()?
     .with_no_client_auth()
-    .with_single_cert(vec![cert.der().clone()], key.into())?;
-    Ok(TlsAcceptor::from(Arc::new(tls)))
+    .with_single_cert(vec![cert_der.clone()], key.into())?;
+    Ok((cert_der, TlsAcceptor::from(Arc::new(tls))))
+}
+
+fn build_tls_acceptor() -> Result<TlsAcceptor> {
+    generate_self_signed_tls().map(|(_, acceptor)| acceptor)
 }
 
 pub fn start_on(
@@ -847,9 +869,40 @@ mod lifecycle_tests {
         assert!(receiver.finished().await.unwrap_err().to_string().contains("without reporting"));
     }
 
-    #[test]
-    fn self_signed_tls_acceptor_uses_aws_lc_rs() {
-        build_tls_acceptor().expect("build self-signed TLS acceptor with aws_lc_rs");
+    #[tokio::test]
+    async fn self_signed_tls_acceptor_uses_rustcrypto() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let (cert, acceptor) = generate_self_signed_tls().expect("build self-signed TLS acceptor");
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(cert).expect("add self-signed cert");
+        let client_cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls_rustcrypto::provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(client_cfg));
+        let (server_io, client_io) = tokio::io::duplex(64 * 1024);
+        let server_name = rustls::pki_types::ServerName::try_from("vvv-streamer").unwrap();
+        let (server_res, client_res) = tokio::join!(
+            async {
+                let mut tls = acceptor.accept(server_io).await?;
+                tls.write_all(b"ok").await?;
+                tls.shutdown().await?;
+                anyhow::Ok(())
+            },
+            async {
+                let mut tls = connector.connect(server_name, client_io).await?;
+                let mut buf = [0u8; 2];
+                tls.read_exact(&mut buf).await?;
+                assert_eq!(&buf, b"ok");
+                anyhow::Ok(())
+            }
+        );
+        server_res.unwrap();
+        client_res.unwrap();
     }
 }
 

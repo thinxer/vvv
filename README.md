@@ -6,7 +6,7 @@ The tested platform is AArch64 Linux with NVIDIA GB10 (`nvidia-drm.modeset=1` an
 
 ## Bring your own guest
 
-From a fresh Linux checkout with Podman, run `tools/verify/run` to build and test. See [verification](docs/verification.md) for the GPU smoke test, CPU-only Venus CI, and host DRM prerequisites, and [Venus host workarounds](docs/venus-host-workarounds.md) for NVIDIA + Venus contract details. Run `./build.sh` to build the workspace launcher, bridge daemon, and combined receiver. `./build.sh` needs only a C compiler (for RDP's `aws-lc-sys`); `libclang` is only required when running `cargo test` ABI parity checks (`vvv-nvenc-driver` and `venus-renderer`), and the reusable Apple protocol crate builds with pure Cargo. VM launch requires a stock crosvm binary (built with `--no-default-features`; no `gpu`, `virgl_renderer`, or Wayland features are needed) and host Vulkan (`libvulkan.so.1`); `virglrenderer` (`VVV_VENUS_BACKEND=virgl`) is optional for fallback/CTS comparison.
+From a fresh Linux checkout with Podman, run `tools/verify/run` to build and test. See [verification](docs/verification.md) for the GPU smoke test, CPU-only Venus CI, and host DRM prerequisites, and [Venus host workarounds](docs/venus-host-workarounds.md) for NVIDIA + Venus contract details. Run `./build.sh` to build the workspace launcher, bridge daemon, and combined receiver. `./build.sh` builds purely with Cargo and Rust (zero C compiler needed); `libclang` is only required when running `cargo test` ABI parity checks (`vvv-nvenc-driver` and `venus-renderer`), and the reusable Apple protocol crate builds with pure Cargo. VM launch requires a stock crosvm binary (built with `--no-default-features`; no `gpu`, `virgl_renderer`, or Wayland features are needed) and host Vulkan (`libvulkan.so.1`); `virglrenderer` (`VVV_VENUS_BACKEND=virgl`) is optional for fallback/CTS comparison.
 
 Start the receiver first, then boot a guest in a second terminal (`vvv-bridge` owns the guest's `vhost-user-gpu` and `virtio-input` sockets for the VM lifetime, so `vvv serve` can be restarted independently of `vvv guest`):
 
@@ -27,6 +27,7 @@ Start the receiver first, then boot a guest in a second terminal (`vvv-bridge` o
 | `apple-screen-sharing` | `Config` and `serve` provide the RFB server. Attach `HpServer` with your own `ExternalScreen` and `EncoderFactory` for High Performance. |
 | `vvv-apple` and `vvv-nvenc` | `configure_video` connects a host framebuffer to standard and NVENC High Performance video. |
 | `vvv-nvenc-driver` | Shared NVENC API 13 bindings, CUDA primary-context retention and encoder session lifetime for HEVC and H.264. |
+| `rdp-server` (`crates/rdp-server`) | Standalone pure-Rust TLS-only RDP server crate over IronRDP's sans-IO PDU/SVC/DVC/graphics crates with pluggable `SvcServerProcessor`/`DvcServerProcessor` channels. |
 | `vvv-rdp` (`crates/ironrdp`) | `start_on`, `Receiver` and the input callback embed an RDP endpoint directly. Supply captured frames, cursor updates and guest input handling. |
 | `vvv-desktop` | Shared frame, cursor, display layout, and takeover geometry types for producers and protocol adapters. |
 | `vvv-session` | `ViewerSeat` coordinates control, resize preferences, observer views and ownership changes across protocol adapters. |

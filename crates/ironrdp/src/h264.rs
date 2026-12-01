@@ -1,6 +1,6 @@
 use crate::nvenc::Nvenc;
 use anyhow::{Context, Result, ensure};
-use ironrdp_server::BitmapUpdate;
+use rdp_server::BitmapUpdate;
 use yuv::{
     YuvBiPlanarImageMut, YuvChromaSubsampling, YuvConversionMode, YuvRange, YuvStandardMatrix,
     bgra_to_yuv_nv12,

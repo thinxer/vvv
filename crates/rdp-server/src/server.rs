@@ -1,0 +1,568 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use ironrdp_core::decode;
+use ironrdp_dvc::{DrdynvcServer, DvcMessage, DvcServerProcessor, encode_dvc_messages};
+use ironrdp_pdu::Action;
+use ironrdp_pdu::gcc::ChannelName;
+use ironrdp_pdu::input::fast_path::{FastPathInput, FastPathInputEvent};
+use ironrdp_pdu::input::{InputEvent, InputEventPdu};
+use ironrdp_pdu::mcs::{self, McsMessage};
+use ironrdp_pdu::rdp::capability_sets::{
+    CapabilitySet, CmdFlags, GeneralExtraFlags, LargePointerSupportFlags,
+};
+use ironrdp_pdu::rdp::headers::{ShareControlHeader, ShareControlPdu, ShareDataPdu};
+use ironrdp_pdu::x224::X224;
+use ironrdp_svc::{ChannelFlags, StaticChannelSet, SvcMessage, SvcServerProcessor, server_encode_svc_messages};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::mpsc;
+use tokio_rustls::TlsAcceptor;
+use tracing::{debug, warn};
+
+use crate::acceptor::{Acceptor, AcceptedSession, DesktopSize, StepOutcome, encode_deactivate_all};
+use crate::capabilities::DEFAULT_MAX_REQUEST_SIZE;
+use crate::display::{DisplayHandler, DisplayUpdate, DisplayUpdates as _};
+use crate::encoder::UpdateEncoder;
+use crate::error::{Error, Result};
+use crate::framing::FramedStream;
+use crate::input::InputHandler;
+
+/// Per-connection registry for arbitrary static (`SvcServerProcessor`) and dynamic (`DvcServerProcessor`) channels.
+pub struct ChannelRegistry {
+    static_channels: StaticChannelSet,
+    drdynvc: Option<DrdynvcServer>,
+}
+
+impl Default for ChannelRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ChannelRegistry {
+    pub fn new() -> Self {
+        Self {
+            static_channels: StaticChannelSet::new(),
+            drdynvc: None,
+        }
+    }
+
+    /// Attach an upstream or custom static virtual channel processor.
+    pub fn add_static_channel<T: SvcServerProcessor + 'static>(&mut self, processor: T) -> &mut Self {
+        self.static_channels.insert(processor);
+        self
+    }
+
+    /// Attach an upstream or custom dynamic virtual channel processor under `DRDYNVC`.
+    pub fn add_dynamic_channel<T: DvcServerProcessor + 'static>(&mut self, processor: T) -> &mut Self {
+        let server = self.drdynvc.take().unwrap_or_else(DrdynvcServer::new);
+        self.drdynvc = Some(server.with_dynamic_channel(processor));
+        self
+    }
+
+    pub(crate) fn into_static_channels(mut self) -> StaticChannelSet {
+        if let Some(dvc) = self.drdynvc {
+            self.static_channels.insert(dvc);
+        }
+        self.static_channels
+    }
+}
+
+pub(crate) enum OutboundEvent {
+    Svc {
+        channel_name: ChannelName,
+        messages: Vec<SvcMessage>,
+    },
+    Disconnect,
+}
+
+/// Clonable handle for sending unsolicited SVC/DVC messages or terminating a connection.
+#[derive(Clone)]
+pub struct ChannelSender {
+    pub(crate) tx: mpsc::UnboundedSender<OutboundEvent>,
+}
+
+impl ChannelSender {
+    /// Send messages on any attached static virtual channel by name.
+    pub fn send_svc(&self, channel_name: ChannelName, messages: Vec<SvcMessage>) -> Result<()> {
+        if messages.is_empty() {
+            return Ok(());
+        }
+        self.tx
+            .send(OutboundEvent::Svc {
+                channel_name,
+                messages,
+            })
+            .map_err(|_| Error::protocol("RDP connection closed"))
+    }
+
+    /// Frame and send DVC messages for a specific opened `DRDYNVC` channel ID.
+    pub fn send_dvc(&self, dvc_channel_id: u32, messages: Vec<DvcMessage>) -> Result<()> {
+        if messages.is_empty() {
+            return Ok(());
+        }
+        let svc_messages = encode_dvc_messages(dvc_channel_id, messages, ChannelFlags::SHOW_PROTOCOL)?;
+        self.send_dvc_raw(svc_messages)
+    }
+
+    /// Send pre-framed `DRDYNVC` `SvcMessage` PDUs (useful for custom `SvcEncode` wrappers).
+    pub fn send_dvc_raw(&self, messages: Vec<SvcMessage>) -> Result<()> {
+        self.send_svc(DrdynvcServer::NAME, messages)
+    }
+
+    /// Close the active RDP connection cleanly.
+    pub fn disconnect(&self) -> Result<()> {
+        self.tx
+            .send(OutboundEvent::Disconnect)
+            .map_err(|_| Error::protocol("RDP connection closed"))
+    }
+}
+
+/// Per-connection context passed to channel builders.
+#[derive(Clone)]
+pub struct SessionContext {
+    pub channels: ChannelSender,
+    pub display_suppressed: Arc<AtomicBool>,
+}
+
+/// TLS-only RDP server configuration.
+#[derive(Clone)]
+pub struct ServerConfig {
+    pub tls: TlsAcceptor,
+    pub max_request_size: u32,
+    pub honor_client_desktop_size: Option<DesktopSize>,
+}
+
+impl ServerConfig {
+    /// Construct a default configuration using [`DEFAULT_MAX_REQUEST_SIZE`].
+    pub fn new(tls: TlsAcceptor) -> Self {
+        Self {
+            tls,
+            max_request_size: DEFAULT_MAX_REQUEST_SIZE,
+            honor_client_desktop_size: None,
+        }
+    }
+}
+
+enum LoopExit {
+    Disconnect,
+    Reactivate(DesktopSize),
+}
+
+/// Serve one accepted TCP connection from X.224 initiation through TLS, virtual channels, and reactivation loops.
+pub async fn serve_connection<S, I, D, F>(
+    stream: S,
+    config: &ServerConfig,
+    mut input: I,
+    mut display: D,
+    register_channels: F,
+) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send,
+    I: InputHandler,
+    D: DisplayHandler,
+    F: FnOnce(&mut ChannelRegistry, SessionContext),
+{
+    let initial_size = display.size().await;
+    let display_suppressed = Arc::new(AtomicBool::new(false));
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut registry = ChannelRegistry::new();
+    register_channels(
+        &mut registry,
+        SessionContext {
+            channels: ChannelSender { tx },
+            display_suppressed: Arc::clone(&display_suppressed),
+        },
+    );
+
+    let mut acceptor = Acceptor::new(
+        initial_size,
+        config.max_request_size,
+        config.honor_client_desktop_size,
+        registry.into_static_channels(),
+    );
+
+    let mut plain = FramedStream::new(stream);
+    drive_until_tls(&mut plain, &mut acceptor).await?;
+    let tls_stream = config
+        .tls
+        .accept(plain.into_inner_no_leftover()?)
+        .await
+        .map_err(Error::custom)?;
+
+    let mut framed = FramedStream::new(tls_stream);
+    loop {
+        let mut session = drive_until_accepted(&mut framed, &mut acceptor).await?;
+
+        if !session.reactivation {
+            for (_key, channel, channel_id) in session.static_channels.iter_by_key_mut() {
+                let Some(channel_id) = channel_id else {
+                    continue;
+                };
+                let start_pdus = channel.start()?;
+                if !start_pdus.is_empty() {
+                    let wire = server_encode_svc_messages(
+                        start_pdus,
+                        channel_id,
+                        session.user_channel_id,
+                    )?;
+                    framed.write_all(&wire).await?;
+                }
+            }
+        }
+
+        let caps = negotiate_client_caps(&session.client_capabilities, &mut display).await?;
+
+        for bytes in std::mem::take(&mut session.backlog) {
+            let header = bytes
+                .first()
+                .copied()
+                .ok_or_else(|| Error::protocol("empty backlog packet"))?;
+            let action = Action::from_fp_output_header(header)
+                .map_err(|b| Error::protocol(format!("invalid backlog packet header {b:#x}")))?;
+            let mut reply = Vec::new();
+            let disconnect = dispatch_incoming(
+                action,
+                &bytes,
+                &mut input,
+                &mut session.static_channels,
+                session.io_channel_id,
+                session.user_channel_id,
+                &display_suppressed,
+                &mut reply,
+            )?;
+            if !reply.is_empty() {
+                framed.write_all(&reply).await?;
+            }
+            if disconnect {
+                let _ = framed.shutdown().await;
+                return Ok(());
+            }
+        }
+
+        let desktop_size = display.size().await;
+        let mut encoder = UpdateEncoder::new(
+            desktop_size,
+            caps.surface_flags,
+            config.max_request_size,
+            caps.color_pointer_cache_size,
+            caps.pointer_cache_size,
+            caps.large_pointer_flags,
+        );
+        let mut updates = display.updates().await?;
+        let (mut reader, mut writer) = framed.into_split();
+        let mut fastpath_buf = vec![0u8; 4096];
+
+        let outcome = loop {
+            tokio::select! {
+                pdu = reader.read_pdu() => {
+                    let (action, bytes) = pdu?;
+                    let mut reply = Vec::new();
+                    let disconnect = dispatch_incoming(
+                        action,
+                        &bytes,
+                        &mut input,
+                        &mut session.static_channels,
+                        session.io_channel_id,
+                        session.user_channel_id,
+                        &display_suppressed,
+                        &mut reply,
+                    )?;
+                    if !reply.is_empty() {
+                        writer.write_all(&reply).await?;
+                    }
+                    if disconnect {
+                        break LoopExit::Disconnect;
+                    }
+                }
+                upd = updates.next_update() => {
+                    match upd? {
+                        None => break LoopExit::Disconnect,
+                        Some(DisplayUpdate::Resize(new_size)) => {
+                            let deactivate = encode_deactivate_all(
+                                session.user_channel_id,
+                                session.io_channel_id,
+                            )?;
+                            writer.write_all(&deactivate).await?;
+                            break LoopExit::Reactivate(new_size);
+                        }
+                        Some(update) => {
+                            for mut fragmenter in encoder.encode_update(update)? {
+                                if fragmenter.size_hint() > fastpath_buf.len() {
+                                    fastpath_buf.resize(fragmenter.size_hint(), 0);
+                                }
+                                while let Some(len) = fragmenter.next(&mut fastpath_buf) {
+                                    writer.write_all(&fastpath_buf[..len]).await?;
+                                }
+                            }
+                        }
+                    }
+                }
+                maybe_ev = rx.recv() => {
+                    let Some(first) = maybe_ev else {
+                        break LoopExit::Disconnect;
+                    };
+                    let mut batch = vec![first];
+                    while let Ok(ev) = rx.try_recv() {
+                        batch.push(ev);
+                    }
+                    let mut disconnected = false;
+                    for ev in batch {
+                        match ev {
+                            OutboundEvent::Disconnect => {
+                                disconnected = true;
+                                break;
+                            }
+                            OutboundEvent::Svc { channel_name, messages } => {
+                                if let Some(channel_id) = session.static_channels.get_channel_id_by_channel_name(&channel_name) {
+                                    let wire = server_encode_svc_messages(messages, channel_id, session.user_channel_id)?;
+                                    writer.write_all(&wire).await?;
+                                } else {
+                                    warn!(?channel_name, "Ignoring message for unattached static channel");
+                                }
+                            }
+                        }
+                    }
+                    if disconnected {
+                        break LoopExit::Disconnect;
+                    }
+                }
+            }
+        };
+
+        framed = FramedStream::from_split(reader, writer);
+        match outcome {
+            LoopExit::Disconnect => {
+                let _ = framed.shutdown().await;
+                return Ok(());
+            }
+            LoopExit::Reactivate(new_size) => {
+                acceptor.start_reactivation(session.static_channels, new_size);
+            }
+        }
+    }
+}
+
+async fn drive_until_tls<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    framed: &mut FramedStream<S>,
+    acceptor: &mut Acceptor,
+) -> Result<()> {
+    let mut pending: Option<Vec<u8>> = None;
+    loop {
+        match acceptor.step(pending.as_deref())? {
+            StepOutcome::NeedInput => {
+                let (_action, bytes) = framed.read_pdu().await?;
+                pending = Some(bytes.to_vec());
+            }
+            StepOutcome::Write(bytes) => {
+                framed.write_all(&bytes).await?;
+                pending = None;
+            }
+            StepOutcome::Reject { write, reason } => {
+                let _ = framed.write_all(&write).await;
+                return Err(Error::protocol(reason));
+            }
+            StepOutcome::UpgradeTls => return Ok(()),
+            StepOutcome::Accepted(_) => return Err(Error::protocol("accepted before TLS upgrade")),
+        }
+    }
+}
+
+async fn drive_until_accepted<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    framed: &mut FramedStream<S>,
+    acceptor: &mut Acceptor,
+) -> Result<AcceptedSession> {
+    let mut pending: Option<Vec<u8>> = None;
+    loop {
+        match acceptor.step(pending.as_deref())? {
+            StepOutcome::NeedInput => {
+                let (_action, bytes) = framed.read_pdu().await?;
+                pending = Some(bytes.to_vec());
+            }
+            StepOutcome::Write(bytes) => {
+                framed.write_all(&bytes).await?;
+                pending = None;
+            }
+            StepOutcome::Reject { write, reason } => {
+                let _ = framed.write_all(&write).await;
+                return Err(Error::protocol(reason));
+            }
+            StepOutcome::UpgradeTls => {
+                return Err(Error::protocol("unexpected secondary TLS upgrade"));
+            }
+            StepOutcome::Accepted(session) => return Ok(session),
+        }
+    }
+}
+
+struct NegotiatedCaps {
+    surface_flags: CmdFlags,
+    color_pointer_cache_size: u16,
+    pointer_cache_size: u16,
+    large_pointer_flags: LargePointerSupportFlags,
+}
+
+async fn negotiate_client_caps<D: DisplayHandler>(
+    caps: &[CapabilitySet],
+    display: &mut D,
+) -> Result<NegotiatedCaps> {
+    let mut surface_flags = CmdFlags::empty();
+    let mut color_pointer_cache_size = 0u16;
+    let mut pointer_cache_size = 0u16;
+    let mut large_pointer_flags = LargePointerSupportFlags::empty();
+
+    for cap in caps {
+        match cap {
+            CapabilitySet::General(g) => {
+                if !g.extra_flags.contains(GeneralExtraFlags::FASTPATH_OUTPUT_SUPPORTED) {
+                    return Err(Error::protocol("client lacks Fast-Path output support"));
+                }
+            }
+            CapabilitySet::Bitmap(b) => {
+                if !b.desktop_resize_flag {
+                    debug!("Client disabled desktop resize flag");
+                    continue;
+                }
+                let client_size = DesktopSize {
+                    width: b.desktop_width,
+                    height: b.desktop_height,
+                };
+                let server_size = display.request_initial_size(client_size).await;
+                if client_size.width < server_size.width || client_size.height < server_size.height {
+                    warn!(?client_size, ?server_size, "Client desktop smaller than server display");
+                }
+            }
+            CapabilitySet::SurfaceCommands(s) => surface_flags = s.flags,
+            CapabilitySet::Pointer(p) => {
+                color_pointer_cache_size = p.color_pointer_cache_size;
+                pointer_cache_size = p.pointer_cache_size;
+            }
+            CapabilitySet::LargePointer(lp) => large_pointer_flags = lp.flags,
+            _ => {}
+        }
+    }
+
+    Ok(NegotiatedCaps {
+        surface_flags,
+        color_pointer_cache_size,
+        pointer_cache_size,
+        large_pointer_flags,
+    })
+}
+
+fn dispatch_incoming(
+    action: Action,
+    bytes: &[u8],
+    input: &mut impl InputHandler,
+    static_channels: &mut StaticChannelSet,
+    io_channel_id: u16,
+    user_channel_id: u16,
+    display_suppressed: &AtomicBool,
+    reply: &mut Vec<u8>,
+) -> Result<bool> {
+    match action {
+        Action::FastPath => {
+            dispatch_fastpath(decode::<FastPathInput>(bytes)?, input);
+            Ok(false)
+        }
+        Action::X224 => handle_x224(
+            bytes,
+            input,
+            static_channels,
+            io_channel_id,
+            user_channel_id,
+            display_suppressed,
+            reply,
+        ),
+    }
+}
+
+fn dispatch_fastpath(pdu: FastPathInput, input: &mut impl InputHandler) {
+    for event in pdu.input_events().iter().copied() {
+        match event {
+            FastPathInputEvent::KeyboardEvent(flags, key) => input.keyboard((key, flags).into()),
+            FastPathInputEvent::UnicodeKeyboardEvent(flags, key) => {
+                input.keyboard((key, flags).into());
+            }
+            FastPathInputEvent::SyncEvent(flags) => input.keyboard(flags.into()),
+            FastPathInputEvent::MouseEvent(mouse) => input.mouse(mouse.into()),
+            FastPathInputEvent::MouseEventEx(mouse) => input.mouse(mouse.into()),
+            FastPathInputEvent::MouseEventRel(mouse) => input.mouse(mouse.into()),
+            FastPathInputEvent::QoeEvent(quality) => warn!(quality, "Received Fast-Path QoE"),
+        }
+    }
+}
+
+fn handle_x224(
+    bytes: &[u8],
+    input: &mut impl InputHandler,
+    static_channels: &mut StaticChannelSet,
+    io_channel_id: u16,
+    user_channel_id: u16,
+    display_suppressed: &AtomicBool,
+    reply: &mut Vec<u8>,
+) -> Result<bool> {
+    match decode::<X224<McsMessage<'_>>>(bytes)?.0 {
+        McsMessage::SendDataRequest(data) => {
+            if data.channel_id == io_channel_id {
+                return handle_io_channel_data(data, input, display_suppressed);
+            }
+            if let Some(svc) = static_channels.get_by_channel_id_mut(data.channel_id) {
+                let responses = svc.process(&data.user_data)?;
+                if !responses.is_empty() {
+                    reply.extend_from_slice(&server_encode_svc_messages(
+                        responses,
+                        data.channel_id,
+                        user_channel_id,
+                    )?);
+                }
+            } else {
+                debug!(channel_id = data.channel_id, "Ignoring PDU for unattached MCS channel");
+            }
+        }
+        McsMessage::DisconnectProviderUltimatum(disconnect) => {
+            if disconnect.reason == mcs::DisconnectReason::UserRequested {
+                return Ok(true);
+            }
+        }
+        other => warn!(?other, "Unexpected MCS message"),
+    }
+    Ok(false)
+}
+
+fn handle_io_channel_data(
+    data: mcs::SendDataRequest<'_>,
+    input: &mut impl InputHandler,
+    display_suppressed: &AtomicBool,
+) -> Result<bool> {
+    let control = decode::<ShareControlHeader>(data.user_data.as_ref())?;
+    match control.share_control_pdu {
+        ShareControlPdu::Data(header) => match header.share_data_pdu {
+            ShareDataPdu::Input(pdu) => dispatch_slowpath_input(pdu, input),
+            ShareDataPdu::ShutdownRequest => return Ok(true),
+            ShareDataPdu::SuppressOutput(pdu) => {
+                display_suppressed.store(pdu.desktop_rect.is_none(), Ordering::Relaxed);
+            }
+            ShareDataPdu::RefreshRectangle(_) => {
+                display_suppressed.store(false, Ordering::Relaxed);
+            }
+            other => debug!(?other, "Ignoring ShareData PDU"),
+        },
+        other => warn!(?other, "Ignoring unexpected ShareControl PDU"),
+    }
+    Ok(false)
+}
+
+fn dispatch_slowpath_input(pdu: InputEventPdu, input: &mut impl InputHandler) {
+    for event in pdu.0 {
+        match event {
+            InputEvent::ScanCode(key) => input.keyboard((key.key_code, key.flags).into()),
+            InputEvent::Unicode(key) => input.keyboard((key.unicode_code, key.flags).into()),
+            InputEvent::Sync(sync) => input.keyboard(sync.flags.into()),
+            InputEvent::Mouse(mouse) => input.mouse(mouse.into()),
+            InputEvent::MouseX(mouse) => input.mouse(mouse.into()),
+            InputEvent::MouseRel(mouse) => input.mouse(mouse.into()),
+            InputEvent::Unused(_) => {}
+        }
+    }
+}
