@@ -5,30 +5,25 @@ edition = "2024"
 license = "MIT"
 publish = false
 
-[lib]
-crate-type = ["rlib"]
-
 [dependencies]
 vvv-desktop = { path = "../desktop" }
 vvv-session = { path = "../session" }
 vvv-nvenc-driver = { path = "../nvenc-driver" }
-yuv = "0.8.20"
-anyhow = "1"
-bytes = "1"
+cuda-scanout = { path = "../cuda-scanout" }
 rdp-server = { path = "../rdp-server" }
-ironrdp-displaycontrol = { git = "https://github.com/Devolutions/IronRDP", rev = "e0727394c0c5ef172a13617594e1b2db90e006f7" }
-tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "macros", "time"] }
-tokio-rustls = { version = "0.26", default-features = false, features = ["tls12"] }
+yuv = "0.8.20"
+anyhow = { workspace = true }
+bytes = { workspace = true }
+tracing = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "sync", "macros", "time"] }
+tokio-rustls = { workspace = true, features = ["tls12"] }
 rustls-rustcrypto = "0.0.2-alpha"
 rcgen = { version = "0.14", default-features = false }
 p256 = { version = "0.13", default-features = false, features = ["ecdsa", "pkcs8"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
-ironrdp-egfx = { git = "https://github.com/Devolutions/IronRDP", rev = "e0727394c0c5ef172a13617594e1b2db90e006f7" }
-ironrdp-dvc = { git = "https://github.com/Devolutions/IronRDP", rev = "e0727394c0c5ef172a13617594e1b2db90e006f7" }
-ironrdp-pdu = { git = "https://github.com/Devolutions/IronRDP", rev = "e0727394c0c5ef172a13617594e1b2db90e006f7" }
-ironrdp-svc = { git = "https://github.com/Devolutions/IronRDP", rev = "e0727394c0c5ef172a13617594e1b2db90e006f7" }
-ironrdp-core = { git = "https://github.com/Devolutions/IronRDP", rev = "e0727394c0c5ef172a13617594e1b2db90e006f7" }
-ironrdp-graphics = { git = "https://github.com/Devolutions/IronRDP", rev = "e0727394c0c5ef172a13617594e1b2db90e006f7" }
-
-[dependencies.cuda-scanout]
-path = "../cuda-scanout"
+ironrdp-displaycontrol = { workspace = true }
+ironrdp-egfx = { workspace = true }
+ironrdp-dvc = { workspace = true }
+ironrdp-pdu = { workspace = true }
+ironrdp-core = { workspace = true }
+ironrdp-graphics = { workspace = true }

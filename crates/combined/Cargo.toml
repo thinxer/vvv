@@ -12,23 +12,20 @@ required-features = ["combined"]
 
 [features]
 default = ["combined"]
-combined = ["dep:vvv-rdp", "dep:vvv-session", "dep:bytes"]
+combined = ["dep:vvv-rdp", "dep:vvv-session", "dep:bytes", "dep:tracing-subscriber", "dep:demand"]
 
 [dependencies]
 vvv-desktop = { path = "../desktop" }
 vvv-apple = { path = "../apple" }
-anyhow = "1"
-clap = { version = "4", features = ["derive"] }
-tokio = { version = "1", features = ["rt-multi-thread", "signal", "macros", "time", "net", "sync"] }
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-
-serde_json = "1"
-socket2 = "0.6"
+anyhow = { workspace = true }
+clap = { workspace = true }
+demand = { version = "2", optional = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "signal", "macros", "time", "net", "sync"] }
+tracing-subscriber = { workspace = true, optional = true }
 apple-screen-sharing = { path = "../apple-screen-sharing" }
 vvv-rdp = { path = "../ironrdp", optional = true }
 vvv-session = { path = "../session", optional = true }
-bytes = { version = "1", optional = true }
+bytes = { workspace = true, optional = true }
 cuda-scanout = { path = "../cuda-scanout" }
-vvv-bridge = { path = "../bridge" }
-libc = "0.2"
-tracing = "0.1"
+vvv-bridge-proto = { path = "../bridge-proto" }
+tracing = { workspace = true }

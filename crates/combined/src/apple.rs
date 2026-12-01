@@ -188,7 +188,7 @@ impl DisplayControl for GuestDisplay {
             .screen
             .views
             .get()
-            .and_then(|r| r.borrow().apple_canvas(size))
+            .and_then(|r| r.borrow().canvas_for("Apple", size))
             .unwrap_or(size);
         Ok(Some(self.screen.apple_display(size)))
     }

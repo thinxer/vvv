@@ -16,6 +16,10 @@ pub use display::{
 };
 pub use error::{Error, Result};
 pub use input::{InputHandler, KeyboardEvent, MouseButton, MouseEvent};
+pub use ironrdp_dvc::{DvcMessage, DvcServerProcessor};
+pub use ironrdp_pdu::gcc::ChannelName;
+pub use ironrdp_pdu::input::fast_path::SynchronizeFlags;
+pub use ironrdp_svc::{SvcMessage, SvcServerProcessor};
 pub use server::{ChannelRegistry, ChannelSender, ServerConfig, SessionContext, serve_connection};
 
 #[cfg(test)]

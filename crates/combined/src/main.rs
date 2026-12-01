@@ -1,3 +1,5 @@
+mod set_password;
+
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use vvv_remote::{Protocol, ServerConfig};
@@ -19,14 +21,14 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Create an Apple Screen Sharing SRP verifier.
-    SetPassword(vvv_apple::set_password::PasswordArgs),
+    SetPassword(set_password::PasswordArgs),
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
     if let Some(Command::SetPassword(args)) = cli.command {
-        return vvv_apple::set_password::set_password(args);
+        return set_password::set_password(args);
     }
     let config = cli
         .server

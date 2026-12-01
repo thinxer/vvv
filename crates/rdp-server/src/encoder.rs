@@ -187,7 +187,7 @@ impl UpdateEncoder {
             color_pointer_cache_size,
             pointer_cache_size,
             large_pointer_flags,
-            rle_scratch: vec![0; usize::from(u16::MAX)],
+            rle_scratch: Vec::new(),
         }
     }
 
@@ -375,6 +375,9 @@ impl UpdateEncoder {
     }
 
     fn encode_rle_bitmap(&mut self, bitmap: &BitmapUpdate) -> Result<UpdateFragmenter> {
+        if self.rle_scratch.is_empty() {
+            self.rle_scratch.resize(usize::from(u16::MAX), 0);
+        }
         let bytes_per_pixel = u16::from(bitmap.format.bytes_per_pixel());
         let row_len = bitmap.width.get() * bytes_per_pixel;
         let chunk_height = (u16::MAX / row_len).max(1);

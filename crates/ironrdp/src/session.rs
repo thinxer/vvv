@@ -1,0 +1,664 @@
+//! Per-connection RDP session state: input gating, display control, and frame/cursor delivery.
+use crate::gfx::{Graphics, Submission};
+use crate::h264::Encoder;
+use anyhow::Result;
+use bytes::Bytes;
+use ironrdp_displaycontrol::pdu::DisplayControlMonitorLayout;
+use ironrdp_displaycontrol::server::DisplayControlHandler;
+use rdp_server::{
+    BitmapUpdate, DesktopSize, DisplayHandler, DisplayUpdate, DisplayUpdates, InputHandler,
+    KeyboardEvent, MouseButton, MouseEvent, PixelFormat,
+};
+use std::{
+    num::{NonZeroU16, NonZeroUsize},
+    sync::{Arc, Mutex, OnceLock},
+};
+use tokio::sync::watch;
+use vvv_desktop::DisplayLayout;
+use vvv_session::{Viewer, ViewerSeat};
+
+/// Typed input and display events emitted by an RDP session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RdpEvent {
+    Reset,
+    Key {
+        code: u8,
+        extended: bool,
+        down: bool,
+    },
+    Unicode(u16),
+    Move {
+        x: i32,
+        y: i32,
+    },
+    Relative {
+        dx: i32,
+        dy: i32,
+    },
+    Button {
+        code: u16,
+        down: bool,
+    },
+    /// Horizontal right and vertical up, in 1/120 detent units.
+    Wheel120 {
+        x: i32,
+        y: i32,
+    },
+    Resize(DisplayLayout),
+}
+
+pub type EventHandler = Arc<dyn Fn(RdpEvent) + Send + Sync>;
+
+/// Runs blocking work (guest resize handoff, NVENC/ClearCodec encode) without stalling Tokio workers.
+fn blocking<R>(f: impl FnOnce() -> R) -> R {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+    match Handle::try_current() {
+        Ok(h) if h.runtime_flavor() == RuntimeFlavor::MultiThread => tokio::task::block_in_place(f),
+        _ => f(),
+    }
+}
+
+#[derive(Clone)]
+pub(crate) enum Frame {
+    Bitmap(u64, BitmapUpdate),
+    Gpu(u64, Arc<cuda_scanout::buffer::DmabufBuffer>),
+}
+
+impl Frame {
+    pub(crate) fn seq(&self) -> u64 {
+        match self {
+            Self::Bitmap(seq, _) | Self::Gpu(seq, _) => *seq,
+        }
+    }
+
+    pub(crate) fn dimensions(&self) -> (u16, u16) {
+        match self {
+            Self::Bitmap(_, f) => (f.width.get(), f.height.get()),
+            Self::Gpu(_, f) => (f.width as u16, f.height as u16),
+        }
+    }
+
+    pub(crate) fn desktop_size(&self) -> DesktopSize {
+        let (width, height) = self.dimensions();
+        DesktopSize { width, height }
+    }
+}
+
+pub(crate) enum SubmitFrame<'a> {
+    Gpu(&'a cuda_scanout::buffer::DmabufBuffer),
+    Bitmap(&'a BitmapUpdate),
+}
+
+impl SubmitFrame<'_> {
+    pub(crate) fn dimensions(&self) -> (u16, u16) {
+        match self {
+            Self::Gpu(b) => (b.width as u16, b.height as u16),
+            Self::Bitmap(b) => (b.width.get(), b.height.get()),
+        }
+    }
+
+    pub(crate) fn is_gpu(&self) -> bool {
+        matches!(self, Self::Gpu(_))
+    }
+
+    pub(crate) fn bitmap(&self) -> Result<BitmapUpdate> {
+        match self {
+            Self::Bitmap(f) => Ok((*f).clone()),
+            Self::Gpu(b) => b.with_read(|g| BitmapUpdate {
+                x: 0,
+                y: 0,
+                width: NonZeroU16::new(b.width as u16).unwrap(),
+                height: NonZeroU16::new(b.height as u16).unwrap(),
+                stride: NonZeroUsize::new(g.stride).unwrap(),
+                format: PixelFormat::BgrX32,
+                data: Bytes::copy_from_slice(g.bytes()),
+            }),
+        }
+    }
+}
+
+pub(crate) type Frames = watch::Receiver<Option<Frame>>;
+pub(crate) type Cursor = watch::Receiver<DisplayUpdate>;
+
+#[derive(Clone)]
+pub(crate) struct Session {
+    pub(crate) seat: Option<Arc<ViewerSeat>>,
+    pub(crate) viewer: Arc<OnceLock<Viewer>>,
+    pub(crate) pointer: Arc<Mutex<(i32, i32)>>,
+    pub(crate) target: Arc<Mutex<Option<EventHandler>>>,
+}
+
+impl Session {
+    pub(crate) fn new(seat: Option<Arc<ViewerSeat>>, handler: EventHandler) -> Self {
+        Self {
+            seat,
+            viewer: Default::default(),
+            pointer: Default::default(),
+            target: Arc::new(Mutex::new(Some(handler))),
+        }
+    }
+
+    fn layout(&self, layout: DisplayLayout) -> bool {
+        let handler = self.target.lock().unwrap().clone();
+        let Some(handler) = handler else {
+            return false;
+        };
+        tracing::info!(?layout, "RDP display layout");
+        if self.seat.is_some() {
+            return self
+                .viewer
+                .get()
+                .is_some_and(|v| blocking(|| v.layout(layout)));
+        }
+        blocking(|| handler(RdpEvent::Resize(layout)));
+        true
+    }
+
+    pub(crate) fn activate(&self) {
+        if let Some(seat) = &self.seat {
+            let handler = self.target.lock().unwrap().clone();
+            if let Some(handler) = handler {
+                self.viewer.get_or_init(|| {
+                    let release = handler.clone();
+                    let resize = handler;
+                    seat.join(
+                        "RDP",
+                        move || release(RdpEvent::Reset),
+                        move |layout| resize(RdpEvent::Resize(layout)),
+                    )
+                });
+            }
+        }
+    }
+
+    fn dispatch(&self, event: RdpEvent) -> bool {
+        let handler = self.target.lock().unwrap().clone();
+        let Some(handler) = handler else {
+            return false;
+        };
+        if self.seat.is_none() {
+            handler(event);
+            return true;
+        }
+        let Some(viewer) = self.viewer.get() else {
+            return false;
+        };
+        match event {
+            RdpEvent::Move { x, y } => {
+                *self.pointer.lock().unwrap() = (x, y);
+                viewer.input(|| handler(event)).is_some()
+            }
+            RdpEvent::Relative { dx, dy } => {
+                let mut pos = self.pointer.lock().unwrap();
+                *pos = (
+                    pos.0.saturating_add(dx).max(0),
+                    pos.1.saturating_add(dy).max(0),
+                );
+                viewer.input(|| handler(event)).is_some()
+            }
+            RdpEvent::Button { code, down } => {
+                let mask = 1u8 << code.saturating_sub(272).min(7);
+                let pos = *self.pointer.lock().unwrap();
+                blocking(|| viewer.pointer(mask, if down { mask } else { 0 }, pos, || handler(event)))
+                    .is_some()
+            }
+            _ => viewer.input(|| handler(event)).is_some(),
+        }
+    }
+
+    fn button(&self, button: MouseButton, down: bool) {
+        let code = match button {
+            MouseButton::Left => 272,
+            MouseButton::Right => 273,
+            MouseButton::Middle => 274,
+            MouseButton::X1 => 275,
+            MouseButton::X2 => 276,
+            _ => return,
+        };
+        self.dispatch(RdpEvent::Button { code, down });
+    }
+
+    pub(crate) fn retire(&self) {
+        if let Some(handler) = self.target.lock().unwrap().take() {
+            if let Some(viewer) = self.viewer.get() {
+                viewer.leave();
+            } else if self.seat.is_none() {
+                handler(RdpEvent::Reset);
+            }
+        }
+    }
+}
+
+impl InputHandler for Session {
+    fn keyboard(&mut self, event: KeyboardEvent) {
+        use KeyboardEvent::*;
+        match event {
+            Pressed { code, extended } => {
+                self.dispatch(RdpEvent::Key {
+                    code,
+                    extended,
+                    down: true,
+                });
+            }
+            Released { code, extended } => {
+                self.dispatch(RdpEvent::Key {
+                    code,
+                    extended,
+                    down: false,
+                });
+            }
+            UnicodePressed(ch) => {
+                self.dispatch(RdpEvent::Unicode(ch));
+            }
+            UnicodeReleased(_) => (),
+            Synchronize(_) => {
+                self.dispatch(RdpEvent::Reset);
+            }
+        }
+    }
+
+    fn mouse(&mut self, event: MouseEvent) {
+        use MouseEvent::*;
+        match event {
+            Move { x, y } => {
+                self.dispatch(RdpEvent::Move {
+                    x: x.into(),
+                    y: y.into(),
+                });
+            }
+            RelMove { x, y } => {
+                self.dispatch(RdpEvent::Relative { dx: x, dy: y });
+            }
+            VerticalScroll { value } => {
+                self.dispatch(RdpEvent::Wheel120 {
+                    x: 0,
+                    y: value.into(),
+                });
+            }
+            HorizontalScroll { value } => {
+                self.dispatch(RdpEvent::Wheel120 {
+                    x: value.into(),
+                    y: 0,
+                });
+            }
+            Button {
+                x,
+                y,
+                button,
+                pressed,
+            } => {
+                self.dispatch(RdpEvent::Move {
+                    x: x.into(),
+                    y: y.into(),
+                });
+                self.button(button, pressed);
+            }
+            ButtonRel {
+                x,
+                y,
+                button,
+                pressed,
+            } => {
+                self.dispatch(RdpEvent::Relative { dx: x, dy: y });
+                self.button(button, pressed);
+            }
+            _ => (),
+        }
+    }
+}
+
+fn align_guest_size(encoder: Encoder, width: u16, height: u16) -> DesktopSize {
+    // At the u16 limit use the closest representable even dimension.
+    let align = |value: u16| {
+        if encoder != Encoder::ClearCodec {
+            value.saturating_add(1) & !1
+        } else {
+            value
+        }
+    };
+    DesktopSize {
+        width: align(width),
+        height: align(height),
+    }
+}
+
+pub(crate) struct DisplayControl {
+    pub(crate) session: Session,
+    pub(crate) encoder: Encoder,
+}
+
+impl DisplayControlHandler for DisplayControl {
+    fn monitor_layout(&self, layout: DisplayControlMonitorLayout) {
+        if let Some(primary) = layout.monitors().iter().find(|m| m.is_primary()) {
+            let (w, h) = primary.dimensions();
+            if let (Ok(w), Ok(h)) = (u16::try_from(w), u16::try_from(h)) {
+                let size = align_guest_size(self.encoder, w, h);
+                self.session.layout(DisplayLayout::from_rdp(
+                    (size.width, size.height),
+                    primary
+                        .device_scale_factor()
+                        .and(primary.desktop_scale_factor()),
+                ));
+            }
+        }
+    }
+}
+
+type SentKey = (u64, Option<((u16, u16), Option<(u64, (i32, i32))>)>);
+
+fn make_bitmap(w: u16, h: u16, stride: usize, data: Bytes) -> Result<BitmapUpdate> {
+    Ok(BitmapUpdate {
+        x: 0,
+        y: 0,
+        width: w.try_into()?,
+        height: h.try_into()?,
+        stride: stride.try_into()?,
+        data,
+        format: PixelFormat::BgrX32,
+    })
+}
+
+pub(crate) struct Display {
+    pub(crate) frames: Frames,
+    pub(crate) cursor: Cursor,
+    pub(crate) session: Session,
+    pub(crate) gfx: Graphics,
+    pub(crate) display_suppressed: Arc<OnceLock<watch::Receiver<bool>>>,
+    pub(crate) size: Arc<Mutex<DesktopSize>>,
+    pub(crate) initial: bool,
+    pub(crate) managed: bool,
+    pub(crate) encoder: Encoder,
+}
+
+pub(crate) struct Updates {
+    session: Session,
+    observer_fit: cuda_scanout::overlay::ObserverFitCache,
+    observer_bitmap: Option<(SentKey, BitmapUpdate)>,
+    observing: bool,
+    gfx: Graphics,
+    gfx_ready: bool,
+    retry_frame: bool,
+    startup_resize_deadline: Option<tokio::time::Instant>,
+    last_sent_key: Option<SentKey>,
+    last_clearcodec_bitmap: Option<BitmapUpdate>,
+    select_cursor: bool,
+    frames: Frames,
+    cursor: Cursor,
+    display_suppressed: watch::Receiver<bool>,
+    size: Arc<Mutex<DesktopSize>>,
+}
+
+impl DisplayUpdates for Updates {
+    async fn next_update(&mut self) -> rdp_server::Result<Option<DisplayUpdate>> {
+        if std::mem::take(&mut self.select_cursor) {
+            return Ok(Some(DisplayUpdate::CachedPointer(0)));
+        }
+        loop {
+            tokio::select! {
+                _ = async {
+                    if let Some(deadline) = self.startup_resize_deadline {
+                        tokio::time::sleep_until(deadline).await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {
+                    self.startup_resize_deadline = None;
+                    self.frames.mark_changed();
+                }
+                changed = self.display_suppressed.changed() => {
+                    if changed.is_err() { return Ok(None); }
+                    if !*self.display_suppressed.borrow_and_update() {
+                        self.last_sent_key = None;
+                        self.last_clearcodec_bitmap = None;
+                        self.frames.mark_changed();
+                    }
+                }
+                changed = self.cursor.changed() => {
+                    if changed.is_err() { return Ok(None); }
+                    let shape = self.cursor.borrow_and_update().clone();
+                    if self.session.viewer.get().is_some_and(Viewer::observing) {
+                        return Ok(Some(DisplayUpdate::DefaultPointer));
+                    }
+                    self.select_cursor = matches!(shape, DisplayUpdate::ColorPointer(_));
+                    return Ok(Some(shape));
+                }
+                _ = self.gfx.wake.notified() => {
+                    let ready = self.gfx.ready();
+                    if ready { self.startup_resize_deadline = None; }
+                    if ready != self.gfx_ready {
+                        self.last_sent_key = None;
+                        self.last_clearcodec_bitmap = None;
+                    }
+                    if ready != self.gfx_ready || self.retry_frame {
+                        self.frames.mark_changed();
+                    }
+                    self.gfx_ready = ready;
+                }
+                changed = self.frames.changed() => {
+                    if changed.is_err() { return Ok(None); }
+                    let latest = self.frames.borrow_and_update().clone();
+                    if *self.display_suppressed.borrow() {
+                        continue;
+                    }
+                    if let Some(frame) = latest {
+                        let observing = self.session.viewer.get().is_some_and(Viewer::observing);
+                        if self.observing != observing {
+                            self.observing = observing;
+                            self.cursor.mark_changed();
+                        }
+                        let canvas = self.session.viewer.get().and_then(|v| v.canvas(frame.dimensions()));
+                        let cursor = if canvas.is_some() {
+                            self.session.seat.as_ref().filter(|_| observing)
+                                .and_then(|s| s.observer_cursor.lock().unwrap().clone())
+                        } else {
+                            None
+                        };
+                        let key: SentKey = (
+                            frame.seq(),
+                            canvas.map(|c| (c, cursor.as_ref().map(|cur| cur.key()))),
+                        );
+                        if self.last_sent_key.as_ref() == Some(&key) {
+                            self.retry_frame = false;
+                            continue;
+                        }
+                        let outcome = blocking(|| -> rdp_server::Result<Option<DisplayUpdate>> {
+                            let mut fitted_gpu: Option<Arc<cuda_scanout::buffer::DmabufBuffer>> = None;
+                            let mut fallback_bitmap: Option<BitmapUpdate> = None;
+                            let submit = if let Some(canvas_size) = canvas {
+                                match &frame {
+                                    Frame::Gpu(seq, buf) => {
+                                        self.observer_bitmap = None;
+                                        let fitted = self
+                                            .observer_fit
+                                            .fit_buffer(*seq, buf, canvas_size, cursor.as_ref())
+                                            .map_err(rdp_server::Error::custom)?;
+                                        if fitted.is_gpu() {
+                                            SubmitFrame::Gpu(fitted_gpu.insert(fitted))
+                                        } else {
+                                            let bmp = fitted
+                                                .with_read(|g| {
+                                                    make_bitmap(
+                                                        canvas_size.0,
+                                                        canvas_size.1,
+                                                        g.stride,
+                                                        Bytes::copy_from_slice(g.bytes()),
+                                                    )
+                                                })
+                                                .and_then(|r| r)
+                                                .map_err(rdp_server::Error::custom)?;
+                                            SubmitFrame::Bitmap(fallback_bitmap.insert(bmp))
+                                        }
+                                    }
+                                    Frame::Bitmap(_, b) => {
+                                        self.observer_fit.clear();
+                                        let cached = self
+                                            .observer_bitmap
+                                            .as_ref()
+                                            .filter(|(k, _)| k == &key)
+                                            .map(|(_, bmp)| bmp.clone());
+                                        let bmp = if let Some(bmp) = cached {
+                                            bmp
+                                        } else {
+                                            let pixels = cuda_scanout::overlay::fit_bitmap_with_cursor(
+                                                &b.data,
+                                                b.stride.get(),
+                                                b.width.get().into(),
+                                                b.height.get().into(),
+                                                canvas_size.0.into(),
+                                                canvas_size.1.into(),
+                                                cursor.as_ref(),
+                                            );
+                                            let fitted = make_bitmap(
+                                                canvas_size.0,
+                                                canvas_size.1,
+                                                usize::from(canvas_size.0) * 4,
+                                                pixels.into(),
+                                            )
+                                            .map_err(rdp_server::Error::custom)?;
+                                            self.observer_bitmap = Some((key, fitted.clone()));
+                                            fitted
+                                        };
+                                        SubmitFrame::Bitmap(fallback_bitmap.insert(bmp))
+                                    }
+                                }
+                            } else {
+                                self.observer_fit.clear();
+                                self.observer_bitmap = None;
+                                match &frame {
+                                    Frame::Gpu(_, buf) if buf.is_gpu() => SubmitFrame::Gpu(buf),
+                                    Frame::Gpu(_, buf) => {
+                                        let bmp = buf
+                                            .with_read(|g| {
+                                                make_bitmap(
+                                                    buf.width as u16,
+                                                    buf.height as u16,
+                                                    g.stride,
+                                                    Bytes::copy_from_slice(g.bytes()),
+                                                )
+                                            })
+                                            .and_then(|r| r)
+                                            .map_err(rdp_server::Error::custom)?;
+                                        SubmitFrame::Bitmap(fallback_bitmap.insert(bmp))
+                                    }
+                                    Frame::Bitmap(_, b) => SubmitFrame::Bitmap(b),
+                                }
+                            };
+                            match self
+                                .gfx
+                                .submit(&submit, self.last_clearcodec_bitmap.as_ref())
+                                .map_err(rdp_server::Error::custom)?
+                            {
+                                (Submission::Bitmap, _) => {
+                                    // EGFX resets its own output and surface. Only legacy
+                                    // bitmap clients need a core RDP reactivation on resize.
+                                    let (w, h) = submit.dimensions();
+                                    let actual = DesktopSize { width: w, height: h };
+                                    let mut size = self.size.lock().unwrap();
+                                    if (size.width, size.height) != (actual.width, actual.height) {
+                                        // A core reactivation during DRDYNVC startup can prevent
+                                        // both graphics and display-control channels from opening.
+                                        if self.startup_resize_deadline.is_some() {
+                                            return Ok(None);
+                                        }
+                                        *size = actual;
+                                        return Ok(Some(DisplayUpdate::Resize(actual)));
+                                    }
+                                    Ok(Some(DisplayUpdate::Bitmap(
+                                        submit.bitmap().map_err(rdp_server::Error::custom)?,
+                                    )))
+                                }
+                                (Submission::Sent, rendered_bitmap) => {
+                                    self.retry_frame = false;
+                                    self.last_sent_key = Some(key);
+                                    self.last_clearcodec_bitmap = rendered_bitmap;
+                                    Ok(None)
+                                }
+                                (Submission::Busy, _) => {
+                                    self.retry_frame = true;
+                                    Ok(None)
+                                }
+                            }
+                        })?;
+                        if let Some(update) = outcome {
+                            return Ok(Some(update));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl DisplayHandler for Display {
+    type Updates = Updates;
+
+    async fn size(&mut self) -> DesktopSize {
+        *self.size.lock().unwrap()
+    }
+
+    async fn request_initial_size(&mut self, size: DesktopSize) -> DesktopSize {
+        self.session.activate();
+        if self.initial && self.managed {
+            self.initial = false;
+            let client_size = size;
+            let size = align_guest_size(self.encoder, size.width, size.height);
+            if !self
+                .session
+                .layout(DisplayLayout::from_rdp((size.width, size.height), None))
+            {
+                // The acceptor honored the client's dimensions. Track that wire geometry
+                // until EGFX resets the output or bitmap delivery reactivates at guest size.
+                *self.size.lock().unwrap() = client_size;
+                return client_size;
+            }
+            *self.size.lock().unwrap() = size;
+            // Allow crosvm's hotplug/debounce to deliver the requested frame. On timeout
+            // the update stream renegotiates the actual guest size before sending pixels.
+            let _ = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                self.frames.wait_for(|frame| {
+                    frame
+                        .as_ref()
+                        .is_some_and(|f| f.dimensions() == (size.width, size.height))
+                }),
+            )
+            .await;
+        }
+        self.size().await
+    }
+
+    async fn updates(&mut self) -> rdp_server::Result<Self::Updates> {
+        self.session.activate();
+        let mut frames = self.frames.clone();
+        let mut cursor = self.cursor.clone();
+        let display_suppressed = self
+            .display_suppressed
+            .get()
+            .cloned()
+            .unwrap_or_else(|| watch::channel(false).1);
+        frames.mark_changed();
+        cursor.mark_changed();
+        Ok(Updates {
+            session: self.session.clone(),
+            observer_fit: Default::default(),
+            observer_bitmap: None,
+            observing: false,
+            gfx: self.gfx.clone(),
+            gfx_ready: self.gfx.ready(),
+            retry_frame: false,
+            startup_resize_deadline: self
+                .session
+                .seat
+                .as_ref()
+                .filter(|_| !self.gfx.ready())
+                .map(|_| tokio::time::Instant::now() + std::time::Duration::from_secs(5)),
+            last_sent_key: None,
+            last_clearcodec_bitmap: None,
+            select_cursor: false,
+            frames,
+            cursor,
+            display_suppressed,
+            size: self.size.clone(),
+        })
+    }
+}

@@ -10,7 +10,7 @@ use yuv::{
 pub enum Encoder {
     ClearCodec,
     Nvenc(std::num::NonZeroU32),
-    /// Opt-in two-picture AVC444/AVC444v2 (experimental; currently triggers 0x200d on macOS Windows App).
+    /// Opt-in two-picture AVC444/AVC444v2 using independent main and auxiliary H.264 encoder sessions.
     Nvenc444(std::num::NonZeroU32),
 }
 
@@ -63,9 +63,14 @@ impl VideoEncoderFactory for NvencFactory {
 
 pub struct H264 {
     encoder: Nvenc,
+    /// Independent H.264 session for AVC444/AVC444v2 `stream2` so main and auxiliary
+    /// inter-frame DPBs stay isolated as required by MS-RDPEGFX.
+    aux_encoder: Option<Nvenc>,
     views: Option<crate::avc444::Views>,
     main_packet: Vec<u8>,
-    nv12: YuvBiPlanarImageMut<'static, u8>,
+    nv12: Option<YuvBiPlanarImageMut<'static, u8>>,
+    width: u16,
+    height: u16,
 }
 
 impl H264 {
@@ -76,28 +81,35 @@ impl H264 {
         fps: u32,
         full_chroma: Option<bool>,
     ) -> Option<Self> {
-        let encoder = match full_chroma {
+        let (encoder, aux_encoder) = match full_chroma {
             Some(_) => {
+                let aligned_w = width.checked_next_multiple_of(16)?;
+                let aligned_h = height.checked_next_multiple_of(16)?;
                 let per_view_rate =
                     std::num::NonZeroU32::new((avg_bitrate.get() / 2).max(1)).unwrap();
-                Nvenc::new(
-                    width.checked_next_multiple_of(16)?,
-                    height.checked_next_multiple_of(16)?,
-                    per_view_rate,
-                    fps,
-                )
+                let main = Nvenc::new(aligned_w, aligned_h, per_view_rate, fps)
+                    .inspect_err(|e| tracing::warn!("NVENC main: {e}"))
+                    .ok()?;
+                let aux = Nvenc::new(aligned_w, aligned_h, per_view_rate, fps)
+                    .inspect_err(|e| tracing::warn!("NVENC aux: {e}"))
+                    .ok()?;
+                (main, Some(aux))
             }
-            None => Nvenc::new(width, height, avg_bitrate, fps),
-        }
-        .inspect_err(|e| eprintln!("NVENC: {e}"))
-        .ok()?;
-        let nv12 =
-            YuvBiPlanarImageMut::alloc(width.into(), height.into(), YuvChromaSubsampling::Yuv420);
+            None => {
+                let main = Nvenc::new(width, height, avg_bitrate, fps)
+                    .inspect_err(|e| tracing::warn!("NVENC: {e}"))
+                    .ok()?;
+                (main, None)
+            }
+        };
         Some(Self {
             encoder,
-            nv12,
+            aux_encoder,
+            nv12: None,
             views: full_chroma.map(|v2| crate::avc444::Views::new(width, height, v2)),
             main_packet: Vec::new(),
+            width,
+            height,
         })
     }
 
@@ -116,15 +128,17 @@ impl H264 {
             self.main_packet
                 .extend_from_slice(self.encoder.encode(y, uv)?);
             let (y, uv) = views.auxiliary.split_at(size);
-            return Ok((&self.main_packet, Some(self.encoder.encode(y, uv)?)));
+            let aux = self
+                .aux_encoder
+                .as_mut()
+                .context("missing AVC444 auxiliary encoder")?
+                .encode(y, uv)?;
+            return Ok((&self.main_packet, Some(aux)));
         }
         let packet = match frame {
             crate::SubmitFrame::Gpu(buf) => buf
                 .with_gpu_source(|src, badge| self.encoder.encode_gpu(src, badge))
                 .context("missing CUDA source for GPU frame")??,
-            crate::SubmitFrame::Observer(canvas) => {
-                canvas.with_gpu_source(|src| self.encoder.encode_gpu(src, None))?
-            }
             crate::SubmitFrame::Bitmap(f) => self.encode(f)?,
         };
         Ok((packet, None))
@@ -137,20 +151,32 @@ impl H264 {
             target
         };
         self.encoder.set_bitrate(rate);
+        if let Some(aux) = &mut self.aux_encoder {
+            aux.set_bitrate(rate);
+        }
     }
 
     pub fn set_fps(&mut self, fps: u32) {
         self.encoder.set_fps(fps);
+        if let Some(aux) = &mut self.aux_encoder {
+            aux.set_fps(fps);
+        }
     }
 
     pub fn encode(&mut self, frame: &BitmapUpdate) -> Result<&[u8]> {
         ensure!(
-            self.nv12.width == u32::from(frame.width.get())
-                && self.nv12.height == u32::from(frame.height.get()),
+            self.width == frame.width.get() && self.height == frame.height.get(),
             "NVENC surface size changed"
         );
+        let nv12 = self.nv12.get_or_insert_with(|| {
+            YuvBiPlanarImageMut::alloc(
+                self.width.into(),
+                self.height.into(),
+                YuvChromaSubsampling::Yuv420,
+            )
+        });
         bgra_to_yuv_nv12(
-            &mut self.nv12,
+            nv12,
             &frame.data,
             frame.stride.get().try_into()?,
             YuvRange::Limited,
@@ -158,7 +184,7 @@ impl H264 {
             YuvConversionMode::Balanced,
         )?;
         self.encoder
-            .encode(self.nv12.y_plane.borrow(), self.nv12.uv_plane.borrow())
+            .encode(nv12.y_plane.borrow(), nv12.uv_plane.borrow())
     }
 }
 

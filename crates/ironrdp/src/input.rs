@@ -1,69 +1,11 @@
-//! Linux virtio input reports. crosvm connects as a client on each Unix stream.
-use crate::Event;
-use anyhow::{Context, Result};
-use std::{
-    collections::BTreeSet,
-    fs,
-    io::{self, Write},
-    os::unix::{
-        fs::FileTypeExt,
-        net::{UnixListener, UnixStream},
-    },
-    path::{Path, PathBuf},
-};
+//! Translates typed RDP input events into Linux virtio input event reports.
+use crate::RdpEvent;
+use std::collections::BTreeSet;
 
-struct Device {
-    listener: UnixListener,
-    client: Option<UnixStream>,
-    path: PathBuf,
-}
-impl Device {
-    fn bind(path: &Path) -> Result<Self> {
-        if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket())
-            && UnixStream::connect(path)
-                .is_err_and(|e| e.kind() == io::ErrorKind::ConnectionRefused)
-        {
-            fs::remove_file(path)?;
-        }
-        let listener =
-            UnixListener::bind(path).with_context(|| format!("bind {}", path.display()))?;
-        listener.set_nonblocking(true)?;
-        Ok(Self {
-            listener,
-            client: None,
-            path: path.into(),
-        })
-    }
-}
 pub trait InputDevice: Send {
     fn send(&mut self, events: &[(u16, u16, i32)]);
     fn key(&mut self, code: u16, down: bool) {
         self.send(&[(1, code, i32::from(down))]);
-    }
-}
-impl InputDevice for Device {
-    fn send(&mut self, events: &[(u16, u16, i32)]) {
-        while let Ok((client, _)) = self.listener.accept() {
-            self.client = Some(client);
-        }
-        if let Some(client) = self.client.as_mut() {
-            let mut data = Vec::with_capacity(8 * (events.len() + 1));
-            for &(kind, code, value) in events {
-                data.extend(kind.to_le_bytes());
-                data.extend(code.to_le_bytes());
-                data.extend(value.to_le_bytes());
-            }
-            data.extend([0; 8]); // SYN_REPORT
-            if let Err(e) = client.write_all(&data) {
-                eprintln!("virtio input: {e}");
-                self.client = None;
-            }
-        }
-    }
-}
-impl Drop for Device {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
     }
 }
 
@@ -76,13 +18,8 @@ pub struct Input {
     pub position: (i32, i32),
     pub size: (u32, u32),
 }
+
 impl Input {
-    pub fn new(keyboard: &Path, tablet: &Path) -> Result<Self> {
-        Ok(Self::from_devices(
-            Box::new(Device::bind(keyboard)?),
-            Box::new(Device::bind(tablet)?),
-        ))
-    }
     pub fn from_devices(keyboard: Box<dyn InputDevice>, tablet: Box<dyn InputDevice>) -> Self {
         Self {
             keyboard,
@@ -94,6 +31,7 @@ impl Input {
             size: (1408, 1008),
         }
     }
+
     fn motion(&mut self, x: i32, y: i32) {
         let axis = |pos: i32, extent: u32| {
             let max = extent.saturating_sub(1).max(1) as i32;
@@ -103,9 +41,10 @@ impl Input {
         self.tablet
             .send(&[(3, 0, axis(x, self.size.0)), (3, 1, axis(y, self.size.1))]);
     }
-    pub fn event(&mut self, event: Event, a: i32, b: i32) {
+
+    pub fn event(&mut self, event: RdpEvent) {
         match event {
-            Event::Reset => {
+            RdpEvent::Reset => {
                 self.wheel = Default::default();
                 for k in std::mem::take(&mut self.keys) {
                     self.keyboard.key(k, false);
@@ -114,15 +53,20 @@ impl Input {
                     self.tablet.key(k, false);
                 }
             }
-            Event::Key => {
-                if let Some(key) = scancode(a) {
-                    if transition(&mut self.keys, key, b != 0) {
-                        self.keyboard.key(key, b != 0);
-                    }
+            RdpEvent::Key {
+                code,
+                extended,
+                down,
+            } => {
+                let raw = i32::from(code) | (i32::from(extended) << 8);
+                if let Some(key) = scancode(raw)
+                    && transition(&mut self.keys, key, down)
+                {
+                    self.keyboard.key(key, down);
                 }
             }
-            Event::Unicode => {
-                if let Some((key, shift)) = ascii_key(a) {
+            RdpEvent::Unicode(ch) => {
+                if let Some((key, shift)) = ascii_key(ch) {
                     if self.keys.contains(&key) {
                         return;
                     }
@@ -137,23 +81,17 @@ impl Input {
                     }
                 }
             }
-            Event::Move => self.motion(a, b),
-            Event::Relative => self.motion(
-                self.position.0.saturating_add(a).max(0),
-                self.position.1.saturating_add(b).max(0),
+            RdpEvent::Move { x, y } => self.motion(x, y),
+            RdpEvent::Relative { dx, dy } => self.motion(
+                self.position.0.saturating_add(dx).max(0),
+                self.position.1.saturating_add(dy).max(0),
             ),
-            Event::Button => {
-                let k = a as u16;
-                if transition(&mut self.buttons, k, b != 0) {
-                    self.tablet.key(k, b != 0);
+            RdpEvent::Button { code, down } => {
+                if transition(&mut self.buttons, code, down) {
+                    self.tablet.key(code, down);
                 }
             }
-            Event::Wheel | Event::Wheel120 => {
-                let (x, y) = if matches!(event, Event::Wheel) {
-                    (a.saturating_mul(8), b.saturating_mul(-8))
-                } else {
-                    (a, b)
-                };
+            RdpEvent::Wheel120 { x, y } => {
                 let mut events = Vec::with_capacity(4);
                 self.wheel
                     .report(x, y, |kind, code, value| events.push((kind, code, value)));
@@ -161,10 +99,11 @@ impl Input {
                     self.tablet.send(&events);
                 }
             }
-            Event::Resize => {}
+            RdpEvent::Resize(_) => {}
         }
     }
 }
+
 fn transition(held: &mut BTreeSet<u16>, key: u16, down: bool) -> bool {
     if down {
         held.insert(key)
@@ -172,6 +111,7 @@ fn transition(held: &mut BTreeSet<u16>, key: u16, down: bool) -> bool {
         held.remove(&key)
     }
 }
+
 // XT set 1 matches evdev for the base keys. E0-prefixed keys are remapped.
 fn scancode(code: i32) -> Option<u16> {
     Some(match code {
@@ -198,7 +138,7 @@ fn scancode(code: i32) -> Option<u16> {
     })
 }
 
-fn ascii_key(ch: i32) -> Option<(u16, bool)> {
+fn ascii_key(ch: u16) -> Option<(u16, bool)> {
     let ch = u8::try_from(ch).ok()?;
     for (base, plain, shifted) in [
         (2, &b"1234567890-="[..], &b"!@#$%^&*()_+"[..]),
@@ -228,44 +168,51 @@ fn ascii_key(ch: i32) -> Option<(u16, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Read;
-    #[test]
-    fn reset_releases_only_held_keys_and_buttons() -> Result<()> {
-        let base = std::env::temp_dir().join(format!("iron-input-{}", std::process::id()));
-        let k = base.with_extension("keys");
-        let m = base.with_extension("mouse");
-        let mut input = Input::new(&k, &m)?;
-        let mut keys = UnixStream::connect(k)?;
-        let mut mouse = UnixStream::connect(m)?;
-        input.event(Event::Key, 0x11d, 1);
-        input.event(Event::Key, 0x11d, 1);
-        input.event(Event::Button, 272, 1);
-        input.event(Event::Reset, 0, 0);
-        for (stream, code) in [(&mut keys, 97u16), (&mut mouse, 272u16)] {
-            stream.set_read_timeout(Some(std::time::Duration::from_secs(1)))?;
-            let mut reports = [0u8; 32];
-            stream.read_exact(&mut reports)?;
-            for (report, down) in reports.chunks_exact(16).zip([1i32, 0]) {
-                assert_eq!(report[..2], 1u16.to_le_bytes());
-                assert_eq!(report[2..4], code.to_le_bytes());
-                assert_eq!(report[4..8], down.to_le_bytes());
-                assert_eq!(report[8..], [0; 8]);
-            }
+    use std::sync::{Arc, Mutex};
+
+    struct SharedDev(Arc<Mutex<Vec<Vec<(u16, u16, i32)>>>>);
+    impl InputDevice for SharedDev {
+        fn send(&mut self, events: &[(u16, u16, i32)]) {
+            self.0.lock().unwrap().push(events.to_vec());
         }
-        Ok(())
+    }
+
+    #[test]
+    fn reset_releases_only_held_keys_and_buttons() {
+        let k_events = Arc::new(Mutex::new(Vec::new()));
+        let t_events = Arc::new(Mutex::new(Vec::new()));
+        let mut input = Input::from_devices(
+            Box::new(SharedDev(k_events.clone())),
+            Box::new(SharedDev(t_events.clone())),
+        );
+        input.event(RdpEvent::Key {
+            code: 0x1d,
+            extended: true,
+            down: true,
+        });
+        // Duplicate press is deduplicated.
+        input.event(RdpEvent::Key {
+            code: 0x1d,
+            extended: true,
+            down: true,
+        });
+        input.event(RdpEvent::Button {
+            code: 272,
+            down: true,
+        });
+        input.event(RdpEvent::Reset);
+        assert_eq!(
+            k_events.lock().unwrap().as_slice(),
+            &[vec![(1, 97, 1)], vec![(1, 97, 0)]]
+        );
+        assert_eq!(
+            t_events.lock().unwrap().as_slice(),
+            &[vec![(1, 272, 1)], vec![(1, 272, 0)]]
+        );
     }
 
     #[test]
     fn sans_io_input_covers_unicode_motion_wheel_and_extended_scancodes() {
-        use std::sync::{Arc, Mutex};
-
-        struct SharedDev(Arc<Mutex<Vec<Vec<(u16, u16, i32)>>>>);
-        impl InputDevice for SharedDev {
-            fn send(&mut self, events: &[(u16, u16, i32)]) {
-                self.0.lock().unwrap().push(events.to_vec());
-            }
-        }
-
         let k_events = Arc::new(Mutex::new(Vec::new()));
         let t_events = Arc::new(Mutex::new(Vec::new()));
         let mut input = Input::from_devices(
@@ -275,13 +222,25 @@ mod tests {
         input.size = (1000, 500);
 
         // Unicode uppercase 'A' synthesizes Shift (42) down, 'a' (30) down/up, Shift up.
-        input.event(Event::Unicode, i32::from(b'A'), 0);
+        input.event(RdpEvent::Unicode(u16::from(b'A')));
         // If Shift is already held, Shift is not pressed/released around 'B'.
-        input.event(Event::Key, 42, 1);
-        input.event(Event::Unicode, i32::from(b'B'), 0);
+        input.event(RdpEvent::Key {
+            code: 42,
+            extended: false,
+            down: true,
+        });
+        input.event(RdpEvent::Unicode(u16::from(b'B')));
         // Extended scancode Left Super (0x15b -> 125).
-        input.event(Event::Key, 0x15b, 1);
-        input.event(Event::Key, 0x15b, 0);
+        input.event(RdpEvent::Key {
+            code: 0x5b,
+            extended: true,
+            down: true,
+        });
+        input.event(RdpEvent::Key {
+            code: 0x5b,
+            extended: true,
+            down: false,
+        });
 
         assert_eq!(
             k_events.lock().unwrap().as_slice(),
@@ -299,16 +258,15 @@ mod tests {
         );
 
         // Motion clamps negative/oversized positions and maps to [0, 32767].
-        input.event(Event::Move, 2000, -10);
-        input.event(Event::Relative, -500, 249);
+        input.event(RdpEvent::Move { x: 2000, y: -10 });
+        input.event(RdpEvent::Relative { dx: -500, dy: 249 });
         assert_eq!(input.position, (1500, 239));
-        // Wheel (legacy) and Wheel120 emit scroll reports on tablet.
-        input.event(Event::Wheel, 1, -2);
-        input.event(Event::Wheel120, -120, 120);
+        // Wheel120 emits scroll reports on tablet.
+        input.event(RdpEvent::Wheel120 { x: -120, y: 120 });
 
         let t_ev = t_events.lock().unwrap();
         assert_eq!(t_ev[0], [(3, 0, 32767), (3, 1, 0)]);
         assert_eq!(t_ev[1][0], (3, 0, 32767));
-        assert!(t_ev.len() >= 4);
+        assert!(t_ev.len() >= 3);
     }
 }

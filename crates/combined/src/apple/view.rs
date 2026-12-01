@@ -82,20 +82,9 @@ impl InputSink for AppleInput {
     }
 }
 
-#[derive(Default)]
-struct AppleObserverCache {
-    canvas: Option<cuda_scanout::overlay::ObserverCanvas>,
-    last: Option<(
-        u64,
-        (u16, u16),
-        Option<(u64, (i32, i32))>,
-        Arc<DmabufBuffer>,
-    )>,
-}
-
 pub struct AppleView {
     screen: Arc<Screen>,
-    cache: Mutex<AppleObserverCache>,
+    cache: Mutex<cuda_scanout::overlay::ObserverFitCache>,
 }
 impl AppleView {
     pub fn new(screen: Arc<Screen>) -> Self {
@@ -105,7 +94,7 @@ impl AppleView {
         }
     }
     fn canvas(&self, guest: (u16, u16)) -> Option<(u16, u16)> {
-        self.screen.views.get()?.borrow().apple_canvas(guest)
+        self.screen.views.get()?.borrow().canvas_for("Apple", guest)
     }
 }
 impl ExternalScreen<DmabufBuffer> for AppleView {
@@ -134,65 +123,23 @@ impl ExternalScreen<DmabufBuffer> for AppleView {
         let mut cache = self.cache.lock().unwrap();
         let Some(canvas_size) = self.canvas((frame.buffer.width as u16, frame.buffer.height as u16))
         else {
-            *cache = Default::default();
+            cache.clear();
             return Some(frame);
         };
         let cursor = self
             .screen
             .views
             .get()
-            .filter(|v| v.borrow().apple_observing())
+            .filter(|v| v.borrow().observing_protocol("Apple"))
             .and_then(|_| self.screen.seat.get())
             .and_then(|seat| seat.observer_cursor.lock().unwrap().clone());
-        let cursor_key = cursor.as_ref().map(|c| c.key());
-        if let Some((seq, size, prev_cursor, buffer)) = &cache.last
-            && (*seq, *size, *prev_cursor) == (frame.seq, canvas_size, cursor_key)
-        {
-            frame.buffer = buffer.clone();
-        } else {
-            let fitted = if frame.buffer.is_gpu() {
-                let need_new = cache
-                    .canvas
-                    .as_ref()
-                    .is_none_or(|c| c.size() != canvas_size);
-                if need_new {
-                    cache.canvas = match cuda_scanout::overlay::ObserverCanvas::new(
-                        canvas_size.0,
-                        canvas_size.1,
-                    ) {
-                        Ok(c) => Some(c),
-                        Err(e) => {
-                            tracing::warn!("allocating Apple observer canvas: {e:#}");
-                            return None;
-                        }
-                    };
-                }
-                let canvas = cache.canvas.as_mut().unwrap();
-                if let Err(e) = frame
-                    .buffer
-                    .with_gpu_source(|src, badge| canvas.fit(src, badge, cursor.as_ref()))
-                    .transpose()
-                {
-                    tracing::warn!("fitting Apple view: {e:#}");
-                    return None;
-                }
-                Arc::new(DmabufBuffer::from_fitted(canvas.frame().clone()))
-            } else {
-                cache.canvas = None;
-                match frame
-                    .buffer
-                    .fitted_cpu(canvas_size.0, canvas_size.1, cursor.as_ref())
-                {
-                    Ok(b) => Arc::new(b),
-                    Err(e) => {
-                        tracing::warn!("fitting Apple view: {e:#}");
-                        return None;
-                    }
-                }
-            };
-            cache.last = Some((frame.seq, canvas_size, cursor_key, fitted.clone()));
-            frame.buffer = fitted;
-        }
+        frame.buffer = match cache.fit_buffer(frame.seq, &frame.buffer, canvas_size, cursor.as_ref()) {
+            Ok(buffer) => buffer,
+            Err(e) => {
+                tracing::warn!("fitting Apple view: {e:#}");
+                return None;
+            }
+        };
         frame.damage = vec![apple_screen_sharing::encode::Rect {
             x: 0,
             y: 0,

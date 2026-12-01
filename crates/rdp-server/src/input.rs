@@ -52,10 +52,6 @@ pub enum MouseEvent {
     HorizontalScroll {
         value: i16,
     },
-    Scroll {
-        x: i32,
-        y: i32,
-    },
     RelMove {
         x: i32,
         y: i32,

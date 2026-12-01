@@ -118,7 +118,6 @@ impl Screen {
         self.publish(buffer, captured);
         if handoff.active != Some(id) || new_size != prev_size {
             handoff.active = Some(id);
-            handoff.pending = None;
             self.display_changed.notify_all();
         }
     }
@@ -127,7 +126,6 @@ impl Screen {
         let mut handoff = self.displays.lock().unwrap();
         if handoff.active == Some(id) {
             handoff.active = None;
-            handoff.pending = None;
         }
     }
     pub(super) fn publish(&self, buffer: DmabufBuffer, captured: Duration) {
@@ -244,13 +242,7 @@ impl Screen {
 #[cfg(feature = "combined")]
 pub(super) trait DesktopOutput: Send + Sync {
     fn publish_frame(&self, buffer: &Arc<DmabufBuffer>);
-    fn publish_cursor(
-        &self,
-        size: (u32, u32),
-        pixels: &[u8],
-        hotspot: (i32, i32),
-        position: (i32, i32),
-    );
+    fn publish_cursor(&self, cursor: Option<&CursorImage>);
     fn refresh_views(&self);
     fn set_refresh_hz(&self, hz: u32);
 }
@@ -266,6 +258,9 @@ impl Screen {
         output.set_refresh_hz(self.refresh_hz());
         if let Some(latest) = self.latest.lock().unwrap().as_ref() {
             output.publish_frame(&latest.buffer);
+        }
+        if let Some(cursor) = self.cursor.lock().unwrap().as_deref() {
+            output.publish_cursor(Some(cursor));
         }
         Ok(())
     }
@@ -335,14 +330,14 @@ pub(super) fn start_view_updates(screen: &Arc<Screen>, seat: &Arc<ViewerSeat>) -
                 previous != current.as_ref().map(|c| c.key())
             };
             if !roles_changed && !near {
-                if changed && views.apple_observing() {
+                if changed && views.observing_protocol("Apple") {
                     last.seq += 1;
                     last.captured = monotonic_now();
                     screen.frame_seq.send_replace(last.seq);
                     screen.changed.notify_all();
                 }
                 if changed
-                    && views.rdp_observing()
+                    && views.observing_protocol("RDP")
                     && let Some(output) = screen.output.get().and_then(|r| r.upgrade())
                 {
                     output.refresh_views();

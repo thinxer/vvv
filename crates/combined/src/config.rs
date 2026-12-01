@@ -14,11 +14,11 @@ pub struct ServerConfig {
     /// Unix socket (`streamer.sock`) hosted by `vvv-bridge`.
     #[arg(long)]
     pub socket: PathBuf,
-    /// Use CPU-copied Wayland SHM scanouts instead of requiring zero-copy GPU DMA-BUF capture.
+    /// Use CPU-copied SHM scanouts via `vvv-bridge` instead of zero-copy GPU DMA-BUF capture.
     #[arg(long)]
     pub shm: bool,
     /// Average NVENC video bitrate in bits per second per stream.
-    #[arg(long, default_value_t = cuda_scanout::DEFAULT_AVG_BITRATE)]
+    #[arg(long, default_value_t = vvv_desktop::DEFAULT_AVG_BITRATE)]
     pub avg_bitrate: std::num::NonZeroU32,
     /// Maximum guest refresh rate in Hz negotiated with viewers.
     #[arg(long, default_value_t = vvv_desktop::MAX_REFRESH_HZ, value_parser = clap::value_parser!(u32).range(24..=120))]
@@ -65,7 +65,7 @@ impl ServerConfig {
             shm: false,
             apple_444: false,
             apple_hdr: false,
-            avg_bitrate: cuda_scanout::DEFAULT_AVG_BITRATE,
+            avg_bitrate: vvv_desktop::DEFAULT_AVG_BITRATE,
             max_fps: vvv_desktop::MAX_REFRESH_HZ,
             srp_file: None,
             dev_login: false,

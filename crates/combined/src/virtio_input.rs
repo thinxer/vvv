@@ -1,6 +1,9 @@
 use anyhow::Result;
 use apple_screen_sharing::input::pointer::{Axis, PtrAction};
-use vvv_bridge::{InputDevice, InputSender};
+use vvv_bridge_proto::{
+    InputDevice, InputSender, VirtioInputEvent,
+    input::{ABS_X, ABS_Y, encode_report},
+};
 
 pub struct VirtioInput {
     sender: InputSender,
@@ -13,11 +16,9 @@ impl VirtioInput {
     }
 
     pub fn key(&self, code: u32, down: bool) -> Result<()> {
-        let mut packet = Vec::with_capacity(16);
-        packet.extend(1u16.to_le_bytes());
-        packet.extend((code as u16).to_le_bytes());
-        packet.extend(i32::from(down).to_le_bytes());
-        self.report(packet)
+        let packet = encode_report(&[VirtioInputEvent::key(code as u16, down)]);
+        self.sender.send(self.device, &packet)?;
+        Ok(())
     }
 
     pub fn pointer(
@@ -25,12 +26,7 @@ impl VirtioInput {
         wheel: &mut vvv_desktop::wheel::Wheel,
         actions: Vec<PtrAction>,
     ) -> Result<()> {
-        let mut packet = Vec::new();
-        let mut event = |kind: u16, code: u16, value: i32| {
-            packet.extend(kind.to_le_bytes());
-            packet.extend(code.to_le_bytes());
-            packet.extend(value.to_le_bytes());
-        };
+        let mut events = Vec::new();
         for action in actions {
             match action {
                 PtrAction::Motion {
@@ -42,29 +38,34 @@ impl VirtioInput {
                     let abs = |pos: u32, extent: u32| {
                         (pos as i64 * 32767 / i64::from(extent.saturating_sub(1).max(1))) as i32
                     };
-                    event(3, 0, abs(x, width));
-                    event(3, 1, abs(y, height));
+                    events.push(VirtioInputEvent::abs(ABS_X, abs(x, width)));
+                    events.push(VirtioInputEvent::abs(ABS_Y, abs(y, height)));
                 }
-                PtrAction::Button { code, pressed } => event(1, code as u16, pressed.into()),
+                PtrAction::Button { code, pressed } => {
+                    events.push(VirtioInputEvent::key(code as u16, pressed));
+                }
                 PtrAction::AxisDiscrete { axis, value, .. } | PtrAction::Axis { axis, value } => {
                     // The pointer engine uses 15 units per detent, positive down/right.
                     let units = (value * 8.0).round();
+                    let mut emit = |kind, code, val| {
+                        events.push(VirtioInputEvent::new(kind, code, val));
+                    };
                     match axis {
-                        Axis::Vertical => wheel.report(0, -units as i32, &mut event),
-                        Axis::Horizontal => wheel.report(units as i32, 0, &mut event),
+                        Axis::Vertical => wheel.report(0, -units as i32, &mut emit),
+                        Axis::Horizontal => wheel.report(units as i32, 0, &mut emit),
                     }
                 }
                 _ => (),
             }
         }
-        if packet.is_empty() {
+        if events.is_empty() {
             return Ok(());
         }
-        self.report(packet)
+        self.report_events(&events)
     }
 
-    pub(super) fn report(&self, mut packet: Vec<u8>) -> Result<()> {
-        packet.extend([0; 8]); // SYN_REPORT ends one virtio input report.
+    pub(super) fn report_events(&self, events: &[VirtioInputEvent]) -> Result<()> {
+        let packet = encode_report(events);
         self.sender.send(self.device, &packet)?;
         Ok(())
     }
@@ -92,8 +93,9 @@ mod tests {
             ..Default::default()
         });
         tablet.pointer(&mut Default::default(), actions)?;
-        let (tag, flags, report, fd) = vvv_bridge::protocol::read_frame(rx.as_fd())?.unwrap();
-        assert_eq!(tag, vvv_bridge::protocol::TAG_INPUT);
+        let (tag, flags, report, fd) =
+            vvv_bridge_proto::protocol::read_frame(rx.as_fd())?.unwrap();
+        assert_eq!(tag, vvv_bridge_proto::protocol::TAG_INPUT);
         assert_eq!(flags, InputDevice::Tablet as u8);
         assert!(fd.is_none());
         assert_eq!(report.len(), 24);

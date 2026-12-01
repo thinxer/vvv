@@ -1,27 +1,8 @@
-//! NVIDIA API 13 encoder. The driver owns the buffers; each session is used serially.
-use anyhow::{Context, Result, ensure};
+//! NVIDIA API 13 H.264 encoder. The driver owns the buffers; each session is used serially.
+use anyhow::{Result, ensure};
 use std::{ptr, slice};
 
-use vvv_nvenc_driver::{Handle, Session, sys::*};
-
-const H264: GUID = GUID {
-    Data1: 0x6bc82762,
-    Data2: 0x4e63,
-    Data3: 0x4ca4,
-    Data4: [0xaa, 0x85, 0x1e, 0x50, 0xf3, 0x21, 0xf6, 0xbf],
-};
-const HIGH: GUID = GUID {
-    Data1: 0xe7cbc309,
-    Data2: 0x4f7a,
-    Data3: 0x4b89,
-    Data4: [0xaf, 0x2a, 0xd5, 0x37, 0xc9, 0x2b, 0xe3, 0x10],
-};
-const P4: GUID = GUID {
-    Data1: 0x90a7b826,
-    Data2: 0xdf06,
-    Data3: 0x4862,
-    Data4: [0xb9, 0xd2, 0xcd, 0x6d, 0x73, 0xa0, 0x86, 0x81],
-};
+use vvv_nvenc_driver::{Handle, Session, guid, sys::*};
 
 pub struct Nvenc {
     input: Handle,
@@ -40,13 +21,6 @@ pub struct Nvenc {
 // The CUDA primary context and NVENC session support calls from different threads.
 // Graphics holds the per-session mutex across every operation.
 unsafe impl Send for Nvenc {}
-macro_rules! call {
-    ($enc:expr,$f:ident,$($arg:expr),+)=>{{
-        let f=$enc.driver.api().$f.context(stringify!($f))?;
-        let status=unsafe{f($($arg),+)};
-        ensure!(status==NV_ENC_SUCCESS,"{} returned {}",stringify!($f),status);
-    }};
-}
 
 impl Nvenc {
     pub fn new(
@@ -79,25 +53,16 @@ impl Nvenc {
         enc.initialize(avg_bitrate.get(), fps)?;
         Ok(enc)
     }
+
     fn initialize(&mut self, avg_bitrate: u32, fps: u32) -> Result<()> {
         let fps = fps.clamp(1, 240);
         let (w, h) = self.coded;
-        let mut preset = NV_ENC_PRESET_CONFIG {
-            version: RUST_NV_ENC_PRESET_CONFIG_VER,
-            ..Default::default()
-        };
-        preset.presetCfg.version = RUST_NV_ENC_CONFIG_VER;
-        call!(
-            self,
-            nvEncGetEncodePresetConfigEx,
-            self.driver.handle(),
-            H264,
-            P4,
+        let mut cfg = self.driver.preset_config(
+            guid::CODEC_H264,
+            guid::PRESET_P4,
             NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY,
-            &mut preset
-        );
-        let cfg = &mut preset.presetCfg;
-        cfg.profileGUID = HIGH;
+        )?;
+        cfg.profileGUID = guid::PROFILE_H264_HIGH;
         cfg.gopLength = fps.saturating_mul(10);
         cfg.frameIntervalP = 1;
         cfg.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
@@ -111,10 +76,10 @@ impl Nvenc {
         // Keep optional video signal metadata absent for Windows App.
         h264.h264VUIParameters.videoSignalTypePresentFlag = 0;
         h264.h264VUIParameters.colourDescriptionPresentFlag = 0;
-        let mut init = NV_ENC_INITIALIZE_PARAMS {
+        let params = NV_ENC_INITIALIZE_PARAMS {
             version: RUST_NV_ENC_INITIALIZE_PARAMS_VER,
-            encodeGUID: H264,
-            presetGUID: P4,
+            encodeGUID: guid::CODEC_H264,
+            presetGUID: guid::PRESET_P4,
             tuningInfo: NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY,
             encodeWidth: w,
             encodeHeight: h,
@@ -123,88 +88,57 @@ impl Nvenc {
             frameRateNum: fps,
             frameRateDen: 1,
             enablePTD: 1,
-            encodeConfig: cfg,
             ..Default::default()
         };
-        call!(
-            self,
-            nvEncInitializeEncoder,
-            self.driver.handle(),
-            &mut init
-        );
-        init.encodeConfig = ptr::null_mut();
-        self.params = init;
-        self.config = *cfg;
-        let mut input = NV_ENC_CREATE_INPUT_BUFFER {
-            version: RUST_NV_ENC_CREATE_INPUT_BUFFER_VER,
-            width: w,
-            height: h,
-            bufferFmt: NV_ENC_BUFFER_FORMAT_NV12,
-            ..Default::default()
-        };
-        call!(
-            self,
-            nvEncCreateInputBuffer,
-            self.driver.handle(),
-            &mut input
-        );
-        self.input = input.inputBuffer;
-        let mut output = NV_ENC_CREATE_BITSTREAM_BUFFER {
-            version: RUST_NV_ENC_CREATE_BITSTREAM_BUFFER_VER,
-            ..Default::default()
-        };
-        call!(
-            self,
-            nvEncCreateBitstreamBuffer,
-            self.driver.handle(),
-            &mut output
-        );
-        self.output = output.bitstreamBuffer;
+        self.driver.initialize_encoder(&params, &mut cfg)?;
+        self.params = params;
+        self.config = cfg;
+        self.output = self.driver.create_bitstream_buffer()?;
         Ok(())
     }
+
+    fn unlock_if_locked(&mut self) -> Result<()> {
+        if self.locked {
+            self.driver.unlock_bitstream(self.output)?;
+            self.locked = false;
+        }
+        Ok(())
+    }
+
+    fn ensure_cpu_input(&mut self) -> Result<Handle> {
+        if self.input.is_null() {
+            let (w, h) = self.coded;
+            self.input = self
+                .driver
+                .create_input_buffer(w, h, NV_ENC_BUFFER_FORMAT_NV12)?;
+        }
+        Ok(self.input)
+    }
+
     pub fn set_bitrate(&mut self, target: u32) {
         if target == self.attempted_rate {
             return;
         }
         self.attempted_rate = target;
         if let Err(e) = self.reconfigure(target) {
-            eprintln!("IronRDP NVENC bitrate update failed: {e}");
+            tracing::warn!("IronRDP NVENC bitrate update failed: {e}");
         }
     }
 
     fn reconfigure(&mut self, target: u32) -> Result<()> {
-        if self.locked {
-            call!(
-                self,
-                nvEncUnlockBitstream,
-                self.driver.handle(),
-                self.output
-            );
-            self.locked = false;
-        }
+        self.unlock_if_locked()?;
         let mut config = self.config;
         config.rcParams.averageBitRate = target;
         config.rcParams.vbvBufferSize = target.div_ceil(self.params.frameRateNum);
-        let mut request = NV_ENC_RECONFIGURE_PARAMS {
-            version: RUST_NV_ENC_RECONFIGURE_PARAMS_VER,
-            reInitEncodeParams: self.params,
-            ..Default::default()
-        };
-        request.reInitEncodeParams.encodeConfig = &mut config;
-        call!(
-            self,
-            nvEncReconfigureEncoder,
-            self.driver.handle(),
-            &mut request
-        );
+        self.driver.reconfigure_encoder(&self.params, &mut config)?;
         self.config = config;
-        eprintln!("IronRDP H.264 target {target} bps");
+        tracing::info!("IronRDP H.264 target {target} bps");
         Ok(())
     }
 
     pub fn set_fps(&mut self, fps: u32) {
         if let Err(e) = self.reconfigure_fps(fps) {
-            eprintln!("IronRDP H.264 fps reconfigure({fps}) failed: {e:#}");
+            tracing::warn!("IronRDP H.264 fps reconfigure({fps}) failed: {e:#}");
         }
     }
 
@@ -213,36 +147,17 @@ impl Nvenc {
         if fps == self.params.frameRateNum {
             return Ok(());
         }
-        if self.locked {
-            call!(
-                self,
-                nvEncUnlockBitstream,
-                self.driver.handle(),
-                self.output
-            );
-            self.locked = false;
-        }
+        self.unlock_if_locked()?;
         let mut params = self.params;
         let mut config = self.config;
         params.frameRateNum = fps;
         config.gopLength = fps.saturating_mul(10);
         config.encodeCodecConfig.h264Config.idrPeriod = config.gopLength;
         config.rcParams.vbvBufferSize = config.rcParams.averageBitRate.div_ceil(fps);
-        let mut request = NV_ENC_RECONFIGURE_PARAMS {
-            version: RUST_NV_ENC_RECONFIGURE_PARAMS_VER,
-            reInitEncodeParams: params,
-            ..Default::default()
-        };
-        request.reInitEncodeParams.encodeConfig = &mut config;
-        call!(
-            self,
-            nvEncReconfigureEncoder,
-            self.driver.handle(),
-            &mut request
-        );
+        self.driver.reconfigure_encoder(&params, &mut config)?;
         self.params = params;
         self.config = config;
-        eprintln!("IronRDP H.264 target {fps} fps");
+        tracing::info!("IronRDP H.264 target {fps} fps");
         Ok(())
     }
 
@@ -253,21 +168,9 @@ impl Nvenc {
             y.len() >= w * h && uv.len() >= w * h / 2,
             "invalid NV12 planes"
         );
-        if self.locked {
-            call!(
-                self,
-                nvEncUnlockBitstream,
-                self.driver.handle(),
-                self.output
-            );
-            self.locked = false;
-        }
-        let mut lock = NV_ENC_LOCK_INPUT_BUFFER {
-            version: RUST_NV_ENC_LOCK_INPUT_BUFFER_VER,
-            inputBuffer: self.input,
-            ..Default::default()
-        };
-        call!(self, nvEncLockInputBuffer, self.driver.handle(), &mut lock);
+        self.unlock_if_locked()?;
+        let input = self.ensure_cpu_input()?;
+        let lock = self.driver.lock_input_buffer(input)?;
         let pitch = lock.pitch as usize;
         let valid = !lock.bufferDataPtr.is_null() && lock.pitch >= cw;
         if valid {
@@ -282,14 +185,9 @@ impl Nvenc {
             upload(luma, pitch, y, w, h, cw as usize, 1);
             upload(chroma, pitch, uv, w, h / 2, cw as usize, 2);
         }
-        call!(
-            self,
-            nvEncUnlockInputBuffer,
-            self.driver.handle(),
-            self.input
-        );
+        self.driver.unlock_input_buffer(input)?;
         ensure!(valid, "invalid NVENC input buffer");
-        self.picture(self.input, NV_ENC_BUFFER_FORMAT_NV12, 0)?;
+        self.picture(input, NV_ENC_BUFFER_FORMAT_NV12, 0)?;
         let bits = self.lock_packet()?;
         self.bitstream(bits)
     }
@@ -300,54 +198,22 @@ impl Nvenc {
         badge: Option<&cuda_scanout::overlay::Stamp>,
     ) -> Result<&[u8]> {
         let (w, h) = self.coded;
-        if self.locked {
-            call!(
-                self,
-                nvEncUnlockBitstream,
-                self.driver.handle(),
-                self.output
-            );
-            self.locked = false;
-        }
+        self.unlock_if_locked()?;
         if self.gpu_surface.is_none() {
             let surface = cuda_scanout::Nv12Surface::new(w, h)?;
-            let mut registration = NV_ENC_REGISTER_RESOURCE {
-                version: RUST_NV_ENC_REGISTER_RESOURCE_VER,
-                resourceType: NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR,
-                width: w,
-                height: h,
-                pitch: surface.pitch(),
-                resourceToRegister: surface.device_ptr() as Handle,
-                bufferFormat: NV_ENC_BUFFER_FORMAT_NV12,
-                ..Default::default()
-            };
-            call!(
-                self,
-                nvEncRegisterResource,
-                self.driver.handle(),
-                &mut registration
-            );
-            self.gpu_registered = registration.registeredResource;
+            self.gpu_registered =
+                self.driver
+                    .register_cuda_nv12(surface.device_ptr(), w, h, surface.pitch())?;
             self.gpu_surface = Some(surface);
         }
         let surface = self.gpu_surface.as_mut().unwrap();
         surface.convert(src, 0, cuda_scanout::ColorSpace::Bt601Limited, badge)?;
         let pitch = surface.pitch();
-        let mut map = NV_ENC_MAP_INPUT_RESOURCE {
-            version: RUST_NV_ENC_MAP_INPUT_RESOURCE_VER,
-            registeredResource: self.gpu_registered,
-            ..Default::default()
-        };
-        call!(self, nvEncMapInputResource, self.driver.handle(), &mut map);
+        let (mapped, mapped_fmt) = self.driver.map_input_resource(self.gpu_registered)?;
         let encoded = self
-            .picture(map.mappedResource, map.mappedBufferFmt, pitch)
+            .picture(mapped, mapped_fmt, pitch)
             .and_then(|_| self.lock_packet());
-        call!(
-            self,
-            nvEncUnmapInputResource,
-            self.driver.handle(),
-            map.mappedResource
-        );
+        self.driver.unmap_input_resource(mapped)?;
         let bits = encoded?;
         self.bitstream(bits)
     }
@@ -367,16 +233,11 @@ impl Nvenc {
             ..Default::default()
         };
         self.pts += 1;
-        call!(self, nvEncEncodePicture, self.driver.handle(), &mut pic);
-        Ok(())
+        self.driver.encode_picture(&mut pic)
     }
+
     fn lock_packet(&mut self) -> Result<NV_ENC_LOCK_BITSTREAM> {
-        let mut bits = NV_ENC_LOCK_BITSTREAM {
-            version: RUST_NV_ENC_LOCK_BITSTREAM_VER,
-            outputBitstream: self.output,
-            ..Default::default()
-        };
-        call!(self, nvEncLockBitstream, self.driver.handle(), &mut bits);
+        let bits = self.driver.lock_bitstream(self.output)?;
         self.locked = true;
         ensure!(
             !bits.bitstreamBufferPtr.is_null() && bits.bitstreamSizeInBytes > 0,
@@ -384,6 +245,7 @@ impl Nvenc {
         );
         Ok(bits)
     }
+
     fn bitstream(&self, bits: NV_ENC_LOCK_BITSTREAM) -> Result<&[u8]> {
         // Borrowing self keeps the bitstream locked until the caller is done.
         Ok(unsafe {
@@ -418,15 +280,9 @@ impl Drop for Nvenc {
     fn drop(&mut self) {
         unsafe {
             if self.locked {
-                if let Some(f) = self.driver.api().nvEncUnlockBitstream {
-                    f(self.driver.handle(), self.output);
-                }
+                let _ = self.driver.unlock_bitstream(self.output);
             }
-            if !self.gpu_registered.is_null() {
-                if let Some(f) = self.driver.api().nvEncUnregisterResource {
-                    f(self.driver.handle(), self.gpu_registered);
-                }
-            }
+            self.driver.unregister_resource(self.gpu_registered);
             self.driver.destroy_bitstream(self.output);
             self.driver.destroy_input(self.input);
         }

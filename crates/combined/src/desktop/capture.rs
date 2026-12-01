@@ -13,7 +13,7 @@ use std::{
     },
     time::Duration,
 };
-use vvv_bridge::{BridgeClient, BridgeEvent, InputSender};
+use vvv_bridge_proto::{BridgeClient, BridgeEvent, InputSender};
 
 pub(crate) struct Capture {
     stop: Arc<AtomicBool>,
@@ -140,17 +140,19 @@ impl GuestCapture {
 
     fn cursor(&mut self, w: u32, h: u32, pixels: &[u8], x: i32, y: i32) {
         let pointer = *self.screen.pointer_position.lock().unwrap();
-        #[cfg(feature = "combined")]
-        if let Some(output) = self.screen.output.get().and_then(|r| r.upgrade()) {
-            output.publish_cursor((w, h), pixels, (x, y), pointer.unwrap_or_default());
-        }
         let image = cursor::image(w, h, pixels, (x, y), pointer, &mut self.hotspots);
         let mut current = self.screen.cursor.lock().unwrap();
         if current.as_ref().map(|c| c.serial) != image.as_ref().map(|c| c.serial) {
-            *current = image.map(Arc::new);
+            let shared = image.map(Arc::new);
+            *current = shared.clone();
             drop(current);
             #[cfg(feature = "combined")]
-            self.screen.notify_observers();
+            {
+                if let Some(output) = self.screen.output.get().and_then(|r| r.upgrade()) {
+                    output.publish_cursor(shared.as_deref());
+                }
+                self.screen.notify_observers();
+            }
         }
     }
 }
@@ -171,7 +173,7 @@ impl Capture {
     ) -> Result<(Self, tokio::sync::oneshot::Receiver<String>)> {
         let stop = Arc::new(AtomicBool::new(false));
         let dmabuf = if shm {
-            tracing::info!("Wayland SHM scanout enabled (--shm)");
+            tracing::info!("CPU SHM scanout capture enabled (--shm)");
             None
         } else {
             let importer = DmabufImporter::new()

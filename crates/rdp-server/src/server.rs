@@ -1,6 +1,3 @@
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use ironrdp_core::decode;
 use ironrdp_dvc::{DrdynvcServer, DvcMessage, DvcServerProcessor, encode_dvc_messages};
 use ironrdp_pdu::Action;
@@ -15,7 +12,7 @@ use ironrdp_pdu::rdp::headers::{ShareControlHeader, ShareControlPdu, ShareDataPd
 use ironrdp_pdu::x224::X224;
 use ironrdp_svc::{ChannelFlags, StaticChannelSet, SvcMessage, SvcServerProcessor, server_encode_svc_messages};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio_rustls::TlsAcceptor;
 use tracing::{debug, warn};
 
@@ -68,10 +65,21 @@ impl ChannelRegistry {
     }
 }
 
+pub(crate) struct CompletionGuard(Option<Box<dyn FnOnce() + Send>>);
+
+impl Drop for CompletionGuard {
+    fn drop(&mut self) {
+        if let Some(cb) = self.0.take() {
+            cb();
+        }
+    }
+}
+
 pub(crate) enum OutboundEvent {
     Svc {
         channel_name: ChannelName,
         messages: Vec<SvcMessage>,
+        on_written: Option<CompletionGuard>,
     },
     Disconnect,
 }
@@ -85,6 +93,15 @@ pub struct ChannelSender {
 impl ChannelSender {
     /// Send messages on any attached static virtual channel by name.
     pub fn send_svc(&self, channel_name: ChannelName, messages: Vec<SvcMessage>) -> Result<()> {
+        self.send_svc_inner(channel_name, messages, None)
+    }
+
+    fn send_svc_inner(
+        &self,
+        channel_name: ChannelName,
+        messages: Vec<SvcMessage>,
+        on_written: Option<CompletionGuard>,
+    ) -> Result<()> {
         if messages.is_empty() {
             return Ok(());
         }
@@ -92,6 +109,7 @@ impl ChannelSender {
             .send(OutboundEvent::Svc {
                 channel_name,
                 messages,
+                on_written,
             })
             .map_err(|_| Error::protocol("RDP connection closed"))
     }
@@ -102,12 +120,23 @@ impl ChannelSender {
             return Ok(());
         }
         let svc_messages = encode_dvc_messages(dvc_channel_id, messages, ChannelFlags::SHOW_PROTOCOL)?;
-        self.send_dvc_raw(svc_messages)
+        self.send_svc_inner(DrdynvcServer::NAME, svc_messages, None)
     }
 
-    /// Send pre-framed `DRDYNVC` `SvcMessage` PDUs (useful for custom `SvcEncode` wrappers).
-    pub fn send_dvc_raw(&self, messages: Vec<SvcMessage>) -> Result<()> {
-        self.send_svc(DrdynvcServer::NAME, messages)
+    /// Frame and send DVC messages, invoking `on_written` once the bytes are written to the
+    /// transport (or immediately if the send fails or the connection closes).
+    pub fn send_dvc_with_callback(
+        &self,
+        dvc_channel_id: u32,
+        messages: Vec<DvcMessage>,
+        on_written: impl FnOnce() + Send + 'static,
+    ) -> Result<()> {
+        let guard = CompletionGuard(Some(Box::new(on_written)));
+        if messages.is_empty() {
+            return Ok(());
+        }
+        let svc_messages = encode_dvc_messages(dvc_channel_id, messages, ChannelFlags::SHOW_PROTOCOL)?;
+        self.send_svc_inner(DrdynvcServer::NAME, svc_messages, Some(guard))
     }
 
     /// Close the active RDP connection cleanly.
@@ -122,7 +151,7 @@ impl ChannelSender {
 #[derive(Clone)]
 pub struct SessionContext {
     pub channels: ChannelSender,
-    pub display_suppressed: Arc<AtomicBool>,
+    pub display_suppressed: watch::Receiver<bool>,
 }
 
 /// TLS-only RDP server configuration.
@@ -164,14 +193,14 @@ where
     F: FnOnce(&mut ChannelRegistry, SessionContext),
 {
     let initial_size = display.size().await;
-    let display_suppressed = Arc::new(AtomicBool::new(false));
+    let (display_suppressed_tx, display_suppressed_rx) = watch::channel(false);
     let (tx, mut rx) = mpsc::unbounded_channel();
     let mut registry = ChannelRegistry::new();
     register_channels(
         &mut registry,
         SessionContext {
             channels: ChannelSender { tx },
-            display_suppressed: Arc::clone(&display_suppressed),
+            display_suppressed: display_suppressed_rx,
         },
     );
 
@@ -228,7 +257,7 @@ where
                 &mut session.static_channels,
                 session.io_channel_id,
                 session.user_channel_id,
-                &display_suppressed,
+                &display_suppressed_tx,
                 &mut reply,
             )?;
             if !reply.is_empty() {
@@ -265,7 +294,7 @@ where
                         &mut session.static_channels,
                         session.io_channel_id,
                         session.user_channel_id,
-                        &display_suppressed,
+                        &display_suppressed_tx,
                         &mut reply,
                     )?;
                     if !reply.is_empty() {
@@ -313,13 +342,18 @@ where
                                 disconnected = true;
                                 break;
                             }
-                            OutboundEvent::Svc { channel_name, messages } => {
+                            OutboundEvent::Svc {
+                                channel_name,
+                                messages,
+                                on_written,
+                            } => {
                                 if let Some(channel_id) = session.static_channels.get_channel_id_by_channel_name(&channel_name) {
                                     let wire = server_encode_svc_messages(messages, channel_id, session.user_channel_id)?;
                                     writer.write_all(&wire).await?;
                                 } else {
                                     warn!(?channel_name, "Ignoring message for unattached static channel");
                                 }
+                                drop(on_written);
                             }
                         }
                     }
@@ -457,7 +491,7 @@ fn dispatch_incoming(
     static_channels: &mut StaticChannelSet,
     io_channel_id: u16,
     user_channel_id: u16,
-    display_suppressed: &AtomicBool,
+    display_suppressed: &watch::Sender<bool>,
     reply: &mut Vec<u8>,
 ) -> Result<bool> {
     match action {
@@ -499,7 +533,7 @@ fn handle_x224(
     static_channels: &mut StaticChannelSet,
     io_channel_id: u16,
     user_channel_id: u16,
-    display_suppressed: &AtomicBool,
+    display_suppressed: &watch::Sender<bool>,
     reply: &mut Vec<u8>,
 ) -> Result<bool> {
     match decode::<X224<McsMessage<'_>>>(bytes)?.0 {
@@ -521,9 +555,8 @@ fn handle_x224(
             }
         }
         McsMessage::DisconnectProviderUltimatum(disconnect) => {
-            if disconnect.reason == mcs::DisconnectReason::UserRequested {
-                return Ok(true);
-            }
+            debug!(reason = ?disconnect.reason, "Client sent DisconnectProviderUltimatum");
+            return Ok(true);
         }
         other => warn!(?other, "Unexpected MCS message"),
     }
@@ -533,7 +566,7 @@ fn handle_x224(
 fn handle_io_channel_data(
     data: mcs::SendDataRequest<'_>,
     input: &mut impl InputHandler,
-    display_suppressed: &AtomicBool,
+    display_suppressed: &watch::Sender<bool>,
 ) -> Result<bool> {
     let control = decode::<ShareControlHeader>(data.user_data.as_ref())?;
     match control.share_control_pdu {
@@ -541,10 +574,18 @@ fn handle_io_channel_data(
             ShareDataPdu::Input(pdu) => dispatch_slowpath_input(pdu, input),
             ShareDataPdu::ShutdownRequest => return Ok(true),
             ShareDataPdu::SuppressOutput(pdu) => {
-                display_suppressed.store(pdu.desktop_rect.is_none(), Ordering::Relaxed);
+                let suppressed = pdu.desktop_rect.is_none();
+                display_suppressed.send_if_modified(|s| {
+                    if *s != suppressed {
+                        *s = suppressed;
+                        true
+                    } else {
+                        false
+                    }
+                });
             }
             ShareDataPdu::RefreshRectangle(_) => {
-                display_suppressed.store(false, Ordering::Relaxed);
+                display_suppressed.send_replace(false);
             }
             other => debug!(?other, "Ignoring ShareData PDU"),
         },

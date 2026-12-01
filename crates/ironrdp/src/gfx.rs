@@ -1,7 +1,7 @@
 //! One EGFX surface and flow-control window per RDP connection.
 use crate::h264::{Encoder, NvencFactory, VideoEncoder, VideoEncoderFactory};
 use anyhow::{Context, Result};
-use ironrdp_core::{Encode, EncodeResult, WriteCursor, impl_as_any};
+use ironrdp_core::impl_as_any;
 use ironrdp_dvc::{DvcMessage, DvcProcessor, DvcServerProcessor};
 use ironrdp_egfx::pdu::{CapabilitiesAdvertisePdu, CapabilitySet};
 use ironrdp_egfx::server::MixedTilePayload;
@@ -10,38 +10,11 @@ use ironrdp_graphics::clearcodec::ClearCodecEncoder;
 use ironrdp_graphics::diff::{Rect, find_different_rects_sub};
 use ironrdp_pdu::PduResult;
 use ironrdp_pdu::geometry::ExclusiveRectangle;
-use ironrdp_svc::{ChannelFlags, SvcEncode, SvcMessage};
 use rdp_server::{BitmapUpdate, ChannelSender};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tokio::sync::Notify;
-
-// The server's event queue is unbounded. Keep at most one frame queued behind
-// the writer even when a client suspends frame acknowledgements.
-struct LastFragment {
-    bytes: Vec<u8>,
-    queued: Arc<AtomicBool>,
-    wake: Arc<Notify>,
-}
-impl Encode for LastFragment {
-    fn encode(&self, dst: &mut WriteCursor<'_>) -> EncodeResult<()> {
-        self.bytes.encode(dst)
-    }
-    fn name(&self) -> &'static str {
-        "EGFX frame tail"
-    }
-    fn size(&self) -> usize {
-        self.bytes.len()
-    }
-}
-impl SvcEncode for LastFragment {}
-impl Drop for LastFragment {
-    fn drop(&mut self) {
-        self.queued.store(false, Ordering::Release);
-        self.wake.notify_one();
-    }
-}
 
 pub(crate) struct GfxDvcBridge {
     inner: Arc<Mutex<GraphicsPipelineServer>>,
@@ -89,7 +62,7 @@ impl GraphicsPipelineHandler for Handler {
         self.caps.clone()
     }
     fn on_ready(&mut self, caps: &CapabilitySet) {
-        eprintln!("IronRDP EGFX negotiated {caps:?}");
+        tracing::info!("IronRDP EGFX negotiated {caps:?}");
         self.wake.notify_one();
     }
     fn on_close(&mut self) {
@@ -253,13 +226,13 @@ impl Graphics {
         frame: &crate::SubmitFrame<'_>,
         previous: Option<&BitmapUpdate>,
         now: Instant,
-    ) -> Result<(Submission, Option<BitmapUpdate>, Vec<SvcMessage>)> {
+    ) -> Result<(Submission, Option<BitmapUpdate>, Option<(u32, Vec<DvcMessage>)>)> {
         let mut pipe = self.pipeline.lock().unwrap();
         let Some(channel) = pipe.channel_id().filter(|_| pipe.is_ready()) else {
-            return Ok((Submission::Bitmap, None, Vec::new()));
+            return Ok((Submission::Bitmap, None, None));
         };
         if self.queued.load(Ordering::Acquire) {
-            return Ok((Submission::Busy, None, Vec::new()));
+            return Ok((Submission::Busy, None, None));
         }
         let (w, h) = frame.dimensions();
         let existing = pipe.surface_ids().next();
@@ -304,7 +277,7 @@ impl Graphics {
                         full_chroma,
                     );
                     if video.is_none() {
-                        eprintln!("IronRDP NVENC initialization failed; using ClearCodec");
+                        tracing::warn!("IronRDP NVENC initialization failed; using ClearCodec");
                     }
                 }
                 let mode = if let Some(v2) = video.as_deref().and_then(VideoEncoder::full_chroma) {
@@ -314,12 +287,12 @@ impl Graphics {
                 } else {
                     "ClearCodec"
                 };
-                eprintln!("IronRDP EGFX {mode} surface {w}x{h}");
+                tracing::info!("IronRDP EGFX {mode} surface {w}x{h}");
                 id
             }
         };
         if pipe.should_backpressure() {
-            return Ok((Submission::Busy, None, Vec::new()));
+            return Ok((Submission::Busy, None, None));
         }
         let mut baseline = previous.filter(|_| existing == Some(surface));
         let timestamp = now.saturating_duration_since(self.started).as_millis() as u32;
@@ -330,7 +303,7 @@ impl Graphics {
             match encoder.encode_frame(frame) {
                 Ok((packet, auxiliary)) => {
                     if full_chroma.is_none() && frame.is_gpu() && existing != Some(surface) {
-                        eprintln!("IronRDP submitted CUDA AVC420 {w}x{h}");
+                        tracing::info!("IronRDP submitted CUDA AVC420 {w}x{h}");
                     }
                     let mut region = ironrdp_egfx::pdu::Avc420Region::full_frame(w, h, 24);
                     region.quality = 80;
@@ -359,7 +332,7 @@ impl Graphics {
                     self.feedback.lock().unwrap().sent(id, now);
                 }
                 Err(error) => {
-                    eprintln!("IronRDP {error}; repainting with ClearCodec");
+                    tracing::warn!("IronRDP {error}; repainting with ClearCodec");
                     *video = None;
                     baseline = None;
                 }
@@ -370,31 +343,15 @@ impl Graphics {
             let bitmap = frame.bitmap()?;
             let tiles = encode_damage(&bitmap, baseline, &mut self.codec.lock().unwrap());
             if tiles.is_empty() {
-                return Ok((Submission::Sent, Some(bitmap), Vec::new()));
+                return Ok((Submission::Sent, Some(bitmap), None));
             }
             pipe.send_mixed_frame(surface, tiles, timestamp)
                 .context("EGFX frame rejected")?;
             rendered_bitmap = Some(bitmap);
         }
-        let mut messages = ironrdp_dvc::encode_dvc_messages(
-            channel,
-            pipe.drain_output(),
-            ChannelFlags::SHOW_PROTOCOL,
-        )?;
-        let bytes = messages
-            .pop()
-            .context("missing EGFX end marker")?
-            .encode_unframed_pdu()?;
-        self.queued.store(true, Ordering::Release);
-        messages.push(
-            SvcMessage::from(LastFragment {
-                bytes,
-                queued: self.queued.clone(),
-                wake: self.wake.clone(),
-            })
-            .with_flags(ChannelFlags::SHOW_PROTOCOL),
-        );
-        Ok((Submission::Sent, rendered_bitmap, messages))
+        let pdus = pipe.drain_output();
+        anyhow::ensure!(!pdus.is_empty(), "missing EGFX output PDUs");
+        Ok((Submission::Sent, rendered_bitmap, Some((channel, pdus))))
     }
 
     pub(crate) fn submit(
@@ -402,15 +359,23 @@ impl Graphics {
         frame: &crate::SubmitFrame<'_>,
         previous: Option<&BitmapUpdate>,
     ) -> Result<(Submission, Option<BitmapUpdate>)> {
-        let (status, rendered_bitmap, messages) =
+        let (status, rendered_bitmap, prepared) =
             self.prepare_frame_at(frame, previous, (self.clock)())?;
-        if !messages.is_empty() {
-            self.channels
+        if let Some((channel, pdus)) = prepared {
+            self.queued.store(true, Ordering::Release);
+            let queued = self.queued.clone();
+            let wake = self.wake.clone();
+            let sender = self
+                .channels
                 .lock()
                 .unwrap()
-                .as_ref()
-                .context("missing RDP channel sender")?
-                .send_dvc_raw(messages)
+                .clone()
+                .context("missing RDP channel sender")?;
+            sender
+                .send_dvc_with_callback(channel, pdus, move || {
+                    queued.store(false, Ordering::Release);
+                    wake.notify_one();
+                })
                 .map_err(|_| anyhow::anyhow!("EGFX receiver stopped"))?;
         }
         Ok((status, rendered_bitmap))
@@ -428,15 +393,13 @@ mod tests {
     use anyhow::Result;
     use bytes::Bytes;
     use ironrdp_core::{ReadCursor, decode, decode_cursor, encode_vec};
-    use ironrdp_dvc::DvcProcessor as _;
-    use ironrdp_dvc::pdu::{DrdynvcDataPdu, DrdynvcServerPdu};
+    use ironrdp_dvc::{DvcMessage, DvcProcessor as _};
     use ironrdp_egfx::pdu::{
         Avc444BitmapStream, CapabilitiesAdvertisePdu, CapabilitiesV8Flags, CapabilitiesV10Flags,
         CapabilitiesV81Flags, CapabilitiesV103Flags, CapabilitiesV104Flags, CapabilitiesV107Flags,
         CapabilitySet, Codec1Type, Encoding, FrameAcknowledgePdu, GfxPdu, QueueDepth,
     };
     use ironrdp_graphics::zgfx::Decompressor;
-    use ironrdp_svc::SvcMessage;
     use rdp_server::{BitmapUpdate, PixelFormat};
     use std::num::{NonZeroU16, NonZeroU32, NonZeroUsize};
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -530,37 +493,14 @@ mod tests {
         assert!(gfx.ready());
     }
 
-    fn decode_svc_gfx(messages: Vec<SvcMessage>) -> Vec<GfxPdu> {
+    fn decode_dvc_gfx(prepared: Option<(u32, Vec<DvcMessage>)>) -> Vec<GfxPdu> {
+        let Some((_, messages)) = prepared else {
+            return Vec::new();
+        };
         let mut decompressor = Decompressor::new();
-        let mut partial: Option<(usize, Vec<u8>)> = None;
-        let mut segments = Vec::new();
-        for msg in messages {
-            let raw = msg.encode_unframed_pdu().unwrap();
-            match decode::<DrdynvcServerPdu>(&raw).unwrap() {
-                DrdynvcServerPdu::Data(DrdynvcDataPdu::DataFirst(first)) => {
-                    assert!(partial.is_none());
-                    let total = first.length() as usize;
-                    partial = Some((total, first.into_data()));
-                }
-                DrdynvcServerPdu::Data(DrdynvcDataPdu::Data(data)) => {
-                    if let Some((total, mut buf)) = partial.take() {
-                        buf.extend_from_slice(data.data());
-                        if buf.len() >= total {
-                            assert_eq!(buf.len(), total);
-                            segments.push(buf);
-                        } else {
-                            partial = Some((total, buf));
-                        }
-                    } else {
-                        segments.push(data.into_data());
-                    }
-                }
-                other => panic!("unexpected DVC PDU: {other:?}"),
-            }
-        }
-        assert!(partial.is_none());
         let mut pdus = Vec::new();
-        for seg in segments {
+        for msg in messages {
+            let seg = encode_vec(msg.as_ref()).unwrap();
             let mut plain = Vec::new();
             decompressor.decompress(&seg, &mut plain).unwrap();
             let mut cursor = ReadCursor::new(&plain);
@@ -593,7 +533,7 @@ mod tests {
             .prepare_frame_at(&crate::SubmitFrame::Bitmap(&f1), None, *now.lock().unwrap())
             .unwrap();
         assert!(matches!(sub, Submission::Bitmap));
-        assert!(msgs.is_empty());
+        assert!(msgs.is_none());
 
         // Client advertises AVC_DISABLED -> server chooses ClearCodec even for Encoder::Nvenc.
         negotiate(
@@ -608,7 +548,7 @@ mod tests {
         assert!(matches!(sub, Submission::Sent));
         assert!(rendered1.is_some());
         assert!(log.lock().unwrap().created.is_empty());
-        let pdus = decode_svc_gfx(msgs);
+        let pdus = decode_dvc_gfx(msgs);
         assert!(pdus.iter().any(|p| matches!(p, GfxPdu::CreateSurface(_))));
         let full_w2s: Vec<_> = pdus
             .iter()
@@ -637,7 +577,7 @@ mod tests {
             .unwrap();
         assert!(matches!(sub, Submission::Sent));
         assert!(rendered2.is_some());
-        assert!(msgs.is_empty());
+        assert!(msgs.is_none());
 
         // Single dirty pixel in 128x128 produces a smaller 64x64 subrect ClearCodec tile.
         let mut raw = f1.data.to_vec();
@@ -654,7 +594,7 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(sub, Submission::Sent));
-        let pdus = decode_svc_gfx(msgs);
+        let pdus = decode_dvc_gfx(msgs);
         let w2s = pdus
             .iter()
             .find_map(|p| match p {
@@ -700,7 +640,7 @@ mod tests {
             .unwrap();
         assert!(matches!(sub, Submission::Sent));
         assert_eq!(log.lock().unwrap().created, vec![(64, 64, 6_000_000, 60, None)]);
-        let pdus = decode_svc_gfx(msgs);
+        let pdus = decode_dvc_gfx(msgs);
         assert!(pdus.iter().any(|p| matches!(
             p,
             GfxPdu::WireToSurface1(w) if w.codec_id == Codec1Type::Avc420
@@ -718,7 +658,7 @@ mod tests {
         assert!(matches!(sub, Submission::Sent));
         assert!(rendered.is_some());
         assert_eq!(log.lock().unwrap().created.len(), 1);
-        let pdus = decode_svc_gfx(msgs);
+        let pdus = decode_dvc_gfx(msgs);
         assert!(pdus.iter().any(|p| matches!(
             p,
             GfxPdu::WireToSurface1(w) if w.codec_id == Codec1Type::ClearCodec
@@ -770,7 +710,7 @@ mod tests {
                 log.lock().unwrap().created,
                 vec![(64, 64, 8_000_000, 60, Some(expected_v2))]
             );
-            let pdus = decode_svc_gfx(msgs);
+            let pdus = decode_dvc_gfx(msgs);
             let w2s = pdus
                 .iter()
                 .find_map(|p| match p {
@@ -816,7 +756,7 @@ mod tests {
             .unwrap();
         assert!(matches!(sub, Submission::Sent));
         assert!(rendered.is_some());
-        let pdus = decode_svc_gfx(msgs);
+        let pdus = decode_dvc_gfx(msgs);
         assert!(pdus.iter().any(|p| matches!(
             p,
             GfxPdu::WireToSurface1(w) if w.codec_id == Codec1Type::ClearCodec
@@ -848,9 +788,9 @@ mod tests {
         let mut bridge = gfx.dvc_bridge();
         let frame = test_bitmap(64, 64, 0x55);
 
-        // 1. Holding returned messages (LastFragment alive) keeps `queued` set -> Busy.
+        // 1. Holding `queued` set while a write is in flight returns Busy until the completion callback fires.
         *now.lock().unwrap() = t0 + Duration::from_secs(2);
-        let (sub, _, held_msgs) = gfx
+        let (sub, _, prepared) = gfx
             .prepare_frame_at(
                 &crate::SubmitFrame::Bitmap(&frame),
                 None,
@@ -858,7 +798,8 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(sub, Submission::Sent));
-        assert!(gfx.queued.load(Ordering::Acquire));
+        assert!(prepared.is_some());
+        gfx.queued.store(true, Ordering::Release);
         let (sub_while_queued, _, empty) = gfx
             .prepare_frame_at(
                 &crate::SubmitFrame::Bitmap(&frame),
@@ -867,12 +808,11 @@ mod tests {
             )
             .unwrap();
         assert!(matches!(sub_while_queued, Submission::Busy));
-        assert!(empty.is_empty());
+        assert!(empty.is_none());
 
-        // Dropping held_msgs drops LastFragment, clears queued, and wakes Notify.
         let woken = gfx.wake.notified();
-        drop(held_msgs);
-        assert!(!gfx.queued.load(Ordering::Acquire));
+        gfx.queued.store(false, Ordering::Release);
+        gfx.wake.notify_one();
         let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
         rt.block_on(woken);
 

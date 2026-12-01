@@ -1,12 +1,10 @@
 use super::Screen;
 use anyhow::{Context, Result};
-use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, atomic::Ordering};
 
 #[derive(Default)]
 pub(super) struct Handoff {
     pub(super) active: Option<u32>,
-    pub(super) pending: Option<(BTreeSet<u32>, u32, u32)>,
 }
 
 impl Handoff {
@@ -17,7 +15,7 @@ impl Handoff {
 
 pub struct GuestDisplay {
     pub(super) screen: Arc<Screen>,
-    bridge: vvv_bridge::InputSender,
+    bridge: vvv_bridge_proto::InputSender,
     pub(super) owner: Mutex<Option<u64>>,
     mode: Mutex<(u32, u32)>,
     max_fps: u32,
@@ -26,7 +24,7 @@ pub struct GuestDisplay {
 }
 
 impl GuestDisplay {
-    pub fn new(screen: Arc<Screen>, bridge: vvv_bridge::InputSender, max_fps: u32) -> Self {
+    pub fn new(screen: Arc<Screen>, bridge: vvv_bridge_proto::InputSender, max_fps: u32) -> Self {
         let seeded = screen.display_dpi.load(Ordering::Acquire);
         let dpi = if (48..=768).contains(&seeded) {
             seeded
@@ -123,7 +121,7 @@ mod tests {
         );
         let (tx, mut rx) = UnixStream::pair()?;
         rx.set_read_timeout(Some(Duration::from_secs(1)))?;
-        let bridge = vvv_bridge::InputSender::new();
+        let bridge = vvv_bridge_proto::InputSender::new();
         bridge.attach(tx);
         let display = GuestDisplay::new(screen.clone(), bridge, 90);
 
@@ -131,17 +129,20 @@ mod tests {
         display.apply_layout(layout)?;
         assert_eq!(screen.refresh_hz(), 90);
 
-        let mut buf = [0u8; vvv_bridge::protocol::HEADER_LEN + 16];
+        let mut buf = [0u8; vvv_bridge_proto::protocol::HEADER_LEN + 16];
         rx.read_exact(&mut buf)?;
         let (tag, flags, len) =
-            vvv_bridge::protocol::decode_header(buf[..8].try_into().unwrap())?;
-        assert_eq!((tag, flags, len), (vvv_bridge::protocol::TAG_RESIZE, 0, 16));
-        let payload = &buf[vvv_bridge::protocol::HEADER_LEN..];
+            vvv_bridge_proto::protocol::decode_header(buf[..8].try_into().unwrap())?;
+        assert_eq!(
+            (tag, flags, len),
+            (vvv_bridge_proto::protocol::TAG_RESIZE, 0, 16)
+        );
+        let payload = &buf[vvv_bridge_proto::protocol::HEADER_LEN..];
         let decoded = (
-            vvv_bridge::protocol::decode_u32(&payload[0..4]),
-            vvv_bridge::protocol::decode_u32(&payload[4..8]),
-            vvv_bridge::protocol::decode_u32(&payload[8..12]),
-            vvv_bridge::protocol::decode_u32(&payload[12..16]),
+            vvv_bridge_proto::protocol::decode_u32(&payload[0..4]),
+            vvv_bridge_proto::protocol::decode_u32(&payload[4..8]),
+            vvv_bridge_proto::protocol::decode_u32(&payload[8..12]),
+            vvv_bridge_proto::protocol::decode_u32(&payload[12..16]),
         );
         assert_eq!(decoded, (1280, 720, 96, 90));
 
@@ -152,10 +153,11 @@ mod tests {
         assert!(rx.read(&mut extra).is_err());
 
         #[cfg(feature = "combined")]
-        assert_eq!(display.default_rdp_refresh_hz(), 60);
-        let capped = GuestDisplay::new(screen, vvv_bridge::InputSender::new(), 48);
-        #[cfg(feature = "combined")]
-        assert_eq!(capped.default_rdp_refresh_hz(), 48);
+        {
+            assert_eq!(display.default_rdp_refresh_hz(), 60);
+            let capped = GuestDisplay::new(screen, vvv_bridge_proto::InputSender::new(), 48);
+            assert_eq!(capped.default_rdp_refresh_hz(), 48);
+        }
         Ok(())
     }
 }

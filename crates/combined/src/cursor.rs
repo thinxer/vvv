@@ -30,7 +30,7 @@ impl CursorSource for GuestCursor {
             .screen
             .views
             .get()
-            .is_some_and(|v| v.borrow().apple_observing())
+            .is_some_and(|v| v.borrow().observing_protocol("Apple"))
         {
             if self.last.take().is_some() || self.current.is_none() {
                 self.current = apple_screen_sharing::source::TestCursor::default()

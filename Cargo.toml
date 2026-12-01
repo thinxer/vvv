@@ -7,8 +7,27 @@ publish = false
 
 [workspace]
 resolver = "3"
-members = ["crates/desktop", "crates/apple", "crates/combined", "crates/apple-screen-sharing", "crates/nvenc", "crates/nvenc-driver", "crates/session", "crates/rdp-server", "crates/ironrdp", "crates/cuda-scanout", "crates/bridge", "crates/vhost-gpu", "crates/venus-renderer"]
+members = ["crates/desktop", "crates/apple", "crates/combined", "crates/apple-screen-sharing", "crates/nvenc", "crates/nvenc-driver", "crates/session", "crates/rdp-server", "crates/ironrdp", "crates/cuda-scanout", "crates/bridge-proto", "crates/bridge", "crates/venus-backend", "crates/vhost-gpu", "crates/venus-renderer"]
 exclude = [".cache", ".local", "crosvm"]
+
+[workspace.dependencies]
+anyhow = "1"
+bytes = "1"
+clap = { version = "4", features = ["derive"] }
+libc = "0.2"
+libloading = "0.8"
+rustix = { version = "1", features = ["event"] }
+tokio = "1"
+tokio-rustls = { version = "0.26", default-features = false }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ironrdp-core = { git = "https://github.com/Devolutions/IronRDP", rev = "e0727394c0c5ef172a13617594e1b2db90e006f7" }
+ironrdp-displaycontrol = { git = "https://github.com/Devolutions/IronRDP", rev = "e0727394c0c5ef172a13617594e1b2db90e006f7" }
+ironrdp-dvc = { git = "https://github.com/Devolutions/IronRDP", rev = "e0727394c0c5ef172a13617594e1b2db90e006f7" }
+ironrdp-egfx = { git = "https://github.com/Devolutions/IronRDP", rev = "e0727394c0c5ef172a13617594e1b2db90e006f7" }
+ironrdp-graphics = { git = "https://github.com/Devolutions/IronRDP", rev = "e0727394c0c5ef172a13617594e1b2db90e006f7" }
+ironrdp-pdu = { git = "https://github.com/Devolutions/IronRDP", rev = "e0727394c0c5ef172a13617594e1b2db90e006f7" }
+ironrdp-svc = { git = "https://github.com/Devolutions/IronRDP", rev = "e0727394c0c5ef172a13617594e1b2db90e006f7" }
 
 [profile.dev.package.yuv]
 opt-level = 3

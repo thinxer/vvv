@@ -12,7 +12,7 @@ mod virtio_input;
 use anyhow::Result;
 use apple_screen_sharing::rfb;
 use desktop::Screen;
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 /// Serve the protocols enabled in this SDK build.
 pub async fn serve(
     args: ServerConfig,
@@ -79,14 +79,14 @@ async fn serve_inner(
     let apple = protocol == Protocol::Apple;
     let auth = apple.then(|| apple::auth(&args)).transpose()?;
     let screen = Arc::new(Screen::default());
-    let input = vvv_bridge::InputSender::new();
+    let input = vvv_bridge_proto::InputSender::new();
     let tablet = Arc::new(virtio_input::VirtioInput::new(
         input.clone(),
-        vvv_bridge::InputDevice::Tablet,
+        vvv_bridge_proto::InputDevice::Tablet,
     ));
     let keyboard = Arc::new(virtio_input::VirtioInput::new(
         input.clone(),
-        vvv_bridge::InputDevice::Keyboard,
+        vvv_bridge_proto::InputDevice::Keyboard,
     ));
     let (_capture, mut capture_end) = desktop::Capture::start(
         args.socket.clone(),
@@ -95,11 +95,18 @@ async fn serve_inner(
         input.clone(),
     )?;
     tracing::info!(socket = %args.socket.display(), "waiting for guest scanout");
+    let mut updates = screen.frame_updates();
     tokio::pin!(shutdown);
     while screen.size() == (0, 0) {
-        tokio::select! { _ = &mut shutdown => return Ok(()),
+        tokio::select! {
+            _ = &mut shutdown => return Ok(()),
             e = &mut capture_end => anyhow::bail!("capture ended: {e:?}"),
-        _ = tokio::time::sleep(Duration::from_millis(100)) => {} }
+            changed = updates.changed() => {
+                if changed.is_err() {
+                    anyhow::bail!("scanout update channel closed");
+                }
+            }
+        }
     }
     let (w, h) = screen.size();
     let display = Arc::new(resize::GuestDisplay::new(
