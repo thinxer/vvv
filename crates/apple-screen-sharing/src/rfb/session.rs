@@ -1,24 +1,22 @@
 // Modified for vvv from WayShare. SPDX-License-Identifier: Apache-2.0
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
-use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
 use super::Config;
 use super::clipboard::ClipboardSync;
-use super::crypt::{self, RecordReader, RecordWriter};
+use super::crypt::{self, RecordWriter};
 use super::dh::ecb_decrypt;
 use super::encode::{ENC_MVS, ENC_RAW, ENC_ZLIB, Encoder};
-use super::handshake::{self, MSG_SET_ENCRYPTION};
+use super::handshake;
 use super::media::{self, ENC_MEDIA_STREAM, MediaStreamConfig};
-use super::messages::{self, ClientMessage, EventBlock};
+use super::messages::{ClientMessage, EventBlock, InboundFramer};
 use super::pixel::PixelFormat;
 use super::pseudo::{
     self, ENC_CURSOR_ALPHA, ENC_CURSOR_POSITION, ENC_DESKTOP_SIZE, ENC_DEVICE_INFO,
@@ -48,14 +46,78 @@ struct AutoUpdate {
     rect: Rect,
     interval: Duration,
 }
-type Inbound = mpsc::Sender<Result<ClientMessage>>;
-type StreamKeys = Arc<Mutex<Option<([u8; 16], [u8; 16])>>>;
 
-pub async fn run(mut stream: TcpStream, cfg: Arc<Config>, id: SessionId) -> Result<()> {
+fn random_encryption_keys() -> ([u8; 16], [u8; 16]) {
+    let (mut key, mut iv) = ([0u8; 16], [0u8; 16]);
+    rand::fill(&mut key[..]);
+    rand::fill(&mut iv[..]);
+    (key, iv)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum OutboundAction {
+    Send {
+        bytes: Vec<u8>,
+        mvs_budget: Option<Duration>,
+    },
+    HpAnswerSent,
+}
+
+#[derive(Default)]
+struct OutboundFramer {
+    enc: Option<RecordWriter>,
+    actions: VecDeque<OutboundAction>,
+}
+
+impl OutboundFramer {
+    fn send(&mut self, msg: &[u8]) {
+        self.send_frame(msg, None);
+    }
+
+    fn send_frame(&mut self, msg: &[u8], mvs_budget: Option<Duration>) {
+        let bytes = match &mut self.enc {
+            Some(enc) => {
+                let mut sealed = Vec::with_capacity(msg.len() + msg.len() / 512 + 64);
+                enc.seal(msg, &mut sealed);
+                sealed
+            }
+            None => msg.to_vec(),
+        };
+        self.actions
+            .push_back(OutboundAction::Send { bytes, mvs_budget });
+    }
+
+    fn enable_encryption(&mut self, key: [u8; 16], iv: [u8; 16]) {
+        self.enc = Some(RecordWriter::new(&key, &iv));
+    }
+
+    fn push_hp_answer_sent(&mut self) {
+        self.actions.push_back(OutboundAction::HpAnswerSent);
+    }
+
+    fn pop_front(&mut self) -> Option<OutboundAction> {
+        self.actions.pop_front()
+    }
+}
+
+pub async fn run(stream: TcpStream, cfg: Arc<Config>, id: SessionId) -> Result<()> {
     stream.set_nodelay(true)?;
     set_keepalive(&stream);
     let local = stream.local_addr()?;
     let peer = stream.peer_addr()?;
+    run_stream(stream, local, peer, cfg, id).await
+}
+
+pub(crate) async fn run_stream<S>(
+    mut stream: S,
+    local: SocketAddr,
+    peer: SocketAddr,
+    cfg: Arc<Config>,
+    id: SessionId,
+) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let source = blocking(|| (cfg.frame_source)()).context("creating frame source")?;
     let (w, h) = source.size();
     let cmds = cfg.server_cmds(canonical_ip(peer.ip()));
@@ -90,100 +152,66 @@ pub async fn run(mut stream: TcpStream, cfg: Arc<Config>, id: SessionId) -> Resu
     };
     info!(%local, user = %hs.username, flags = format_args!("{:#04x}", hs.client_flags), ?cmds, "session started");
 
-    let (rd, wr) = stream.into_split();
-    let (tx, mut rx) = mpsc::channel(256);
-    let keys: StreamKeys = Arc::default();
-    // A displaced peer can keep its read half open after the server sends FIN.
-    // Own the reader task so session teardown also releases that socket.
-    let mut reader_task = tokio::task::JoinSet::new();
-    reader_task.spawn(reader(rd, tx, keys.clone()));
-
     let mut cursor: Box<dyn CursorSource> = blocking(|| (cfg.cursor_source)());
     let input: Box<dyn InputSink> = match &cfg.input {
         Some(make) => blocking(|| make(w as u32, h as u32)).context("creating input sink")?,
         None => Box::new(LoggingSink),
     };
-    let mut s = Session {
-        input_stats: InputStats::default(),
+    let now = Instant::now();
+    let mut s = Session::new(
         id,
-        shared_clipboard: false,
-        clipboard_serial: 0,
-        input,
-        display_scale: 1.0,
-        keycode_needs_bit1: false,
-        display_applied: None,
-        pending_display_info: None,
-        hdr_requested: false,
-        dynamic_resolution: false,
-        stats: RfbStats::new(),
-        source,
-        media_active: false,
-        cfg: cfg.clone(),
+        cfg,
         peer,
         local,
-        auth_key: hs.session_key,
-        out: Output { wr, enc: None },
-        keys,
-        pf: PixelFormat::NATIVE,
-        encodings: Vec::new(),
-        encoding: ENC_RAW,
-        encoder: Encoder::default(),
-        skipped_standard_frame: false,
-        pending: None,
-        auto: None,
-        auto_uses_flags: false,
-        last_frame_sent: None,
-        target_fps: vvv_desktop::DEFAULT_REFRESH_HZ,
-        fb_size: (w, h),
-        cursor_ids: HashMap::new(),
-        next_cursor_id: pseudo::FIRST_CURSOR_ID,
-        cursor_serial: None,
-        cursor_pos: None,
-        device_info_sent: false,
-        hp_offered: false,
-        hp_offer_deadline: None,
-        deferred_frame: false,
-        hp_restarting: false,
-        last_first_frame_mismatch: None,
-        unsupported_size: None,
-        clip: ClipboardSync::default(),
-    };
+        hs.session_key,
+        source,
+        input,
+        (w, h),
+        now,
+    );
 
     if let Some(display) = &s.cfg.display {
         blocking(|| display.session_started(id)).context("preparing session displays")?;
     }
 
+    let (mut rd, mut wr) = tokio::io::split(stream);
+    let mut read_buf = vec![0u8; 64 * 1024];
     let mut frame_rx = s.source.frame_updates();
     let has_notify = frame_rx.is_some();
-    let mut fallback_poll_at = tokio::time::Instant::now() + FALLBACK_POLL_INTERVAL;
+    let mut fallback_poll_at = now + FALLBACK_POLL_INTERVAL;
     let mut housekeeping = tokio::time::interval(HOUSEKEEPING_INTERVAL);
     housekeeping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let result = async {
         loop {
-            let frame_deadline = s.next_frame_deadline(has_notify, fallback_poll_at);
+            flush_outbound(&mut wr, &mut s).await?;
+            let frame_deadline =
+                s.next_frame_deadline(has_notify, fallback_poll_at, Instant::now());
             tokio::select! {
-                msg = rx.recv() => match msg {
-                    Some(Ok(m)) => s.handle(m, has_notify).await?,
-                    Some(Err(e)) if is_eof(&e) => {
+                res = rd.read(&mut read_buf) => match res {
+                    Ok(0) => {
                         info!("client disconnected");
                         return Ok(());
                     }
-                    Some(Err(e)) => return Err(e.context("reading client message")),
-                    None => return Ok(()),
+                    Ok(n) => s.handle_bytes(&read_buf[..n], has_notify, Instant::now())?,
+                    Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                        info!("client disconnected");
+                        return Ok(());
+                    }
+                    Err(e) => return Err(anyhow::Error::from(e).context("reading client message")),
                 },
                 ready = wait_frame(&mut frame_rx), if !s.media_active && frame_rx.is_some() => {
                     if ready {
-                        s.poll_and_maybe_send().await?;
+                        s.poll_and_maybe_send(Instant::now())?;
                     } else {
                         frame_rx = None;
                     }
                 }
                 _ = sleep_until_opt(frame_deadline) => {
-                    s.on_frame_timer(has_notify, &mut fallback_poll_at).await?;
+                    s.on_frame_timer(has_notify, &mut fallback_poll_at, Instant::now())?;
                 }
                 _ = housekeeping.tick() => {
                     cursor.refresh();
-                    s.housekeeping(cursor.as_ref()).await?;
+                    s.housekeeping(cursor.as_ref(), Instant::now())?;
                 }
             }
         }
@@ -193,6 +221,29 @@ pub async fn run(mut stream: TcpStream, cfg: Arc<Config>, id: SessionId) -> Resu
     result
 }
 
+async fn flush_outbound<W: AsyncWrite + Unpin>(wr: &mut W, s: &mut Session) -> Result<()> {
+    while let Some(action) = s.outbound.pop_front() {
+        match action {
+            OutboundAction::Send { bytes, mvs_budget } => {
+                let send_start = Instant::now();
+                tokio::time::timeout(WRITE_TIMEOUT, wr.write_all(&bytes))
+                    .await
+                    .map_err(|_| anyhow!("client stopped reading for {WRITE_TIMEOUT:?}"))?
+                    .context("writing to client")?;
+                if let Some(budget) = mvs_budget {
+                    s.observe_mvs_write(bytes.len(), send_start.elapsed(), budget);
+                }
+            }
+            OutboundAction::HpAnswerSent => {
+                if let Some(hp) = &s.cfg.hp {
+                    blocking(|| hp.answer_sent(s.id));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn wait_frame(rx: &mut Option<crate::source::FrameUpdates>) -> bool {
     match rx {
         Some(r) => r.changed().await.is_ok(),
@@ -200,39 +251,15 @@ async fn wait_frame(rx: &mut Option<crate::source::FrameUpdates>) -> bool {
     }
 }
 
-async fn sleep_until_opt(deadline: Option<tokio::time::Instant>) {
+async fn sleep_until_opt(deadline: Option<Instant>) {
     match deadline {
-        Some(t) => tokio::time::sleep_until(t).await,
+        Some(t) => tokio::time::sleep_until(tokio::time::Instant::from_std(t)).await,
         None => std::future::pending().await,
     }
 }
 
-struct Output {
-    wr: OwnedWriteHalf,
-    enc: Option<RecordWriter>,
-}
-
-impl Output {
-    async fn send(&mut self, msg: &[u8]) -> Result<()> {
-        let write = async {
-            match &mut self.enc {
-                Some(enc) => {
-                    let mut sealed = Vec::with_capacity(msg.len() + msg.len() / 512 + 64);
-                    enc.seal(msg, &mut sealed);
-                    self.wr.write_all(&sealed).await
-                }
-                None => self.wr.write_all(msg).await,
-            }
-        };
-        tokio::time::timeout(WRITE_TIMEOUT, write)
-            .await
-            .map_err(|_| anyhow!("client stopped reading for {WRITE_TIMEOUT:?}"))?
-            .context("writing to client")
-    }
-}
-
 struct RfbStats {
-    since: std::time::Instant,
+    since: Instant,
     updates: u64,
     bytes: u64,
     rects: u64,
@@ -240,9 +267,9 @@ struct RfbStats {
 }
 
 impl RfbStats {
-    fn new() -> Self {
+    fn new(now: Instant) -> Self {
         Self {
-            since: std::time::Instant::now(),
+            since: now,
             updates: 0,
             bytes: 0,
             rects: 0,
@@ -302,8 +329,9 @@ struct Session {
     peer: SocketAddr,
     local: SocketAddr,
     auth_key: [u8; 16],
-    out: Output,
-    keys: StreamKeys,
+    inbound: InboundFramer,
+    outbound: OutboundFramer,
+    next_encryption_keys: fn() -> ([u8; 16], [u8; 16]),
     pf: PixelFormat,
     encodings: Vec<i32>,
     encoding: i32,
@@ -312,7 +340,7 @@ struct Session {
     pending: Option<Rect>,
     auto: Option<AutoUpdate>,
     auto_uses_flags: bool,
-    last_frame_sent: Option<tokio::time::Instant>,
+    last_frame_sent: Option<Instant>,
     target_fps: u32,
     fb_size: (u16, u16),
     cursor_ids: HashMap<u64, u32>,
@@ -321,7 +349,7 @@ struct Session {
     cursor_pos: Option<(u16, u16)>,
     device_info_sent: bool,
     hp_offered: bool,
-    hp_offer_deadline: Option<tokio::time::Instant>,
+    hp_offer_deadline: Option<Instant>,
     deferred_frame: bool,
     /// HP media was stopped on purpose for a display change; a new msg 28 is expected.
     hp_restarting: bool,
@@ -331,6 +359,66 @@ struct Session {
 }
 
 impl Session {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        id: SessionId,
+        cfg: Arc<Config>,
+        peer: SocketAddr,
+        local: SocketAddr,
+        auth_key: [u8; 16],
+        source: Box<dyn FrameSource>,
+        input: Box<dyn InputSink>,
+        fb_size: (u16, u16),
+        now: Instant,
+    ) -> Self {
+        Self {
+            input_stats: InputStats::default(),
+            id,
+            shared_clipboard: false,
+            clipboard_serial: 0,
+            input,
+            display_scale: 1.0,
+            keycode_needs_bit1: false,
+            display_applied: None,
+            pending_display_info: None,
+            dynamic_resolution: false,
+            hdr_requested: false,
+            stats: RfbStats::new(now),
+            source,
+            media_active: false,
+            cfg,
+            peer,
+            local,
+            auth_key,
+            inbound: InboundFramer::default(),
+            outbound: OutboundFramer::default(),
+            next_encryption_keys: random_encryption_keys,
+            pf: PixelFormat::NATIVE,
+            encodings: Vec::new(),
+            encoding: ENC_RAW,
+            encoder: Encoder::default(),
+            skipped_standard_frame: false,
+            pending: None,
+            auto: None,
+            auto_uses_flags: false,
+            last_frame_sent: None,
+            target_fps: vvv_desktop::DEFAULT_REFRESH_HZ,
+            fb_size,
+            cursor_ids: HashMap::new(),
+            next_cursor_id: pseudo::FIRST_CURSOR_ID,
+            cursor_serial: None,
+            cursor_pos: None,
+            device_info_sent: false,
+            hp_offered: false,
+            hp_offer_deadline: None,
+            deferred_frame: false,
+            hp_restarting: false,
+            last_first_frame_mismatch: None,
+            unsupported_size: None,
+            clip: ClipboardSync::default(),
+        }
+    }
+
     fn select_encoding(&mut self) {
         self.encoding = self
             .encodings
@@ -346,7 +434,15 @@ impl Session {
         self.encodings.contains(&encoding)
     }
 
-    async fn handle(&mut self, msg: ClientMessage, has_notify: bool) -> Result<()> {
+    fn handle_bytes(&mut self, bytes: &[u8], has_notify: bool, now: Instant) -> Result<()> {
+        self.inbound.push(bytes);
+        while let Some(msg) = self.inbound.next_message()? {
+            self.handle(msg, has_notify, now)?;
+        }
+        Ok(())
+    }
+
+    fn handle(&mut self, msg: ClientMessage, has_notify: bool, now: Instant) -> Result<()> {
         match msg {
             ClientMessage::SetPixelFormat(new) => {
                 debug!(?new, "SetPixelFormat");
@@ -367,10 +463,10 @@ impl Session {
                     self.hp_offer_deadline = None;
                 }
                 if let Some(display) = self.pending_display_info.take() {
-                    self.send_display_info(display).await?;
+                    self.send_display_info(display);
                 }
                 debug!(encoding = self.encoding, "selected encoding");
-                self.offer_media_stream().await?;
+                self.offer_media_stream(now);
             }
             ClientMessage::FramebufferUpdateRequest {
                 incremental,
@@ -384,11 +480,11 @@ impl Session {
                 if incremental {
                     self.pending = Some(rect);
                     if has_notify {
-                        self.poll_and_maybe_send().await?;
+                        self.poll_and_maybe_send(now)?;
                     }
                 } else {
                     self.pending = None;
-                    self.send_frame(&[rect]).await?;
+                    self.send_frame(&[rect], now)?;
                 }
             }
             ClientMessage::AutoFramebufferUpdate {
@@ -414,7 +510,7 @@ impl Session {
                     interval,
                 });
                 if has_notify {
-                    self.poll_and_maybe_send().await?;
+                    self.poll_and_maybe_send(now)?;
                 }
             }
             ClientMessage::KeyEvent { down, keysym } => {
@@ -500,9 +596,9 @@ impl Session {
                 methods,
             } => {
                 info!(cmd, param, ?methods, "SetEncryption");
-                self.set_encryption(cmd, &methods).await?;
+                self.set_encryption(cmd, &methods);
             }
-            ClientMessage::MediaStreamConfig(raw) => self.media_stream_config(&raw).await?,
+            ClientMessage::MediaStreamConfig(raw) => self.media_stream_config(&raw, now)?,
             ClientMessage::SetDisplayConfiguration(raw) => {
                 let mut resized = None;
                 match apple::parse_display_configuration(&raw) {
@@ -554,25 +650,22 @@ impl Session {
                     Some(applied) if applied.pixels != self.fb_size => {
                         self.display_applied = Some(applied);
                     }
-                    Some(applied) => self.send_display_info(applied).await?,
-                    None => {
-                        self.send_display_info(self.display_at(self.fb_size))
-                            .await?
-                    }
+                    Some(applied) => self.send_display_info(applied),
+                    None => self.send_display_info(self.display_at(self.fb_size)),
                 }
                 if let Some(hp) = &self.cfg.hp {
                     hp.set_display_configuration(&raw)?;
                 }
-                self.reoffer_hp().await?;
+                self.reoffer_hp(now);
             }
             ClientMessage::ClipboardRequest { flags, opaque } => {
                 debug!(flags, opaque, "ViewerClipboardRequest");
-                self.clipboard_request(opaque).await?;
+                self.clipboard_request(opaque);
             }
             ClientMessage::AutoPasteboard { cmd } => {
                 let on = cmd == clip_proto::AUTO_PASTEBOARD_ON;
                 info!(cmd, on, "AutoPasteboardCommand");
-                self.set_shared_clipboard(on).await?;
+                self.set_shared_clipboard(on);
             }
             ClientMessage::ClipboardSend {
                 flags,
@@ -603,7 +696,11 @@ impl Session {
         Duration::from_secs_f64(1.0 / f64::from(self.target_fps.max(1)))
     }
 
-    fn can_send_now(&self, now: tokio::time::Instant) -> bool {
+    fn observe_mvs_write(&mut self, bytes: usize, elapsed: Duration, budget: Duration) {
+        self.encoder.observe_mvs_write(bytes, elapsed, budget);
+    }
+
+    fn can_send_now(&self, now: Instant) -> bool {
         if self.pending.is_some() {
             return true;
         }
@@ -620,8 +717,9 @@ impl Session {
     fn next_frame_deadline(
         &self,
         has_notify: bool,
-        fallback_poll_at: tokio::time::Instant,
-    ) -> Option<tokio::time::Instant> {
+        fallback_poll_at: Instant,
+        now: Instant,
+    ) -> Option<Instant> {
         if self.media_active {
             return None;
         }
@@ -644,44 +742,40 @@ impl Session {
             && let Some(auto) = self.auto
             && !auto.interval.is_zero()
         {
-            return Some(
-                self.last_frame_sent
-                    .map_or_else(tokio::time::Instant::now, |t| t + auto.interval),
-            );
+            return Some(self.last_frame_sent.map_or(now, |t| t + auto.interval));
         }
         None
     }
 
-    async fn on_frame_timer(
+    fn on_frame_timer(
         &mut self,
         has_notify: bool,
-        fallback_poll_at: &mut tokio::time::Instant,
+        fallback_poll_at: &mut Instant,
+        now: Instant,
     ) -> Result<()> {
         if !has_notify {
-            *fallback_poll_at = tokio::time::Instant::now() + FALLBACK_POLL_INTERVAL;
+            *fallback_poll_at = now + FALLBACK_POLL_INTERVAL;
         }
-        self.poll_and_maybe_send().await
+        self.poll_and_maybe_send(now)
     }
 
-    async fn housekeeping(&mut self, cursor: &dyn CursorSource) -> Result<()> {
-        self.log_input_stats();
-        self.check_media().await?;
-        self.sync_size().await?;
-        self.sync_cursor(cursor).await?;
-        self.sync_device_info().await?;
-        self.sync_shared_clipboard().await?;
+    fn housekeeping(&mut self, cursor: &dyn CursorSource, now: Instant) -> Result<()> {
+        self.log_input_stats(now);
+        self.check_media(now);
+        self.sync_size();
+        self.sync_cursor(cursor)?;
+        self.sync_device_info();
+        self.sync_shared_clipboard();
         if let Some(cb) = self.cfg.clipboard.clone()
             && let Some(text) = self.clip.pending(cb.as_ref())
             && !self.shared_clipboard
         {
-            self.out
-                .send(&pseudo::server_cut_text(text.as_bytes()))
-                .await?;
+            self.outbound.send(&pseudo::server_cut_text(text.as_bytes()));
             debug!(len = text.len(), "sent ServerCutText");
         }
         if self
             .hp_offer_deadline
-            .is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
+            .is_some_and(|deadline| now >= deadline)
         {
             self.hp_offer_deadline = None;
         }
@@ -690,25 +784,23 @@ impl Session {
             if !self.media_active {
                 self.pending = None;
                 self.skipped_standard_frame = false;
-                return self
-                    .send_frame(&[(0, 0, self.fb_size.0, self.fb_size.1)])
-                    .await;
+                return self.send_frame(&[(0, 0, self.fb_size.0, self.fb_size.1)], now);
             }
         }
         Ok(())
     }
 
-    async fn poll_and_maybe_send(&mut self) -> Result<()> {
+    fn poll_and_maybe_send(&mut self, now: Instant) -> Result<()> {
         if self.media_active {
             return Ok(());
         }
         let changed = blocking(|| self.source.advance());
         if changed {
-            self.sync_size().await?;
+            self.sync_size();
         }
         if self
             .hp_offer_deadline
-            .is_some_and(|deadline| tokio::time::Instant::now() >= deadline)
+            .is_some_and(|deadline| now >= deadline)
         {
             self.hp_offer_deadline = None;
         }
@@ -716,14 +808,11 @@ impl Session {
             self.deferred_frame = false;
             self.pending = None;
             self.skipped_standard_frame = false;
-            return self
-                .send_frame(&[(0, 0, self.fb_size.0, self.fb_size.1)])
-                .await;
+            return self.send_frame(&[(0, 0, self.fb_size.0, self.fb_size.1)], now);
         }
         if !changed && !self.skipped_standard_frame {
             return Ok(());
         }
-        let now = tokio::time::Instant::now();
         if !self.can_send_now(now) {
             self.skipped_standard_frame |= changed;
             return Ok(());
@@ -743,12 +832,12 @@ impl Session {
         }
         if !rects.is_empty() {
             self.pending = None;
-            self.send_frame(&rects).await?;
+            self.send_frame(&rects, now)?;
         }
         Ok(())
     }
 
-    async fn send_frame(&mut self, rects: &[Rect]) -> Result<()> {
+    fn send_frame(&mut self, rects: &[Rect], now: Instant) -> Result<()> {
         // A large Standard update can block this handler while the HP reply is queued.
         if self.hp_offer_deadline.is_some() {
             self.deferred_frame = true;
@@ -768,22 +857,18 @@ impl Session {
             return Ok(());
         }
         let rects = &rects[..];
-        let t0 = std::time::Instant::now();
+        let t0 = Instant::now();
         let msg = self
             .encoder
             .update_rects(self.source.frame(), &self.pf, self.encoding, rects)?;
         self.stats.encode += t0.elapsed();
-        let send_start = std::time::Instant::now();
-        self.out.send(&msg).await?;
-        self.last_frame_sent = Some(tokio::time::Instant::now());
-        if self.encoding == super::encode::ENC_MVS {
-            self.encoder
-                .observe_mvs_write(msg.len(), send_start.elapsed(), self.frame_budget());
-        }
+        let mvs_budget = (self.encoding == ENC_MVS).then(|| self.frame_budget());
+        self.outbound.send_frame(&msg, mvs_budget);
+        self.last_frame_sent = Some(now);
         self.stats.updates += 1;
         self.stats.bytes += msg.len() as u64;
         self.stats.rects += rects.len() as u64;
-        let secs = self.stats.since.elapsed().as_secs_f64();
+        let secs = now.saturating_duration_since(self.stats.since).as_secs_f64();
         if secs >= 5.0 {
             let s = &self.stats;
             info!(
@@ -795,7 +880,7 @@ impl Session {
                     format_args!("{:.1}", s.encode.as_secs_f64() * 1000.0 / s.updates as f64),
                 "RFB stats"
             );
-            self.stats = RfbStats::new();
+            self.stats = RfbStats::new(now);
         }
         debug!(
             bytes = msg.len(),
@@ -819,22 +904,21 @@ impl Session {
     }
 
     /// The viewer ends its resize transition on the new stream's first frame.
-    async fn reoffer_hp(&mut self) -> Result<()> {
+    fn reoffer_hp(&mut self, now: Instant) {
         if self.media_active {
-            self.sync_size().await?;
+            self.sync_size();
             self.hp_offered = false;
-            self.offer_media_stream().await?;
+            self.offer_media_stream(now);
         }
-        Ok(())
     }
 
-    async fn renegotiate_for_output(&mut self, resize: media::OutputResize) -> Result<()> {
+    fn renegotiate_for_output(&mut self, resize: media::OutputResize, now: Instant) {
         let pixels = resize.pixels;
         info!(from = ?self.fb_size, to = ?pixels, "renegotiating HP for the new output size");
         // Configure will read the compositor's current scale with the negotiated size.
         self.stop_hp_for_display_change();
         self.display_applied = Some(self.display_at(pixels));
-        self.reoffer_hp().await
+        self.reoffer_hp(now);
     }
 
     /// Describes `pixels` at the current display scale.
@@ -848,13 +932,13 @@ impl Session {
         }
     }
 
-    async fn sync_size(&mut self) -> Result<()> {
+    fn sync_size(&mut self) {
         // The RFB source stops advancing once HP media is active, so its size can predate the
         // viewer's resize; the applied display mode is the real size then.
         let size = if self.media_active {
             match &self.display_applied {
                 Some(a) => a.pixels,
-                None => return Ok(()),
+                None => return,
             }
         } else {
             self.source.size()
@@ -865,9 +949,9 @@ impl Session {
                 && applied.pixels == size
             {
                 self.display_applied = None;
-                self.send_display_info(applied).await?;
+                self.send_display_info(applied);
             }
-            return Ok(());
+            return;
         }
         if !self.supports(ENC_DESKTOP_SIZE) {
             if self.unsupported_size != Some(size) {
@@ -877,16 +961,16 @@ impl Session {
                 );
                 self.unsupported_size = Some(size);
             }
-            return Ok(());
+            return;
         }
         self.unsupported_size = None;
-        self.out.send(&pseudo::desktop_size(size.0, size.1)).await?;
+        self.outbound.send(&pseudo::desktop_size(size.0, size.1));
         info!(?size, "sent DesktopSize");
         self.input.set_extent(size.0 as u32, size.1 as u32);
         if let Some(applied) = self.display_applied.take()
             && applied.pixels == size
         {
-            self.send_display_info(applied).await?;
+            self.send_display_info(applied);
         }
         self.encoder.forget_damage();
         self.fb_size = size;
@@ -894,10 +978,9 @@ impl Session {
         if let Some(auto) = &mut self.auto {
             auto.rect = (0, 0, size.0, size.1);
         }
-        Ok(())
     }
 
-    async fn send_display_info(&mut self, d: AppliedDisplay) -> Result<()> {
+    fn send_display_info(&mut self, d: AppliedDisplay) {
         const DISPLAY_ID: u32 = 1;
         let (w, h) = d.pixels;
         let msg = if self.supports(pseudo::ENC_DISPLAY_INFO2) {
@@ -932,10 +1015,10 @@ impl Session {
         } else {
             // Screen Sharing can send msg 29 before its first SetEncodings.
             self.pending_display_info = Some(d);
-            return Ok(());
+            return;
         };
         self.pending_display_info = None;
-        self.out.send(&msg).await?;
+        self.outbound.send(&msg);
         info!(
             pixels = ?d.pixels,
             points = ?d.points,
@@ -943,10 +1026,9 @@ impl Session {
             dynamic = self.dynamic_resolution,
             "sent display info"
         );
-        Ok(())
     }
 
-    async fn sync_cursor(&mut self, cursor: &dyn CursorSource) -> Result<()> {
+    fn sync_cursor(&mut self, cursor: &dyn CursorSource) -> Result<()> {
         if let Some(img) = cursor.image()
             && self.cursor_serial != Some(img.serial)
         {
@@ -967,7 +1049,7 @@ impl Session {
                 None
             };
             if let Some(msg) = msg {
-                self.out.send(&msg).await?;
+                self.outbound.send(&msg);
                 debug!(serial = img.serial, bytes = msg.len(), "sent cursor image");
                 self.cursor_serial = Some(img.serial);
             }
@@ -978,45 +1060,41 @@ impl Session {
             && pos.0 < self.fb_size.0
             && pos.1 < self.fb_size.1
         {
-            self.out
-                .send(&pseudo::cursor_position(pos.0, pos.1))
-                .await?;
+            self.outbound.send(&pseudo::cursor_position(pos.0, pos.1));
             self.cursor_pos = Some(pos);
         }
         Ok(())
     }
 
-    async fn sync_device_info(&mut self) -> Result<()> {
+    fn sync_device_info(&mut self) {
         if self.device_info_sent || !self.supports(ENC_DEVICE_INFO) {
-            return Ok(());
+            return;
         }
         if let Some(d) = &self.cfg.device_info {
             let msg = pseudo::device_info(&d.identifier, &d.color, &d.enclosure_color);
-            self.out.send(&msg).await?;
+            self.outbound.send(&msg);
             info!(identifier = %d.identifier, "sent DeviceInfo");
         }
         self.device_info_sent = true;
-        Ok(())
     }
 
-    async fn offer_media_stream(&mut self) -> Result<()> {
+    fn offer_media_stream(&mut self, now: Instant) {
         let Some(hp) = &self.cfg.hp else {
-            return Ok(());
+            return;
         };
         if self.hp_offered || !self.supports(ENC_MEDIA_STREAM) {
-            return Ok(());
+            return;
         }
         let ports = hp.ports();
-        self.out.send(&media::ports_update(&ports)).await?;
+        self.outbound.send(&media::ports_update(&ports));
         info!(?ports, "sent media stream ports (1010 type 1)");
         self.hp_offered = true;
         if !self.media_active {
-            self.hp_offer_deadline = Some(tokio::time::Instant::now() + HP_OFFER_GRACE);
+            self.hp_offer_deadline = Some(now + HP_OFFER_GRACE);
         }
-        Ok(())
     }
 
-    async fn media_stream_config(&mut self, raw: &[u8]) -> Result<()> {
+    fn media_stream_config(&mut self, raw: &[u8], now: Instant) -> Result<()> {
         self.hp_offer_deadline = None;
         let Some(hp) = self.cfg.hp.clone() else {
             warn!(
@@ -1054,7 +1132,7 @@ impl Session {
                         }
                         info!("HP media active; pausing RFB framebuffer updates");
                         // The viewer blanks the session if the new size arrives after the answer.
-                        self.sync_size().await?;
+                        self.sync_size();
                         media::answer_update(&answer)
                     }
                     Ok(None) => return Ok(()),
@@ -1063,106 +1141,44 @@ impl Session {
                         let resume = self.media_active;
                         self.media_active = false;
                         self.hp_restarting = false;
-                        self.out.send(&media::error_update(2, 0)).await?;
+                        self.outbound.send(&media::error_update(2, 0));
                         if !resume {
                             return Ok(());
                         }
                         let full = (0, 0, self.fb_size.0, self.fb_size.1);
                         self.pending = Some(full);
-                        return self.send_frame(&[full]).await;
+                        return self.send_frame(&[full], now);
                     }
                 }
             }
             Err(e) => return Err(e.context("parsing MediaStreamConfiguration")),
         };
-        self.out.send(&reply).await?;
-        blocking(|| hp.answer_sent(self.id));
+        self.outbound.send(&reply);
+        self.outbound.push_hp_answer_sent();
         Ok(())
     }
 
-    async fn set_encryption(&mut self, cmd: u16, methods: &[u32]) -> Result<()> {
+    fn set_encryption(&mut self, cmd: u16, methods: &[u32]) {
         if !self.cfg.stream_encryption {
             warn!(
                 cmd,
                 "SetEncryption received but stream encryption is disabled"
             );
-            return Ok(());
+            return;
         }
-        if cmd != 1 || self.out.enc.is_some() {
-            return Ok(());
+        if cmd != 1 || self.outbound.enc.is_some() {
+            return;
         }
         if !methods.contains(&ENCRYPTION_METHOD) {
             warn!(?methods, "client offered no supported encryption method");
-            return Ok(());
+            return;
         }
-        let (mut key, mut iv) = ([0u8; 16], [0u8; 16]);
-        rand::fill(&mut key[..]);
-        rand::fill(&mut iv[..]);
-        self.out
-            .send(&crypt::encryption_update(&self.auth_key, &key, &iv))
-            .await?;
-        self.out.enc = Some(RecordWriter::new(&key, &iv));
-        *self.keys.lock().unwrap() = Some((key, iv));
+        let (key, iv) = (self.next_encryption_keys)();
+        self.outbound
+            .send(&crypt::encryption_update(&self.auth_key, &key, &iv));
+        self.outbound.enable_encryption(key, iv);
+        self.inbound.set_decrypt_keys(key, iv);
         info!("stream encryption on (server to client)");
-        Ok(())
-    }
-}
-
-async fn reader(mut rd: OwnedReadHalf, tx: Inbound, keys: StreamKeys) {
-    loop {
-        let msg = messages::read(&mut rd).await;
-        let switch = matches!(
-            msg,
-            Ok(ClientMessage::SetEncryption {
-                cmd: 2,
-                param: 1,
-                ..
-            })
-        );
-        let done = msg.is_err();
-        if tx.send(msg).await.is_err() || done {
-            return;
-        }
-        if switch {
-            break;
-        }
-    }
-    let Some((key, iv)) = *keys.lock().unwrap() else {
-        let _ = tx
-            .send(Err(anyhow!(
-                "client turned on stream decryption before {MSG_SET_ENCRYPTION} keys were sent"
-            )))
-            .await;
-        return;
-    };
-    info!("stream encryption on (client to server)");
-    let (mut plain_rd, mut plain_wr) = tokio::io::duplex(1 << 16);
-    let pump_tx = tx.clone();
-    tokio::spawn(async move {
-        let mut records = RecordReader::new(&key, &iv);
-        let result: Result<()> = async {
-            loop {
-                let t = rd.read_u16().await? as usize;
-                let mut record = vec![0u8; t];
-                rd.read_exact(&mut record).await?;
-                plain_wr.write_all(&records.open(&record)?).await?;
-            }
-        }
-        .await;
-        if let Err(e) = result
-            && !is_eof(&e)
-        {
-            let _ = pump_tx
-                .send(Err(e.context("decrypting client stream")))
-                .await;
-        }
-    });
-    loop {
-        let msg = messages::read(&mut plain_rd).await;
-        let done = msg.is_err();
-        if tx.send(msg).await.is_err() || done {
-            return;
-        }
     }
 }
 
@@ -1242,12 +1258,12 @@ fn record_mouse_stats(stats: &mut InputStats, mouse: Option<(u8, i16, i16)>, eve
 
 impl Session {
     /// Falls back to RFB framebuffer updates when HP media stopped on its own.
-    async fn check_media(&mut self) -> Result<()> {
+    fn check_media(&mut self, now: Instant) {
         let Some(hp) = &self.cfg.hp else {
-            return Ok(());
+            return;
         };
         if !self.media_active || self.hp_restarting || hp.active(self.id) {
-            return Ok(());
+            return;
         }
         // Without DesktopSize the viewer can't be told the new size, so a new stream would
         // only be stretched again.
@@ -1262,7 +1278,8 @@ impl Session {
                 resize.first_frame_mismatch && self.last_first_frame_mismatch == Some(mismatch);
             self.last_first_frame_mismatch = resize.first_frame_mismatch.then_some(mismatch);
             if !repeated {
-                return self.renegotiate_for_output(resize).await;
+                self.renegotiate_for_output(resize, now);
+                return;
             }
             warn!(
                 ?mismatch,
@@ -1272,18 +1289,19 @@ impl Session {
         warn!("HP media stopped; falling back to Standard mode");
         blocking(|| hp.stop(self.id));
         self.media_active = false;
-        self.out.send(&media::error_update(3, 0)).await?;
+        self.outbound.send(&media::error_update(3, 0));
         self.pending = Some((0, 0, self.fb_size.0, self.fb_size.1));
-        self.send_frame(&[(0, 0, self.fb_size.0, self.fb_size.1)])
-            .await
+        if let Err(e) = self.send_frame(&[(0, 0, self.fb_size.0, self.fb_size.1)], now) {
+            warn!("sending Standard fallback frame: {e:#}");
+        }
     }
 }
 
 impl Session {
-    fn log_input_stats(&mut self) {
+    fn log_input_stats(&mut self, now: Instant) {
         let st = &mut self.input_stats;
-        let since = *st.since.get_or_insert_with(std::time::Instant::now);
-        if since.elapsed() < Duration::from_secs(5) {
+        let since = *st.since.get_or_insert(now);
+        if now.saturating_duration_since(since) < Duration::from_secs(5) {
             return;
         }
         if st.keys + st.pointer + st.scroll + st.encrypted > 0 {
@@ -1303,7 +1321,7 @@ impl Session {
             );
         }
         *st = InputStats {
-            since: Some(std::time::Instant::now()),
+            since: Some(now),
             ..Default::default()
         };
     }
@@ -1311,71 +1329,61 @@ impl Session {
 
 /// Apple shared pasteboard (msgs 11/21/31, MiscStateChange 2/3).
 impl Session {
-    async fn set_shared_clipboard(&mut self, on: bool) -> Result<()> {
+    fn set_shared_clipboard(&mut self, on: bool) {
         let Some(cb) = self.cfg.clipboard_backend.clone() else {
-            return Ok(());
+            return;
         };
         self.shared_clipboard = on;
         if on {
             self.clipboard_serial = cb.serial();
             if !cb.offered().is_empty() {
-                self.out
+                self.outbound
                     .send(&clip_proto::misc_state_change(
                         clip_proto::STATE_PASTEBOARD_UPDATED,
-                    ))
-                    .await?;
+                    ));
             }
         }
-        Ok(())
     }
 
-    async fn sync_shared_clipboard(&mut self) -> Result<()> {
+    fn sync_shared_clipboard(&mut self) {
         let Some(cb) = self.cfg.clipboard_backend.clone() else {
-            return Ok(());
+            return;
         };
         if !self.shared_clipboard {
-            return Ok(());
+            return;
         }
         let serial = cb.serial();
         if serial != self.clipboard_serial {
             self.clipboard_serial = serial;
-            self.out
+            self.outbound
                 .send(&clip_proto::misc_state_change(
                     clip_proto::STATE_PASTEBOARD_UPDATED,
-                ))
-                .await?;
+                ));
             debug!(serial, "server pasteboard updated");
         }
         if cb.take_data_request() {
-            self.out
+            self.outbound
                 .send(&clip_proto::misc_state_change(
                     clip_proto::STATE_PASTEBOARD_NEEDS_DATA,
-                ))
-                .await?;
+                ));
             debug!("server pasteboard needs the viewer's data");
         }
-        Ok(())
     }
 
-    async fn clipboard_request(&mut self, session: u32) -> Result<()> {
+    fn clipboard_request(&mut self, session: u32) {
         let Some(cb) = self.cfg.clipboard_backend.clone() else {
-            return Ok(());
+            return;
         };
-        let content = match tokio::task::spawn_blocking(move || cb.read()).await {
-            Ok(Ok(c)) => c,
-            Ok(Err(e)) => {
-                warn!("reading server clipboard: {e:#}");
-                Default::default()
-            }
+        let content = match blocking(|| cb.read()) {
+            Ok(c) => c,
             Err(e) => {
-                warn!("clipboard read task: {e}");
+                warn!("reading server clipboard: {e:#}");
                 Default::default()
             }
         };
         let msg = clip_proto::server_clipboard_data(session, &content);
-        self.out.send(&msg).await?;
+        self.outbound.send(&msg);
         info!(session, types = ?content.summary(), "sent ServerClipboardData");
-        Ok(())
     }
 
     fn clipboard_send(&mut self, flags: u8, uncompressed_len: u32, data: &[u8]) {
@@ -1441,19 +1449,13 @@ fn input_result(what: &str, r: Result<()>) {
     }
 }
 
-fn is_eof(e: &anyhow::Error) -> bool {
-    e.chain().any(|c| {
-        c.downcast_ref::<std::io::Error>()
-            .is_some_and(|io| io.kind() == std::io::ErrorKind::UnexpectedEof)
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::auth::StaticPassword;
     use crate::rfb::media::{MediaAnswer, MediaPorts, MediaStreamConfig};
     use crate::rfb::{AuthConfig, DisplayControl, handshake::tests::drive_client};
+    use std::sync::Mutex;
     use std::sync::Mutex as StdMutex;
     use tokio::io::AsyncReadExt;
     use tokio::net::TcpListener;
@@ -2619,5 +2621,329 @@ mod tests {
 
         drop(client);
         server.await.unwrap().unwrap();
+    }
+
+    struct StaticSource {
+        frame: crate::source::Frame,
+        dirty: bool,
+    }
+
+    impl StaticSource {
+        fn new(w: u16, h: u16, pixel: u32) -> Self {
+            Self {
+                frame: crate::source::Frame {
+                    width: w,
+                    height: h,
+                    pixels: vec![pixel; w as usize * h as usize],
+                },
+                dirty: true,
+            }
+        }
+    }
+
+    impl FrameSource for StaticSource {
+        fn size(&self) -> (u16, u16) {
+            (self.frame.width, self.frame.height)
+        }
+        fn advance(&mut self) -> bool {
+            std::mem::take(&mut self.dirty)
+        }
+        fn frame(&self) -> &crate::source::Frame {
+            &self.frame
+        }
+    }
+
+    #[derive(Default)]
+    struct StaticCursor {
+        image: Option<crate::source::CursorImage>,
+        position: Option<(u16, u16)>,
+    }
+
+    impl CursorSource for StaticCursor {
+        fn image(&self) -> Option<&crate::source::CursorImage> {
+            self.image.as_ref()
+        }
+        fn position(&self) -> Option<(u16, u16)> {
+            self.position
+        }
+    }
+
+    #[derive(Default)]
+    struct RecordingInput {
+        events: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl InputSink for RecordingInput {
+        fn key(&mut self, down: bool, keysym: u32, keycode: Option<u16>) -> Result<()> {
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("key:{down}:{keysym:#x}:{keycode:?}"));
+            Ok(())
+        }
+        fn pointer(&mut self, x: i32, y: i32, buttons: u8) -> Result<()> {
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("ptr:{x}:{y}:{buttons}"));
+            Ok(())
+        }
+        fn scroll(&mut self, ev: &input::ScrollEvent) -> Result<()> {
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("scroll:{}:{}", ev.x, ev.y));
+            Ok(())
+        }
+        fn set_extent(&mut self, _: u32, _: u32) {}
+        fn set_input_source(&mut self, _: &str) -> Result<()> {
+            Ok(())
+        }
+        fn release_all(&mut self) -> Result<()> {
+            self.events.lock().unwrap().push("release".into());
+            Ok(())
+        }
+    }
+
+    fn fixed_keys() -> ([u8; 16], [u8; 16]) {
+        ([0x41; 16], [0x52; 16])
+    }
+
+    fn make_sans_io_session(
+        cfg: Config,
+        now: Instant,
+    ) -> (Session, Arc<Mutex<Vec<String>>>) {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let addr: SocketAddr = "127.0.0.1:5900".parse().unwrap();
+        let source = Box::new(StaticSource::new(16, 16, 0x0011_2233));
+        let input = Box::new(RecordingInput {
+            events: events.clone(),
+        });
+        let mut s = Session::new(
+            1,
+            Arc::new(cfg),
+            addr,
+            addr,
+            [0x77; 16],
+            source,
+            input,
+            (16, 16),
+            now,
+        );
+        s.next_encryption_keys = fixed_keys;
+        (s, events)
+    }
+
+    #[test]
+    fn sans_io_stream_encryption_switchover_and_early_switch_error() {
+        let mut cfg = test_config();
+        cfg.stream_encryption = true;
+        let t0 = Instant::now();
+
+        // Client enabling encryption before keys were sent must fail without sockets/tasks.
+        let (mut bad, _) = make_sans_io_session(test_config(), t0);
+        assert!(bad.handle_bytes(&[18, 0, 0, 2, 0, 1, 0, 0], true, t0).is_err());
+
+        let (mut s, events) = make_sans_io_session(cfg, t0);
+        // Client offers method 1 -> plaintext encryption_update queued.
+        s.handle_bytes(&[18, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1], true, t0)
+            .unwrap();
+        let OutboundAction::Send { bytes, .. } = s.outbound.pop_front().unwrap() else {
+            panic!("expected encryption_update");
+        };
+        let (key, iv) = fixed_keys();
+        assert_eq!(bytes, crypt::encryption_update(&[0x77; 16], &key, &iv));
+        assert!(s.outbound.pop_front().is_none());
+
+        // Client confirms switch (cmd=2, param=1) and immediately pipelines encrypted KeyEvent + FBUR.
+        let mut client_writer = RecordWriter::new(&key, &iv);
+        let mut payload = vec![18, 0, 0, 2, 0, 1, 0, 0];
+        let mut encrypted = Vec::new();
+        client_writer.seal(&[4, 1, 0, 0, 0, 0, 0, b'a'], &mut encrypted);
+        client_writer.seal(&[3, 0, 0, 0, 0, 0, 0, 16, 0, 16], &mut encrypted);
+        payload.extend_from_slice(&encrypted);
+
+        s.handle_bytes(&payload, true, t0).unwrap();
+        assert_eq!(events.lock().unwrap().as_slice(), ["key:true:0x61:None"]);
+
+        // Server response must be CBC-sealed under (key, iv) and decrypt to FramebufferUpdate.
+        let OutboundAction::Send { bytes: sealed, .. } = s.outbound.pop_front().unwrap() else {
+            panic!("expected encrypted FramebufferUpdate");
+        };
+        use crate::rfb::crypt::RecordReader;
+        let mut client_reader = RecordReader::new(&key, &iv);
+        let t = u16::from_be_bytes([sealed[0], sealed[1]]) as usize;
+        assert_eq!(sealed.len(), 2 + t);
+        let plain = client_reader.open(&sealed[2..]).unwrap();
+        assert_eq!(&plain[..16], &[0, 0, 0, 1, 0, 0, 0, 0, 0, 16, 0, 16, 0, 0, 0, 0]);
+        assert_eq!(plain.len(), 16 + 16 * 16 * 4);
+    }
+
+    #[test]
+    fn sans_io_hp_offer_grace_defers_until_exact_synthetic_deadline() {
+        let log = Arc::new(Log::default());
+        let mut cfg = test_config();
+        cfg.hp = Some(Arc::new(FakeHp(log)));
+        let t0 = Instant::now();
+        let (mut s, _) = make_sans_io_session(cfg, t0);
+
+        let mut set_enc = vec![2, 0, 0, 1];
+        set_enc.extend_from_slice(&ENC_MEDIA_STREAM.to_be_bytes());
+        s.handle_bytes(&set_enc, true, t0).unwrap();
+        // Consumes ports_update (1010 type 1).
+        assert!(matches!(s.outbound.pop_front(), Some(OutboundAction::Send { .. })));
+
+        // Non-incremental update request during HP_OFFER_GRACE is deferred.
+        s.handle_bytes(&[3, 0, 0, 0, 0, 0, 0, 16, 0, 16], true, t0)
+            .unwrap();
+        assert!(s.outbound.pop_front().is_none());
+        assert_eq!(
+            s.next_frame_deadline(true, t0 + FALLBACK_POLL_INTERVAL, t0),
+            Some(t0 + HP_OFFER_GRACE)
+        );
+
+        // Before deadline: still deferred.
+        s.housekeeping(&StaticCursor::default(), t0 + HP_OFFER_GRACE - Duration::from_millis(1))
+            .unwrap();
+        assert!(s.outbound.pop_front().is_none());
+
+        // At exact deadline: deferred full frame flushes cleanly.
+        s.housekeeping(&StaticCursor::default(), t0 + HP_OFFER_GRACE)
+            .unwrap();
+        let OutboundAction::Send { bytes, .. } = s.outbound.pop_front().unwrap() else {
+            panic!("expected deferred FramebufferUpdate");
+        };
+        assert_eq!(&bytes[..4], &[0, 0, 0, 1]);
+    }
+
+    #[test]
+    fn sans_io_auto_update_throttles_and_advances_deadline_deterministically() {
+        let t0 = Instant::now();
+        let mut cfg = test_config();
+        cfg.frame_source = Arc::new(|| Ok(Box::new(StaticSource::new(16, 16, 0x0001_0203))));
+        let (mut s, _) = make_sans_io_session(cfg, t0);
+
+        // Enable 100 ms AutoFramebufferUpdate.
+        let mut msg = vec![9, 0, 0, 1];
+        msg.extend_from_slice(&100u32.to_be_bytes());
+        for v in [0u16, 0, 16, 16] {
+            msg.extend_from_slice(&v.to_be_bytes());
+        }
+        s.handle_bytes(&msg, true, t0).unwrap();
+        assert!(matches!(s.outbound.pop_front(), Some(OutboundAction::Send { .. })));
+
+        // Replace frame source with dirty frame at +30 ms -> throttled until +100 ms.
+        s.source = Box::new(StaticSource::new(16, 16, 0x00aa_bbcc));
+        s.poll_and_maybe_send(t0 + Duration::from_millis(30))
+            .unwrap();
+        assert!(s.outbound.pop_front().is_none());
+        assert_eq!(
+            s.next_frame_deadline(true, t0 + FALLBACK_POLL_INTERVAL, t0 + Duration::from_millis(30)),
+            Some(t0 + Duration::from_millis(100))
+        );
+
+        // At +100 ms, frame timer flushes the pending update.
+        let mut fallback = t0 + FALLBACK_POLL_INTERVAL;
+        s.on_frame_timer(true, &mut fallback, t0 + Duration::from_millis(100))
+            .unwrap();
+        let OutboundAction::Send { bytes, .. } = s.outbound.pop_front().unwrap() else {
+            panic!("expected throttled FramebufferUpdate");
+        };
+        assert_eq!(&bytes[..4], &[0, 0, 0, 1]);
+        assert_eq!(
+            s.next_frame_deadline(true, fallback, t0 + Duration::from_millis(100)),
+            None
+        );
+    }
+
+    #[test]
+    fn sans_io_encrypted_input_cursor_device_info_and_hp_answer_order() {
+        use crate::rfb::dh::ecb_encrypt;
+        let log = Arc::new(Log::default());
+        let mut cfg = test_config();
+        cfg.hp = Some(Arc::new(NegotiatingHp {
+            log: log.clone(),
+            configurations: Default::default(),
+            persistent_mismatch: false,
+        }));
+        cfg.device_info = Some(super::super::DeviceInfo {
+            identifier: "vvv-mac".into(),
+            color: "silver".into(),
+            enclosure_color: "silver".into(),
+        });
+        let t0 = Instant::now();
+        let (mut s, events) = make_sans_io_session(cfg, t0);
+
+        // Advertise DeviceInfo, CursorAlpha, CursorPosition, DesktopSize, MediaStream, DisplayInfo.
+        let mut encodings = vec![2, 0, 0, 6];
+        for e in [
+            ENC_DEVICE_INFO,
+            ENC_CURSOR_ALPHA,
+            ENC_CURSOR_POSITION,
+            ENC_DESKTOP_SIZE,
+            ENC_MEDIA_STREAM,
+            pseudo::ENC_DISPLAY_INFO,
+        ] {
+            encodings.extend_from_slice(&e.to_be_bytes());
+        }
+        s.handle_bytes(&encodings, true, t0).unwrap();
+        // ports_update queued.
+        assert!(matches!(s.outbound.pop_front(), Some(OutboundAction::Send { .. })));
+
+        // EncryptedEvent (msg 16) key down + EventMessage2 (msg 23) mouse move.
+        let mut key_block = [0u8; 16];
+        key_block[0] = 0xff;
+        key_block[1] = 1;
+        key_block[2..6].copy_from_slice(&0x0062u32.to_be_bytes());
+        ecb_encrypt(&[0x77; 16], &mut key_block);
+        let mut msg16 = vec![16, 0];
+        msg16.extend_from_slice(&key_block);
+
+        let mut ptr_block = [0u8; 16];
+        ptr_block[10] = 0xff;
+        ptr_block[11] = 1;
+        ptr_block[12..14].copy_from_slice(&5i16.to_be_bytes());
+        ptr_block[14..16].copy_from_slice(&7i16.to_be_bytes());
+        ecb_encrypt(&[0x77; 16], &mut ptr_block);
+        let mut msg23_body = vec![0x00, 0x00, 0x00, 12, 0x00, 0x00];
+        msg23_body.extend_from_slice(&ptr_block);
+        let mut msg23 = vec![23, 0];
+        msg23.extend_from_slice(&(msg23_body.len() as u16).to_be_bytes());
+        msg23.extend_from_slice(&msg23_body);
+
+        s.handle_bytes(&msg16, true, t0).unwrap();
+        s.handle_bytes(&msg23, true, t0).unwrap();
+        let evs = events.lock().unwrap().clone();
+        assert!(evs.iter().any(|e| e.starts_with("key:true:0x62")));
+        assert!(evs.iter().any(|e| e == "ptr:5:7:1"));
+
+        // Housekeeping emits cursor alpha, cursor position, and device info.
+        let cursor = StaticCursor {
+            image: Some(crate::source::CursorImage {
+                serial: 9,
+                width: 2,
+                height: 2,
+                hotspot: (0, 0),
+                pixels: vec![0xff00_00ff; 4],
+            }),
+            position: Some((4, 5)),
+        };
+        s.housekeeping(&cursor, t0).unwrap();
+        let mut housekeeping_msgs = Vec::new();
+        while let Some(OutboundAction::Send { bytes, .. }) = s.outbound.pop_front() {
+            housekeeping_msgs.push(bytes);
+        }
+        assert_eq!(housekeeping_msgs.len(), 3);
+
+        // MediaStreamConfig queues DesktopSize, DisplayInfo, MediaAnswer, THEN HpAnswerSent.
+        s.handle_bytes(&media_config().encode(), true, t0).unwrap();
+        let mut actions = Vec::new();
+        while let Some(act) = s.outbound.pop_front() {
+            actions.push(act);
+        }
+        assert!(matches!(actions.last(), Some(OutboundAction::HpAnswerSent)));
+        assert!(actions[..actions.len() - 1]
+            .iter()
+            .all(|a| matches!(a, OutboundAction::Send { .. })));
     }
 }
