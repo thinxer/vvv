@@ -1,67 +1,18 @@
 //! Queue management, per-queue timeline fence wait threads, and sync_fd MESA ops.
 
 use std::collections::VecDeque;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::ptr;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
-use vhost_gpu::backend::RetiredFence;
+pub use venus_backend::FenceChannel;
+use venus_backend::RetiredFence;
 
 use crate::device::VenusDevice;
 use crate::generated::vk_sys::*;
 use crate::generated::wire_commands::*;
-use crate::nvidia_quirks;
 use crate::object::{ObjectPayload, ObjectTable};
-
-/// Async fence retirement notifier wired to `vhost_gpu::VenusBackend::fence_fd`.
-pub struct FenceChannel {
-    pub event_fd: Option<OwnedFd>,
-    retired: Mutex<Vec<RetiredFence>>,
-}
-
-impl FenceChannel {
-    pub fn new() -> Result<Arc<Self>, i32> {
-        let fd = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
-        if fd < 0 {
-            return Err(-unsafe { *libc::__errno_location() });
-        }
-        Ok(Arc::new(Self {
-            event_fd: Some(unsafe { OwnedFd::from_raw_fd(fd) }),
-            retired: Mutex::new(Vec::new()),
-        }))
-    }
-
-    pub fn in_memory() -> Arc<Self> {
-        Arc::new(Self {
-            event_fd: None,
-            retired: Mutex::new(Vec::new()),
-        })
-    }
-
-    pub fn push(&self, fence: RetiredFence) {
-        self.retired.lock().unwrap().push(fence);
-        if let Some(fd) = &self.event_fd {
-            let one: u64 = 1;
-            unsafe {
-                libc::write(fd.as_raw_fd(), (&one as *const u64).cast(), 8);
-            }
-        }
-    }
-
-    pub fn drain(&self) -> Vec<RetiredFence> {
-        if let Some(fd) = &self.event_fd {
-            let mut val = 0u64;
-            loop {
-                let n = unsafe { libc::read(fd.as_raw_fd(), (&mut val as *mut u64).cast(), 8) };
-                if n <= 0 {
-                    break;
-                }
-            }
-        }
-        std::mem::take(&mut *self.retired.lock().unwrap())
-    }
-}
+use crate::pnext;
 
 struct QueueSync {
     fence: VkFence,
@@ -252,7 +203,7 @@ pub fn dispatch_get_device_queue2(
     }
 
     let timeline_ptr = unsafe {
-        nvidia_quirks::find_struct(info.pNext, VK_STRUCTURE_TYPE_DEVICE_QUEUE_TIMELINE_INFO_MESA)
+        pnext::find_struct(info.pNext, VK_STRUCTURE_TYPE_DEVICE_QUEUE_TIMELINE_INFO_MESA)
             as *const VkDeviceQueueTimelineInfoMESA
     };
     if timeline_ptr.is_null() {

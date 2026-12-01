@@ -247,6 +247,7 @@ impl VenusRing {
         unsafe { (*self.status_ptr).fetch_and(!bits, Ordering::SeqCst) };
     }
 
+    #[cfg(test)]
     #[inline]
     pub fn load_status(&self) -> u32 {
         unsafe { (*self.status_ptr).load(Ordering::Acquire) }

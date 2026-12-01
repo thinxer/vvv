@@ -1,7 +1,6 @@
 //! Vulkan instance lifecycle and global/instance queries.
 
 use core::ffi::c_char;
-use std::ffi::CStr;
 use std::ptr;
 use std::sync::{Arc, Mutex};
 
@@ -30,7 +29,6 @@ pub struct VenusInstance {
     pub id: u64,
     pub handle: VkInstance,
     pub api_version: u32,
-    pub name: Option<String>,
     pub gipa: PFN_vkGetInstanceProcAddr,
     pub proc_table: InstanceProcTable,
     pub phys_handles: Mutex<Vec<VkPhysicalDevice>>,
@@ -185,18 +183,10 @@ pub fn dispatch_create_instance(
         engineVersion: 0,
         apiVersion: VK_API_VERSION_1_1,
     };
-    let mut app_name_owned: Option<String> = None;
     if !orig_ci.pApplicationInfo.is_null() {
         app_info = unsafe { *orig_ci.pApplicationInfo };
         if app_info.apiVersion < VK_API_VERSION_1_1 {
             app_info.apiVersion = VK_API_VERSION_1_1;
-        }
-        if !app_info.pApplicationName.is_null() {
-            if let Ok(s) = unsafe { CStr::from_ptr(app_info.pApplicationName) }.to_str() {
-                if !s.is_empty() {
-                    app_name_owned = Some(s.to_owned());
-                }
-            }
         }
     }
 
@@ -229,7 +219,6 @@ pub fn dispatch_create_instance(
         id: guest_id,
         handle: host_handle,
         api_version: app_info.apiVersion,
-        name: app_name_owned,
         gipa: vulkan.get_instance_proc_addr,
         proc_table,
         phys_handles: Mutex::new(Vec::new()),

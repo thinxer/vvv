@@ -3,8 +3,9 @@
 use libc::{MAP_FAILED, MAP_SHARED, PROT_READ, PROT_WRITE};
 use std::io;
 use std::os::fd::{BorrowedFd, OwnedFd};
-use std::ptr::{self, NonNull};
+use std::ptr;
 use std::sync::atomic::{AtomicU16, Ordering, fence};
+use venus_backend::MappedBacking;
 
 pub(crate) const VRING_DESC_F_NEXT: u16 = 1;
 pub(crate) const VRING_DESC_F_WRITE: u16 = 2;
@@ -27,35 +28,17 @@ struct VringUsedElem {
     len: u32,
 }
 
-enum RegionBacking {
-    Mmap { ptr: NonNull<u8>, len: usize },
-    Heap { ptr: *mut u8, len: usize, cap: usize },
-}
-
 pub struct MemoryRegion {
     pub guest_phys_addr: u64,
     pub memory_size: u64,
     pub user_addr: u64,
-    backing: RegionBacking,
+    _backing: MappedBacking,
     region_ptr: *mut u8,
 }
 
 // SAFETY: Mappings/allocations remain valid for the lifetime of MemoryRegion and are only
 // accessed from the vhost-user device thread owning GuestMemory.
 unsafe impl Send for MemoryRegion {}
-
-impl Drop for MemoryRegion {
-    fn drop(&mut self) {
-        match self.backing {
-            RegionBacking::Mmap { ptr, len } => unsafe {
-                libc::munmap(ptr.as_ptr().cast(), len);
-            },
-            RegionBacking::Heap { ptr, len, cap } => unsafe {
-                drop(Vec::from_raw_parts(ptr, len, cap));
-            },
-        }
-    }
-}
 
 #[derive(Default)]
 pub struct GuestMemory {
@@ -104,18 +87,16 @@ impl GuestMemory {
             if ptr == MAP_FAILED {
                 return Err(io::Error::last_os_error());
             }
-            let mmap_ptr = NonNull::new(ptr.cast::<u8>()).ok_or_else(|| {
-                io::Error::new(io::ErrorKind::Other, "mmap returned null pointer")
-            })?;
-            let region_ptr = unsafe { mmap_ptr.as_ptr().add(delta as usize) };
+            if ptr.is_null() {
+                return Err(io::Error::other("mmap returned null pointer"));
+            }
+            let backing = unsafe { MappedBacking::from_mmap(ptr.cast::<u8>(), map_len) };
+            let region_ptr = unsafe { backing.as_mut_ptr().add(delta as usize) };
             regions.push(MemoryRegion {
                 guest_phys_addr: gpa,
                 memory_size: size,
                 user_addr,
-                backing: RegionBacking::Mmap {
-                    ptr: mmap_ptr,
-                    len: map_len,
-                },
+                _backing: backing,
                 region_ptr,
             });
         }
@@ -131,17 +112,14 @@ impl GuestMemory {
                     "zero-sized guest memory region",
                 ));
             }
-            let mut buf = vec![0u8; size];
-            let ptr = buf.as_mut_ptr();
-            let len = buf.len();
-            let cap = buf.capacity();
-            std::mem::forget(buf);
+            let backing = MappedBacking::from_vec(vec![0u8; size]);
+            let region_ptr = backing.as_mut_ptr();
             regions.push(MemoryRegion {
                 guest_phys_addr: gpa,
                 memory_size: size as u64,
                 user_addr,
-                backing: RegionBacking::Heap { ptr, len, cap },
-                region_ptr: ptr,
+                _backing: backing,
+                region_ptr,
             });
         }
         Ok(Self { regions })
@@ -580,10 +558,13 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
-    pub fn read_pod<T: Copy>(&mut self) -> io::Result<T> {
-        let mut buf = vec![0u8; std::mem::size_of::<T>()];
-        self.read_exact(&mut buf)?;
-        Ok(unsafe { ptr::read_unaligned(buf.as_ptr().cast::<T>()) })
+    pub fn read_pod<T: crate::protocol::Pod>(&mut self) -> io::Result<T> {
+        let mut val = std::mem::MaybeUninit::<T>::uninit();
+        let bytes = unsafe {
+            std::slice::from_raw_parts_mut(val.as_mut_ptr().cast::<u8>(), std::mem::size_of::<T>())
+        };
+        self.read_exact(bytes)?;
+        Ok(unsafe { val.assume_init() })
     }
 }
 

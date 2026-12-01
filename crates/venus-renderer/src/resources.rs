@@ -1,28 +1,25 @@
 //! POSIX fd/mmap/memfd/shm resource helpers for Venus contexts and blobs.
 
-use libc::{c_int, c_void, iovec, MAP_ANONYMOUS, MAP_FAILED, MAP_FIXED, MAP_PRIVATE, MAP_SHARED, PROT_NONE, PROT_READ, PROT_WRITE};
+use libc::{c_void, iovec, MAP_ANONYMOUS, MAP_FAILED, MAP_FIXED, MAP_PRIVATE, MAP_SHARED, PROT_NONE, PROT_READ, PROT_WRITE};
 use std::ffi::CStr;
+use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::ptr;
 use std::sync::Arc;
-use vhost_gpu::backend::BlobFdType;
+use venus_backend::{BlobFdType, MappedBacking};
 
-pub const VIRTGPU_DRM_CAPSET_VENUS: u32 = 4;
-
-pub const VIRGL_RENDERER_BLOB_MEM_GUEST: u32 = 1;
-pub const VIRGL_RENDERER_BLOB_MEM_HOST3D: u32 = 2;
-pub const VIRGL_RENDERER_BLOB_MEM_HOST3D_GUEST: u32 = 3;
-pub const VIRGL_RENDERER_BLOB_MEM_GUEST_VRAM: u32 = 4;
-
-pub const VIRGL_RENDERER_BLOB_FLAG_USE_MAPPABLE: u32 = 1 << 0;
-pub const VIRGL_RENDERER_BLOB_FLAG_USE_SHAREABLE: u32 = 1 << 1;
-pub const VIRGL_RENDERER_BLOB_FLAG_USE_CROSS_DEVICE: u32 = 1 << 2;
-
-pub const VIRGL_RENDERER_MAP_CACHE_MASK: u32 = 0x0f;
-pub const VIRGL_RENDERER_MAP_CACHE_NONE: u32 = 0;
-pub const VIRGL_RENDERER_MAP_CACHE_CACHED: u32 = 1;
-pub const VIRGL_RENDERER_MAP_CACHE_UNCACHED: u32 = 2;
-pub const VIRGL_RENDERER_MAP_CACHE_WC: u32 = 3;
+pub use venus_backend::{
+    BLOB_FLAG_USE_CROSS_DEVICE as VIRGL_RENDERER_BLOB_FLAG_USE_CROSS_DEVICE,
+    BLOB_FLAG_USE_MAPPABLE as VIRGL_RENDERER_BLOB_FLAG_USE_MAPPABLE,
+    BLOB_MEM_GUEST as VIRGL_RENDERER_BLOB_MEM_GUEST,
+    BLOB_MEM_HOST3D as VIRGL_RENDERER_BLOB_MEM_HOST3D,
+    BLOB_MEM_HOST3D_GUEST as VIRGL_RENDERER_BLOB_MEM_HOST3D_GUEST,
+    CAPSET_VENUS as VIRTGPU_DRM_CAPSET_VENUS,
+    MAP_CACHE_CACHED as VIRGL_RENDERER_MAP_CACHE_CACHED,
+    MAP_CACHE_MASK as VIRGL_RENDERER_MAP_CACHE_MASK,
+    MAP_CACHE_NONE as VIRGL_RENDERER_MAP_CACHE_NONE,
+    MAP_CACHE_WC as VIRGL_RENDERER_MAP_CACHE_WC,
+};
 
 #[inline]
 pub fn page_size() -> usize {
@@ -71,22 +68,13 @@ pub fn create_memfd_sealed(name: &CStr, size: usize) -> Result<OwnedFd, i32> {
 
 #[inline]
 fn last_errno() -> i32 {
-    unsafe { *libc::__errno_location() }
-}
-
-enum MappedBacking {
-    Mmap { ptr: *mut u8, len: usize },
-    Heap { ptr: *mut u8, len: usize, cap: usize },
+    io::Error::last_os_error().raw_os_error().unwrap_or(libc::EINVAL)
 }
 
 /// Shared memory mapping owned by a context resource / ring / encoder stream.
 pub struct MappedMemory {
     backing: MappedBacking,
 }
-
-// SAFETY: Writes/reads use guest-synchronized atomic / command-stream subranges.
-unsafe impl Send for MappedMemory {}
-unsafe impl Sync for MappedMemory {}
 
 impl MappedMemory {
     pub fn map_fd(fd: RawFd, len: usize) -> Result<Self, i32> {
@@ -98,53 +86,28 @@ impl MappedMemory {
             return Err(-last_errno());
         }
         Ok(Self {
-            backing: MappedBacking::Mmap {
-                ptr: ptr.cast::<u8>(),
-                len,
-            },
+            backing: unsafe { MappedBacking::from_mmap(ptr.cast::<u8>(), len) },
         })
     }
 
+    #[cfg(test)]
     pub fn from_zeroed_vec(len: usize) -> Result<Self, i32> {
         if len == 0 {
             return Err(-libc::EINVAL);
         }
-        let mut buf = vec![0u8; len];
-        let ptr = buf.as_mut_ptr();
-        let cap = buf.capacity();
-        std::mem::forget(buf);
         Ok(Self {
-            backing: MappedBacking::Heap { ptr, len, cap },
+            backing: MappedBacking::from_vec(vec![0u8; len]),
         })
     }
 
     #[inline]
     pub fn as_mut_ptr(&self) -> *mut u8 {
-        match self.backing {
-            MappedBacking::Mmap { ptr, .. } | MappedBacking::Heap { ptr, .. } => ptr,
-        }
+        self.backing.as_mut_ptr()
     }
 
     #[inline]
     pub fn len(&self) -> usize {
-        match self.backing {
-            MappedBacking::Mmap { len, .. } | MappedBacking::Heap { len, .. } => len,
-        }
-    }
-}
-
-impl Drop for MappedMemory {
-    fn drop(&mut self) {
-        match self.backing {
-            MappedBacking::Mmap { ptr, len } => {
-                if !ptr.is_null() && len > 0 {
-                    unsafe { libc::munmap(ptr.cast::<c_void>(), len) };
-                }
-            }
-            MappedBacking::Heap { ptr, len, cap } => {
-                unsafe { drop(Vec::from_raw_parts(ptr, len, cap)) };
-            }
-        }
+        self.backing.len()
     }
 }
 
@@ -233,7 +196,6 @@ fn map_aligned(fd: RawFd, size: usize, alignment: usize) -> Option<*mut u8> {
 pub enum ContextResource {
     Mapped {
         mem: Arc<MappedMemory>,
-        fd_type: BlobFdType,
     },
     Fd {
         fd: OwnedFd,
@@ -241,7 +203,6 @@ pub enum ContextResource {
         size: u64,
     },
     Empty {
-        fd_type: BlobFdType,
         size: u64,
     },
 }
@@ -274,11 +235,8 @@ pub struct GlobalResource {
     pub fd_type: Option<BlobFdType>,
     pub fd: Option<OwnedFd>,
     pub map_info: u32,
-    pub iovecs: Vec<iovec>,
+    pub has_backing: bool,
 }
-
-// SAFETY: `iovec` pointers live in guest memory for the lifetime of attachment and are not accessed across threads.
-unsafe impl Send for GlobalResource {}
 
 pub fn fd_type_bit(t: BlobFdType) -> u32 {
     match t {
@@ -307,18 +265,12 @@ pub fn default_mem_type_is_mappable(property_flags: u32) -> Result<u32, i32> {
     })
 }
 
-pub fn raw_iovec_total_size(iovecs: *const iovec, num_iovs: u32) -> usize {
+/// # Safety
+/// If `iovecs` is non-null and `num_iovs > 0`, `iovecs` must point to `num_iovs` valid `iovec` entries.
+pub unsafe fn raw_iovec_total_size(iovecs: *const iovec, num_iovs: u32) -> usize {
     if iovecs.is_null() || num_iovs == 0 {
         return 0;
     }
     let slice = unsafe { std::slice::from_raw_parts(iovecs, num_iovs as usize) };
     slice.iter().fold(0usize, |acc, v| acc.saturating_add(v.iov_len))
-}
-
-#[allow(dead_code)]
-#[inline]
-pub fn close_raw_if_valid(fd: c_int) {
-    if fd >= 0 {
-        unsafe { libc::close(fd) };
-    }
 }

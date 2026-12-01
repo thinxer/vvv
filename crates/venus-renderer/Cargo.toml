@@ -6,8 +6,8 @@ license = "MIT"
 publish = false
 
 [dependencies]
-libc = "0.2"
-vhost-gpu = { path = "../vhost-gpu" }
+libc = { workspace = true }
+venus-backend = { path = "../venus-backend" }
 
 [dev-dependencies]
 bindgen = "0.72"

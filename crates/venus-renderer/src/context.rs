@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
-use vhost_gpu::backend::{BlobFdType, RetiredFence, VIRGL_RENDERER_FENCE_FLAG_MERGEABLE};
+use venus_backend::{BlobFdType, RetiredFence, VIRGL_RENDERER_FENCE_FLAG_MERGEABLE};
 
 use crate::cs::{CsDecoder, CsEncoder, HandleLookup};
 use crate::device;
@@ -31,7 +31,6 @@ struct WaitRingState {
 
 pub struct VenusContext {
     pub ctx_id: u32,
-    pub debug_name: String,
     pub vulkan: Arc<VulkanLibrary>,
     pub fences: Arc<FenceChannel>,
     pub fatal: Arc<AtomicBool>,
@@ -52,15 +51,13 @@ unsafe impl Sync for VenusContext {}
 impl VenusContext {
     pub fn new(
         ctx_id: u32,
-        name: &[u8],
+        _name: &[u8],
         vulkan: Arc<VulkanLibrary>,
         fences: Arc<FenceChannel>,
     ) -> Arc<Self> {
         let fatal = Arc::new(AtomicBool::new(false));
-        let debug_name = String::from_utf8_lossy(name).into_owned();
         Arc::new(Self {
             ctx_id,
-            debug_name,
             vulkan,
             fences,
             fatal: fatal.clone(),
@@ -93,14 +90,12 @@ impl VenusContext {
         self.resources.read().unwrap().get(&res_id).cloned()
     }
 
+    #[cfg(test)]
     pub fn attach_mapped_resource(&self, res_id: u32, mem: Arc<MappedMemory>) {
-        self.resources.write().unwrap().insert(
-            res_id,
-            Arc::new(ContextResource::Mapped {
-                mem,
-                fd_type: BlobFdType::Shm,
-            }),
-        );
+        self.resources
+            .write()
+            .unwrap()
+            .insert(res_id, Arc::new(ContextResource::Mapped { mem }));
     }
 
     pub fn lookup_ring(&self, ring_id: u64) -> Option<Arc<VenusRing>> {
@@ -233,13 +228,11 @@ impl VenusContext {
             let alloc_size = align_up_u64(blob_size, ps) as usize;
             let fd = create_memfd_sealed(c"vkr-shmem", alloc_size)?;
             let mem = Arc::new(MappedMemory::map_fd(fd.as_raw_fd(), alloc_size)?);
-            let prev = self.resources.write().unwrap().insert(
-                res_id,
-                Arc::new(ContextResource::Mapped {
-                    mem,
-                    fd_type: BlobFdType::Shm,
-                }),
-            );
+            let prev = self
+                .resources
+                .write()
+                .unwrap()
+                .insert(res_id, Arc::new(ContextResource::Mapped { mem }));
             if prev.is_some() {
                 return Err(-libc::EINVAL);
             }
@@ -258,10 +251,7 @@ impl VenusContext {
                 size: blob_size,
             })
         } else {
-            Arc::new(ContextResource::Empty {
-                fd_type,
-                size: blob_size,
-            })
+            Arc::new(ContextResource::Empty { size: blob_size })
         };
         self.resources.write().unwrap().insert(res_id, ctx_res);
         Ok((fd_type, blob_fd, map_info))
@@ -279,7 +269,7 @@ impl VenusContext {
         }
         let ctx_res = if fd_type == BlobFdType::Shm {
             let mem = Arc::new(MappedMemory::map_fd(fd.as_raw_fd(), size as usize)?);
-            Arc::new(ContextResource::Mapped { mem, fd_type })
+            Arc::new(ContextResource::Mapped { mem })
         } else {
             Arc::new(ContextResource::Fd { fd, fd_type, size })
         };
@@ -1293,7 +1283,7 @@ mod tests {
     use core::ffi::CStr;
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
-    use vhost_gpu::backend::VenusBackend as _;
+    use venus_backend::VenusBackend as _;
 
     use super::test_icd::mock_vulkan;
     use super::*;

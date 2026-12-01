@@ -1,11 +1,11 @@
-//! `vhost_gpu::VenusBackend` implementation for the pure-Rust Venus renderer.
+//! `venus_backend::VenusBackend` implementation for the pure-Rust Venus renderer.
 
 use libc::iovec;
 use std::collections::HashMap;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::ptr;
 use std::sync::Arc;
-use vhost_gpu::backend::{BlobFdType, CreateBlobArgs, RetiredFence, VenusBackend, VirglBox};
+use venus_backend::{BlobFdType, CreateBlobArgs, RetiredFence, VenusBackend, VirglBox};
 
 use crate::context::VenusContext;
 use crate::generated::info::{
@@ -53,7 +53,7 @@ impl RustVenusBackend {
     }
 
     pub fn with_vulkan(vulkan: Arc<VulkanLibrary>) -> Result<Self, i32> {
-        let fences = FenceChannel::new()?;
+        let fences = FenceChannel::new().map_err(|err| -err.raw_os_error().unwrap_or(libc::EINVAL))?;
         Ok(Self {
             vulkan,
             fences,
@@ -62,7 +62,8 @@ impl RustVenusBackend {
         })
     }
 
-    pub fn with_vulkan_in_memory(vulkan: Arc<VulkanLibrary>) -> Self {
+    #[cfg(test)]
+    pub(crate) fn with_vulkan_in_memory(vulkan: Arc<VulkanLibrary>) -> Self {
         Self {
             vulkan,
             fences: FenceChannel::in_memory(),
@@ -80,7 +81,7 @@ impl Drop for RustVenusBackend {
 
 impl VenusBackend for RustVenusBackend {
     fn fence_fd(&self) -> Option<&OwnedFd> {
-        self.fences.event_fd.as_ref()
+        self.fences.event_fd()
     }
 
     fn take_retired_fences(&mut self) -> Vec<RetiredFence> {
@@ -192,18 +193,14 @@ impl VenusBackend for RustVenusBackend {
             _ => return Err(-libc::EINVAL),
         };
         if has_guest {
-            if raw_iovec_total_size(args.iovecs, args.num_iovs) < args.size as usize {
+            if unsafe { raw_iovec_total_size(args.iovecs, args.num_iovs) } < args.size as usize {
                 return Err(-libc::EINVAL);
             }
         } else if args.num_iovs != 0 {
             return Err(-libc::EINVAL);
         }
 
-        let iovecs = if args.num_iovs > 0 && !args.iovecs.is_null() {
-            unsafe { std::slice::from_raw_parts(args.iovecs, args.num_iovs as usize) }.to_vec()
-        } else {
-            Vec::new()
-        };
+        let has_backing = args.num_iovs > 0 && !args.iovecs.is_null();
 
         if !has_host {
             self.resources.insert(
@@ -213,7 +210,7 @@ impl VenusBackend for RustVenusBackend {
                     fd_type: None,
                     fd: None,
                     map_info: VIRGL_RENDERER_MAP_CACHE_CACHED,
-                    iovecs,
+                    has_backing,
                 },
             );
             return Ok(());
@@ -231,7 +228,7 @@ impl VenusBackend for RustVenusBackend {
                 fd_type: Some(fd_type),
                 fd: Some(fd),
                 map_info,
-                iovecs,
+                has_backing,
             },
         );
         Ok(())
@@ -245,18 +242,18 @@ impl VenusBackend for RustVenusBackend {
         let Some(res) = self.resources.get_mut(&res_id) else {
             return Err(-libc::EINVAL);
         };
-        if !res.iovecs.is_empty() {
+        if res.has_backing {
             return Err(-libc::EINVAL);
         }
         if num_iovs > 0 && !iovecs.is_null() {
-            res.iovecs = unsafe { std::slice::from_raw_parts(iovecs, num_iovs as usize) }.to_vec();
+            res.has_backing = true;
         }
         Ok(())
     }
 
     fn detach_backing(&mut self, res_id: u32) {
         if let Some(res) = self.resources.get_mut(&res_id) {
-            res.iovecs.clear();
+            res.has_backing = false;
         }
     }
 

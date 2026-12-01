@@ -1,11 +1,9 @@
 //! VirtIO-GPU wire protocol definitions and helpers.
-#![allow(dead_code)]
 
 use std::mem::{size_of, size_of_val};
 use std::ptr;
 
 pub const NUM_QUEUES: usize = 2;
-pub const QUEUE_SIZE_DEFAULT: u16 = 256;
 
 // VirtIO feature bits
 pub const VIRTIO_GPU_F_VIRGL: u32 = 0;
@@ -20,7 +18,7 @@ pub const VIRTIO_GPU_SHM_ID_HOST_VISIBLE: u8 = 1;
 pub const HOST_VISIBLE_BAR_SIZE: u64 = 1u64 << 33; // 8 GiB
 pub const VIRTIO_GPU_MAX_SCANOUTS: usize = 16;
 pub const VIRTIO_GPU_EVENT_DISPLAY: u32 = 1 << 0;
-pub const VIRTIO_GPU_CAPSET_VENUS: u32 = 4;
+pub const VIRTIO_GPU_CAPSET_VENUS: u32 = venus_backend::CAPSET_VENUS;
 
 // Control queue commands
 pub const VIRTIO_GPU_CMD_GET_DISPLAY_INFO: u32 = 0x100;
@@ -72,23 +70,15 @@ pub const VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER: u32 = 0x1205;
 pub const VIRTIO_GPU_FLAG_FENCE: u32 = 1 << 0;
 pub const VIRTIO_GPU_FLAG_INFO_RING_IDX: u32 = 1 << 1;
 
-// Blob constants
-pub const VIRTIO_GPU_BLOB_MEM_GUEST: u32 = 0x0001;
-pub const VIRTIO_GPU_BLOB_MEM_HOST3D: u32 = 0x0002;
-pub const VIRTIO_GPU_BLOB_MEM_HOST3D_GUEST: u32 = 0x0003;
-
-pub const VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE: u32 = 0x0001;
-pub const VIRTIO_GPU_BLOB_FLAG_USE_SHAREABLE: u32 = 0x0002;
-pub const VIRTIO_GPU_BLOB_FLAG_USE_CROSS_DEVICE: u32 = 0x0004;
+// Blob constants (shared with venus-backend)
+pub const VIRTIO_GPU_BLOB_MEM_HOST3D: u32 = venus_backend::BLOB_MEM_HOST3D;
+pub const VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE: u32 = venus_backend::BLOB_FLAG_USE_MAPPABLE;
+pub const VIRTIO_GPU_BLOB_FLAG_USE_SHAREABLE: u32 = venus_backend::BLOB_FLAG_USE_SHAREABLE;
 
 // Formats
 pub const VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM: u32 = 1;
 pub const VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM: u32 = 2;
-pub const VIRTIO_GPU_FORMAT_A8R8G8B8_UNORM: u32 = 3;
-pub const VIRTIO_GPU_FORMAT_X8R8G8B8_UNORM: u32 = 4;
 pub const VIRTIO_GPU_FORMAT_R8G8B8A8_UNORM: u32 = 67;
-pub const VIRTIO_GPU_FORMAT_X8B8G8R8_UNORM: u32 = 68;
-pub const VIRTIO_GPU_FORMAT_A8B8G8R8_UNORM: u32 = 121;
 pub const VIRTIO_GPU_FORMAT_R8G8B8X8_UNORM: u32 = 134;
 
 pub const FOURCC_AB24: u32 = u32::from_le_bytes(*b"AB24");
@@ -420,16 +410,69 @@ pub struct VirtioGpuSetScanoutBlob {
     pub offsets: [u32; 4],
 }
 
-/// Safely read a plain-old-data `#[repr(C)]` struct from raw bytes (unaligned-safe).
-pub fn read_pod<T: Copy>(bytes: &[u8]) -> Option<T> {
+/// Marker trait for `#[repr(C)]` plain-old-data wire types with no padding bytes
+/// and where every bit pattern is valid.
+///
+/// # Safety
+/// Implementors must be `#[repr(C)]` (or primitive integers/arrays thereof), have no
+/// uninitialized padding bytes, and accept every bit pattern as a valid value.
+pub unsafe trait Pod: Copy {}
+
+macro_rules! impl_pod {
+    ($($t:ty),* $(,)?) => {
+        $(unsafe impl Pod for $t {})*
+    };
+}
+
+impl_pod!(
+    u8,
+    u16,
+    u32,
+    u64,
+    VirtioGpuConfig,
+    VirtioGpuCtrlHdr,
+    VirtioGpuRect,
+    VirtioGpuCursorPos,
+    VirtioGpuUpdateCursor,
+    VirtioGpuResourceUnref,
+    VirtioGpuResourceCreate2d,
+    VirtioGpuSetScanout,
+    VirtioGpuResourceFlush,
+    VirtioGpuTransferToHost2d,
+    VirtioGpuMemEntry,
+    VirtioGpuResourceAttachBacking,
+    VirtioGpuResourceDetachBacking,
+    VirtioGpuDisplayOne,
+    VirtioGpuRespDisplayInfo,
+    VirtioGpuBox,
+    VirtioGpuTransferHost3d,
+    VirtioGpuCtxCreate,
+    VirtioGpuCtxResource,
+    VirtioGpuCmdSubmit,
+    VirtioGpuGetCapsetInfo,
+    VirtioGpuRespCapsetInfo,
+    VirtioGpuGetCapset,
+    VirtioGpuGetEdid,
+    VirtioGpuRespGetEdid,
+    VirtioGpuResourceCreateBlob,
+    VirtioGpuResourceMapBlob,
+    VirtioGpuResourceUnmapBlob,
+    VirtioGpuRespMapInfo,
+    VirtioGpuResourceAssignUuid,
+    VirtioGpuRespResourceUuid,
+    VirtioGpuSetScanoutBlob,
+);
+
+/// Safely read a `Pod` `#[repr(C)]` struct from raw bytes (unaligned-safe).
+pub fn read_pod<T: Pod>(bytes: &[u8]) -> Option<T> {
     if bytes.len() < size_of::<T>() {
         return None;
     }
     Some(unsafe { ptr::read_unaligned(bytes.as_ptr().cast::<T>()) })
 }
 
-/// View a `#[repr(C)]` value with no uninitialized padding as raw bytes.
-pub fn as_pod_bytes<T>(val: &T) -> &[u8] {
+/// View a `Pod` `#[repr(C)]` value with no uninitialized padding as raw bytes.
+pub fn as_pod_bytes<T: Pod>(val: &T) -> &[u8] {
     unsafe { std::slice::from_raw_parts((val as *const T).cast::<u8>(), size_of_val(val)) }
 }
 

@@ -15,7 +15,33 @@ const DATA_BLOCK_TYPE_1_DETAILED_TIMING_SIZE: u8 = 20;
 const DATA_BLOCK_TYPE_1_DETAILED_TIMING_VERSION: u8 = 0x13;
 const DISPLAYID_EXT: u8 = 0x70;
 
+/// Optional monitor identity (3-letter PNP manufacturer ID and up to 13-byte ASCII name).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DisplayIdentity<'a> {
+    pub manufacturer: [char; 3],
+    pub name: &'a str,
+}
+
+impl Default for DisplayIdentity<'static> {
+    fn default() -> Self {
+        Self {
+            manufacturer: ['V', 'V', 'V'],
+            name: "VvvVenusDisp",
+        }
+    }
+}
+
 pub fn build_edid(width: u32, height: u32, dpi: u32, refresh_rate: u32) -> [u8; 256] {
+    build_edid_with_identity(width, height, dpi, refresh_rate, DisplayIdentity::default())
+}
+
+pub fn build_edid_with_identity(
+    width: u32,
+    height: u32,
+    dpi: u32,
+    refresh_rate: u32,
+    identity: DisplayIdentity<'_>,
+) -> [u8; 256] {
     let width_mm = if dpi != 0 {
         ((width as f32 / dpi as f32) * MILLIMETERS_PER_INCH) as u16
     } else {
@@ -28,14 +54,14 @@ pub fn build_edid(width: u32, height: u32, dpi: u32, refresh_rate: u32) -> [u8; 
     };
 
     let mut edid = [0u8; EDID_DATA_LENGTH * 2];
-    populate_header(&mut edid);
+    populate_header(&mut edid, identity.manufacturer);
     edid[18] = 1;
     edid[19] = 4;
     edid[21] = (width_mm / 10) as u8;
     edid[22] = (height_mm / 10) as u8;
     populate_standard_timings(&mut edid);
     populate_detailed_timing(&mut edid[54..72], width, height, width_mm, height_mm, refresh_rate);
-    populate_display_name(&mut edid[72..90]);
+    populate_display_name(&mut edid[72..90], identity.name);
 
     // 1 extension block (DisplayID)
     edid[126] = 1;
@@ -48,11 +74,11 @@ pub fn build_edid(width: u32, height: u32, dpi: u32, refresh_rate: u32) -> [u8; 
     edid
 }
 
-fn populate_header(edid: &mut [u8]) {
+fn populate_header(edid: &mut [u8], manufacturer: [char; 3]) {
     edid[0..8].copy_from_slice(&[0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00]);
-    let mfg: u16 = ['V', 'V', 'V']
+    let mfg: u16 = manufacturer
         .iter()
-        .map(|c| ((*c as u8 - b'A' + 1) & 0x1F) as u16)
+        .map(|c| (((*c as u8).to_ascii_uppercase().saturating_sub(b'A') + 1) & 0x1F) as u16)
         .fold(0u16, |acc, v| (acc << 5) | v);
     edid[8..10].copy_from_slice(&mfg.to_be_bytes());
     edid[10..12].copy_from_slice(&1u16.to_le_bytes());
@@ -95,9 +121,14 @@ fn populate_standard_timings(edid: &mut [u8]) {
     }
 }
 
-fn populate_display_name(block: &mut [u8]) {
+fn populate_display_name(block: &mut [u8], name: &str) {
     block[0..5].copy_from_slice(&[0x00, 0x00, 0x00, 0xFC, 0x00]);
-    block[5..18].copy_from_slice(b"VvvVenusDisp\n");
+    let mut field = [b' '; 13];
+    let bytes = name.as_bytes();
+    let n = bytes.len().min(12);
+    field[..n].copy_from_slice(&bytes[..n]);
+    field[n] = b'\n';
+    block[5..18].copy_from_slice(&field);
 }
 
 fn populate_detailed_timing(

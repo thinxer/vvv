@@ -13,13 +13,11 @@ use crate::generated::wire_commands::*;
 use crate::nvidia_quirks;
 use crate::object::{ObjectPayload, ObjectTable};
 use crate::physical_device::VenusPhysicalDevice;
+use crate::pnext;
 use crate::queue::{FenceChannel, VenusQueue};
 
 pub struct VenusDescriptorPool {
     pub id: u64,
-    pub dev_id: u64,
-    pub handle: VkDescriptorPool,
-    pub flags: VkDescriptorPoolCreateFlags,
     pub sets: Mutex<HashSet<u64>>,
 }
 
@@ -32,8 +30,6 @@ impl VenusDescriptorPool {
 
 pub struct VenusCommandPool {
     pub id: u64,
-    pub dev_id: u64,
-    pub handle: VkCommandPool,
     pub cmdbufs: Mutex<HashSet<u64>>,
 }
 
@@ -404,14 +400,14 @@ pub fn dispatch_create_image(objects: &ObjectTable, args: &mut Cmd_vkCreateImage
         && ci.samples == VK_SAMPLE_COUNT_1_BIT
     {
         prev_mod_list = unsafe {
-            nvidia_quirks::find_prev_struct(
+            pnext::find_prev_struct(
                 (ci as *mut VkImageCreateInfo).cast(),
                 VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
             )
         };
         if !prev_mod_list.is_null() {
             mod_list_ptr = unsafe {
-                nvidia_quirks::pnext_get_next(prev_mod_list)
+                pnext::pnext_get_next(prev_mod_list)
                     as *const VkImageDrmFormatModifierListCreateInfoEXT
             };
             let ml = unsafe { &*mod_list_ptr };
@@ -431,7 +427,7 @@ pub fn dispatch_create_image(objects: &ObjectTable, args: &mut Cmd_vkCreateImage
                         pPlaneLayouts: &plane_layout,
                     };
                     unsafe {
-                        nvidia_quirks::pnext_set_next(
+                        pnext::pnext_set_next(
                             prev_mod_list,
                             (&mod_explicit as *const VkImageDrmFormatModifierExplicitCreateInfoEXT).cast(),
                         );
@@ -450,7 +446,7 @@ pub fn dispatch_create_image(objects: &ObjectTable, args: &mut Cmd_vkCreateImage
     args.ret = unsafe { create_fn(args.device, args.pCreateInfo, ptr::null(), &mut host_handle) };
 
     if replaced_mod_list {
-        unsafe { nvidia_quirks::pnext_set_next(prev_mod_list, mod_list_ptr.cast()) };
+        unsafe { pnext::pnext_set_next(prev_mod_list, mod_list_ptr.cast()) };
     }
     if strip_usage {
         ci.usage = orig_usage;
@@ -519,7 +515,7 @@ pub fn dispatch_create_image_view(
         let img_id = unsafe { (*args.pCreateInfo).image };
         if objects.get_image_stripped(img_id) {
             let ui = unsafe {
-                nvidia_quirks::find_struct(
+                pnext::find_struct(
                     (*args.pCreateInfo).pNext,
                     VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
                 ) as *mut VkImageViewUsageCreateInfo
@@ -659,7 +655,6 @@ pub fn dispatch_create_descriptor_pool(
     if !objects.reserve_check(guest_id) {
         return Err(());
     }
-    let flags = unsafe { (*args.pCreateInfo).flags };
     let Some(create_fn) = dev.proc_table.CreateDescriptorPool else {
         return Err(());
     };
@@ -671,9 +666,6 @@ pub fn dispatch_create_descriptor_pool(
     }
     let pool = Arc::new(VenusDescriptorPool {
         id: guest_id,
-        dev_id,
-        handle: host_handle,
-        flags,
         sets: Mutex::new(HashSet::new()),
     });
     if !objects.insert(
@@ -856,8 +848,6 @@ pub fn dispatch_create_command_pool(
     }
     let pool = Arc::new(VenusCommandPool {
         id: guest_id,
-        dev_id,
-        handle: host_handle,
         cmdbufs: Mutex::new(HashSet::new()),
     });
     if !objects.insert(
@@ -1332,7 +1322,6 @@ mod tests {
             nv_linear_color_attachment: false,
             memory_properties: VkPhysicalDeviceMemoryProperties::default(),
             mem_type_spoof: false,
-            id_properties: VkPhysicalDeviceIDProperties::default(),
             host_ptr_props: VkPhysicalDeviceExternalMemoryHostPropertiesEXT::default(),
             is_dma_buf_fd_export_supported: false,
             is_opaque_fd_export_supported: false,

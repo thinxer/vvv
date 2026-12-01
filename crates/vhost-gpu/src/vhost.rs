@@ -137,6 +137,16 @@ struct VhostUserMMap {
     flags: u64,
 }
 
+unsafe impl crate::protocol::Pod for VhostUserMsgHeader {}
+unsafe impl crate::protocol::Pod for VhostUserU64 {}
+unsafe impl crate::protocol::Pod for VhostUserMemory {}
+unsafe impl crate::protocol::Pod for VhostUserMemoryRegion {}
+unsafe impl crate::protocol::Pod for VhostUserVringState {}
+unsafe impl crate::protocol::Pod for VhostUserVringAddr {}
+unsafe impl crate::protocol::Pod for VhostUserConfig {}
+unsafe impl crate::protocol::Pod for VhostUserShMemConfig {}
+unsafe impl crate::protocol::Pod for VhostUserMMap {}
+
 #[repr(C)]
 union CmsgFds {
     align: libc::cmsghdr,
@@ -441,13 +451,16 @@ impl BackendReq for BackendReqClient {
 }
 
 fn borrow_stream(s: &UnixStream) -> BorrowedFd<'_> {
-    unsafe { BorrowedFd::borrow_raw(s.as_raw_fd()) }
+    use std::os::fd::AsFd;
+    s.as_fd()
 }
 
 pub trait VhostHandler {
     fn get_config(&self) -> VirtioGpuConfig;
     fn clear_config_events(&mut self, mask: u32);
     fn reset(&mut self, backend_req: Option<&dyn BackendReq>);
+    /// Called before guest memory regions are unmapped/replaced by `FE_SET_MEM_TABLE`.
+    fn on_mem_table_changed(&mut self) {}
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -553,7 +566,7 @@ impl<S> VhostState<S> {
                     return Err(invalid_msg());
                 }
                 let mut specs = Vec::with_capacity(count);
-                for i in 0..count {
+                for (i, fd) in fds.iter().enumerate() {
                     let start = reg_off + i * size_of::<VhostUserMemoryRegion>();
                     let reg: VhostUserMemoryRegion =
                         read_pod(&payload[start..]).ok_or_else(invalid_msg)?;
@@ -562,13 +575,20 @@ impl<S> VhostState<S> {
                         reg.memory_size,
                         reg.user_addr,
                         reg.mmap_offset,
-                        unsafe { BorrowedFd::borrow_raw(fds[i].as_raw_fd()) },
+                        std::os::fd::AsFd::as_fd(fd),
                     ));
                 }
-                self.mem = GuestMemory::from_mmap_regions(&specs)?;
+                let new_mem = GuestMemory::from_mmap_regions(&specs)?;
+                handler.on_mem_table_changed();
                 for q in &mut self.queues {
-                    q.resolve_ptrs(&self.mem)?;
+                    if let Err(err) = q.resolve_ptrs(&new_mem) {
+                        for q2 in &mut self.queues {
+                            q2.reset();
+                        }
+                        return Err(err);
+                    }
                 }
+                self.mem = new_mem;
                 Ok(None)
             }
             FE_SET_VRING_NUM => {

@@ -7,7 +7,9 @@ pub mod protocol;
 pub mod vhost;
 pub mod vring;
 
-pub use backend::{VenusBackend, VirglVenusBackend};
+pub use backend::VenusBackend;
+#[cfg(feature = "virgl")]
+pub use backend::VirglVenusBackend;
 pub use device::{DisplaySink, DmabufInfo, VirtioGpuDevice, VhostDeviceAdapter};
 use rustix::event::{PollFd, PollFlags};
 use std::fs;

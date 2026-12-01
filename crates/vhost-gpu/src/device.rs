@@ -31,16 +31,6 @@ pub trait DisplaySink {
     fn scanout_removed(&mut self, display: u32);
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct ScanoutBlobMeta {
-    width: u32,
-    height: u32,
-    fourcc: u32,
-    stride: u32,
-    offset: u32,
-    modifier: u64,
-}
-
 struct TwoDResource {
     width: u32,
     height: u32,
@@ -54,8 +44,8 @@ struct BlobResource {
     // Heap-pinned so `res->iov` stored inside `virglrenderer` never moves or dangles.
     _backing_iovecs: Box<[libc::iovec]>,
     shmem_offset: Option<u64>,
-    scanout_meta: Option<ScanoutBlobMeta>,
-    imported: Option<(u64, ScanoutBlobMeta)>,
+    scanout_meta: Option<DmabufInfo>,
+    imported: Option<(u64, DmabufInfo)>,
 }
 
 enum Resource {
@@ -878,7 +868,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
             return GpuReply::Err(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER);
         };
         if let Some(Resource::Blob(blob)) = self.resources.get_mut(&cmd.resource_id) {
-            blob.scanout_meta = Some(ScanoutBlobMeta {
+            blob.scanout_meta = Some(DmabufInfo {
                 width: cmd.width,
                 height: cmd.height,
                 fourcc,
@@ -912,6 +902,38 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
         GpuReply::NoData
     }
 
+    fn export_or_import_blob(
+        &mut self,
+        res_id: u32,
+        info: DmabufInfo,
+        sink: &mut impl DisplaySink,
+    ) -> Result<Result<u64, Vec<u8>>, u32> {
+        let (fd_type, fd) = self
+            .backend
+            .export_blob(res_id)
+            .map_err(|_| VIRTIO_GPU_RESP_ERR_UNSPEC)?;
+        if fd_type != BlobFdType::Dmabuf {
+            return Ok(Err(readback_fd_bgrx(fd.as_fd(), &info)?));
+        }
+        let old_id = match self.resources.get_mut(&res_id) {
+            Some(Resource::Blob(b)) => b.imported.take().map(|(id, _)| id),
+            _ => None,
+        };
+        if let Some(old_id) = old_id {
+            sink.destroy_dmabuf(old_id);
+        }
+        let buf_id = self.next_dmabuf_id;
+        self.next_dmabuf_id += 1;
+        if let Err(rc) = sink.import_dmabuf(buf_id, &info, fd.as_fd()) {
+            eprintln!("vhost-gpu: import_dmabuf FAILED res={} err={rc}", res_id);
+            return Err(VIRTIO_GPU_RESP_ERR_UNSPEC);
+        }
+        if let Some(Resource::Blob(b)) = self.resources.get_mut(&res_id) {
+            b.imported = Some((buf_id, info));
+        }
+        Ok(Ok(buf_id))
+    }
+
     fn present_scanout_resource(
         &mut self,
         res_id: u32,
@@ -919,7 +941,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
     ) -> Result<(), u32> {
         enum Action {
             Shm { w: u32, h: u32, pixels: Vec<u8> },
-            ImportAndPresent { meta: ScanoutBlobMeta },
+            ImportAndPresent { info: DmabufInfo },
             PresentExisting { buf_id: u64 },
         }
 
@@ -930,19 +952,19 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
                 pixels: r2d.pixels.clone(),
             },
             Some(Resource::Blob(blob)) => {
-                let Some(meta) = blob.scanout_meta else {
+                let Some(info) = blob.scanout_meta else {
                     return Ok(());
                 };
                 if self.shm_fallback {
-                    let pixels = self.readback_blob_bgrx(res_id, &meta)?;
-                    sink.frame_shm(0, meta.width, meta.height, pixels);
+                    let pixels = self.readback_blob_bgrx(res_id, &info)?;
+                    sink.frame_shm(0, info.width, info.height, pixels);
                     return Ok(());
                 }
                 match blob.imported {
-                    Some((buf_id, old_meta)) if old_meta == meta => {
+                    Some((buf_id, old_info)) if old_info == info => {
                         Action::PresentExisting { buf_id }
                     }
-                    _ => Action::ImportAndPresent { meta },
+                    _ => Action::ImportAndPresent { info },
                 }
             }
             None => return Err(VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID),
@@ -956,48 +978,19 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
             Action::PresentExisting { buf_id } => sink
                 .frame_dmabuf(0, buf_id)
                 .map_err(|_| VIRTIO_GPU_RESP_ERR_UNSPEC),
-            Action::ImportAndPresent { meta } => {
-                let (fd_type, fd) = self
-                    .backend
-                    .export_blob(res_id)
-                    .map_err(|_| VIRTIO_GPU_RESP_ERR_UNSPEC)?;
-                if fd_type != BlobFdType::Dmabuf {
-                    // Fallback to CPU SHM readback if a guest ever creates an SHM blob scanout.
-                    let pixels = readback_fd_bgrx(fd.as_fd(), &meta)?;
-                    sink.frame_shm(0, meta.width, meta.height, pixels);
-                    return Ok(());
+            Action::ImportAndPresent { info } => match self.export_or_import_blob(res_id, info, sink)? {
+                Ok(buf_id) => sink
+                    .frame_dmabuf(0, buf_id)
+                    .map_err(|_| VIRTIO_GPU_RESP_ERR_UNSPEC),
+                Err(pixels) => {
+                    sink.frame_shm(0, info.width, info.height, pixels);
+                    Ok(())
                 }
-                let info = DmabufInfo {
-                    width: meta.width,
-                    height: meta.height,
-                    fourcc: meta.fourcc,
-                    stride: meta.stride,
-                    offset: meta.offset,
-                    modifier: meta.modifier,
-                };
-                let old_id = match self.resources.get_mut(&res_id) {
-                    Some(Resource::Blob(b)) => b.imported.take().map(|(id, _)| id),
-                    _ => None,
-                };
-                if let Some(old_id) = old_id {
-                    sink.destroy_dmabuf(old_id);
-                }
-                let buf_id = self.next_dmabuf_id;
-                self.next_dmabuf_id += 1;
-                if let Err(rc) = sink.import_dmabuf(buf_id, &info, fd.as_fd()) {
-                    eprintln!("vhost-gpu: import_dmabuf FAILED res={} err={rc}", res_id);
-                    return Err(VIRTIO_GPU_RESP_ERR_UNSPEC);
-                }
-                if let Some(Resource::Blob(b)) = self.resources.get_mut(&res_id) {
-                    b.imported = Some((buf_id, meta));
-                }
-                sink.frame_dmabuf(0, buf_id)
-                    .map_err(|_| VIRTIO_GPU_RESP_ERR_UNSPEC)
-            }
+            },
         }
     }
 
-    fn readback_blob_bgrx(&mut self, res_id: u32, meta: &ScanoutBlobMeta) -> Result<Vec<u8>, u32> {
+    fn readback_blob_bgrx(&mut self, res_id: u32, meta: &DmabufInfo) -> Result<Vec<u8>, u32> {
         let (_, fd) = self
             .backend
             .export_blob(res_id)
@@ -1208,7 +1201,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
             DmabufImport,
         }
 
-        let cursor_meta = ScanoutBlobMeta {
+        let cursor_info = DmabufInfo {
             width: 64,
             height: 64,
             fourcc: FOURCC_AR24,
@@ -1225,12 +1218,12 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
             },
             Some(Resource::Blob(blob)) => {
                 if self.shm_fallback {
-                    let pixels = self.readback_blob_bgrx(res_id, &cursor_meta)?;
+                    let pixels = self.readback_blob_bgrx(res_id, &cursor_info)?;
                     sink.cursor_shm(64, 64, &pixels, x, y);
                     return Ok(());
                 }
                 match blob.imported {
-                    Some((buf_id, old_meta)) if old_meta == cursor_meta => {
+                    Some((buf_id, old_info)) if old_info == cursor_info => {
                         CursorAction::DmabufExisting(buf_id)
                     }
                     _ => CursorAction::DmabufImport,
@@ -1248,41 +1241,26 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
                 .cursor_dmabuf(buf_id, x, y)
                 .map_err(|_| VIRTIO_GPU_RESP_ERR_UNSPEC),
             CursorAction::DmabufImport => {
-                let (fd_type, fd) = self
-                    .backend
-                    .export_blob(res_id)
-                    .map_err(|_| VIRTIO_GPU_RESP_ERR_UNSPEC)?;
-                if fd_type != BlobFdType::Dmabuf {
-                    let pixels = readback_fd_bgrx(fd.as_fd(), &cursor_meta)?;
-                    sink.cursor_shm(64, 64, &pixels, x, y);
-                    return Ok(());
+                match self.export_or_import_blob(res_id, cursor_info, sink)? {
+                    Ok(buf_id) => sink
+                        .cursor_dmabuf(buf_id, x, y)
+                        .map_err(|_| VIRTIO_GPU_RESP_ERR_UNSPEC),
+                    Err(pixels) => {
+                        sink.cursor_shm(64, 64, &pixels, x, y);
+                        Ok(())
+                    }
                 }
-                let info = DmabufInfo {
-                    width: 64,
-                    height: 64,
-                    fourcc: FOURCC_AR24,
-                    stride: 256,
-                    offset: 0,
-                    modifier: 0,
-                };
-                let old_id = match self.resources.get_mut(&res_id) {
-                    Some(Resource::Blob(b)) => b.imported.take().map(|(id, _)| id),
-                    _ => None,
-                };
-                if let Some(old_id) = old_id {
-                    sink.destroy_dmabuf(old_id);
-                }
-                let buf_id = self.next_dmabuf_id;
-                self.next_dmabuf_id += 1;
-                if let Err(rc) = sink.import_dmabuf(buf_id, &info, fd.as_fd()) {
-                    eprintln!("vhost-gpu: import_dmabuf FAILED res={} err={rc}", res_id);
-                    return Err(VIRTIO_GPU_RESP_ERR_UNSPEC);
-                }
-                if let Some(Resource::Blob(b)) = self.resources.get_mut(&res_id) {
-                    b.imported = Some((buf_id, cursor_meta));
-                }
-                sink.cursor_dmabuf(buf_id, x, y)
-                    .map_err(|_| VIRTIO_GPU_RESP_ERR_UNSPEC)
+            }
+        }
+    }
+
+    pub(crate) fn detach_all_guest_backings(&mut self) {
+        for (&res_id, res) in &mut self.resources {
+            if let Resource::Blob(blob) = res
+                && !blob._backing_iovecs.is_empty()
+            {
+                self.backend.detach_backing(res_id);
+                blob._backing_iovecs = Box::new([]);
             }
         }
     }
@@ -1310,17 +1288,22 @@ impl<B: VenusBackend, S: DisplaySink> VhostHandler for VhostDeviceAdapter<'_, B,
     fn reset(&mut self, backend_req: Option<&dyn BackendReq>) {
         self.dev.reset_device(backend_req, self.sink);
     }
+
+    fn on_mem_table_changed(&mut self) {
+        self.dev.detach_all_guest_backings();
+    }
 }
 
-fn read_rest<T: Copy>(hdr_bytes: &[u8; size_of::<VirtioGpuCtrlHdr>()], reader: &mut Reader<'_>) -> Option<T> {
+fn read_rest<T: Pod>(hdr_bytes: &[u8; size_of::<VirtioGpuCtrlHdr>()], reader: &mut Reader<'_>) -> Option<T> {
     let total = size_of::<T>();
     let hlen = size_of::<VirtioGpuCtrlHdr>();
-    let mut buf = vec![0u8; total];
+    let mut val = std::mem::MaybeUninit::<T>::uninit();
+    let buf = unsafe { std::slice::from_raw_parts_mut(val.as_mut_ptr().cast::<u8>(), total) };
     buf[..hlen].copy_from_slice(hdr_bytes);
     if total > hlen {
         reader.read_exact(&mut buf[hlen..]).ok()?;
     }
-    read_pod(&buf)
+    Some(unsafe { val.assume_init() })
 }
 
 fn read_mem_entries_to_iovecs(
@@ -1372,7 +1355,7 @@ fn read_sg_bytes(sg: &[(u64, usize)], mem: &GuestMemory, mut skip: usize, mut ds
     dst.is_empty()
 }
 
-fn readback_fd_bgrx(fd: BorrowedFd<'_>, meta: &ScanoutBlobMeta) -> Result<Vec<u8>, u32> {
+fn readback_fd_bgrx(fd: BorrowedFd<'_>, meta: &DmabufInfo) -> Result<Vec<u8>, u32> {
     let w = usize::try_from(meta.width).map_err(|_| VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)?;
     let h = usize::try_from(meta.height).map_err(|_| VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)?;
     let stride = usize::try_from(meta.stride).map_err(|_| VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)?;

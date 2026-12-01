@@ -1,19 +1,20 @@
-//! Pure-Rust Venus Vulkan renderer implementing `vhost_gpu::VenusBackend`.
+//! Pure-Rust Venus Vulkan renderer implementing `venus_backend::VenusBackend`.
 
-pub mod backend;
-pub mod context;
+mod backend;
+mod context;
 pub mod cs;
-pub mod device;
+mod device;
 pub mod generated;
-pub mod instance;
-pub mod memory;
-pub mod nvidia_quirks;
+mod instance;
+mod memory;
+mod nvidia_quirks;
 pub mod object;
-pub mod physical_device;
-pub mod queue;
-pub mod resources;
-pub mod ring;
-pub mod transport;
-pub mod vulkan;
+mod physical_device;
+mod pnext;
+mod queue;
+mod resources;
+mod ring;
+mod transport;
+mod vulkan;
 
 pub use backend::RustVenusBackend;

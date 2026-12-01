@@ -7,7 +7,7 @@ use crate::context::{ContextDispatcher, VenusContext};
 use crate::cs::{CsDecoder, CsEncoder};
 use crate::generated::vk_sys::*;
 use crate::generated::wire_commands::*;
-use crate::nvidia_quirks;
+use crate::pnext;
 use crate::ring::{RingLayout, RingMonitor, VenusRing};
 
 pub fn dispatch_set_reply_command_stream_mesa(
@@ -118,7 +118,7 @@ pub fn dispatch_create_ring_mesa(disp: &ContextDispatcher, args: &Cmd_vkCreateRi
 
     let mut monitor = false;
     let mon_info = unsafe {
-        nvidia_quirks::find_struct(info.pNext, VK_STRUCTURE_TYPE_RING_MONITOR_INFO_MESA)
+        pnext::find_struct(info.pNext, VK_STRUCTURE_TYPE_RING_MONITOR_INFO_MESA)
             as *const VkRingMonitorInfoMESA
     };
     if !mon_info.is_null() {
@@ -142,7 +142,7 @@ pub fn dispatch_create_ring_mesa(disp: &ContextDispatcher, args: &Cmd_vkCreateRi
     }
 
     let prio_info = unsafe {
-        nvidia_quirks::find_struct(info.pNext, VK_STRUCTURE_TYPE_RING_PRIORITY_INFO_MESA)
+        pnext::find_struct(info.pNext, VK_STRUCTURE_TYPE_RING_PRIORITY_INFO_MESA)
             as *const VkRingPriorityInfoMESA
     };
     let prio = if prio_info.is_null() {

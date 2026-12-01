@@ -5,6 +5,11 @@ edition = "2024"
 license = "MIT"
 publish = false
 
+[features]
+default = []
+virgl = []
+
 [dependencies]
-libc = "0.2"
-rustix = { version = "1", features = ["event"] }
+venus-backend = { path = "../venus-backend" }
+libc = { workspace = true }
+rustix = { workspace = true }

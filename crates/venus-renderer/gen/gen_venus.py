@@ -2483,6 +2483,83 @@ def deps_split(s: str, delimiter: str) -> list[str]:
     return parts
 
 
+EXTRA_WIRE_ROOTS = (
+    # Hand-written context/unit tests and integration tests/wire.rs
+    'vn_encode_VkCommandStreamDescriptionMESA',
+    'vn_encode_VkClearColorValue',
+    'vn_encode_VkClearValue',
+    'vn_encode_VkDrmFormatModifierPropertiesListEXT',
+    'vn_encode_VkExtensionProperties',
+    'vn_encode_VkHostAddressRangeEXT',
+    'vn_encode_VkInstanceCreateInfo',
+    'vn_encode_VkPhysicalDeviceProperties2',
+    'vn_decode_VkClearColorValue_temp',
+    'vn_decode_VkClearValue_temp',
+    'vn_decode_VkDrmFormatModifierPropertiesListEXT_temp',
+    'vn_decode_VkExtensionProperties_temp',
+    'vn_decode_VkHostAddressRangeEXT_temp',
+    'vn_decode_VkInstanceCreateInfo_temp',
+    'vn_decode_VkPhysicalDeviceGroupProperties_partial_temp',
+    'vn_decode_VkPhysicalDeviceMemoryProperties_partial_temp',
+    'vn_decode_VkPhysicalDeviceProperties2_temp',
+)
+
+_FN_START_RE = re.compile(r'^(?:#\[inline\]\s*)?pub\s+unsafe\s+fn\s+(vn_(?:encode|decode|replace)_[A-Za-z0-9_]+)\b')
+_VN_REF_RE = re.compile(r'\b(vn_(?:encode|decode|replace)_[A-Za-z0-9_]+)\b')
+
+
+def prune_wire_structs(wire_structs: str, root_sources: list[str]) -> str:
+    """Drop unreachable vn_encode_*/vn_decode_*/vn_replace_* functions from wire_structs.rs."""
+    lines = wire_structs.splitlines(keepends=True)
+    header_end = 0
+    blocks: list[tuple[str, list[str]]] = []
+    i = 0
+    while i < len(lines):
+        m = _FN_START_RE.match(lines[i])
+        if not m:
+            if not blocks:
+                header_end = i + 1
+            i += 1
+            continue
+        name = m.group(1)
+        start = i
+        depth = 0
+        seen_brace = False
+        while i < len(lines):
+            for ch in lines[i]:
+                if ch == '{':
+                    depth += 1
+                    seen_brace = True
+                elif ch == '}':
+                    depth -= 1
+            i += 1
+            if seen_brace and depth == 0:
+                break
+        while i < len(lines) and lines[i].strip() == '':
+            i += 1
+        blocks.append((name, lines[start:i]))
+
+    defs = {name: ''.join(body) for name, body in blocks}
+    reachable: set[str] = set(EXTRA_WIRE_ROOTS)
+    for src in root_sources:
+        reachable.update(_VN_REF_RE.findall(src))
+
+    queue = [n for n in reachable if n in defs]
+    visited = set(queue)
+    while queue:
+        cur = queue.pop()
+        for ref in _VN_REF_RE.findall(defs[cur]):
+            if ref in defs and ref not in visited:
+                visited.add(ref)
+                queue.append(ref)
+
+    out = list(lines[:header_end])
+    for name, body in blocks:
+        if name in visited:
+            out.extend(body)
+    return ''.join(out)
+
+
 def main():
     parser = argparse.ArgumentParser()
     root = Path(__file__).resolve().parents[3]
@@ -2514,13 +2591,17 @@ def main():
 
     gen = VenusGen(vkxml, args.venus_protocol_dir / 'xmls')
 
+    wire_commands = gen.emit_wire_commands()
+    passthrough = gen.emit_passthrough()
+    wire_structs = prune_wire_structs(gen.emit_wire_structs(), [wire_commands, passthrough])
+
     outputs = {
         args.out_dir / 'mod.rs': gen.emit_mod(),
         args.out_dir / 'vk_sys.rs': gen.emit_vk_sys(),
         args.out_dir / 'info.rs': gen.emit_info(),
-        args.out_dir / 'wire_structs.rs': gen.emit_wire_structs(),
-        args.out_dir / 'wire_commands.rs': gen.emit_wire_commands(),
-        args.out_dir / 'passthrough.rs': gen.emit_passthrough(),
+        args.out_dir / 'wire_structs.rs': wire_structs,
+        args.out_dir / 'wire_commands.rs': wire_commands,
+        args.out_dir / 'passthrough.rs': passthrough,
         args.abi_out: gen.emit_abi_layouts(),
     }
 

@@ -6,13 +6,13 @@ use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use vhost_gpu::backend::BlobFdType;
+use venus_backend::BlobFdType;
 
 use crate::device::VenusDevice;
 use crate::generated::vk_sys::*;
 use crate::generated::wire_commands::*;
-use crate::nvidia_quirks;
 use crate::object::{ObjectPayload, ObjectTable};
+use crate::pnext;
 use crate::resources::{
     align_up_u64, check_fd_seek_size, default_mem_type_is_mappable, dup_cloexec, fd_type_bit,
     page_size, ContextResource, ShmBacking, VIRGL_RENDERER_BLOB_FLAG_USE_CROSS_DEVICE,
@@ -27,8 +27,6 @@ pub struct VenusDeviceMemory {
     pub property_flags: u32,
     pub valid_fd_types: u32,
     pub shm: Mutex<Option<ShmBacking>>,
-    pub allocation_size: u64,
-    pub memory_type_index: u32,
     pub exported: AtomicBool,
 }
 
@@ -77,7 +75,7 @@ pub fn dispatch_allocate_memory(
 
     // Replace VkImportMemoryResourceInfoMESA in-place inside alloc_info->pNext.
     let prev_of_res = unsafe {
-        nvidia_quirks::find_prev_struct(
+        pnext::find_prev_struct(
             (alloc_info as *mut VkMemoryAllocateInfo).cast(),
             VK_STRUCTURE_TYPE_IMPORT_MEMORY_RESOURCE_INFO_MESA,
         )
@@ -85,7 +83,7 @@ pub fn dispatch_allocate_memory(
     let is_import = !prev_of_res.is_null();
     if is_import {
         let res_info = unsafe {
-            &*(nvidia_quirks::pnext_get_next(prev_of_res) as *const VkImportMemoryResourceInfoMESA)
+            &*(pnext::pnext_get_next(prev_of_res) as *const VkImportMemoryResourceInfoMESA)
         };
         let res = resources.read().unwrap().get(&res_info.resourceId).cloned();
         let Some(res) = res else {
@@ -117,7 +115,7 @@ pub fn dispatch_allocate_memory(
                     pHostPointer: shm.ptr.cast::<c_void>(),
                 };
                 unsafe {
-                    nvidia_quirks::pnext_set_next(
+                    pnext::pnext_set_next(
                         prev_of_res,
                         (&host_ptr_info as *const VkImportMemoryHostPointerInfoEXT).cast(),
                     );
@@ -143,7 +141,7 @@ pub fn dispatch_allocate_memory(
                 };
                 import_fd_owned = Some(duped);
                 unsafe {
-                    nvidia_quirks::pnext_set_next(
+                    pnext::pnext_set_next(
                         prev_of_res,
                         (&import_fd_info as *const VkImportMemoryFdInfoKHR).cast(),
                     );
@@ -155,17 +153,17 @@ pub fn dispatch_allocate_memory(
     // Replace VkExportMemoryAllocateInfo if chained.
     let mut might_export_to_share = false;
     let prev_of_export = unsafe {
-        nvidia_quirks::find_prev_struct(
+        pnext::find_prev_struct(
             (alloc_info as *mut VkMemoryAllocateInfo).cast(),
             VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
         )
     };
     if !prev_of_export.is_null() {
         let orig_exp = unsafe {
-            &*(nvidia_quirks::pnext_get_next(prev_of_export) as *const VkExportMemoryAllocateInfo)
+            &*(pnext::pnext_get_next(prev_of_export) as *const VkExportMemoryAllocateInfo)
         };
         might_export_to_share = !is_import && orig_exp.handleTypes != 0;
-        unsafe { nvidia_quirks::pnext_set_next(prev_of_export, orig_exp.pNext) };
+        unsafe { pnext::pnext_set_next(prev_of_export, orig_exp.pNext) };
 
         if !is_import && orig_exp.handleTypes != 0 {
             if (orig_exp.handleTypes & VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT as u32) != 0
@@ -275,8 +273,6 @@ pub fn dispatch_allocate_memory(
         property_flags,
         valid_fd_types,
         shm: Mutex::new(shm_backing),
-        allocation_size: alloc_info.allocationSize,
-        memory_type_index: alloc_info.memoryTypeIndex,
         exported: AtomicBool::new(false),
     });
     if !objects.insert(
@@ -399,7 +395,7 @@ pub fn dispatch_get_memory_resource_properties_mesa(
 
     dev.physical_device.mem_type_spoof_bits(&mut props.memoryTypeBits);
     let alloc_size_props = unsafe {
-        nvidia_quirks::find_struct(
+        pnext::find_struct(
             props.pNext,
             VK_STRUCTURE_TYPE_MEMORY_RESOURCE_ALLOCATION_SIZE_PROPERTIES_MESA,
         ) as *mut VkMemoryResourceAllocationSizePropertiesMESA

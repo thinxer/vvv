@@ -29,7 +29,6 @@ pub struct VenusPhysicalDevice {
     pub nv_linear_color_attachment: bool,
     pub memory_properties: VkPhysicalDeviceMemoryProperties,
     pub mem_type_spoof: bool,
-    pub id_properties: VkPhysicalDeviceIDProperties,
     pub host_ptr_props: VkPhysicalDeviceExternalMemoryHostPropertiesEXT,
     pub is_dma_buf_fd_export_supported: bool,
     pub is_opaque_fd_export_supported: bool,
@@ -196,28 +195,21 @@ impl VenusPhysicalDevice {
             }
         }
 
-        // Extra properties (ID + ExternalMemoryHostProperties)
-        let mut id_properties = VkPhysicalDeviceIDProperties {
-            sType: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES,
-            ..Default::default()
-        };
+        // ExternalMemoryHostProperties (only needed when VK_EXT_external_memory_host is supported)
         let mut host_ptr_props = VkPhysicalDeviceExternalMemoryHostPropertiesEXT {
             sType: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_MEMORY_HOST_PROPERTIES_EXT,
             ..Default::default()
         };
-        if let Some(f) = vk.GetPhysicalDeviceProperties2 {
+        if ext_external_memory_host
+            && let Some(f) = vk.GetPhysicalDeviceProperties2
+        {
             let mut props2 = VkPhysicalDeviceProperties2 {
                 sType: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
-                pNext: (&mut id_properties as *mut VkPhysicalDeviceIDProperties).cast(),
+                pNext: (&mut host_ptr_props as *mut VkPhysicalDeviceExternalMemoryHostPropertiesEXT)
+                    .cast(),
                 properties: VkPhysicalDeviceProperties::default(),
             };
-            if ext_external_memory_host {
-                host_ptr_props.pNext = id_properties.pNext;
-                id_properties.pNext =
-                    (&mut host_ptr_props as *mut VkPhysicalDeviceExternalMemoryHostPropertiesEXT).cast();
-            }
             unsafe { f(handle, &mut props2) };
-            id_properties.pNext = ptr::null_mut();
             host_ptr_props.pNext = ptr::null_mut();
         }
 
@@ -246,7 +238,6 @@ impl VenusPhysicalDevice {
             nv_linear_color_attachment,
             memory_properties,
             mem_type_spoof,
-            id_properties,
             host_ptr_props,
             is_dma_buf_fd_export_supported,
             is_opaque_fd_export_supported,
