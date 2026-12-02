@@ -568,6 +568,21 @@ virtualization or remoting, and are not exposed to applications.
         <enum value="298"   name="VK_COMMAND_TYPE_vkCopyMemoryToImageMESA_EXT"/>
         <enum value="335"   name="VK_COMMAND_TYPE_vkWriteSamplerDescriptorMESA_EXT"/>
         <enum value="336"   name="VK_COMMAND_TYPE_vkWriteResourceDescriptorMESA_EXT"/>
+
+        <comment>VVV private Vulkan Video Decode (VK_KHR_video_queue + VK_KHR_video_decode_queue)</comment>
+        <enum value="10000" name="VK_COMMAND_TYPE_vkGetPhysicalDeviceVideoCapabilitiesKHR_EXT"/>
+        <enum value="10001" name="VK_COMMAND_TYPE_vkGetPhysicalDeviceVideoFormatPropertiesKHR_EXT"/>
+        <enum value="10002" name="VK_COMMAND_TYPE_vkCreateVideoSessionKHR_EXT"/>
+        <enum value="10003" name="VK_COMMAND_TYPE_vkDestroyVideoSessionKHR_EXT"/>
+        <enum value="10004" name="VK_COMMAND_TYPE_vkGetVideoSessionMemoryRequirementsKHR_EXT"/>
+        <enum value="10005" name="VK_COMMAND_TYPE_vkBindVideoSessionMemoryKHR_EXT"/>
+        <enum value="10006" name="VK_COMMAND_TYPE_vkCreateVideoSessionParametersKHR_EXT"/>
+        <enum value="10007" name="VK_COMMAND_TYPE_vkUpdateVideoSessionParametersKHR_EXT"/>
+        <enum value="10008" name="VK_COMMAND_TYPE_vkDestroyVideoSessionParametersKHR_EXT"/>
+        <enum value="10009" name="VK_COMMAND_TYPE_vkCmdBeginVideoCodingKHR_EXT"/>
+        <enum value="10010" name="VK_COMMAND_TYPE_vkCmdEndVideoCodingKHR_EXT"/>
+        <enum value="10011" name="VK_COMMAND_TYPE_vkCmdControlVideoCodingKHR_EXT"/>
+        <enum value="10012" name="VK_COMMAND_TYPE_vkCmdDecodeVideoKHR_EXT"/>
     </enums>
 
     <enums name="VkCommandFlagBitsEXT" type="bitmask">

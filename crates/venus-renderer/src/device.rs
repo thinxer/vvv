@@ -2,11 +2,12 @@
 //! and host-copy/descriptor-heap helpers.
 
 use core::ffi::{c_char, c_void};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::CStr;
 use std::ptr;
 use std::sync::{Arc, Mutex};
 
+use crate::cs::TempSlab;
 use crate::generated::info::ExtensionTable;
 use crate::generated::vk_sys::*;
 use crate::generated::wire_commands::*;
@@ -31,12 +32,43 @@ impl VenusDescriptorPool {
 pub struct VenusCommandPool {
     pub id: u64,
     pub cmdbufs: Mutex<HashSet<u64>>,
+    /// Decoded `TempPool` slabs pinned per command buffer until CB/pool reset or free.
+    /// Works around NVIDIA drivers retaining raw `vkCmdDecodeVideoKHR` `pNext` pointers
+    /// until `vkQueueSubmit2`.
+    pub video_temp_slabs: Mutex<HashMap<u64, Vec<Arc<TempSlab>>>>,
 }
 
 impl VenusCommandPool {
     pub fn release_children(&self, objects: &ObjectTable) {
+        self.video_temp_slabs.lock().unwrap().clear();
         let ids: Vec<u64> = self.cmdbufs.lock().unwrap().drain().collect();
         objects.remove_ids(&ids);
+    }
+
+    pub fn retain_cmdbuf_slabs(&self, cb_id: u64, slabs: Vec<Arc<TempSlab>>) {
+        if slabs.is_empty() {
+            return;
+        }
+        self.video_temp_slabs
+            .lock()
+            .unwrap()
+            .entry(cb_id)
+            .or_default()
+            .extend(slabs);
+    }
+
+    pub fn clear_cmdbuf_slabs(&self, cb_id: u64) {
+        let mut map = self.video_temp_slabs.lock().unwrap();
+        if !map.is_empty() {
+            map.remove(&cb_id);
+        }
+    }
+
+    pub fn clear_all_slabs(&self) {
+        let mut map = self.video_temp_slabs.lock().unwrap();
+        if !map.is_empty() {
+            map.clear();
+        }
     }
 }
 
@@ -48,6 +80,8 @@ pub struct VenusDevice {
     pub queues: Mutex<Vec<Arc<VenusQueue>>>,
     pub free_syncs: Mutex<Vec<VkFence>>,
     pub objects: Mutex<HashSet<u64>>,
+    /// Decoded `TempPool` slabs pinned per video session / session-parameters ID until destroy.
+    pub video_obj_slabs: Mutex<HashMap<u64, Vec<Arc<TempSlab>>>>,
 }
 
 unsafe impl Send for VenusDevice {}
@@ -62,6 +96,22 @@ impl VenusDevice {
     #[inline]
     pub fn untrack_object(&self, id: u64) {
         self.objects.lock().unwrap().remove(&id);
+        let mut slabs = self.video_obj_slabs.lock().unwrap();
+        if !slabs.is_empty() {
+            slabs.remove(&id);
+        }
+    }
+
+    pub fn retain_video_obj_slabs(&self, id: u64, slabs: Vec<Arc<TempSlab>>) {
+        if slabs.is_empty() {
+            return;
+        }
+        self.video_obj_slabs
+            .lock()
+            .unwrap()
+            .entry(id)
+            .or_default()
+            .extend(slabs);
     }
 
     pub fn lookup_queue(
@@ -154,6 +204,12 @@ impl VenusDevice {
                 VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR => {
                     if let Some(f) = vk.DestroyAccelerationStructureKHR { f(d, handle, ptr::null()); }
                 }
+                VK_OBJECT_TYPE_VIDEO_SESSION_PARAMETERS_KHR => {
+                    if let Some(f) = vk.DestroyVideoSessionParametersKHR { f(d, handle, ptr::null()); }
+                }
+                VK_OBJECT_TYPE_VIDEO_SESSION_KHR => {
+                    if let Some(f) = vk.DestroyVideoSessionKHR { f(d, handle, ptr::null()); }
+                }
                 _ => {}
             }
         }
@@ -168,10 +224,18 @@ impl VenusDevice {
             unsafe { wait_idle(self.handle) };
         }
         let leaked_ids: Vec<u64> = self.objects.lock().unwrap().drain().collect();
+        let mut deferred_sessions = Vec::new();
         for id in leaked_ids {
             if let Some(entry) = objects.remove_any(id) {
-                self.destroy_child_object(entry.obj_type, entry.handle, entry.payload, objects);
+                if entry.obj_type == VK_OBJECT_TYPE_VIDEO_SESSION_KHR {
+                    deferred_sessions.push(entry);
+                } else {
+                    self.destroy_child_object(entry.obj_type, entry.handle, entry.payload, objects);
+                }
             }
+        }
+        for entry in deferred_sessions {
+            self.destroy_child_object(entry.obj_type, entry.handle, entry.payload, objects);
         }
         let queues: Vec<Arc<VenusQueue>> = self.queues.lock().unwrap().drain(..).collect();
         for q in queues {
@@ -301,6 +365,7 @@ pub fn dispatch_create_device(
         queues: Mutex::new(Vec::new()),
         free_syncs: Mutex::new(Vec::new()),
         objects: Mutex::new(HashSet::new()),
+        video_obj_slabs: Mutex::new(HashMap::new()),
     });
 
     // Create queues (not inserted into ObjectTable until guest vkGetDeviceQueue2).
@@ -438,13 +503,33 @@ pub fn dispatch_create_image(objects: &ObjectTable, args: &mut Cmd_vkCreateImage
         }
     }
 
+    let shifted_plane0_layout = if dev.physical_device.is_nvidia {
+        unsafe { nvidia_quirks::find_explicit_linear_plane0_layout_mut(ci) }
+    } else {
+        None
+    };
+    let shifted_plane0_offset = match shifted_plane0_layout {
+        Some(layout_ptr) => {
+            let off = unsafe { (*layout_ptr).offset };
+            unsafe { (*layout_ptr).offset = 0 };
+            off
+        }
+        None => 0,
+    };
+
     let Some(create_fn) = dev.proc_table.CreateImage else {
+        if let Some(layout_ptr) = shifted_plane0_layout {
+            unsafe { (*layout_ptr).offset = shifted_plane0_offset };
+        }
         return Err(());
     };
     unsafe { vn_replace_vkCreateImage_args_handle(args, objects) };
     let mut host_handle: VkImage = 0;
     args.ret = unsafe { create_fn(args.device, args.pCreateInfo, ptr::null(), &mut host_handle) };
 
+    if let Some(layout_ptr) = shifted_plane0_layout {
+        unsafe { (*layout_ptr).offset = shifted_plane0_offset };
+    }
     if replaced_mod_list {
         unsafe { pnext::pnext_set_next(prev_mod_list, mod_list_ptr.cast()) };
     }
@@ -462,6 +547,7 @@ pub fn dispatch_create_image(objects: &ObjectTable, args: &mut Cmd_vkCreateImage
         ObjectPayload::Image {
             dev_id,
             stripped_nv_linear_usage: strip_usage,
+            shifted_plane0_offset,
         },
     ) {
         if let Some(destroy_fn) = dev.proc_table.DestroyImage {
@@ -849,6 +935,7 @@ pub fn dispatch_create_command_pool(
     let pool = Arc::new(VenusCommandPool {
         id: guest_id,
         cmdbufs: Mutex::new(HashSet::new()),
+        video_temp_slabs: Mutex::new(HashMap::new()),
     });
     if !objects.insert(
         guest_id,
@@ -977,6 +1064,7 @@ pub fn dispatch_free_command_buffers(
     for (cid, info_opt) in to_remove {
         if let Some((_, pid)) = info_opt {
             if let Some(pool) = objects.get_command_pool(pid) {
+                pool.clear_cmdbuf_slabs(cid);
                 pool.cmdbufs.lock().unwrap().remove(&cid);
             }
         }
@@ -1042,6 +1130,64 @@ pub fn dispatch_get_device_buffer_memory_requirements(
     Ok(())
 }
 
+pub fn dispatch_bind_image_memory(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkBindImageMemory,
+) -> Result<(), ()> {
+    let Some(dev) = objects.get_device(args.device as usize as u64) else {
+        return Err(());
+    };
+    let Some(f) = dev.proc_table.BindImageMemory else {
+        return Err(());
+    };
+    let shifted = objects.get_image_shifted_plane0_offset(args.image);
+    unsafe {
+        vn_replace_vkBindImageMemory_args_handle(args, objects);
+        args.ret = f(
+            args.device,
+            args.image,
+            args.memory,
+            args.memoryOffset.saturating_add(shifted),
+        );
+    }
+    Ok(())
+}
+
+pub fn dispatch_bind_image_memory2(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkBindImageMemory2,
+) -> Result<(), ()> {
+    let Some(dev) = objects.get_device(args.device as usize as u64) else {
+        return Err(());
+    };
+    let Some(f) = dev.proc_table.BindImageMemory2 else {
+        return Err(());
+    };
+    let count = args.bindInfoCount as usize;
+    let shifts: Vec<u64> = if count > 0 && !args.pBindInfos.is_null() {
+        (0..count)
+            .map(|i| {
+                let guest_img = unsafe { (*args.pBindInfos.add(i)).image };
+                objects.get_image_shifted_plane0_offset(guest_img)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let any_shifted = shifts.iter().any(|&s| s > 0);
+    unsafe { vn_replace_vkBindImageMemory2_args_handle(args, objects) };
+    if any_shifted {
+        let mut infos = unsafe { std::slice::from_raw_parts(args.pBindInfos, count) }.to_vec();
+        for (info, shift) in infos.iter_mut().zip(shifts.iter()) {
+            info.memoryOffset = info.memoryOffset.saturating_add(*shift);
+        }
+        args.ret = unsafe { f(args.device, args.bindInfoCount, infos.as_ptr()) };
+    } else {
+        args.ret = unsafe { f(args.device, args.bindInfoCount, args.pBindInfos) };
+    }
+    Ok(())
+}
+
 pub fn dispatch_get_image_memory_requirements(
     objects: &ObjectTable,
     args: &mut Cmd_vkGetImageMemoryRequirements,
@@ -1052,9 +1198,14 @@ pub fn dispatch_get_image_memory_requirements(
     let Some(f) = dev.proc_table.GetImageMemoryRequirements else {
         return Err(());
     };
+    let shifted_plane0_offset = objects.get_image_shifted_plane0_offset(args.image);
     unsafe {
         vn_replace_vkGetImageMemoryRequirements_args_handle(args, objects);
         f(args.device, args.image, args.pMemoryRequirements);
+        nvidia_quirks::adjust_mem_reqs_for_omitted_offset(
+            &mut *args.pMemoryRequirements,
+            shifted_plane0_offset,
+        );
         dev.physical_device
             .mem_type_spoof_bits(&mut (*args.pMemoryRequirements).memoryTypeBits);
     }
@@ -1071,9 +1222,18 @@ pub fn dispatch_get_image_memory_requirements2(
     let Some(f) = dev.proc_table.GetImageMemoryRequirements2 else {
         return Err(());
     };
+    let shifted_plane0_offset = if !args.pInfo.is_null() {
+        objects.get_image_shifted_plane0_offset(unsafe { (*args.pInfo).image })
+    } else {
+        0
+    };
     unsafe {
         vn_replace_vkGetImageMemoryRequirements2_args_handle(args, objects);
         f(args.device, args.pInfo, args.pMemoryRequirements);
+        nvidia_quirks::adjust_mem_reqs_for_omitted_offset(
+            &mut (*args.pMemoryRequirements).memoryRequirements,
+            shifted_plane0_offset,
+        );
         dev.physical_device
             .mem_type_spoof_bits(&mut (*args.pMemoryRequirements).memoryRequirements.memoryTypeBits);
     }
@@ -1095,6 +1255,39 @@ pub fn dispatch_get_device_image_memory_requirements(
         f(args.device, args.pInfo, args.pMemoryRequirements);
         dev.physical_device
             .mem_type_spoof_bits(&mut (*args.pMemoryRequirements).memoryRequirements.memoryTypeBits);
+    }
+    Ok(())
+}
+
+pub fn dispatch_get_video_session_memory_requirements_khr(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkGetVideoSessionMemoryRequirementsKHR,
+) -> Result<(), ()> {
+    let Some(dev) = objects.get_device(args.device as usize as u64) else {
+        return Err(());
+    };
+    let Some(f) = dev.proc_table.GetVideoSessionMemoryRequirementsKHR else {
+        return Err(());
+    };
+    unsafe {
+        vn_replace_vkGetVideoSessionMemoryRequirementsKHR_args_handle(args, objects);
+        args.ret = f(
+            args.device,
+            args.videoSession,
+            args.pMemoryRequirementsCount,
+            args.pMemoryRequirements,
+        );
+        if (args.ret == VK_SUCCESS || args.ret == VK_INCOMPLETE)
+            && !args.pMemoryRequirements.is_null()
+            && !args.pMemoryRequirementsCount.is_null()
+        {
+            let count = *args.pMemoryRequirementsCount as usize;
+            for i in 0..count {
+                let req = &mut *args.pMemoryRequirements.add(i);
+                dev.physical_device
+                    .mem_type_spoof_bits(&mut req.memoryRequirements.memoryTypeBits);
+            }
+        }
     }
     Ok(())
 }
@@ -1319,6 +1512,7 @@ mod tests {
             khr_portability_subset: false,
             khr_external_fence_fd: true,
             ext_external_memory_host: false,
+            is_nvidia: false,
             nv_linear_color_attachment: false,
             memory_properties: VkPhysicalDeviceMemoryProperties::default(),
             mem_type_spoof: false,
@@ -1339,6 +1533,7 @@ mod tests {
             queues: Mutex::new(Vec::new()),
             free_syncs: Mutex::new(Vec::new()),
             objects: Mutex::new(HashSet::new()),
+            video_obj_slabs: Mutex::new(HashMap::new()),
         };
 
         let first = dev.alloc_sync_fence().expect("first sync fence");

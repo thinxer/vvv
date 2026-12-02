@@ -694,6 +694,16 @@ impl VenusDispatch for ContextDispatcher {
             self.ctx.set_fatal();
         }
     }
+    fn dispatch_vkBindImageMemory(&mut self, args: &mut Cmd_vkBindImageMemory) {
+        if device::dispatch_bind_image_memory(&self.ctx.objects, args).is_err() {
+            self.ctx.set_fatal();
+        }
+    }
+    fn dispatch_vkBindImageMemory2(&mut self, args: &mut Cmd_vkBindImageMemory2) {
+        if device::dispatch_bind_image_memory2(&self.ctx.objects, args).is_err() {
+            self.ctx.set_fatal();
+        }
+    }
     fn dispatch_vkGetImageMemoryRequirements(
         &mut self,
         args: &mut Cmd_vkGetImageMemoryRequirements,
@@ -715,6 +725,16 @@ impl VenusDispatch for ContextDispatcher {
         args: &mut Cmd_vkGetDeviceImageMemoryRequirements,
     ) {
         if device::dispatch_get_device_image_memory_requirements(&self.ctx.objects, args).is_err()
+        {
+            self.ctx.set_fatal();
+        }
+    }
+    fn dispatch_vkGetVideoSessionMemoryRequirementsKHR(
+        &mut self,
+        args: &mut Cmd_vkGetVideoSessionMemoryRequirementsKHR,
+    ) {
+        if device::dispatch_get_video_session_memory_requirements_khr(&self.ctx.objects, args)
+            .is_err()
         {
             self.ctx.set_fatal();
         }
@@ -897,11 +917,8 @@ impl VenusDispatch for ContextDispatcher {
     }
 
     wire_passthrough!(
-        dispatch_vkBeginCommandBuffer => pass_vkBeginCommandBuffer(Cmd_vkBeginCommandBuffer);
         dispatch_vkBindBufferMemory => pass_vkBindBufferMemory(Cmd_vkBindBufferMemory);
         dispatch_vkBindBufferMemory2 => pass_vkBindBufferMemory2(Cmd_vkBindBufferMemory2);
-        dispatch_vkBindImageMemory => pass_vkBindImageMemory(Cmd_vkBindImageMemory);
-        dispatch_vkBindImageMemory2 => pass_vkBindImageMemory2(Cmd_vkBindImageMemory2);
         dispatch_vkCmdBeginConditionalRenderingEXT => pass_vkCmdBeginConditionalRenderingEXT(Cmd_vkCmdBeginConditionalRenderingEXT);
         dispatch_vkCmdBeginQuery => pass_vkCmdBeginQuery(Cmd_vkCmdBeginQuery);
         dispatch_vkCmdBeginQueryIndexedEXT => pass_vkCmdBeginQueryIndexedEXT(Cmd_vkCmdBeginQueryIndexedEXT);
@@ -1126,8 +1143,6 @@ impl VenusDispatch for ContextDispatcher {
         dispatch_vkGetSemaphoreCounterValue => pass_vkGetSemaphoreCounterValue(Cmd_vkGetSemaphoreCounterValue);
         dispatch_vkMergePipelineCaches => pass_vkMergePipelineCaches(Cmd_vkMergePipelineCaches);
         dispatch_vkRegisterCustomBorderColorEXT => pass_vkRegisterCustomBorderColorEXT(Cmd_vkRegisterCustomBorderColorEXT);
-        dispatch_vkResetCommandBuffer => pass_vkResetCommandBuffer(Cmd_vkResetCommandBuffer);
-        dispatch_vkResetCommandPool => pass_vkResetCommandPool(Cmd_vkResetCommandPool);
         dispatch_vkResetEvent => pass_vkResetEvent(Cmd_vkResetEvent);
         dispatch_vkResetFences => pass_vkResetFences(Cmd_vkResetFences);
         dispatch_vkResetQueryPool => pass_vkResetQueryPool(Cmd_vkResetQueryPool);
@@ -1138,7 +1153,150 @@ impl VenusDispatch for ContextDispatcher {
         dispatch_vkUpdateDescriptorSets => pass_vkUpdateDescriptorSets(Cmd_vkUpdateDescriptorSets);
         dispatch_vkWaitForFences => pass_vkWaitForFences(Cmd_vkWaitForFences);
         dispatch_vkWaitSemaphores => pass_vkWaitSemaphores(Cmd_vkWaitSemaphores);
+        // VVV Vulkan Video decode (opt-in via VK_VVV_venus_video_decode)
+        dispatch_vkGetPhysicalDeviceVideoCapabilitiesKHR => pass_vkGetPhysicalDeviceVideoCapabilitiesKHR(Cmd_vkGetPhysicalDeviceVideoCapabilitiesKHR);
+        dispatch_vkGetPhysicalDeviceVideoFormatPropertiesKHR => pass_vkGetPhysicalDeviceVideoFormatPropertiesKHR(Cmd_vkGetPhysicalDeviceVideoFormatPropertiesKHR);
+        dispatch_vkDestroyVideoSessionKHR => pass_vkDestroyVideoSessionKHR(Cmd_vkDestroyVideoSessionKHR);
+        dispatch_vkBindVideoSessionMemoryKHR => pass_vkBindVideoSessionMemoryKHR(Cmd_vkBindVideoSessionMemoryKHR);
+        dispatch_vkDestroyVideoSessionParametersKHR => pass_vkDestroyVideoSessionParametersKHR(Cmd_vkDestroyVideoSessionParametersKHR);
     );
+
+    fn dispatch_vkCreateVideoSessionKHR(
+        &mut self,
+        dec: &mut CsDecoder,
+        args: &mut Cmd_vkCreateVideoSessionKHR,
+    ) {
+        let dev_id = args.device as usize as u64;
+        let guest_id = unsafe { *args.pVideoSession };
+        crate::generated::passthrough::pass_vkCreateVideoSessionKHR(self, &self.ctx.objects, args);
+        if args.ret == VK_SUCCESS {
+            if let Some(dev) = self.ctx.objects.get_device(dev_id) {
+                dev.retain_video_obj_slabs(guest_id, dec.retain_active_slabs());
+            }
+        }
+    }
+
+    fn dispatch_vkCreateVideoSessionParametersKHR(
+        &mut self,
+        dec: &mut CsDecoder,
+        args: &mut Cmd_vkCreateVideoSessionParametersKHR,
+    ) {
+        let dev_id = args.device as usize as u64;
+        let guest_id = unsafe { *args.pVideoSessionParameters };
+        crate::generated::passthrough::pass_vkCreateVideoSessionParametersKHR(
+            self,
+            &self.ctx.objects,
+            args,
+        );
+        if args.ret == VK_SUCCESS {
+            if let Some(dev) = self.ctx.objects.get_device(dev_id) {
+                dev.retain_video_obj_slabs(guest_id, dec.retain_active_slabs());
+            }
+        }
+    }
+
+    fn dispatch_vkUpdateVideoSessionParametersKHR(
+        &mut self,
+        dec: &mut CsDecoder,
+        args: &mut Cmd_vkUpdateVideoSessionParametersKHR,
+    ) {
+        let dev_id = args.device as usize as u64;
+        let params_id = args.videoSessionParameters;
+        crate::generated::passthrough::pass_vkUpdateVideoSessionParametersKHR(
+            self,
+            &self.ctx.objects,
+            args,
+        );
+        if args.ret == VK_SUCCESS {
+            if let Some(dev) = self.ctx.objects.get_device(dev_id) {
+                dev.retain_video_obj_slabs(params_id, dec.retain_active_slabs());
+            }
+        }
+    }
+
+    fn dispatch_vkBeginCommandBuffer(&mut self, args: &mut Cmd_vkBeginCommandBuffer) {
+        let cb_id = args.commandBuffer as usize as u64;
+        if let Some((_, pid)) = self.ctx.objects.get_command_buffer_info(cb_id) {
+            if let Some(pool) = self.ctx.objects.get_command_pool(pid) {
+                pool.clear_cmdbuf_slabs(cb_id);
+            }
+        }
+        crate::generated::passthrough::pass_vkBeginCommandBuffer(self, &self.ctx.objects, args);
+    }
+
+    fn dispatch_vkResetCommandBuffer(&mut self, args: &mut Cmd_vkResetCommandBuffer) {
+        let cb_id = args.commandBuffer as usize as u64;
+        if let Some((_, pid)) = self.ctx.objects.get_command_buffer_info(cb_id) {
+            if let Some(pool) = self.ctx.objects.get_command_pool(pid) {
+                pool.clear_cmdbuf_slabs(cb_id);
+            }
+        }
+        crate::generated::passthrough::pass_vkResetCommandBuffer(self, &self.ctx.objects, args);
+    }
+
+    fn dispatch_vkResetCommandPool(&mut self, args: &mut Cmd_vkResetCommandPool) {
+        let pool_id = args.commandPool;
+        if let Some(pool) = self.ctx.objects.get_command_pool(pool_id) {
+            pool.clear_all_slabs();
+        }
+        crate::generated::passthrough::pass_vkResetCommandPool(self, &self.ctx.objects, args);
+    }
+
+    fn dispatch_vkCmdBeginVideoCodingKHR(
+        &mut self,
+        dec: &mut CsDecoder,
+        args: &mut Cmd_vkCmdBeginVideoCodingKHR,
+    ) {
+        let cb_id = args.commandBuffer as usize as u64;
+        crate::generated::passthrough::pass_vkCmdBeginVideoCodingKHR(self, &self.ctx.objects, args);
+        if let Some((_, pid)) = self.ctx.objects.get_command_buffer_info(cb_id) {
+            if let Some(pool) = self.ctx.objects.get_command_pool(pid) {
+                pool.retain_cmdbuf_slabs(cb_id, dec.retain_active_slabs());
+            }
+        }
+    }
+
+    fn dispatch_vkCmdControlVideoCodingKHR(
+        &mut self,
+        dec: &mut CsDecoder,
+        args: &mut Cmd_vkCmdControlVideoCodingKHR,
+    ) {
+        let cb_id = args.commandBuffer as usize as u64;
+        crate::generated::passthrough::pass_vkCmdControlVideoCodingKHR(self, &self.ctx.objects, args);
+        if let Some((_, pid)) = self.ctx.objects.get_command_buffer_info(cb_id) {
+            if let Some(pool) = self.ctx.objects.get_command_pool(pid) {
+                pool.retain_cmdbuf_slabs(cb_id, dec.retain_active_slabs());
+            }
+        }
+    }
+
+    fn dispatch_vkCmdDecodeVideoKHR(
+        &mut self,
+        dec: &mut CsDecoder,
+        args: &mut Cmd_vkCmdDecodeVideoKHR,
+    ) {
+        let cb_id = args.commandBuffer as usize as u64;
+        crate::generated::passthrough::pass_vkCmdDecodeVideoKHR(self, &self.ctx.objects, args);
+        if let Some((_, pid)) = self.ctx.objects.get_command_buffer_info(cb_id) {
+            if let Some(pool) = self.ctx.objects.get_command_pool(pid) {
+                pool.retain_cmdbuf_slabs(cb_id, dec.retain_active_slabs());
+            }
+        }
+    }
+
+    fn dispatch_vkCmdEndVideoCodingKHR(
+        &mut self,
+        dec: &mut CsDecoder,
+        args: &mut Cmd_vkCmdEndVideoCodingKHR,
+    ) {
+        let cb_id = args.commandBuffer as usize as u64;
+        crate::generated::passthrough::pass_vkCmdEndVideoCodingKHR(self, &self.ctx.objects, args);
+        if let Some((_, pid)) = self.ctx.objects.get_command_buffer_info(cb_id) {
+            if let Some(pool) = self.ctx.objects.get_command_pool(pid) {
+                pool.retain_cmdbuf_slabs(cb_id, dec.retain_active_slabs());
+            }
+        }
+    }
 
     fatal_dispatch!(
         // Forbidden blocking / legacy calls (`virglrenderer` calls `vkr_context_set_fatal`):
@@ -1508,6 +1666,89 @@ mod tests {
         );
         assert!(ctx.get_fatal());
         assert_eq!(ctx.submit_cmd(&[]), Err(-libc::EINVAL));
+    }
+
+    #[test]
+    fn video_decode_opt_in_gates_video_extensions_from_vanilla_guests() {
+        use std::ptr;
+        use crate::generated::info::is_vvv_video_extension;
+        use crate::instance::VK_VVV_VENUS_VIDEO_DECODE_EXTENSION_NAME;
+
+        // Vanilla guest (enabledExtensionCount = 0) gets video_decode_enabled = false.
+        let ctx_vanilla = VenusContext::new(10, b"vanilla", mock_vulkan(), FenceChannel::in_memory());
+        let mut ci = VkInstanceCreateInfo {
+            sType: VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+            ..Default::default()
+        };
+        let mut inst_handle: VkInstance = 100usize as VkInstance;
+        let mut args = Cmd_vkCreateInstance {
+            pCreateInfo: &ci,
+            pAllocator: ptr::null(),
+            pInstance: &mut inst_handle,
+            ret: VK_ERROR_INITIALIZATION_FAILED,
+        };
+        assert!(instance::dispatch_create_instance(
+            &ctx_vanilla.vulkan,
+            &ctx_vanilla.objects,
+            &ctx_vanilla.sync_queues,
+            &ctx_vanilla.instance,
+            &mut args,
+        )
+        .is_ok());
+        assert_eq!(args.ret, VK_SUCCESS);
+        assert!(!ctx_vanilla.instance.lock().unwrap().as_ref().unwrap().video_decode_enabled);
+        ctx_vanilla.destroy();
+
+        // Patched guest enabling VK_VVV_venus_video_decode gets video_decode_enabled = true.
+        let ctx_video = VenusContext::new(11, b"vvv-video", mock_vulkan(), FenceChannel::in_memory());
+        let ext_ptr = VK_VVV_VENUS_VIDEO_DECODE_EXTENSION_NAME.as_ptr();
+        ci.enabledExtensionCount = 1;
+        ci.ppEnabledExtensionNames = &ext_ptr;
+        let mut inst_handle2: VkInstance = 101usize as VkInstance;
+        let mut args2 = Cmd_vkCreateInstance {
+            pCreateInfo: &ci,
+            pAllocator: ptr::null(),
+            pInstance: &mut inst_handle2,
+            ret: VK_ERROR_INITIALIZATION_FAILED,
+        };
+        assert!(instance::dispatch_create_instance(
+            &ctx_video.vulkan,
+            &ctx_video.objects,
+            &ctx_video.sync_queues,
+            &ctx_video.instance,
+            &mut args2,
+        )
+        .is_ok());
+        assert_eq!(args2.ret, VK_SUCCESS);
+        assert!(ctx_video.instance.lock().unwrap().as_ref().unwrap().video_decode_enabled);
+        ctx_video.destroy();
+
+        // Unknown instance extension is still rejected cleanly.
+        let ctx_bad = VenusContext::new(12, b"bad-ext", mock_vulkan(), FenceChannel::in_memory());
+        let bad_ptr = c"VK_EXT_not_a_real_extension".as_ptr();
+        ci.enabledExtensionCount = 1;
+        ci.ppEnabledExtensionNames = &bad_ptr;
+        let mut inst_handle3: VkInstance = 102usize as VkInstance;
+        let mut args3 = Cmd_vkCreateInstance {
+            pCreateInfo: &ci,
+            pAllocator: ptr::null(),
+            pInstance: &mut inst_handle3,
+            ret: VK_SUCCESS,
+        };
+        assert!(instance::dispatch_create_instance(
+            &ctx_bad.vulkan,
+            &ctx_bad.objects,
+            &ctx_bad.sync_queues,
+            &ctx_bad.instance,
+            &mut args3,
+        )
+        .is_ok());
+        assert_eq!(args3.ret, VK_ERROR_EXTENSION_NOT_PRESENT);
+        ctx_bad.destroy();
+
+        assert!(is_vvv_video_extension("VK_KHR_video_queue"));
+        assert!(is_vvv_video_extension("VK_KHR_video_decode_av1"));
+        assert!(!is_vvv_video_extension("VK_KHR_timeline_semaphore"));
     }
 
     #[test]

@@ -129,6 +129,30 @@ pub fn dispatch_allocate_memory(
                 } else {
                     VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT
                 };
+                if fd_type == BlobFdType::Dmabuf && pd.is_nvidia {
+                    let dmabuf_size = check_fd_seek_size(raw_fd).unwrap_or_else(|| res.size());
+                    if dmabuf_size > alloc_info.allocationSize {
+                        alloc_info.allocationSize = dmabuf_size;
+                    }
+                    // If this import binds to an image whose explicit plane-0 offset was shifted
+                    // to vkBindImageMemory::memoryOffset, drop VkMemoryDedicatedAllocateInfo so
+                    // binding at non-zero memoryOffset remains valid.
+                    let prev_ded = unsafe {
+                        pnext::find_prev_struct(
+                            (alloc_info as *mut VkMemoryAllocateInfo).cast(),
+                            VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
+                        )
+                    };
+                    if !prev_ded.is_null() {
+                        let ded = unsafe {
+                            &*(pnext::pnext_get_next(prev_ded)
+                                as *const VkMemoryDedicatedAllocateInfo)
+                        };
+                        if ded.image != 0 && objects.get_image_shifted_plane0_offset(ded.image) > 0 {
+                            unsafe { pnext::pnext_set_next(prev_ded, ded.pNext) };
+                        }
+                    }
+                }
                 let Ok(duped) = dup_cloexec(raw_fd) else {
                     args.ret = VK_ERROR_INVALID_EXTERNAL_HANDLE;
                     return Ok(());

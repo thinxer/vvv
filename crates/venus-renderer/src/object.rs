@@ -23,7 +23,7 @@ pub enum ObjectPayload {
     Device(Arc<VenusDevice>),
     Queue(Arc<VenusQueue>),
     DeviceMemory(Arc<VenusDeviceMemory>),
-    Image { dev_id: u64, stripped_nv_linear_usage: bool },
+    Image { dev_id: u64, stripped_nv_linear_usage: bool, shifted_plane0_offset: u64 },
     DescriptorPool(Arc<VenusDescriptorPool>),
     CommandPool(Arc<VenusCommandPool>),
     DescriptorSet { dev_id: u64, pool_id: u64 },
@@ -183,6 +183,17 @@ impl ObjectTable {
         }
     }
 
+    pub fn get_image_shifted_plane0_offset(&self, id: u64) -> u64 {
+        match self.map.read().unwrap().get(&id) {
+            Some(ObjectEntry {
+                obj_type,
+                payload: ObjectPayload::Image { shifted_plane0_offset, .. },
+                ..
+            }) if *obj_type == VK_OBJECT_TYPE_IMAGE => *shifted_plane0_offset,
+            _ => 0,
+        }
+    }
+
     pub fn get_descriptor_pool(&self, id: u64) -> Option<Arc<VenusDescriptorPool>> {
         match self.map.read().unwrap().get(&id) {
             Some(ObjectEntry {
@@ -262,6 +273,7 @@ mod tests {
         assert!(tbl.insert(10, VK_OBJECT_TYPE_IMAGE, 0xaaa, ObjectPayload::Image {
             dev_id: 1,
             stripped_nv_linear_usage: true,
+            shifted_plane0_offset: 0,
         }));
         assert!(!tbl.reserve_check(10));
         assert!(!tbl.insert(10, VK_OBJECT_TYPE_IMAGE, 0xbbb, ObjectPayload::Simple { dev_id: 1 }));

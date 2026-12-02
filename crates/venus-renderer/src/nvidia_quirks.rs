@@ -237,6 +237,60 @@ pub fn probe_linear_row_pitch(
     }
 }
 
+/// Find the mutable plane-0 `VkSubresourceLayout` pointer when creating a non-disjoint
+/// single-plane `DRM_FORMAT_MOD_LINEAR` (`0`) image with a non-zero explicit offset via
+/// `VkImageDrmFormatModifierExplicitCreateInfoEXT`.
+///
+/// On NVIDIA 580.x drivers, `vkCreateImage` with `pPlaneLayouts[0].offset > 0` causes
+/// `vkGetImageMemoryRequirements(2)` and `vkGetImageSubresourceLayout` to omit the offset,
+/// AND the texture sampler (`vkCmdBlitImage` / shader sampling) completely ignores
+/// `pPlaneLayouts[0].offset` and samples from offset 0 (causing severe green/magenta chroma
+/// corruption when Mesa Zink imports the UV plane of an NV12 DMA-BUF). Shifting the plane-0
+/// offset to `0` at `vkCreateImage` time and adding it to `vkBindImageMemory(2)::memoryOffset`
+/// fixes both sampling and memory requirements.
+pub unsafe fn find_explicit_linear_plane0_layout_mut(
+    ci: &VkImageCreateInfo,
+) -> Option<*mut VkSubresourceLayout> {
+    if ci.tiling != VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT
+        || (ci.flags & VK_IMAGE_CREATE_DISJOINT_BIT as u32) != 0
+    {
+        return None;
+    }
+    let mod_exp = unsafe {
+        find_struct(
+            ci.pNext,
+            VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
+        ) as *const VkImageDrmFormatModifierExplicitCreateInfoEXT
+    };
+    if mod_exp.is_null() {
+        return None;
+    }
+    let me = unsafe { &*mod_exp };
+    if me.drmFormatModifier == 0
+        && me.drmFormatModifierPlaneCount == 1
+        && !me.pPlaneLayouts.is_null()
+        && unsafe { (*me.pPlaneLayouts).offset } > 0
+    {
+        Some(me.pPlaneLayouts as *mut VkSubresourceLayout)
+    } else {
+        None
+    }
+}
+
+#[inline]
+pub fn adjust_mem_reqs_for_omitted_offset(reqs: &mut VkMemoryRequirements, missing_offset: u64) {
+    if missing_offset == 0 {
+        return;
+    }
+    let sum = reqs.size.saturating_add(missing_offset);
+    let align = reqs.alignment;
+    reqs.size = if align > 1 && align.is_power_of_two() {
+        (sum.saturating_add(align - 1)) & !(align - 1)
+    } else {
+        sum
+    };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,5 +318,65 @@ mod tests {
         assert_eq!(props.driverVersion, v580);
         floor_driver_version_for_dmabuf_wsi(&mut props, true, false);
         assert_eq!(props.driverVersion, v580);
+    }
+
+    #[test]
+    fn explicit_single_plane_offset_detection_and_adjustment() {
+        let plane = VkSubresourceLayout {
+            offset: 983_040,
+            rowPitch: 1280,
+            ..Default::default()
+        };
+        let mod_exp = VkImageDrmFormatModifierExplicitCreateInfoEXT {
+            sType: VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
+            pNext: ptr::null(),
+            drmFormatModifier: 0,
+            drmFormatModifierPlaneCount: 1,
+            pPlaneLayouts: &plane,
+        };
+        let mut ci = VkImageCreateInfo {
+            sType: VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+            pNext: (&mod_exp as *const VkImageDrmFormatModifierExplicitCreateInfoEXT).cast(),
+            tiling: VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
+            ..Default::default()
+        };
+        assert_eq!(
+            unsafe { find_explicit_linear_plane0_layout_mut(&ci).map(|p| (*p).offset) },
+            Some(983_040)
+        );
+
+        // Disjoint images bind each plane separately; do not shift.
+        ci.flags = VK_IMAGE_CREATE_DISJOINT_BIT as u32;
+        assert!(unsafe { find_explicit_linear_plane0_layout_mut(&ci) }.is_none());
+        ci.flags = 0;
+
+        // Multi-plane explicit layouts are not shifted.
+        let mod_exp_2 = VkImageDrmFormatModifierExplicitCreateInfoEXT {
+            drmFormatModifierPlaneCount: 2,
+            ..mod_exp
+        };
+        ci.pNext = (&mod_exp_2 as *const VkImageDrmFormatModifierExplicitCreateInfoEXT).cast();
+        assert!(unsafe { find_explicit_linear_plane0_layout_mut(&ci) }.is_none());
+
+        // Non-linear modifier is not shifted.
+        let mod_exp_tiled = VkImageDrmFormatModifierExplicitCreateInfoEXT {
+            drmFormatModifier: 0x0300_0000_0060_6014,
+            ..mod_exp
+        };
+        ci.pNext = (&mod_exp_tiled as *const VkImageDrmFormatModifierExplicitCreateInfoEXT).cast();
+        assert!(unsafe { find_explicit_linear_plane0_layout_mut(&ci) }.is_none());
+        ci.pNext = (&mod_exp as *const VkImageDrmFormatModifierExplicitCreateInfoEXT).cast();
+
+        // Non-modifier tiling ignored.
+        ci.tiling = VK_IMAGE_TILING_LINEAR;
+        assert!(unsafe { find_explicit_linear_plane0_layout_mut(&ci) }.is_none());
+
+        let mut reqs = VkMemoryRequirements {
+            size: 460_800,
+            alignment: 32,
+            memoryTypeBits: 0xf,
+        };
+        adjust_mem_reqs_for_omitted_offset(&mut reqs, 983_040);
+        assert_eq!(reqs.size, 1_443_840);
     }
 }

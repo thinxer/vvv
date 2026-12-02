@@ -752,7 +752,7 @@ mod tests {
             VK_COMMAND_TYPE_vkEnumerateInstanceExtensionProperties_EXT
         );
         assert_eq!(i32::from_le_bytes(rep[4..8].try_into().unwrap()), VK_SUCCESS);
-        assert_eq!(u32::from_le_bytes(rep[16..20].try_into().unwrap()), 2);
+        assert_eq!(u32::from_le_bytes(rep[16..20].try_into().unwrap()), 3);
 
         // Overflow (tail - cur > buf_size) returns Fatal and sets FATAL bit + ctx fatal.
         unsafe {

@@ -143,6 +143,12 @@ VK_XML_EXTENSION_LIST = [
     'VK_KHR_shader_subgroup_uniform_control_flow',
     'VK_KHR_shader_untyped_pointers',
     'VK_KHR_unified_image_layouts',
+    'VK_KHR_video_decode_av1',
+    'VK_KHR_video_decode_h264',
+    'VK_KHR_video_decode_h265',
+    'VK_KHR_video_decode_queue',
+    'VK_KHR_video_maintenance1',
+    'VK_KHR_video_queue',
     'VK_KHR_workgroup_memory_explicit_layout',
     # EXT extensions
     'VK_EXT_attachment_feedback_loop_dynamic_state',
@@ -225,6 +231,35 @@ VK_XML_EXTENSION_LIST = [
     'VK_NV_compute_shader_derivatives',
     'VK_VALVE_mutable_descriptor_type',
 ]
+
+# VVV private opt-in Vulkan Video decode extensions (gated behind instance opt-in
+# `VK_VVV_venus_video_decode` so vanilla guests remain 100% upstream-compatible).
+VVV_VIDEO_DECODE_EXTENSIONS = {
+    'VK_KHR_video_queue',
+    'VK_KHR_video_decode_queue',
+    'VK_KHR_video_decode_h264',
+    'VK_KHR_video_decode_h265',
+    'VK_KHR_video_decode_av1',
+    'VK_KHR_video_maintenance1',
+}
+
+STD_VIDEO_DECODE_HEADERS = [
+    'vulkan_video_codec_h264std.h',
+    'vulkan_video_codec_h264std_decode.h',
+    'vulkan_video_codec_h265std.h',
+    'vulkan_video_codec_h265std_decode.h',
+    'vulkan_video_codec_av1std.h',
+    'vulkan_video_codec_av1std_decode.h',
+]
+
+STD_VIDEO_PTR_LEN = {
+    ('StdVideoH264SequenceParameterSet', 'pOffsetForRefFrame'): 'num_ref_frames_in_pic_order_cnt_cycle',
+    ('StdVideoH265SequenceParameterSet', 'pShortTermRefPicSet'): 'num_short_term_ref_pic_sets',
+    ('StdVideoAV1TileInfo', 'pMiColStarts'): 'TileCols',
+    ('StdVideoAV1TileInfo', 'pMiRowStarts'): 'TileRows',
+    ('StdVideoAV1TileInfo', 'pWidthInSbsMinus1'): 'TileCols',
+    ('StdVideoAV1TileInfo', 'pHeightInSbsMinus1'): 'TileRows',
+}
 
 # Extensions disabled in vkr_common.c::vkr_extension_table because they are
 # implemented on the guest driver side (or unsupported in renderer).
@@ -388,6 +423,11 @@ TRIVIAL_PASSTHROUGH_NON_CMD = {
     'vkGetAccelerationStructureBuildSizesKHR',
     'vkGetAccelerationStructureDeviceAddressKHR',
     'vkGetDeviceAccelerationStructureCompatibilityKHR',
+    # vkr_video (VVV Vulkan Video decode)
+    'vkGetPhysicalDeviceVideoCapabilitiesKHR',
+    'vkGetPhysicalDeviceVideoFormatPropertiesKHR',
+    'vkBindVideoSessionMemoryKHR',
+    'vkUpdateVideoSessionParametersKHR',
 }
 
 # Standard device object create/destroy helpers generated cleanly from vkr_device_object.json
@@ -410,6 +450,8 @@ STANDARD_SIMPLE_OBJECTS = [
     ('render_pass2', 'VkRenderPass', 'VK_OBJECT_TYPE_RENDER_PASS', 'vkCreateRenderPass2', 'pCreateInfo', 'pRenderPass', None, None),
     ('framebuffer', 'VkFramebuffer', 'VK_OBJECT_TYPE_FRAMEBUFFER', 'vkCreateFramebuffer', 'pCreateInfo', 'pFramebuffer', 'vkDestroyFramebuffer', 'framebuffer'),
     ('acceleration_structure', 'VkAccelerationStructureKHR', 'VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR', 'vkCreateAccelerationStructureKHR', 'pCreateInfo', 'pAccelerationStructure', 'vkDestroyAccelerationStructureKHR', 'accelerationStructure'),
+    ('video_session', 'VkVideoSessionKHR', 'VK_OBJECT_TYPE_VIDEO_SESSION_KHR', 'vkCreateVideoSessionKHR', 'pCreateInfo', 'pVideoSession', 'vkDestroyVideoSessionKHR', 'videoSession'),
+    ('video_session_parameters', 'VkVideoSessionParametersKHR', 'VK_OBJECT_TYPE_VIDEO_SESSION_PARAMETERS_KHR', 'vkCreateVideoSessionParametersKHR', 'pCreateInfo', 'pVideoSessionParameters', 'vkDestroyVideoSessionParametersKHR', 'videoSessionParameters'),
 ]
 
 RUST_KEYWORDS = {
@@ -536,12 +578,115 @@ def compute_vk_xml_version(reg) -> int:
     return (v << 29) | (maj << 22) | (min_ << 12) | pat
 
 
+def parse_std_video_headers(vk_video_dir: Path, reg, vkxml_mod) -> tuple[list[tuple[str, str]], list]:
+    """Parse vendored Khronos vk_video C headers for H.264/H.265/AV1 decode into VkRegistry."""
+    VkType = vkxml_mod.VkType
+    VkVariable = vkxml_mod.VkVariable
+    VkDecl = vkxml_mod.VkDecl
+    VkEnums = vkxml_mod.VkEnums
+
+    consts: list[tuple[str, str]] = []
+    seen_consts: set[str] = set()
+    std_types = []
+
+    def strip_comments(src: str) -> str:
+        src = re.sub(r'/\*.*?\*/', '', src, flags=re.S)
+        src = re.sub(r'//[^\n]*', '', src)
+        return src
+
+    for prim in ('int8_t', 'int16_t', 'uint8_t', 'uint16_t', 'uint32_t', 'int32_t', 'uint64_t', 'int64_t'):
+        pty = VkType._get_type(prim, reg.type_table)
+        if not pty.name:
+            pty.init(prim, VkType.DEFAULT)
+            pty.base = pty
+
+    for hdr in STD_VIDEO_DECODE_HEADERS:
+        raw = strip_comments((vk_video_dir / hdr).read_text(encoding='utf-8'))
+
+        # Numeric #define STD_VIDEO_* constants (used as static array dimensions)
+        for m in re.finditer(r'^\s*#define\s+(STD_VIDEO_[A-Z0-9_]+)\s+((?:0x[0-9A-Fa-f]+|\d+)[Uu]?)\s*$', raw, re.M):
+            name, val = m.group(1), m.group(2)
+            if name not in seen_consts:
+                seen_consts.add(name)
+                consts.append((name, val))
+
+        # typedef enum StdVideo... { ... } StdVideo...;
+        for m in re.finditer(r'typedef\s+enum\s+(StdVideo\w+)\s*\{(.*?)\}\s*\1\s*;', raw, re.S):
+            ename, body = m.group(1), m.group(2)
+            ty = VkType._get_type(ename, reg.type_table)
+            if ty.name is None:
+                ty.init(ename, VkType.ENUM)
+            else:
+                ty.category = VkType.ENUM
+            ty.base = ty
+            ty.enums = VkEnums()
+            ty.requires = None
+            next_val = 0
+            for item in body.split(','):
+                item = item.strip()
+                if not item:
+                    continue
+                if '=' in item:
+                    k, v = [p.strip() for p in item.split('=', 1)]
+                    if v in ty.enums.values:
+                        v = ty.enums.values[v]
+                    ty.enums.values[k] = v
+                    try:
+                        next_val = int(v, 0) + 1
+                    except ValueError:
+                        pass
+                else:
+                    ty.enums.values[item] = str(next_val)
+                    next_val += 1
+            if ty not in std_types:
+                std_types.append(ty)
+
+        # typedef struct StdVideo... { ... } StdVideo...;
+        for m in re.finditer(r'typedef\s+struct\s+(StdVideo\w+)\s*\{(.*?)\}\s*\1\s*;', raw, re.S):
+            sname, body = m.group(1), m.group(2)
+            ty = VkType._get_type(sname, reg.type_table)
+            if ty.name is None:
+                ty.init(sname, VkType.STRUCT)
+            else:
+                ty.category = VkType.STRUCT
+            ty.base = ty
+            ty.requires = None
+            decls = [line.strip() for line in body.split(';') if line.strip()]
+            if all(':' in d for d in decls):
+                # Pure uint32_t bitfield flags struct (all StdVideo*Flags are 4 bytes).
+                ty.attrs['bitfield_u32'] = True
+                bf_var = VkVariable(VkType._get_type('uint32_t', reg.type_table), '_bitfield_0', {})
+                ty.variables = [bf_var]
+                ty.c_variables = [bf_var]
+            else:
+                members = []
+                for d in decls:
+                    decl = VkDecl.from_c(' '.join(d.split()))
+                    mty = VkType._get_type(decl, reg.type_table)
+                    attrs = {}
+                    if mty.is_pointer():
+                        attrs['optional'] = ['true']
+                        len_fld = STD_VIDEO_PTR_LEN.get((sname, decl.name))
+                        if len_fld:
+                            attrs['len_exprs'] = [len_fld]
+                            attrs['len_names'] = [len_fld]
+                    members.append(VkVariable(mty, decl.name, attrs))
+                ty.c_variables = list(members)
+                ty.variables = VkType._sort_struct_members(members)
+            if ty not in std_types:
+                std_types.append(ty)
+
+    return consts, std_types
+
+
 class VenusGen:
     PRIMITIVE_TYPES = {
         'float': ('f32', 'f32', 4),
         'double': ('f64', 'f64', 8),
         'uint8_t': ('u8', 'u8', 1),
+        'int8_t': ('i8', 'i8', 1),
         'uint16_t': ('u16', 'u16', 2),
+        'int16_t': ('i16', 'i16', 2),
         'uint32_t': ('u32', 'u32', 4),
         'uint64_t': ('u64', 'u64', 8),
         'int32_t': ('i32', 'i32', 4),
@@ -576,6 +721,12 @@ class VenusGen:
             ],
         )
         self.api_constants = parse_api_constants(xml_dir / 'vk.xml', vkxml_mod)
+        std_consts, self.std_video_types = parse_std_video_headers(
+            xml_dir.parent / 'include' / 'vk_video',
+            self.reg,
+            vkxml_mod,
+        )
+        self.api_constants.extend(std_consts)
         self.nv_linear_defs = parse_nv_linear_color_attachment_defs(xml_dir / 'vk.xml', vkxml_mod)
 
         self._fixup_registry()
@@ -1229,6 +1380,14 @@ class VenusGen:
         lines.append('    }')
         lines.append('}')
         lines.append('')
+        lines.append('pub fn is_vvv_video_extension(name: &str) -> bool {')
+        lines.append('    matches!(')
+        lines.append('        name,')
+        vvv_video_pats = ' | '.join(f'"{e}"' for e in sorted(VVV_VIDEO_DECODE_EXTENSIONS))
+        lines.append(f'        {vvv_video_pats}')
+        lines.append('    )')
+        lines.append('}')
+        lines.append('')
         return '\n'.join(lines)
 
     # ------------------------------------------------------------------
@@ -1307,7 +1466,9 @@ class VenusGen:
         stem = self._prim_stem(ty_base)
         return {
             'u8': f'{dec_var}.read_u8()',
+            'i8': f'{dec_var}.read_i8()',
             'u16': f'{dec_var}.read_u16()',
+            'i16': f'{dec_var}.read_i16()',
             'u32': f'{dec_var}.read_u32()',
             'i32': f'{dec_var}.read_i32()',
             'f32': f'{dec_var}.read_f32()',
@@ -1320,7 +1481,9 @@ class VenusGen:
         stem = self._prim_stem(ty_base)
         cast_expr = {
             'u8': f'{val_expr} as u8',
+            'i8': f'{val_expr} as i8',
             'u16': f'{val_expr} as u16',
+            'i16': f'{val_expr} as i16',
             'u32': f'{val_expr} as u32',
             'i32': f'{val_expr} as i32',
             'f32': f'{val_expr} as f32',
@@ -2124,12 +2287,25 @@ class VenusGen:
             'vkSeekReplyCommandStreamMESA',
             'vkExecuteCommandStreamsMESA',
         }
+        # Video commands need `dec` to pin decoded TempPool slabs until object/CB
+        # reset or destroy (NVIDIA drivers may retain raw pNext/StdVideo* pointers).
+        decoder_cmds = {
+            'vkCreateVideoSessionKHR',
+            'vkCreateVideoSessionParametersKHR',
+            'vkUpdateVideoSessionParametersKHR',
+            'vkCmdBeginVideoCodingKHR',
+            'vkCmdControlVideoCodingKHR',
+            'vkCmdDecodeVideoKHR',
+            'vkCmdEndVideoCodingKHR',
+        }
         lines.append('pub trait VenusDispatch {')
         lines.append('    fn handle_lookup(&self) -> &dyn HandleLookup;')
         lines.append('    fn set_fatal(&self);')
         for cmd in serial_cmds:
             if cmd.name in transport_cmds:
                 lines.append(f'    fn dispatch_{cmd.name}(&mut self, dec: &mut CsDecoder, enc: &CsEncoder, args: &mut Cmd_{cmd.name});')
+            elif cmd.name in decoder_cmds:
+                lines.append(f'    fn dispatch_{cmd.name}(&mut self, dec: &mut CsDecoder, args: &mut Cmd_{cmd.name});')
             else:
                 lines.append(f'    fn dispatch_{cmd.name}(&mut self, args: &mut Cmd_{cmd.name});')
         lines.append('}')
@@ -2142,6 +2318,8 @@ class VenusGen:
         for cmd in serial_cmds:
             if cmd.name in transport_cmds:
                 lines.append(f'    fn dispatch_{cmd.name}(&mut self, dec: &mut CsDecoder, enc: &CsEncoder, args: &mut Cmd_{cmd.name}) {{ let _ = (dec, enc, args); self.set_fatal(); }}')
+            elif cmd.name in decoder_cmds:
+                lines.append(f'    fn dispatch_{cmd.name}(&mut self, dec: &mut CsDecoder, args: &mut Cmd_{cmd.name}) {{ let _ = (dec, args); self.set_fatal(); }}')
             else:
                 lines.append(f'    fn dispatch_{cmd.name}(&mut self, args: &mut Cmd_{cmd.name}) {{ let _ = args; self.set_fatal(); }}')
         lines.append('}')
@@ -2154,6 +2332,8 @@ class VenusGen:
         for cmd in serial_cmds:
             if cmd.name in transport_cmds:
                 lines.append(f'    fn dispatch_{cmd.name}(&mut self, dec: &mut CsDecoder, enc: &CsEncoder, args: &mut Cmd_{cmd.name}) {{ self.0.dispatch_{cmd.name}(dec, enc, args); }}')
+            elif cmd.name in decoder_cmds:
+                lines.append(f'    fn dispatch_{cmd.name}(&mut self, dec: &mut CsDecoder, args: &mut Cmd_{cmd.name}) {{ self.0.dispatch_{cmd.name}(dec, args); }}')
             else:
                 lines.append(f'    fn dispatch_{cmd.name}(&mut self, args: &mut Cmd_{cmd.name}) {{ self.0.dispatch_{cmd.name}(args); }}')
         lines.append('}')
@@ -2198,6 +2378,8 @@ class VenusGen:
             lines.append('            if !dec.get_fatal() {')
             if cmd.name in transport_cmds:
                 lines.append(f'                ctx.dispatch_{cmd.name}(dec, enc, &mut args);')
+            elif cmd.name in decoder_cmds:
+                lines.append(f'                ctx.dispatch_{cmd.name}(dec, &mut args);')
             else:
                 lines.append(f'                ctx.dispatch_{cmd.name}(&mut args);')
             lines.append('            }')
@@ -2436,11 +2618,14 @@ class VenusGen:
             if ty.name in ('VkBaseInStructure', 'VkBaseOutStructure'):
                 continue
             c_vars = getattr(ty, 'c_variables', ty.variables)
-            field_names = [
-                (v.name, rs_ident(v.name))
-                for v in c_vars
-                if not (v.ty.decor and v.ty.decor.bit_size)
-            ]
+            if ty.attrs.get('bitfield_u32'):
+                field_names = []
+            else:
+                field_names = [
+                    (v.name, rs_ident(v.name))
+                    for v in c_vars
+                    if not (v.ty.decor and v.ty.decor.bit_size)
+                ]
             emit_struct_entry(ty.name, field_names)
         lines.append('];')
         lines.append('')
@@ -2462,6 +2647,634 @@ class VenusGen:
                 f'    ("{scalar}", core::mem::size_of::<{scalar}>(), core::mem::align_of::<{scalar}>()),'
             )
         lines.append('];')
+        lines.append('')
+        return '\n'.join(lines)
+
+    # ------------------------------------------------------------------
+    # Mesa guest C protocol header generator (100% wire-exact with Rust)
+    # ------------------------------------------------------------------
+
+    def _c_len_expr(self, parent_ty, expr: str, prefix: str) -> str:
+        s = expr.strip()
+        if s.isdigit():
+            return s
+        if '][' in s:
+            parts = [p.strip() for p in s.split('][')]
+            return f'({" * ".join(parts)})'
+        vars_found = parent_ty.find_variables(s)
+        if not vars_found:
+            return s
+        vref = f'{prefix}{s}'
+        if vars_found[-1].ty.is_pointer():
+            return f'({vref} ? *{vref} : 0)'
+        return vref
+
+    def _c_type_codec_name(self, ty_base) -> str:
+        VkType = self.vkxml.VkType
+        if ty_base.category == VkType.BITMASK:
+            return ty_base.typedef.name if ty_base.typedef else 'VkFlags'
+        return ty_base.name
+
+    def _c_emit_var(self, mode: str, parent_ty, var, prefix: str, validity: int, indent: str) -> list[str]:
+        """Emit C sizeof/encode/decode for one struct member or command param.
+        mode in ('sizeof', 'encode', 'decode').
+        """
+        VkType = self.vkxml.VkType
+        lines = []
+        vref = f'{prefix}{var.name}'
+
+        if not self.is_serializable(var):
+            assert var.maybe_null()
+            if mode == 'sizeof':
+                lines.append(f'{indent}size += vn_sizeof_simple_pointer({vref});')
+                lines.append(f'{indent}if ({vref}) assert(false);')
+            elif mode == 'encode':
+                lines.append(f'{indent}if (vn_encode_simple_pointer(enc, {vref})) assert(false);')
+            elif mode == 'decode':
+                lines.append(f'{indent}if (vn_decode_simple_pointer(dec)) assert(false);')
+            return lines
+
+        loop_exprs = []
+        if 'wa_require_static_len' not in var.attrs and 'len_exprs' in var.attrs:
+            for e in var.attrs['len_exprs']:
+                loop_exprs.append(('dyn', e))
+        elif var.ty.is_static_array():
+            loop_exprs.append(('static', var.ty.static_array_size()))
+
+        unrolled_expr = None
+        if loop_exprs and var.ty.base.category in (VkType.DEFAULT, VkType.BASETYPE, VkType.ENUM):
+            unrolled_expr = loop_exprs.pop()
+
+        base = var.ty.base
+        cname = self._c_type_codec_name(base)
+
+        def emit_leaf(ptr_expr: str, count_expr: str | None, pad: str) -> list[str]:
+            if validity == 1:
+                return []
+            if unrolled_expr is not None:
+                if base.category == VkType.ENUM:
+                    if mode == 'sizeof':
+                        return [f'{pad}size += vn_sizeof_int32_t_array((const int32_t *)({ptr_expr}), {count_expr});']
+                    if mode == 'encode':
+                        return [f'{pad}vn_encode_int32_t_array(enc, (const int32_t *)({ptr_expr}), {count_expr});']
+                    return [f'{pad}vn_decode_int32_t_array(dec, (int32_t *)({ptr_expr}), {count_expr});']
+                if mode == 'sizeof':
+                    return [f'{pad}size += vn_sizeof_{cname}_array(({ptr_expr}), {count_expr});']
+                if mode == 'encode':
+                    return [f'{pad}vn_encode_{cname}_array(enc, ({ptr_expr}), {count_expr});']
+                return [f'{pad}vn_decode_{cname}_array(dec, ({ptr_expr}), {count_expr});']
+            sfx = '_partial' if (validity == 2 and base.category == VkType.STRUCT) else ''
+            if mode == 'sizeof':
+                return [f'{pad}size += vn_sizeof_{cname}{sfx}({ptr_expr});']
+            if mode == 'encode':
+                return [f'{pad}vn_encode_{cname}{sfx}(enc, {ptr_expr});']
+            return [f'{pad}vn_decode_{cname}(dec, {ptr_expr});']
+
+        # Dynamic array pointer
+        if var.is_dynamic_array():
+            assert len(loop_exprs) <= 1
+            _, expr0 = loop_exprs[0] if loop_exprs else unrolled_expr
+            c_cnt = self._c_len_expr(parent_ty, expr0, prefix)
+            if mode == 'decode':
+                lines.append(f'{indent}if (vn_peek_array_size(dec)) {{')
+                ind = indent + '    '
+                if loop_exprs:
+                    lines.append(f'{ind}const uint32_t iter_count = vn_decode_array_size(dec, {c_cnt});')
+                    lines.append(f'{ind}for (uint32_t i = 0; i < iter_count; i++) {{')
+                    lines.extend(emit_leaf(f'&({vref})[i]', None, ind + '    '))
+                    lines.append(f'{ind}}}')
+                else:
+                    lines.append(f'{ind}const uint32_t array_size = vn_decode_array_size(dec, {c_cnt});')
+                    lines.extend(emit_leaf(vref, 'array_size', ind))
+                lines.append(f'{indent}}} else {{')
+                lines.append(f'{ind}vn_decode_array_size_unchecked(dec);')
+                lines.append(f'{indent}}}')
+            else:
+                lines.append(f'{indent}if ({vref}) {{')
+                ind = indent + '    '
+                if mode == 'sizeof':
+                    lines.append(f'{ind}size += vn_sizeof_array_size({c_cnt});')
+                else:
+                    lines.append(f'{ind}vn_encode_array_size(enc, {c_cnt});')
+                if loop_exprs:
+                    lines.append(f'{ind}for (uint32_t i = 0; i < ({c_cnt}); i++) {{')
+                    lines.extend(emit_leaf(f'&({vref})[i]', None, ind + '    '))
+                    lines.append(f'{ind}}}')
+                else:
+                    lines.extend(emit_leaf(vref, c_cnt, ind))
+                lines.append(f'{indent}}} else {{')
+                if mode == 'sizeof':
+                    lines.append(f'{ind}size += vn_sizeof_array_size(0);')
+                else:
+                    lines.append(f'{ind}vn_encode_array_size(enc, 0);')
+                lines.append(f'{indent}}}')
+            return lines
+
+        # Single pointer
+        if var.ty.is_pointer():
+            if mode == 'sizeof':
+                lines.append(f'{indent}size += vn_sizeof_simple_pointer({vref});')
+                lines.append(f'{indent}if ({vref}) {{')
+                lines.extend(emit_leaf(vref, None, indent + '    '))
+                lines.append(f'{indent}}}')
+            elif mode == 'encode':
+                lines.append(f'{indent}if (vn_encode_simple_pointer(enc, {vref})) {{')
+                lines.extend(emit_leaf(vref, None, indent + '    '))
+                lines.append(f'{indent}}}')
+            else:
+                lines.append(f'{indent}if (vn_decode_simple_pointer(dec)) {{')
+                lines.extend(emit_leaf(vref, None, indent + '    '))
+                lines.append(f'{indent}}}')
+            return lines
+
+        # Static 1D or 2D array
+        if loop_exprs or unrolled_expr is not None:
+            if validity == 1:
+                return lines
+            _, dim = unrolled_expr if unrolled_expr is not None else loop_exprs[0]
+            c_cnt = self._c_len_expr(parent_ty, dim, prefix)
+            is_2d = '][' in dim
+            ptr_cast = f'({("const " if mode != "decode" else "")}{base.name} *)({vref})' if is_2d else vref
+            if mode == 'sizeof':
+                lines.append(f'{indent}size += vn_sizeof_array_size({c_cnt});')
+            elif mode == 'encode':
+                lines.append(f'{indent}vn_encode_array_size(enc, {c_cnt});')
+            else:
+                lines.append(f'{indent}const uint32_t array_size_{var.name} = vn_decode_array_size(dec, {c_cnt});')
+            if unrolled_expr is not None:
+                cnt_arg = f'array_size_{var.name}' if mode == 'decode' else c_cnt
+                lines.extend(emit_leaf(ptr_cast, cnt_arg, indent))
+            else:
+                cnt_arg = f'array_size_{var.name}' if mode == 'decode' else c_cnt
+                lines.append(f'{indent}for (uint32_t i = 0; i < ({cnt_arg}); i++) {{')
+                lines.extend(emit_leaf(f'&({vref})[i]', None, indent + '    '))
+                lines.append(f'{indent}}}')
+            return lines
+
+        # Plain scalar / handle / struct
+        if validity == 1:
+            return lines
+        lines.extend(emit_leaf(f'&({vref})', None, indent))
+        return lines
+
+    def _collect_video_types(self):
+        VkType = self.vkxml.VkType
+        video_exts = [e for e in self.reg.extensions if e.name in VVV_VIDEO_DECODE_EXTENSIONS]
+        video_cmds = []
+        seed_types = []
+        for ext in video_exts:
+            for ty in ext.types:
+                seed_types.append(ty)
+                if ty.category == VkType.COMMAND and ty not in video_cmds:
+                    video_cmds.append(ty)
+
+        # Collect dependency-ordered types strictly owned by video extensions or StdVideo*
+        existing_core = {
+            'VkExtent2D', 'VkOffset2D', 'VkComponentMapping',
+            'VkExtensionProperties', 'VkMemoryRequirements',
+            'VkStructureType', 'VkFormat', 'VkImageType', 'VkImageTiling',
+            'VkResult', 'VkBool32', 'VkFlags', 'VkFlags64', 'VkDeviceSize',
+            'VkPhysicalDevice', 'VkDevice', 'VkCommandBuffer', 'VkBuffer',
+            'VkDeviceMemory', 'VkImageView', 'VkQueryPool',
+            'VkAllocationCallbacks',
+        }
+        ordered = []
+        visited = set()
+
+        def visit(ty):
+            b = ty.base
+            if b in visited or b.category in (VkType.INCLUDE, VkType.DEFINE, VkType.DEFAULT, VkType.FUNCPOINTER):
+                return
+            if b.name in existing_core:
+                return
+            visited.add(b)
+            if b.category == VkType.COMMAND:
+                for v in b.variables:
+                    visit(v.ty)
+            elif b.category in (VkType.STRUCT, VkType.UNION):
+                for v in b.variables:
+                    if not v.is_p_next():
+                        visit(v.ty)
+                # Visit chained pNext structs so their _self helpers are declared before parent _pnext
+                next_tys, _ = self.get_chain(b)
+                for nt in next_tys:
+                    visit(nt)
+            ordered.append(b)
+
+        for s in seed_types:
+            visit(s)
+        for s in self.std_video_types:
+            visit(s)
+
+        handles = [t for t in ordered if t.category == VkType.HANDLE]
+        enums = [t for t in ordered if t.category == VkType.ENUM]
+        structs = [t for t in ordered if t.category == VkType.STRUCT]
+        return handles, enums, structs, video_cmds
+
+    def emit_mesa_video_structs_header(self) -> str:
+        handles, enums, structs, _ = self._collect_video_types()
+        lines = [
+            '/* Generated by vvv/crates/venus-renderer/gen/gen_venus.py — do not edit manually. */',
+            '#ifndef VN_PROTOCOL_DRIVER_VIDEO_STRUCTS_H',
+            '#define VN_PROTOCOL_DRIVER_VIDEO_STRUCTS_H',
+            '',
+            '#include "vn_protocol_driver_handles.h"',
+            '',
+            '/* Additional primitive wire helpers required by StdVideo* structs */',
+            'static inline size_t vn_sizeof_int8_t(const int8_t *val) { assert(sizeof(*val) == 1); return 4; }',
+            'static inline void vn_encode_int8_t(struct vn_cs_encoder *enc, const int8_t *val) { vn_encode(enc, 4, val, sizeof(*val)); }',
+            'static inline void vn_decode_int8_t(struct vn_cs_decoder *dec, int8_t *val) { vn_decode(dec, 4, val, sizeof(*val)); }',
+            'static inline size_t vn_sizeof_int8_t_array(const int8_t *val, uint32_t count) { const size_t sz = sizeof(*val) * count; return (sz + 3) & ~(size_t)3; }',
+            'static inline void vn_encode_int8_t_array(struct vn_cs_encoder *enc, const int8_t *val, uint32_t count) { const size_t sz = sizeof(*val) * count; vn_encode(enc, (sz + 3) & ~(size_t)3, val, sz); }',
+            'static inline void vn_decode_int8_t_array(struct vn_cs_decoder *dec, int8_t *val, uint32_t count) { const size_t sz = sizeof(*val) * count; vn_decode(dec, (sz + 3) & ~(size_t)3, val, sz); }',
+            '',
+            'static inline size_t vn_sizeof_int16_t(const int16_t *val) { assert(sizeof(*val) == 2); return 4; }',
+            'static inline void vn_encode_int16_t(struct vn_cs_encoder *enc, const int16_t *val) { vn_encode(enc, 4, val, sizeof(*val)); }',
+            'static inline void vn_decode_int16_t(struct vn_cs_decoder *dec, int16_t *val) { vn_decode(dec, 4, val, sizeof(*val)); }',
+            'static inline size_t vn_sizeof_int16_t_array(const int16_t *val, uint32_t count) { const size_t sz = sizeof(*val) * count; return (sz + 3) & ~(size_t)3; }',
+            'static inline void vn_encode_int16_t_array(struct vn_cs_encoder *enc, const int16_t *val, uint32_t count) { const size_t sz = sizeof(*val) * count; vn_encode(enc, (sz + 3) & ~(size_t)3, val, sz); }',
+            'static inline void vn_decode_int16_t_array(struct vn_cs_decoder *dec, int16_t *val, uint32_t count) { const size_t sz = sizeof(*val) * count; vn_decode(dec, (sz + 3) & ~(size_t)3, val, sz); }',
+            '',
+            'static inline size_t vn_sizeof_uint16_t_array(const uint16_t *val, uint32_t count) { const size_t sz = sizeof(*val) * count; return (sz + 3) & ~(size_t)3; }',
+            'static inline void vn_encode_uint16_t_array(struct vn_cs_encoder *enc, const uint16_t *val, uint32_t count) { const size_t sz = sizeof(*val) * count; vn_encode(enc, (sz + 3) & ~(size_t)3, val, sz); }',
+            'static inline void vn_decode_uint16_t_array(struct vn_cs_decoder *dec, uint16_t *val, uint32_t count) { const size_t sz = sizeof(*val) * count; vn_decode(dec, (sz + 3) & ~(size_t)3, val, sz); }',
+            '',
+        ]
+
+        # Video Handles
+        for h in handles:
+            ot = h.attrs['c_objtype']
+            lines.append(f'/* handle {h.name} */')
+            lines.append(f'static inline size_t vn_sizeof_{h.name}(const {h.name} *val) {{ return sizeof(uint64_t); }}')
+            lines.append(f'static inline void vn_encode_{h.name}(struct vn_cs_encoder *enc, const {h.name} *val) {{')
+            lines.append(f'    const uint64_t id = vn_cs_handle_load_id((const void **)val, {ot});')
+            lines.append('    vn_encode_uint64_t(enc, &id);')
+            lines.append('}')
+            lines.append(f'static inline void vn_decode_{h.name}(struct vn_cs_decoder *dec, {h.name} *val) {{')
+            lines.append('    uint64_t id;')
+            lines.append('    vn_decode_uint64_t(dec, &id);')
+            lines.append(f'    vn_cs_handle_store_id((void **)val, id, {ot});')
+            lines.append('}')
+            lines.append('')
+
+        # Video & StdVideo Enums (all 32-bit int32_t on wire)
+        for e in enums:
+            lines.append(f'static inline size_t vn_sizeof_{e.name}(const {e.name} *val) {{ return vn_sizeof_int32_t((const int32_t *)val); }}')
+            lines.append(f'static inline void vn_encode_{e.name}(struct vn_cs_encoder *enc, const {e.name} *val) {{ vn_encode_int32_t(enc, (const int32_t *)val); }}')
+            lines.append(f'static inline void vn_decode_{e.name}(struct vn_cs_decoder *dec, {e.name} *val) {{ vn_decode_int32_t(dec, (int32_t *)val); }}')
+        lines.append('')
+
+        # Forward declarations for any chained structs
+        for st in structs:
+            if st.s_type:
+                need_full_enc = not ('need_partial' in st.attrs and 'need_decode' not in st.attrs)
+                lines.append(f'static inline size_t vn_sizeof_{st.name}_self(const {st.name} *val);')
+                if need_full_enc:
+                    lines.append(f'static inline void vn_encode_{st.name}_self(struct vn_cs_encoder *enc, const {st.name} *val);')
+                if 'need_partial' in st.attrs:
+                    lines.append(f'static inline size_t vn_sizeof_{st.name}_self_partial(const {st.name} *val);')
+                    lines.append(f'static inline void vn_encode_{st.name}_self_partial(struct vn_cs_encoder *enc, const {st.name} *val);')
+                    lines.append(f'static inline void vn_decode_{st.name}_self(struct vn_cs_decoder *dec, {st.name} *val);')
+        lines.append('')
+
+        # Struct codecs
+        for st in structs:
+            lines.append(f'/* struct {st.name} */')
+            if st.attrs.get('bitfield_u32'):
+                lines.append(f'static inline size_t vn_sizeof_{st.name}(const {st.name} *val) {{ return sizeof(uint32_t); }}')
+                lines.append(f'static inline void vn_encode_{st.name}(struct vn_cs_encoder *enc, const {st.name} *val) {{')
+                lines.append('    uint32_t raw = 0;')
+                lines.append('    memcpy(&raw, val, sizeof(raw));')
+                lines.append('    vn_encode_uint32_t(enc, &raw);')
+                lines.append('}')
+                lines.append(f'static inline void vn_decode_{st.name}(struct vn_cs_decoder *dec, {st.name} *val) {{')
+                lines.append('    uint32_t raw = 0;')
+                lines.append('    vn_decode_uint32_t(dec, &raw);')
+                lines.append('    memcpy(val, &raw, sizeof(raw));')
+                lines.append('}')
+                lines.append('')
+                continue
+
+            if not st.s_type:
+                # Plain struct (e.g. StdVideo*)
+                lines.append(f'static inline size_t vn_sizeof_{st.name}(const {st.name} *val) {{')
+                lines.append('    size_t size = 0;')
+                for v in st.variables:
+                    lines.extend(self._c_emit_var('sizeof', st, v, 'val->', 0, '    '))
+                lines.append('    return size;')
+                lines.append('}')
+                lines.append(f'static inline void vn_encode_{st.name}(struct vn_cs_encoder *enc, const {st.name} *val) {{')
+                for v in st.variables:
+                    lines.extend(self._c_emit_var('encode', st, v, 'val->', 0, '    '))
+                lines.append('}')
+                lines.append('')
+                continue
+
+            # Chained Vulkan struct (sType + pNext + fields)
+            next_types, _ = self.get_chain(st)
+            # sizeof/encode full
+            lines.append(f'static inline size_t vn_sizeof_{st.name}_pnext(const void *val) {{')
+            if next_types:
+                lines.append('    const VkBaseInStructure *pnext = (const VkBaseInStructure *)val;')
+                lines.append('    size_t size = 0;')
+                lines.append('    while (pnext) {')
+                lines.append('        switch ((int32_t)pnext->sType) {')
+                for nt in next_types:
+                    lines.append(f'        case {nt.s_type}:')
+                    lines.append('            size += vn_sizeof_simple_pointer(pnext);')
+                    lines.append('            size += vn_sizeof_VkStructureType(&pnext->sType);')
+                    lines.append(f'            size += vn_sizeof_{st.name}_pnext(((const {nt.name} *)pnext)->pNext);')
+                    lines.append(f'            size += vn_sizeof_{nt.name}_self((const {nt.name} *)pnext);')
+                    lines.append('            return size;')
+                lines.append('        default: break;')
+                lines.append('        }')
+                lines.append('        pnext = pnext->pNext;')
+                lines.append('    }')
+                lines.append('    return vn_sizeof_simple_pointer(NULL);')
+            else:
+                lines.append('    return vn_sizeof_simple_pointer(NULL);')
+            lines.append('}')
+
+            lines.append(f'static inline size_t vn_sizeof_{st.name}_self(const {st.name} *val) {{')
+            lines.append('    size_t size = 0;')
+            for v in st.variables[2:]:
+                lines.extend(self._c_emit_var('sizeof', st, v, 'val->', 0, '    '))
+            lines.append('    return size;')
+            lines.append('}')
+
+            lines.append(f'static inline size_t vn_sizeof_{st.name}(const {st.name} *val) {{')
+            lines.append('    size_t size = 0;')
+            lines.append('    size += vn_sizeof_VkStructureType(&val->sType);')
+            lines.append(f'    size += vn_sizeof_{st.name}_pnext(val->pNext);')
+            lines.append(f'    size += vn_sizeof_{st.name}_self(val);')
+            lines.append('    return size;')
+            lines.append('}')
+
+            need_full_enc = not ('need_partial' in st.attrs and 'need_decode' not in st.attrs)
+            if need_full_enc:
+                lines.append(f'static inline void vn_encode_{st.name}_pnext(struct vn_cs_encoder *enc, const void *val) {{')
+                if next_types:
+                    lines.append('    const VkBaseInStructure *pnext = (const VkBaseInStructure *)val;')
+                    lines.append('    while (pnext) {')
+                    lines.append('        switch ((int32_t)pnext->sType) {')
+                    for nt in next_types:
+                        lines.append(f'        case {nt.s_type}:')
+                        lines.append('            vn_encode_simple_pointer(enc, pnext);')
+                        lines.append('            vn_encode_VkStructureType(enc, &pnext->sType);')
+                        lines.append(f'            vn_encode_{st.name}_pnext(enc, ((const {nt.name} *)pnext)->pNext);')
+                        lines.append(f'            vn_encode_{nt.name}_self(enc, (const {nt.name} *)pnext);')
+                        lines.append('            return;')
+                    lines.append('        default: break;')
+                    lines.append('        }')
+                    lines.append('        pnext = pnext->pNext;')
+                    lines.append('    }')
+                    lines.append('    vn_encode_simple_pointer(enc, NULL);')
+                else:
+                    lines.append('    vn_encode_simple_pointer(enc, NULL);')
+                lines.append('}')
+
+                lines.append(f'static inline void vn_encode_{st.name}_self(struct vn_cs_encoder *enc, const {st.name} *val) {{')
+                for v in st.variables[2:]:
+                    lines.extend(self._c_emit_var('encode', st, v, 'val->', 0, '    '))
+                lines.append('}')
+
+                lines.append(f'static inline void vn_encode_{st.name}(struct vn_cs_encoder *enc, const {st.name} *val) {{')
+                lines.append(f'    assert(val->sType == {st.s_type});')
+                lines.append(f'    vn_encode_VkStructureType(enc, &(VkStructureType){{ {st.s_type} }});')
+                lines.append(f'    vn_encode_{st.name}_pnext(enc, val->pNext);')
+                lines.append(f'    vn_encode_{st.name}_self(enc, val);')
+                lines.append('}')
+
+            # Partial & decode for output structs
+            if 'need_partial' in st.attrs:
+                lines.append(f'static inline size_t vn_sizeof_{st.name}_pnext_partial(const void *val) {{')
+                if next_types:
+                    lines.append('    const VkBaseInStructure *pnext = (const VkBaseInStructure *)val;')
+                    lines.append('    size_t size = 0;')
+                    lines.append('    while (pnext) {')
+                    lines.append('        switch ((int32_t)pnext->sType) {')
+                    for nt in next_types:
+                        lines.append(f'        case {nt.s_type}:')
+                        lines.append('            size += vn_sizeof_simple_pointer(pnext);')
+                        lines.append('            size += vn_sizeof_VkStructureType(&pnext->sType);')
+                        lines.append(f'            size += vn_sizeof_{st.name}_pnext_partial(((const {nt.name} *)pnext)->pNext);')
+                        lines.append(f'            size += vn_sizeof_{nt.name}_self_partial((const {nt.name} *)pnext);')
+                        lines.append('            return size;')
+                    lines.append('        default: break;')
+                    lines.append('        }')
+                    lines.append('        pnext = pnext->pNext;')
+                    lines.append('    }')
+                    lines.append('    return vn_sizeof_simple_pointer(NULL);')
+                else:
+                    lines.append('    return vn_sizeof_simple_pointer(NULL);')
+                lines.append('}')
+
+                lines.append(f'static inline size_t vn_sizeof_{st.name}_self_partial(const {st.name} *val) {{')
+                lines.append('    size_t size = 0;')
+                for v in st.variables[2:]:
+                    vm = self._get_variable_validity(st, v, False)
+                    lines.extend(self._c_emit_var('sizeof', st, v, 'val->', vm, '    '))
+                lines.append('    return size;')
+                lines.append('}')
+
+                lines.append(f'static inline size_t vn_sizeof_{st.name}_partial(const {st.name} *val) {{')
+                lines.append('    size_t size = 0;')
+                lines.append('    size += vn_sizeof_VkStructureType(&val->sType);')
+                lines.append(f'    size += vn_sizeof_{st.name}_pnext_partial(val->pNext);')
+                lines.append(f'    size += vn_sizeof_{st.name}_self_partial(val);')
+                lines.append('    return size;')
+                lines.append('}')
+
+                lines.append(f'static inline void vn_encode_{st.name}_pnext_partial(struct vn_cs_encoder *enc, const void *val) {{')
+                if next_types:
+                    lines.append('    const VkBaseInStructure *pnext = (const VkBaseInStructure *)val;')
+                    lines.append('    while (pnext) {')
+                    lines.append('        switch ((int32_t)pnext->sType) {')
+                    for nt in next_types:
+                        lines.append(f'        case {nt.s_type}:')
+                        lines.append('            vn_encode_simple_pointer(enc, pnext);')
+                        lines.append('            vn_encode_VkStructureType(enc, &pnext->sType);')
+                        lines.append(f'            vn_encode_{st.name}_pnext_partial(enc, ((const {nt.name} *)pnext)->pNext);')
+                        lines.append(f'            vn_encode_{nt.name}_self_partial(enc, (const {nt.name} *)pnext);')
+                        lines.append('            return;')
+                    lines.append('        default: break;')
+                    lines.append('        }')
+                    lines.append('        pnext = pnext->pNext;')
+                    lines.append('    }')
+                    lines.append('    vn_encode_simple_pointer(enc, NULL);')
+                else:
+                    lines.append('    vn_encode_simple_pointer(enc, NULL);')
+                lines.append('}')
+
+                lines.append(f'static inline void vn_encode_{st.name}_self_partial(struct vn_cs_encoder *enc, const {st.name} *val) {{')
+                for v in st.variables[2:]:
+                    vm = self._get_variable_validity(st, v, False)
+                    lines.extend(self._c_emit_var('encode', st, v, 'val->', vm, '    '))
+                lines.append('}')
+
+                lines.append(f'static inline void vn_encode_{st.name}_partial(struct vn_cs_encoder *enc, const {st.name} *val) {{')
+                lines.append(f'    assert(val->sType == {st.s_type});')
+                lines.append(f'    vn_encode_VkStructureType(enc, &(VkStructureType){{ {st.s_type} }});')
+                lines.append(f'    vn_encode_{st.name}_pnext_partial(enc, val->pNext);')
+                lines.append(f'    vn_encode_{st.name}_self_partial(enc, val);')
+                lines.append('}')
+
+                # decode reply
+                lines.append(f'static inline void vn_decode_{st.name}_pnext(struct vn_cs_decoder *dec, const void *val) {{')
+                if next_types:
+                    lines.append('    VkBaseOutStructure *pnext = (VkBaseOutStructure *)val;')
+                    lines.append('    VkStructureType stype;')
+                    lines.append('    if (!vn_decode_simple_pointer(dec)) return;')
+                    lines.append('    vn_decode_VkStructureType(dec, &stype);')
+                    lines.append('    while (true) {')
+                    lines.append('        assert(pnext);')
+                    lines.append('        if (pnext->sType == stype) break;')
+                    lines.append('        pnext = pnext->pNext;')
+                    lines.append('    }')
+                    lines.append('    switch ((int32_t)pnext->sType) {')
+                    for nt in next_types:
+                        lines.append(f'    case {nt.s_type}:')
+                        lines.append(f'        vn_decode_{st.name}_pnext(dec, (({nt.name} *)pnext)->pNext);')
+                        lines.append(f'        vn_decode_{nt.name}_self(dec, ({nt.name} *)pnext);')
+                        lines.append('        break;')
+                    lines.append('    default: assert(false); break;')
+                    lines.append('    }')
+                else:
+                    lines.append('    if (vn_decode_simple_pointer(dec)) assert(false);')
+                lines.append('}')
+
+                lines.append(f'static inline void vn_decode_{st.name}_self(struct vn_cs_decoder *dec, {st.name} *val) {{')
+                for v in st.variables[2:]:
+                    lines.extend(self._c_emit_var('decode', st, v, 'val->', 0, '    '))
+                lines.append('}')
+
+                lines.append(f'static inline void vn_decode_{st.name}(struct vn_cs_decoder *dec, {st.name} *val) {{')
+                lines.append('    VkStructureType stype;')
+                lines.append('    vn_decode_VkStructureType(dec, &stype);')
+                lines.append(f'    assert(stype == {st.s_type});')
+                lines.append('    assert(val->sType == stype);')
+                lines.append(f'    vn_decode_{st.name}_pnext(dec, val->pNext);')
+                lines.append(f'    vn_decode_{st.name}_self(dec, val);')
+                lines.append('}')
+            lines.append('')
+
+        lines.append('#endif /* VN_PROTOCOL_DRIVER_VIDEO_STRUCTS_H */')
+        lines.append('')
+        return '\n'.join(lines)
+
+    def emit_mesa_video_commands_header(self) -> str:
+        _, _, _, video_cmds = self._collect_video_types()
+        lines = [
+            '/* Generated by vvv/crates/venus-renderer/gen/gen_venus.py — do not edit manually. */',
+            '#ifndef VN_PROTOCOL_DRIVER_VIDEO_H',
+            '#define VN_PROTOCOL_DRIVER_VIDEO_H',
+            '',
+            '#include "vn_ring.h"',
+            '#include "vn_protocol_driver_structs.h"',
+            '',
+        ]
+
+        for cmd in video_cmds:
+            params_c = cmd.c_func_params()
+            args_c = cmd.c_func_args()
+            ret_c = cmd.c_func_ret()
+            ctype = cmd.attrs['c_type']
+
+            # sizeof request
+            lines.append(f'static inline size_t vn_sizeof_{cmd.name}({params_c}) {{')
+            lines.append(f'    const VkCommandTypeEXT cmd_type = {ctype};')
+            lines.append('    const VkFlags cmd_flags = 0;')
+            lines.append('    size_t size = vn_sizeof_VkCommandTypeEXT(&cmd_type) + vn_sizeof_VkFlags(&cmd_flags);')
+            for v in cmd.variables:
+                vm = self._get_variable_validity(cmd, v, 'var_in' in v.attrs)
+                lines.extend(self._c_emit_var('sizeof', cmd, v, '', vm, '    '))
+            lines.append('    return size;')
+            lines.append('}')
+
+            # encode request
+            lines.append(f'static inline void vn_encode_{cmd.name}(struct vn_cs_encoder *enc, VkCommandFlagsEXT cmd_flags, {params_c}) {{')
+            lines.append(f'    const VkCommandTypeEXT cmd_type = {ctype};')
+            lines.append('    vn_encode_VkCommandTypeEXT(enc, &cmd_type);')
+            lines.append('    vn_encode_VkFlags(enc, &cmd_flags);')
+            for v in cmd.variables:
+                vm = self._get_variable_validity(cmd, v, 'var_in' in v.attrs)
+                lines.extend(self._c_emit_var('encode', cmd, v, '', vm, '    '))
+            lines.append('}')
+
+            # sizeof reply
+            lines.append(f'static inline size_t vn_sizeof_{cmd.name}_reply({params_c}) {{')
+            lines.append(f'    const VkCommandTypeEXT cmd_type = {ctype};')
+            lines.append('    size_t size = vn_sizeof_VkCommandTypeEXT(&cmd_type);')
+            if cmd.ret:
+                lines.append(f'    {ret_c} ret;')
+                lines.append(f'    size += vn_sizeof_{ret_c}(&ret);')
+            for v in cmd.variables:
+                if 'var_out' in v.attrs:
+                    lines.extend(self._c_emit_var('sizeof', cmd, v, '', 0, '    '))
+            lines.append('    return size;')
+            lines.append('}')
+
+            # decode reply
+            lines.append(f'static inline {ret_c} vn_decode_{cmd.name}_reply(struct vn_cs_decoder *dec, {params_c}) {{')
+            lines.append('    VkCommandTypeEXT command_type;')
+            lines.append('    vn_decode_VkCommandTypeEXT(dec, &command_type);')
+            lines.append(f'    assert(command_type == {ctype});')
+            if cmd.ret:
+                lines.append(f'    {ret_c} ret;')
+                lines.append(f'    vn_decode_{ret_c}(dec, &ret);')
+            for v in cmd.variables:
+                if 'var_out' in v.attrs:
+                    lines.extend(self._c_emit_var('decode', cmd, v, '', 0, '    '))
+            if cmd.ret:
+                lines.append('    return ret;')
+            lines.append('}')
+
+            if not cmd.name.startswith('vkCmd'):
+                # vn_submit_*
+                lines.append(f'static inline void vn_submit_{cmd.name}(struct vn_ring *vn_ring, VkCommandFlagsEXT cmd_flags, {params_c}, struct vn_ring_submit_command *submit) {{')
+                lines.append('    uint8_t local_cmd_data[VN_SUBMIT_LOCAL_CMD_SIZE];')
+                lines.append('    void *cmd_data = local_cmd_data;')
+                lines.append(f'    size_t cmd_size = vn_sizeof_{cmd.name}({args_c});')
+                lines.append('    if (cmd_size > sizeof(local_cmd_data)) {')
+                lines.append('        cmd_data = malloc(cmd_size);')
+                lines.append('        if (!cmd_data) cmd_size = 0;')
+                lines.append('    }')
+                lines.append(f'    const size_t reply_size = (cmd_flags & VK_COMMAND_GENERATE_REPLY_BIT_EXT) ? vn_sizeof_{cmd.name}_reply({args_c}) : 0;')
+                lines.append('    struct vn_cs_encoder *enc = vn_ring_submit_command_init(vn_ring, submit, cmd_data, cmd_size, reply_size);')
+                lines.append('    if (cmd_size) {')
+                lines.append(f'        vn_encode_{cmd.name}(enc, cmd_flags, {args_c});')
+                lines.append('        vn_ring_submit_command(vn_ring, submit);')
+                lines.append('        if (cmd_data != local_cmd_data) free(cmd_data);')
+                lines.append('    }')
+                lines.append('}')
+
+                # vn_call_*
+                lines.append(f'static inline {ret_c} vn_call_{cmd.name}(struct vn_ring *vn_ring, {params_c}) {{')
+                lines.append('    VN_TRACE_FUNC();')
+                lines.append('    struct vn_ring_submit_command submit;')
+                lines.append(f'    vn_submit_{cmd.name}(vn_ring, VK_COMMAND_GENERATE_REPLY_BIT_EXT, {args_c}, &submit);')
+                lines.append('    struct vn_cs_decoder *dec = vn_ring_get_command_reply(vn_ring, &submit);')
+                lines.append('    if (dec) {')
+                if cmd.ret:
+                    lines.append(f'        const {ret_c} ret = vn_decode_{cmd.name}_reply(dec, {args_c});')
+                    lines.append('        vn_ring_free_command_reply(vn_ring, &submit);')
+                    lines.append('        return ret;')
+                else:
+                    lines.append(f'        vn_decode_{cmd.name}_reply(dec, {args_c});')
+                    lines.append('        vn_ring_free_command_reply(vn_ring, &submit);')
+                lines.append('    }')
+                if cmd.ret:
+                    lines.append('    return VK_ERROR_OUT_OF_HOST_MEMORY;')
+                lines.append('}')
+
+                # vn_async_*
+                lines.append(f'static inline void vn_async_{cmd.name}(struct vn_ring *vn_ring, {params_c}) {{')
+                lines.append('    struct vn_ring_submit_command submit;')
+                lines.append(f'    vn_submit_{cmd.name}(vn_ring, 0, {args_c}, &submit);')
+                lines.append('}')
+            lines.append('')
+
+        lines.append('#endif /* VN_PROTOCOL_DRIVER_VIDEO_H */')
         lines.append('')
         return '\n'.join(lines)
 
@@ -2493,6 +3306,8 @@ EXTRA_WIRE_ROOTS = (
     'vn_encode_VkHostAddressRangeEXT',
     'vn_encode_VkInstanceCreateInfo',
     'vn_encode_VkPhysicalDeviceProperties2',
+    'vn_encode_VkVideoDecodeInfoKHR',
+    'vn_encode_VkVideoSessionParametersCreateInfoKHR',
     'vn_decode_VkClearColorValue_temp',
     'vn_decode_VkClearValue_temp',
     'vn_decode_VkDrmFormatModifierPropertiesListEXT_temp',
@@ -2502,6 +3317,9 @@ EXTRA_WIRE_ROOTS = (
     'vn_decode_VkPhysicalDeviceGroupProperties_partial_temp',
     'vn_decode_VkPhysicalDeviceMemoryProperties_partial_temp',
     'vn_decode_VkPhysicalDeviceProperties2_temp',
+    'vn_decode_VkVideoDecodeInfoKHR_temp',
+    'vn_decode_VkVideoSessionParametersCreateInfoKHR_temp',
+    'vn_replace_VkVideoDecodeInfoKHR_handle',
 )
 
 _FN_START_RE = re.compile(r'^(?:#\[inline\]\s*)?pub\s+unsafe\s+fn\s+(vn_(?:encode|decode|replace)_[A-Za-z0-9_]+)\b')
@@ -2583,6 +3401,12 @@ def main():
         action='store_true',
         help='Verify generated files match disk without writing',
     )
+    parser.add_argument(
+        '--emit-mesa-video-dir',
+        type=Path,
+        default=None,
+        help='Optional directory to emit Mesa C video protocol headers into',
+    )
     args = parser.parse_args()
 
     sys.path.insert(0, str(args.venus_protocol_dir))
@@ -2590,6 +3414,15 @@ def main():
     PatchVkXml.install(vkxml)
 
     gen = VenusGen(vkxml, args.venus_protocol_dir / 'xmls')
+
+    if args.emit_mesa_video_dir is not None:
+        args.emit_mesa_video_dir.mkdir(parents=True, exist_ok=True)
+        structs_hdr = args.emit_mesa_video_dir / 'vn_protocol_driver_video_structs.h'
+        cmds_hdr = args.emit_mesa_video_dir / 'vn_protocol_driver_video.h'
+        structs_hdr.write_text(gen.emit_mesa_video_structs_header(), encoding='utf-8')
+        cmds_hdr.write_text(gen.emit_mesa_video_commands_header(), encoding='utf-8')
+        print(f'Emitted Mesa video protocol headers into {args.emit_mesa_video_dir}.')
+        return
 
     wire_commands = gen.emit_wire_commands()
     passthrough = gen.emit_passthrough()

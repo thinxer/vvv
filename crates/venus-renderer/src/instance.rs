@@ -1,6 +1,6 @@
 //! Vulkan instance lifecycle and global/instance queries.
 
-use core::ffi::c_char;
+use core::ffi::{c_char, CStr};
 use std::ptr;
 use std::sync::{Arc, Mutex};
 
@@ -13,6 +13,8 @@ use crate::queue::VenusQueue;
 use crate::vulkan::VulkanLibrary;
 
 pub const VKR_MAX_API_VERSION: u32 = VK_API_VERSION_1_4;
+pub const VK_VVV_VENUS_VIDEO_DECODE_EXTENSION_NAME: &CStr = c"VK_VVV_venus_video_decode";
+pub const VK_VVV_VENUS_VIDEO_DECODE_SPEC_VERSION: u32 = 1;
 
 #[inline]
 pub fn api_version_cap_minor(version: u32, cap: u32) -> u32 {
@@ -29,6 +31,7 @@ pub struct VenusInstance {
     pub id: u64,
     pub handle: VkInstance,
     pub api_version: u32,
+    pub video_decode_enabled: bool,
     pub gipa: PFN_vkGetInstanceProcAddr,
     pub proc_table: InstanceProcTable,
     pub phys_handles: Mutex<Vec<VkPhysicalDevice>>,
@@ -114,7 +117,11 @@ pub fn dispatch_enumerate_instance_version(
 pub fn dispatch_enumerate_instance_extension_properties(
     args: &mut Cmd_vkEnumerateInstanceExtensionProperties,
 ) {
-    let names = [c"VK_EXT_command_serialization", c"VK_MESA_venus_protocol"];
+    let names = [
+        c"VK_EXT_command_serialization",
+        c"VK_MESA_venus_protocol",
+        VK_VVV_VENUS_VIDEO_DECODE_EXTENSION_NAME,
+    ];
     let count_ref = unsafe { &mut *args.pPropertyCount };
     if args.pProperties.is_null() {
         *count_ref = names.len() as u32;
@@ -128,8 +135,12 @@ pub fn dispatch_enumerate_instance_extension_properties(
         for (j, &b) in bytes.iter().enumerate() {
             prop.extensionName[j] = b as c_char;
         }
-        let name_str = c_name.to_str().unwrap_or("");
-        prop.specVersion = vkr_extension_get_spec_version(name_str);
+        prop.specVersion = if *c_name == VK_VVV_VENUS_VIDEO_DECODE_EXTENSION_NAME {
+            VK_VVV_VENUS_VIDEO_DECODE_SPEC_VERSION
+        } else {
+            let name_str = c_name.to_str().unwrap_or("");
+            vkr_extension_get_spec_version(name_str)
+        };
         unsafe { *args.pProperties.add(i) = prop };
     }
     *count_ref = count as u32;
@@ -155,9 +166,26 @@ pub fn dispatch_create_instance(
         args.ret = VK_ERROR_LAYER_NOT_PRESENT;
         return Ok(());
     }
+    let mut video_decode_enabled = false;
     if orig_ci.enabledExtensionCount != 0 {
-        args.ret = VK_ERROR_EXTENSION_NOT_PRESENT;
-        return Ok(());
+        if orig_ci.ppEnabledExtensionNames.is_null() {
+            args.ret = VK_ERROR_EXTENSION_NOT_PRESENT;
+            return Ok(());
+        }
+        for i in 0..orig_ci.enabledExtensionCount as usize {
+            let ext_ptr = unsafe { *orig_ci.ppEnabledExtensionNames.add(i) };
+            if ext_ptr.is_null() {
+                args.ret = VK_ERROR_EXTENSION_NOT_PRESENT;
+                return Ok(());
+            }
+            let ext_cstr = unsafe { CStr::from_ptr(ext_ptr) };
+            if ext_cstr == VK_VVV_VENUS_VIDEO_DECODE_EXTENSION_NAME {
+                video_decode_enabled = true;
+            } else {
+                args.ret = VK_ERROR_EXTENSION_NOT_PRESENT;
+                return Ok(());
+            }
+        }
     }
 
     let mut host_inst_ver = 0u32;
@@ -219,6 +247,7 @@ pub fn dispatch_create_instance(
         id: guest_id,
         handle: host_handle,
         api_version: app_info.apiVersion,
+        video_decode_enabled,
         gipa: vulkan.get_instance_proc_addr,
         proc_table,
         phys_handles: Mutex::new(Vec::new()),

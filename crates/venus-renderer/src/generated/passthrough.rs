@@ -52,6 +52,13 @@ pub fn pass_vkBindImageMemory2(host: &impl PassthroughHost, lookup: &dyn HandleL
     unsafe { vn_replace_vkBindImageMemory2_args_handle(args, lookup); }
     args.ret = unsafe { f(args.device, args.bindInfoCount, args.pBindInfos) };
 }
+pub fn pass_vkBindVideoSessionMemoryKHR(host: &impl PassthroughHost, lookup: &dyn HandleLookup, args: &mut Cmd_vkBindVideoSessionMemoryKHR) {
+    let id = args.device as usize as u64;
+    let Some((_, vk)) = host.dev_procs_for_device_id(id) else { host.set_fatal(); return; };
+    let Some(f) = vk.BindVideoSessionMemoryKHR else { host.set_fatal(); return; };
+    unsafe { vn_replace_vkBindVideoSessionMemoryKHR_args_handle(args, lookup); }
+    args.ret = unsafe { f(args.device, args.videoSession, args.bindSessionMemoryInfoCount, args.pBindSessionMemoryInfos) };
+}
 pub fn pass_vkCmdBeginConditionalRenderingEXT(host: &impl PassthroughHost, lookup: &dyn HandleLookup, args: &mut Cmd_vkCmdBeginConditionalRenderingEXT) {
     let id = args.commandBuffer as usize as u64;
     let Some(vk) = host.dev_procs_for_cmdbuf_id(id) else { host.set_fatal(); return; };
@@ -100,6 +107,13 @@ pub fn pass_vkCmdBeginTransformFeedbackEXT(host: &impl PassthroughHost, lookup: 
     let Some(f) = vk.CmdBeginTransformFeedbackEXT else { host.set_fatal(); return; };
     unsafe { vn_replace_vkCmdBeginTransformFeedbackEXT_args_handle(args, lookup); }
     unsafe { f(args.commandBuffer, args.firstCounterBuffer, args.counterBufferCount, args.pCounterBuffers, args.pCounterBufferOffsets); }
+}
+pub fn pass_vkCmdBeginVideoCodingKHR(host: &impl PassthroughHost, lookup: &dyn HandleLookup, args: &mut Cmd_vkCmdBeginVideoCodingKHR) {
+    let id = args.commandBuffer as usize as u64;
+    let Some(vk) = host.dev_procs_for_cmdbuf_id(id) else { host.set_fatal(); return; };
+    let Some(f) = vk.CmdBeginVideoCodingKHR else { host.set_fatal(); return; };
+    unsafe { vn_replace_vkCmdBeginVideoCodingKHR_args_handle(args, lookup); }
+    unsafe { f(args.commandBuffer, args.pBeginInfo); }
 }
 pub fn pass_vkCmdBindDescriptorSets(host: &impl PassthroughHost, lookup: &dyn HandleLookup, args: &mut Cmd_vkCmdBindDescriptorSets) {
     let id = args.commandBuffer as usize as u64;
@@ -220,6 +234,13 @@ pub fn pass_vkCmdClearDepthStencilImage(host: &impl PassthroughHost, lookup: &dy
     unsafe { vn_replace_vkCmdClearDepthStencilImage_args_handle(args, lookup); }
     unsafe { f(args.commandBuffer, args.image, args.imageLayout, args.pDepthStencil, args.rangeCount, args.pRanges); }
 }
+pub fn pass_vkCmdControlVideoCodingKHR(host: &impl PassthroughHost, lookup: &dyn HandleLookup, args: &mut Cmd_vkCmdControlVideoCodingKHR) {
+    let id = args.commandBuffer as usize as u64;
+    let Some(vk) = host.dev_procs_for_cmdbuf_id(id) else { host.set_fatal(); return; };
+    let Some(f) = vk.CmdControlVideoCodingKHR else { host.set_fatal(); return; };
+    unsafe { vn_replace_vkCmdControlVideoCodingKHR_args_handle(args, lookup); }
+    unsafe { f(args.commandBuffer, args.pCodingControlInfo); }
+}
 pub fn pass_vkCmdCopyAccelerationStructureKHR(host: &impl PassthroughHost, lookup: &dyn HandleLookup, args: &mut Cmd_vkCmdCopyAccelerationStructureKHR) {
     let id = args.commandBuffer as usize as u64;
     let Some(vk) = host.dev_procs_for_cmdbuf_id(id) else { host.set_fatal(); return; };
@@ -303,6 +324,13 @@ pub fn pass_vkCmdCopyQueryPoolResults(host: &impl PassthroughHost, lookup: &dyn 
     let Some(f) = vk.CmdCopyQueryPoolResults else { host.set_fatal(); return; };
     unsafe { vn_replace_vkCmdCopyQueryPoolResults_args_handle(args, lookup); }
     unsafe { f(args.commandBuffer, args.queryPool, args.firstQuery, args.queryCount, args.dstBuffer, args.dstOffset, args.stride, args.flags); }
+}
+pub fn pass_vkCmdDecodeVideoKHR(host: &impl PassthroughHost, lookup: &dyn HandleLookup, args: &mut Cmd_vkCmdDecodeVideoKHR) {
+    let id = args.commandBuffer as usize as u64;
+    let Some(vk) = host.dev_procs_for_cmdbuf_id(id) else { host.set_fatal(); return; };
+    let Some(f) = vk.CmdDecodeVideoKHR else { host.set_fatal(); return; };
+    unsafe { vn_replace_vkCmdDecodeVideoKHR_args_handle(args, lookup); }
+    unsafe { f(args.commandBuffer, args.pDecodeInfo); }
 }
 pub fn pass_vkCmdDispatch(host: &impl PassthroughHost, lookup: &dyn HandleLookup, args: &mut Cmd_vkCmdDispatch) {
     let id = args.commandBuffer as usize as u64;
@@ -464,6 +492,13 @@ pub fn pass_vkCmdEndTransformFeedbackEXT(host: &impl PassthroughHost, lookup: &d
     let Some(f) = vk.CmdEndTransformFeedbackEXT else { host.set_fatal(); return; };
     unsafe { vn_replace_vkCmdEndTransformFeedbackEXT_args_handle(args, lookup); }
     unsafe { f(args.commandBuffer, args.firstCounterBuffer, args.counterBufferCount, args.pCounterBuffers, args.pCounterBufferOffsets); }
+}
+pub fn pass_vkCmdEndVideoCodingKHR(host: &impl PassthroughHost, lookup: &dyn HandleLookup, args: &mut Cmd_vkCmdEndVideoCodingKHR) {
+    let id = args.commandBuffer as usize as u64;
+    let Some(vk) = host.dev_procs_for_cmdbuf_id(id) else { host.set_fatal(); return; };
+    let Some(f) = vk.CmdEndVideoCodingKHR else { host.set_fatal(); return; };
+    unsafe { vn_replace_vkCmdEndVideoCodingKHR_args_handle(args, lookup); }
+    unsafe { f(args.commandBuffer, args.pEndCodingInfo); }
 }
 pub fn pass_vkCmdExecuteCommands(host: &impl PassthroughHost, lookup: &dyn HandleLookup, args: &mut Cmd_vkCmdExecuteCommands) {
     let id = args.commandBuffer as usize as u64;
@@ -1305,6 +1340,20 @@ pub fn pass_vkGetPhysicalDeviceSparseImageFormatProperties2(host: &impl Passthro
     unsafe { vn_replace_vkGetPhysicalDeviceSparseImageFormatProperties2_args_handle(args, lookup); }
     unsafe { f(args.physicalDevice, args.pFormatInfo, args.pPropertyCount, args.pProperties); }
 }
+pub fn pass_vkGetPhysicalDeviceVideoCapabilitiesKHR(host: &impl PassthroughHost, lookup: &dyn HandleLookup, args: &mut Cmd_vkGetPhysicalDeviceVideoCapabilitiesKHR) {
+    let id = args.physicalDevice as usize as u64;
+    let Some(vk) = host.phys_procs_for_id(id) else { host.set_fatal(); return; };
+    let Some(f) = vk.GetPhysicalDeviceVideoCapabilitiesKHR else { host.set_fatal(); return; };
+    unsafe { vn_replace_vkGetPhysicalDeviceVideoCapabilitiesKHR_args_handle(args, lookup); }
+    args.ret = unsafe { f(args.physicalDevice, args.pVideoProfile, args.pCapabilities) };
+}
+pub fn pass_vkGetPhysicalDeviceVideoFormatPropertiesKHR(host: &impl PassthroughHost, lookup: &dyn HandleLookup, args: &mut Cmd_vkGetPhysicalDeviceVideoFormatPropertiesKHR) {
+    let id = args.physicalDevice as usize as u64;
+    let Some(vk) = host.phys_procs_for_id(id) else { host.set_fatal(); return; };
+    let Some(f) = vk.GetPhysicalDeviceVideoFormatPropertiesKHR else { host.set_fatal(); return; };
+    unsafe { vn_replace_vkGetPhysicalDeviceVideoFormatPropertiesKHR_args_handle(args, lookup); }
+    args.ret = unsafe { f(args.physicalDevice, args.pVideoFormatInfo, args.pVideoFormatPropertyCount, args.pVideoFormatProperties) };
+}
 pub fn pass_vkGetPipelineCacheData(host: &impl PassthroughHost, lookup: &dyn HandleLookup, args: &mut Cmd_vkGetPipelineCacheData) {
     let id = args.device as usize as u64;
     let Some((_, vk)) = host.dev_procs_for_device_id(id) else { host.set_fatal(); return; };
@@ -1444,6 +1493,13 @@ pub fn pass_vkUpdateDescriptorSets(host: &impl PassthroughHost, lookup: &dyn Han
     let Some(f) = vk.UpdateDescriptorSets else { host.set_fatal(); return; };
     unsafe { vn_replace_vkUpdateDescriptorSets_args_handle(args, lookup); }
     unsafe { f(args.device, args.descriptorWriteCount, args.pDescriptorWrites, args.descriptorCopyCount, args.pDescriptorCopies); }
+}
+pub fn pass_vkUpdateVideoSessionParametersKHR(host: &impl PassthroughHost, lookup: &dyn HandleLookup, args: &mut Cmd_vkUpdateVideoSessionParametersKHR) {
+    let id = args.device as usize as u64;
+    let Some((_, vk)) = host.dev_procs_for_device_id(id) else { host.set_fatal(); return; };
+    let Some(f) = vk.UpdateVideoSessionParametersKHR else { host.set_fatal(); return; };
+    unsafe { vn_replace_vkUpdateVideoSessionParametersKHR_args_handle(args, lookup); }
+    args.ret = unsafe { f(args.device, args.videoSessionParameters, args.pUpdateInfo) };
 }
 pub fn pass_vkWaitForFences(host: &impl PassthroughHost, lookup: &dyn HandleLookup, args: &mut Cmd_vkWaitForFences) {
     let id = args.device as usize as u64;
@@ -1816,6 +1872,52 @@ pub fn pass_vkDestroyAccelerationStructureKHR(host: &impl PassthroughHost, looku
     unsafe { vn_replace_vkDestroyAccelerationStructureKHR_args_handle(args, lookup); }
     unsafe { f(args.device, args.accelerationStructure, core::ptr::null()); }
     let _ = host.destroy_simple_object(VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR, obj_id);
+}
+pub fn pass_vkCreateVideoSessionKHR(host: &impl PassthroughHost, lookup: &dyn HandleLookup, args: &mut Cmd_vkCreateVideoSessionKHR) {
+    let dev_id = args.device as usize as u64;
+    let Some((_, vk)) = host.dev_procs_for_device_id(dev_id) else { host.set_fatal(); return; };
+    let Some(f) = vk.CreateVideoSessionKHR else { host.set_fatal(); return; };
+    let guest_id = unsafe { *args.pVideoSession };
+    if !host.object_table().reserve_check(guest_id) { host.set_fatal(); return; }
+    unsafe { vn_replace_vkCreateVideoSessionKHR_args_handle(args, lookup); }
+    let mut host_handle: u64 = 0;
+    args.ret = unsafe { f(args.device, args.pCreateInfo, core::ptr::null(), &mut host_handle) };
+    if args.ret != VK_SUCCESS { return; }
+    if !host.alloc_simple_object(VK_OBJECT_TYPE_VIDEO_SESSION_KHR, guest_id, host_handle, dev_id) { host.set_fatal(); }
+}
+pub fn pass_vkDestroyVideoSessionKHR(host: &impl PassthroughHost, lookup: &dyn HandleLookup, args: &mut Cmd_vkDestroyVideoSessionKHR) {
+    let dev_id = args.device as usize as u64;
+    let Some((_, vk)) = host.dev_procs_for_device_id(dev_id) else { host.set_fatal(); return; };
+    let Some(f) = vk.DestroyVideoSessionKHR else { host.set_fatal(); return; };
+    let obj_id = args.videoSession;
+    if obj_id == 0 { return; }
+    if !host.object_table().has_type(obj_id, VK_OBJECT_TYPE_VIDEO_SESSION_KHR) { return; }
+    unsafe { vn_replace_vkDestroyVideoSessionKHR_args_handle(args, lookup); }
+    unsafe { f(args.device, args.videoSession, core::ptr::null()); }
+    let _ = host.destroy_simple_object(VK_OBJECT_TYPE_VIDEO_SESSION_KHR, obj_id);
+}
+pub fn pass_vkCreateVideoSessionParametersKHR(host: &impl PassthroughHost, lookup: &dyn HandleLookup, args: &mut Cmd_vkCreateVideoSessionParametersKHR) {
+    let dev_id = args.device as usize as u64;
+    let Some((_, vk)) = host.dev_procs_for_device_id(dev_id) else { host.set_fatal(); return; };
+    let Some(f) = vk.CreateVideoSessionParametersKHR else { host.set_fatal(); return; };
+    let guest_id = unsafe { *args.pVideoSessionParameters };
+    if !host.object_table().reserve_check(guest_id) { host.set_fatal(); return; }
+    unsafe { vn_replace_vkCreateVideoSessionParametersKHR_args_handle(args, lookup); }
+    let mut host_handle: u64 = 0;
+    args.ret = unsafe { f(args.device, args.pCreateInfo, core::ptr::null(), &mut host_handle) };
+    if args.ret != VK_SUCCESS { return; }
+    if !host.alloc_simple_object(VK_OBJECT_TYPE_VIDEO_SESSION_PARAMETERS_KHR, guest_id, host_handle, dev_id) { host.set_fatal(); }
+}
+pub fn pass_vkDestroyVideoSessionParametersKHR(host: &impl PassthroughHost, lookup: &dyn HandleLookup, args: &mut Cmd_vkDestroyVideoSessionParametersKHR) {
+    let dev_id = args.device as usize as u64;
+    let Some((_, vk)) = host.dev_procs_for_device_id(dev_id) else { host.set_fatal(); return; };
+    let Some(f) = vk.DestroyVideoSessionParametersKHR else { host.set_fatal(); return; };
+    let obj_id = args.videoSessionParameters;
+    if obj_id == 0 { return; }
+    if !host.object_table().has_type(obj_id, VK_OBJECT_TYPE_VIDEO_SESSION_PARAMETERS_KHR) { return; }
+    unsafe { vn_replace_vkDestroyVideoSessionParametersKHR_args_handle(args, lookup); }
+    unsafe { f(args.device, args.videoSessionParameters, core::ptr::null()); }
+    let _ = host.destroy_simple_object(VK_OBJECT_TYPE_VIDEO_SESSION_PARAMETERS_KHR, obj_id);
 }
 
 pub fn pass_vkCreateGraphicsPipelines(host: &impl PassthroughHost, lookup: &dyn HandleLookup, args: &mut Cmd_vkCreateGraphicsPipelines) {

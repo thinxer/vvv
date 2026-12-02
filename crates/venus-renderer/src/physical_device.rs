@@ -6,7 +6,7 @@ use std::ptr;
 use std::sync::{Arc, Mutex};
 
 use crate::device::VenusDevice;
-use crate::generated::info::vkr_extension_get_spec_version;
+use crate::generated::info::{is_vvv_video_extension, vkr_extension_get_spec_version};
 use crate::generated::vk_sys::*;
 use crate::generated::wire_commands::*;
 use crate::instance::{api_version_cap_minor, VenusInstance, VKR_MAX_API_VERSION};
@@ -26,6 +26,7 @@ pub struct VenusPhysicalDevice {
     pub khr_portability_subset: bool,
     pub khr_external_fence_fd: bool,
     pub ext_external_memory_host: bool,
+    pub is_nvidia: bool,
     pub nv_linear_color_attachment: bool,
     pub memory_properties: VkPhysicalDeviceMemoryProperties,
     pub mem_type_spoof: bool,
@@ -85,6 +86,9 @@ impl VenusPhysicalDevice {
                         }
                         let spec = vkr_extension_get_spec_version(name);
                         if spec != 0 {
+                            if is_vvv_video_extension(name) && !inst.video_decode_enabled {
+                                continue;
+                            }
                             if prop.specVersion > spec {
                                 prop.specVersion = spec;
                             }
@@ -235,6 +239,7 @@ impl VenusPhysicalDevice {
             khr_portability_subset,
             khr_external_fence_fd,
             ext_external_memory_host,
+            is_nvidia,
             nv_linear_color_attachment,
             memory_properties,
             mem_type_spoof,

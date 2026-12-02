@@ -1,6 +1,7 @@
 //! Venus command stream encoder, decoder, temporary pool, and wire helpers.
 
 use libc::c_char;
+use std::alloc::{self, Layout};
 use std::any::Any;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -37,14 +38,51 @@ fn align8(n: usize) -> usize {
     (n + 7) & !7
 }
 
+/// Heap-allocated 8-byte-aligned bump slab backing [`CsDecoder`]'s temporary pool.
+///
+/// Wrapped in `Arc` so command-buffer recording workarounds (e.g., NVIDIA drivers
+/// retaining raw pointers into `vkCmdDecodeVideoKHR`'s `pDecodeInfo->pNext` chain
+/// until `vkQueueSubmit2`) can pin the exact addresses until command-buffer reset.
+pub struct TempSlab {
+    ptr: *mut u8,
+    len: usize,
+}
+
+unsafe impl Send for TempSlab {}
+unsafe impl Sync for TempSlab {}
+
+impl TempSlab {
+    fn new(len: usize) -> Option<Arc<Self>> {
+        let layout = Layout::from_size_align(len, 8).ok()?;
+        // SAFETY: `len` is non-zero and 8-byte aligned.
+        let ptr = unsafe { alloc::alloc_zeroed(layout) };
+        if ptr.is_null() {
+            return None;
+        }
+        Some(Arc::new(Self { ptr, len }))
+    }
+}
+
+impl Drop for TempSlab {
+    fn drop(&mut self) {
+        // SAFETY: `self.ptr` was allocated by `TempSlab::new` with the same layout.
+        unsafe {
+            let layout = Layout::from_size_align_unchecked(self.len, 8);
+            alloc::dealloc(self.ptr, layout);
+        }
+    }
+}
+
 struct TempPool {
-    buffers: Vec<Box<[u64]>>,
+    buffers: Vec<Arc<TempSlab>>,
     total_size: usize,
     cur_buf_idx: usize,
     cur_byte: *mut u8,
     end_byte: *mut u8,
     reset_byte: *mut u8,
     reset_buf_idx: usize,
+    retain_start_idx: usize,
+    sealed: bool,
 }
 
 unsafe impl Send for TempPool {}
@@ -59,21 +97,28 @@ impl TempPool {
             end_byte: ptr::null_mut(),
             reset_byte: ptr::null_mut(),
             reset_buf_idx: 0,
+            retain_start_idx: 0,
+            sealed: false,
         }
     }
 
     fn grow(&mut self, needed: usize) -> bool {
-        let cur_buf_size = if let Some(b) = self.buffers.last() {
-            b.len() * 8
+        let mut next = if self.sealed {
+            self.sealed = false;
+            needed.max(TEMP_POOL_MIN_BUF_SIZE)
         } else {
-            0
-        };
-        let mut next = if cur_buf_size == 0 {
-            TEMP_POOL_MIN_BUF_SIZE
-        } else {
-            match cur_buf_size.checked_mul(2) {
-                Some(v) => v,
-                None => return false,
+            let cur_buf_size = if let Some(b) = self.buffers.last() {
+                b.len
+            } else {
+                0
+            };
+            if cur_buf_size == 0 {
+                TEMP_POOL_MIN_BUF_SIZE
+            } else {
+                match cur_buf_size.checked_mul(2) {
+                    Some(v) => v,
+                    None => return false,
+                }
             }
         };
         while next < needed {
@@ -86,9 +131,10 @@ impl TempPool {
         if next > TEMP_POOL_MAX_SIZE.saturating_sub(self.total_size) {
             return false;
         }
-        let words = next / 8;
-        let mut buf = vec![0u64; words].into_boxed_slice();
-        let base = buf.as_mut_ptr().cast::<u8>();
+        let Some(buf) = TempSlab::new(next) else {
+            return false;
+        };
+        let base = buf.ptr;
         self.buffers.push(buf);
         self.cur_buf_idx = self.buffers.len() - 1;
         self.total_size += next;
@@ -122,18 +168,34 @@ impl TempPool {
     #[inline]
     fn reset(&mut self) {
         self.cur_buf_idx = self.reset_buf_idx;
-        if let Some(b) = self.buffers.get_mut(self.cur_buf_idx) {
-            let base = b.as_mut_ptr().cast::<u8>();
+        if let Some(b) = self.buffers.get(self.cur_buf_idx) {
+            let base = b.ptr;
             self.cur_byte = self.reset_byte;
-            self.end_byte = unsafe { base.add(b.len() * 8) };
+            self.end_byte = unsafe { base.add(b.len) };
         } else {
             self.cur_byte = ptr::null_mut();
             self.end_byte = ptr::null_mut();
         }
     }
 
+    fn clear_all(&mut self) {
+        self.buffers.clear();
+        self.total_size = 0;
+        self.cur_buf_idx = 0;
+        self.reset_buf_idx = 0;
+        self.retain_start_idx = 0;
+        self.reset_byte = ptr::null_mut();
+        self.cur_byte = ptr::null_mut();
+        self.end_byte = ptr::null_mut();
+        self.sealed = false;
+    }
+
     fn gc(&mut self) {
         if self.buffers.is_empty() {
+            return;
+        }
+        if self.sealed {
+            self.clear_all();
             return;
         }
         if self.buffers.len() > 1 {
@@ -141,11 +203,16 @@ impl TempPool {
             self.buffers.clear();
             self.buffers.push(last);
         }
-        let b = &mut self.buffers[0];
-        let base = b.as_mut_ptr().cast::<u8>();
-        let len_bytes = b.len() * 8;
+        if Arc::strong_count(&self.buffers[0]) > 1 {
+            self.clear_all();
+            return;
+        }
+        let b = &self.buffers[0];
+        let base = b.ptr;
+        let len_bytes = b.len;
         self.cur_buf_idx = 0;
         self.reset_buf_idx = 0;
+        self.retain_start_idx = 0;
         self.reset_byte = base;
         self.cur_byte = base;
         self.end_byte = unsafe { base.add(len_bytes) };
@@ -259,6 +326,30 @@ impl CsDecoder {
         self.pool.reset();
     }
 
+    /// Pins all slabs touched by the current decoded command so pointers into
+    /// them remain valid until the caller drops the returned handles, and seals
+    /// the current slab so subsequent commands cannot overwrite those bytes.
+    pub fn retain_active_slabs(&mut self) -> Vec<Arc<TempSlab>> {
+        if self.pool.buffers.is_empty() {
+            return Vec::new();
+        }
+        let start = self.pool.retain_start_idx.min(self.pool.buffers.len());
+        let retained = self.pool.buffers[start..].to_vec();
+        if self.saved.is_none() {
+            self.pool.clear_all();
+        } else {
+            self.pool.cur_byte = self.pool.end_byte;
+            self.pool.reset_buf_idx = self.pool.cur_buf_idx;
+            self.pool.reset_byte = self.pool.end_byte;
+            self.pool.retain_start_idx = self.pool.buffers.len();
+            self.pool.sealed = true;
+            if let Some(saved) = &mut self.saved {
+                saved.buf_count = usize::MAX;
+            }
+        }
+        retained
+    }
+
     pub fn reset(&mut self) {
         self.pool.gc();
         self.saved = None;
@@ -356,8 +447,18 @@ impl CsDecoder {
     }
 
     #[inline]
+    pub fn read_i8(&mut self) -> i8 {
+        self.read_value::<1>(4)[0] as i8
+    }
+
+    #[inline]
     pub fn read_u16(&mut self) -> u16 {
         u16::from_le_bytes(self.read_value(4))
+    }
+
+    #[inline]
+    pub fn read_i16(&mut self) -> i16 {
+        i16::from_le_bytes(self.read_value(4))
     }
 
     #[inline]
@@ -455,7 +556,21 @@ impl CsDecoder {
     /// # Safety
     /// The destination must be writable for `count` elements when nonzero.
     /// It must start at the stream cursor or be disjoint from the bytes read.
+    pub unsafe fn read_i8_array(&mut self, dst: *mut i8, count: usize) {
+        unsafe { self.read_array(dst, count) };
+    }
+
+    /// # Safety
+    /// The destination must be writable for `count` elements when nonzero.
+    /// It must start at the stream cursor or be disjoint from the bytes read.
     pub unsafe fn read_u16_array(&mut self, dst: *mut u16, count: usize) {
+        unsafe { self.read_array(dst, count) };
+    }
+
+    /// # Safety
+    /// The destination must be writable for `count` elements when nonzero.
+    /// It must start at the stream cursor or be disjoint from the bytes read.
+    pub unsafe fn read_i16_array(&mut self, dst: *mut i16, count: usize) {
         unsafe { self.read_array(dst, count) };
     }
 
@@ -781,7 +896,17 @@ impl CsEncoderGuard<'_> {
     }
 
     #[inline]
+    pub fn write_i8(&mut self, v: i8) {
+        self.write_value(4, &[v as u8]);
+    }
+
+    #[inline]
     pub fn write_u16(&mut self, v: u16) {
+        self.write_value(4, &v.to_le_bytes());
+    }
+
+    #[inline]
+    pub fn write_i16(&mut self, v: i16) {
         self.write_value(4, &v.to_le_bytes());
     }
 
@@ -862,7 +987,21 @@ impl CsEncoderGuard<'_> {
     /// # Safety
     /// The source must be readable for `count` elements when nonzero.
     /// It must start at the stream cursor or be disjoint from the copy destination.
+    pub unsafe fn write_i8_array(&mut self, src: *const i8, count: usize) {
+        unsafe { self.write_array(src, count) };
+    }
+
+    /// # Safety
+    /// The source must be readable for `count` elements when nonzero.
+    /// It must start at the stream cursor or be disjoint from the copy destination.
     pub unsafe fn write_u16_array(&mut self, src: *const u16, count: usize) {
+        unsafe { self.write_array(src, count) };
+    }
+
+    /// # Safety
+    /// The source must be readable for `count` elements when nonzero.
+    /// It must start at the stream cursor or be disjoint from the copy destination.
+    pub unsafe fn write_i16_array(&mut self, src: *const i16, count: usize) {
         unsafe { self.write_array(src, count) };
     }
 
@@ -920,5 +1059,65 @@ impl CsEncoderGuard<'_> {
     /// It must start at the stream cursor or be disjoint from the copy destination.
     pub unsafe fn write_char_array(&mut self, src: *const c_char, size: usize) {
         unsafe { self.write_array(src, size) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retain_active_slabs_preserves_data_across_reset_nested_and_grow() {
+        let fatal = Arc::new(AtomicBool::new(false));
+        let mut dec = CsDecoder::new(fatal);
+
+        // 1. Standalone retention (saved.is_none()): retained bytes survive reset/gc & reuse.
+        let p0 = dec.alloc::<u64>();
+        assert!(!p0.is_null());
+        unsafe { *p0 = 0x1122_3344_5566_7788 };
+        let retained_standalone = dec.retain_active_slabs();
+        assert_eq!(retained_standalone.len(), 1);
+        dec.reset_temp_pool();
+        dec.reset();
+
+        let p_next = dec.alloc::<u64>();
+        assert!(!p_next.is_null());
+        assert_ne!(p_next, p0);
+        unsafe { *p_next = 0xdead_beef_cafe_babe };
+        assert_eq!(unsafe { *p0 }, 0x1122_3344_5566_7788);
+
+        // 2. Nested save_state() / restore_state() with mid-command grow() across multiple slabs.
+        dec.reset();
+        let outer = dec.alloc::<u64>();
+        unsafe { *outer = 0xaaaa_bbbb_cccc_dddd };
+        dec.save_state();
+
+        // First inner command allocates part in slab 0 and triggers grow() into slab 1.
+        let inner_a = dec.alloc::<u64>();
+        unsafe { *inner_a = 0x1234_5678_9abc_def0 };
+        let inner_big = dec.alloc_raw(TEMP_POOL_MIN_BUF_SIZE);
+        assert!(!inner_big.is_null());
+        unsafe { *inner_big.cast::<u64>() = 0xfeed_face_0102_0304 };
+        let retained_nested = dec.retain_active_slabs();
+        assert!(retained_nested.len() >= 2);
+        dec.reset_temp_pool();
+
+        // Subsequent inner command must not overwrite retained slabs or outer args.
+        let inner_b = dec.alloc::<u64>();
+        assert_ne!(inner_b, inner_a);
+        unsafe { *inner_b = 0x9999_8888_7777_6666 };
+        dec.reset_temp_pool();
+
+        dec.restore_state();
+        dec.reset_temp_pool();
+        dec.reset();
+
+        // Overwrite fresh temp pool after gc() and verify retained allocations are intact.
+        let fresh = dec.alloc::<u64>();
+        unsafe { *fresh = 0x5555_5555_5555_5555 };
+        assert_eq!(unsafe { *inner_a }, 0x1234_5678_9abc_def0);
+        assert_eq!(unsafe { *inner_big.cast::<u64>() }, 0xfeed_face_0102_0304);
+        drop(retained_standalone);
+        drop(retained_nested);
     }
 }

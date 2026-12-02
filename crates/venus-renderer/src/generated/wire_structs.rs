@@ -129,6 +129,14 @@ use super::vk_sys::*;
     let id = unsafe { *val };
     if id != 0 { unsafe { *val = lookup.resolve_handle(id, VK_OBJECT_TYPE_TENSOR_ARM); } }
 }
+#[inline] pub unsafe fn vn_replace_VkVideoSessionKHR_handle(val: *mut VkVideoSessionKHR, lookup: &dyn HandleLookup) {
+    let id = unsafe { *val };
+    if id != 0 { unsafe { *val = lookup.resolve_handle(id, VK_OBJECT_TYPE_VIDEO_SESSION_KHR); } }
+}
+#[inline] pub unsafe fn vn_replace_VkVideoSessionParametersKHR_handle(val: *mut VkVideoSessionParametersKHR, lookup: &dyn HandleLookup) {
+    let id = unsafe { *val };
+    if id != 0 { unsafe { *val = lookup.resolve_handle(id, VK_OBJECT_TYPE_VIDEO_SESSION_PARAMETERS_KHR); } }
+}
 
 pub unsafe fn vn_decode_VkBufferUsageFlags2CreateInfo_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkBufferUsageFlags2CreateInfo) {
     unsafe {
@@ -1041,6 +1049,14 @@ pub unsafe fn vn_encode_VkPhysicalDeviceFeatures2_pnext(enc: &mut CsEncoderGuard
                 let node = pnext as *const VkPhysicalDeviceMultisampledRenderToSingleSampledFeaturesEXT;
                 vn_encode_VkPhysicalDeviceFeatures2_pnext(enc, (*node).pNext as *const c_void);
                 vn_encode_VkPhysicalDeviceMultisampledRenderToSingleSampledFeaturesEXT_self(enc, node);
+                return;
+            }
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_MAINTENANCE_1_FEATURES_KHR => {
+                enc.write_simple_pointer(true);
+                enc.write_i32(stype);
+                let node = pnext as *const VkPhysicalDeviceVideoMaintenance1FeaturesKHR;
+                vn_encode_VkPhysicalDeviceFeatures2_pnext(enc, (*node).pNext as *const c_void);
+                vn_encode_VkPhysicalDeviceVideoMaintenance1FeaturesKHR_self(enc, node);
                 return;
             }
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_YCBCR_2_PLANE_444_FORMATS_FEATURES_EXT => {
@@ -2110,6 +2126,14 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             (*p).sType = stype;
             (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
             vn_decode_VkPhysicalDeviceMultisampledRenderToSingleSampledFeaturesEXT_self_partial_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_MAINTENANCE_1_FEATURES_KHR => {
+            let p = dec.alloc::<VkPhysicalDeviceVideoMaintenance1FeaturesKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            vn_decode_VkPhysicalDeviceVideoMaintenance1FeaturesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_YCBCR_2_PLANE_444_FORMATS_FEATURES_EXT => {
@@ -4035,6 +4059,14 @@ pub unsafe fn vn_decode_VkPhysicalDeviceImageFormatInfo2_pnext_temp(dec: &mut Cs
             vn_decode_VkPhysicalDeviceImageViewImageFormatInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
+        VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR => {
+            let p = dec.alloc::<VkVideoProfileListInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkPhysicalDeviceImageFormatInfo2_pnext_temp(dec, lookup) as _; 
+            vn_decode_VkVideoProfileListInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
         _ => { dec.set_fatal(); core::ptr::null_mut() }
     }
     }
@@ -4072,6 +4104,7 @@ pub unsafe fn vn_replace_VkPhysicalDeviceImageFormatInfo2_handle(val: *mut VkPhy
             VK_STRUCTURE_TYPE_IMAGE_STENCIL_USAGE_CREATE_INFO => vn_replace_VkImageStencilUsageCreateInfo_handle_self(pnext as *mut VkImageStencilUsageCreateInfo, lookup),
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT => vn_replace_VkPhysicalDeviceImageDrmFormatModifierInfoEXT_handle_self(pnext as *mut VkPhysicalDeviceImageDrmFormatModifierInfoEXT, lookup),
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_VIEW_IMAGE_FORMAT_INFO_EXT => vn_replace_VkPhysicalDeviceImageViewImageFormatInfoEXT_handle_self(pnext as *mut VkPhysicalDeviceImageViewImageFormatInfoEXT, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR => vn_replace_VkVideoProfileListInfoKHR_handle_self(pnext as *mut VkVideoProfileListInfoKHR, lookup),
             _ => {}
         }
         pnext = (*pnext).pNext;
@@ -4107,6 +4140,22 @@ pub unsafe fn vn_encode_VkQueueFamilyProperties2_pnext(enc: &mut CsEncoderGuard<
                 let node = pnext as *const VkQueueFamilyOptimalImageTransferGranularityPropertiesKHR;
                 vn_encode_VkQueueFamilyProperties2_pnext(enc, (*node).pNext as *const c_void);
                 vn_encode_VkQueueFamilyOptimalImageTransferGranularityPropertiesKHR_self(enc, node);
+                return;
+            }
+            VK_STRUCTURE_TYPE_QUEUE_FAMILY_VIDEO_PROPERTIES_KHR => {
+                enc.write_simple_pointer(true);
+                enc.write_i32(stype);
+                let node = pnext as *const VkQueueFamilyVideoPropertiesKHR;
+                vn_encode_VkQueueFamilyProperties2_pnext(enc, (*node).pNext as *const c_void);
+                vn_encode_VkQueueFamilyVideoPropertiesKHR_self(enc, node);
+                return;
+            }
+            VK_STRUCTURE_TYPE_QUEUE_FAMILY_QUERY_RESULT_STATUS_PROPERTIES_KHR => {
+                enc.write_simple_pointer(true);
+                enc.write_i32(stype);
+                let node = pnext as *const VkQueueFamilyQueryResultStatusPropertiesKHR;
+                vn_encode_VkQueueFamilyProperties2_pnext(enc, (*node).pNext as *const c_void);
+                vn_encode_VkQueueFamilyQueryResultStatusPropertiesKHR_self(enc, node);
                 return;
             }
             _ => {}
@@ -4155,6 +4204,22 @@ pub unsafe fn vn_decode_VkQueueFamilyProperties2_pnext_partial_temp(dec: &mut Cs
             (*p).sType = stype;
             (*p).pNext = vn_decode_VkQueueFamilyProperties2_pnext_partial_temp(dec, lookup) as _; 
             vn_decode_VkQueueFamilyOptimalImageTransferGranularityPropertiesKHR_self_partial_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_QUEUE_FAMILY_VIDEO_PROPERTIES_KHR => {
+            let p = dec.alloc::<VkQueueFamilyVideoPropertiesKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkQueueFamilyProperties2_pnext_partial_temp(dec, lookup) as _; 
+            vn_decode_VkQueueFamilyVideoPropertiesKHR_self_partial_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_QUEUE_FAMILY_QUERY_RESULT_STATUS_PROPERTIES_KHR => {
+            let p = dec.alloc::<VkQueueFamilyQueryResultStatusPropertiesKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkQueueFamilyProperties2_pnext_partial_temp(dec, lookup) as _; 
+            vn_decode_VkQueueFamilyQueryResultStatusPropertiesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
         _ => { dec.set_fatal(); core::ptr::null_mut() }
@@ -10813,10 +10878,22 @@ pub unsafe fn vn_replace_VkDeviceAddressRangeKHR_handle(val: *mut VkDeviceAddres
     }
 }
 
+pub unsafe fn vn_encode_VkOffset2D(enc: &mut CsEncoderGuard<'_>, val: *const VkOffset2D) {
+    unsafe {
+        enc.write_i32(*(&((*val).x)) as i32);
+        enc.write_i32(*(&((*val).y)) as i32);
+    }
+}
 pub unsafe fn vn_decode_VkOffset2D_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkOffset2D) {
     unsafe {
         *(&mut ((*val).x)) = dec.read_i32() as _;
         *(&mut ((*val).y)) = dec.read_i32() as _;
+    }
+}
+pub unsafe fn vn_decode_VkOffset2D_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkOffset2D) {
+    unsafe {
+        // skip INVALID scalar x
+        // skip INVALID scalar y
     }
 }
 pub unsafe fn vn_replace_VkOffset2D_handle(val: *mut VkOffset2D, lookup: &dyn HandleLookup) {
@@ -10926,12 +11003,28 @@ pub unsafe fn vn_replace_VkClearRect_handle(val: *mut VkClearRect, lookup: &dyn 
     }
 }
 
+pub unsafe fn vn_encode_VkComponentMapping(enc: &mut CsEncoderGuard<'_>, val: *const VkComponentMapping) {
+    unsafe {
+        enc.write_i32(*(&((*val).r)) as i32);
+        enc.write_i32(*(&((*val).g)) as i32);
+        enc.write_i32(*(&((*val).b)) as i32);
+        enc.write_i32(*(&((*val).a)) as i32);
+    }
+}
 pub unsafe fn vn_decode_VkComponentMapping_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkComponentMapping) {
     unsafe {
         *(&mut ((*val).r)) = dec.read_i32() as _;
         *(&mut ((*val).g)) = dec.read_i32() as _;
         *(&mut ((*val).b)) = dec.read_i32() as _;
         *(&mut ((*val).a)) = dec.read_i32() as _;
+    }
+}
+pub unsafe fn vn_decode_VkComponentMapping_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkComponentMapping) {
+    unsafe {
+        // skip INVALID scalar r
+        // skip INVALID scalar g
+        // skip INVALID scalar b
+        // skip INVALID scalar a
     }
 }
 pub unsafe fn vn_replace_VkComponentMapping_handle(val: *mut VkComponentMapping, lookup: &dyn HandleLookup) {
@@ -11371,6 +11464,11 @@ pub unsafe fn vn_decode_VkExtensionProperties_partial_temp(dec: &mut CsDecoder, 
         // skip INVALID scalar specVersion
     }
 }
+pub unsafe fn vn_replace_VkExtensionProperties_handle(val: *mut VkExtensionProperties, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
 pub unsafe fn vn_encode_VkLayerProperties(enc: &mut CsEncoderGuard<'_>, val: *const VkLayerProperties) {
     unsafe {
         enc.write_array_size(((VK_MAX_EXTENSION_NAME_SIZE as usize)) as u64);
@@ -12385,6 +12483,14 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             vn_decode_VkPhysicalDeviceMultisampledRenderToSingleSampledFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_MAINTENANCE_1_FEATURES_KHR => {
+            let p = dec.alloc::<VkPhysicalDeviceVideoMaintenance1FeaturesKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            vn_decode_VkPhysicalDeviceVideoMaintenance1FeaturesKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_YCBCR_2_PLANE_444_FORMATS_FEATURES_EXT => {
             let p = dec.alloc::<VkPhysicalDeviceYcbcr2Plane444FormatsFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
@@ -12788,6 +12894,7 @@ pub unsafe fn vn_replace_VkDeviceCreateInfo_handle(val: *mut VkDeviceCreateInfo,
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRIMITIVES_GENERATED_QUERY_FEATURES_EXT => vn_replace_VkPhysicalDevicePrimitivesGeneratedQueryFeaturesEXT_handle_self(pnext as *mut VkPhysicalDevicePrimitivesGeneratedQueryFeaturesEXT, lookup),
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LEGACY_DITHERING_FEATURES_EXT => vn_replace_VkPhysicalDeviceLegacyDitheringFeaturesEXT_handle_self(pnext as *mut VkPhysicalDeviceLegacyDitheringFeaturesEXT, lookup),
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTISAMPLED_RENDER_TO_SINGLE_SAMPLED_FEATURES_EXT => vn_replace_VkPhysicalDeviceMultisampledRenderToSingleSampledFeaturesEXT_handle_self(pnext as *mut VkPhysicalDeviceMultisampledRenderToSingleSampledFeaturesEXT, lookup),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_MAINTENANCE_1_FEATURES_KHR => vn_replace_VkPhysicalDeviceVideoMaintenance1FeaturesKHR_handle_self(pnext as *mut VkPhysicalDeviceVideoMaintenance1FeaturesKHR, lookup),
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_YCBCR_2_PLANE_444_FORMATS_FEATURES_EXT => vn_replace_VkPhysicalDeviceYcbcr2Plane444FormatsFeaturesEXT_handle_self(pnext as *mut VkPhysicalDeviceYcbcr2Plane444FormatsFeaturesEXT, lookup),
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROVOKING_VERTEX_FEATURES_EXT => vn_replace_VkPhysicalDeviceProvokingVertexFeaturesEXT_handle_self(pnext as *mut VkPhysicalDeviceProvokingVertexFeaturesEXT, lookup),
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FMA_FEATURES_KHR => vn_replace_VkPhysicalDeviceShaderFmaFeaturesKHR_handle_self(pnext as *mut VkPhysicalDeviceShaderFmaFeaturesKHR, lookup),
@@ -13615,6 +13722,14 @@ pub unsafe fn vn_decode_VkBufferCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             vn_decode_VkBufferDeviceAddressCreateInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
+        VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR => {
+            let p = dec.alloc::<VkVideoProfileListInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkBufferCreateInfo_pnext_temp(dec, lookup) as _; 
+            vn_decode_VkVideoProfileListInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
         _ => { dec.set_fatal(); core::ptr::null_mut() }
     }
     }
@@ -13661,6 +13776,7 @@ pub unsafe fn vn_replace_VkBufferCreateInfo_handle(val: *mut VkBufferCreateInfo,
             VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO => vn_replace_VkExternalMemoryBufferCreateInfo_handle_self(pnext as *mut VkExternalMemoryBufferCreateInfo, lookup),
             VK_STRUCTURE_TYPE_BUFFER_OPAQUE_CAPTURE_ADDRESS_CREATE_INFO => vn_replace_VkBufferOpaqueCaptureAddressCreateInfo_handle_self(pnext as *mut VkBufferOpaqueCaptureAddressCreateInfo, lookup),
             VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_CREATE_INFO_EXT => vn_replace_VkBufferDeviceAddressCreateInfoEXT_handle_self(pnext as *mut VkBufferDeviceAddressCreateInfoEXT, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR => vn_replace_VkVideoProfileListInfoKHR_handle_self(pnext as *mut VkVideoProfileListInfoKHR, lookup),
             _ => {}
         }
         pnext = (*pnext).pNext;
@@ -13967,6 +14083,14 @@ pub unsafe fn vn_decode_VkImageCreateInfo_pnext_temp(dec: &mut CsDecoder, lookup
             vn_decode_VkImageDrmFormatModifierExplicitCreateInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
+        VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR => {
+            let p = dec.alloc::<VkVideoProfileListInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkImageCreateInfo_pnext_temp(dec, lookup) as _; 
+            vn_decode_VkVideoProfileListInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
         VK_STRUCTURE_TYPE_OPAQUE_CAPTURE_DATA_CREATE_INFO_EXT => {
             let p = dec.alloc::<VkOpaqueCaptureDataCreateInfoEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
@@ -14030,6 +14154,7 @@ pub unsafe fn vn_replace_VkImageCreateInfo_handle(val: *mut VkImageCreateInfo, l
             VK_STRUCTURE_TYPE_IMAGE_STENCIL_USAGE_CREATE_INFO => vn_replace_VkImageStencilUsageCreateInfo_handle_self(pnext as *mut VkImageStencilUsageCreateInfo, lookup),
             VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT => vn_replace_VkImageDrmFormatModifierListCreateInfoEXT_handle_self(pnext as *mut VkImageDrmFormatModifierListCreateInfoEXT, lookup),
             VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT => vn_replace_VkImageDrmFormatModifierExplicitCreateInfoEXT_handle_self(pnext as *mut VkImageDrmFormatModifierExplicitCreateInfoEXT, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR => vn_replace_VkVideoProfileListInfoKHR_handle_self(pnext as *mut VkVideoProfileListInfoKHR, lookup),
             VK_STRUCTURE_TYPE_OPAQUE_CAPTURE_DATA_CREATE_INFO_EXT => vn_replace_VkOpaqueCaptureDataCreateInfoEXT_handle_self(pnext as *mut VkOpaqueCaptureDataCreateInfoEXT, lookup),
             _ => {}
         }
@@ -17014,8 +17139,51 @@ pub unsafe fn vn_replace_VkSemaphoreCreateInfo_handle(val: *mut VkSemaphoreCreat
 
 pub unsafe fn vn_decode_VkQueryPoolCreateInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
-    core::ptr::null_mut()
+    if !dec.read_simple_pointer() { return core::ptr::null_mut(); }
+    let stype = dec.read_i32();
+    match stype {
+        VK_STRUCTURE_TYPE_VIDEO_PROFILE_INFO_KHR => {
+            let p = dec.alloc::<VkVideoProfileInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkQueryPoolCreateInfo_pnext_temp(dec, lookup) as _; 
+            vn_decode_VkVideoProfileInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_DECODE_USAGE_INFO_KHR => {
+            let p = dec.alloc::<VkVideoDecodeUsageInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkQueryPoolCreateInfo_pnext_temp(dec, lookup) as _; 
+            vn_decode_VkVideoDecodeUsageInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PROFILE_INFO_KHR => {
+            let p = dec.alloc::<VkVideoDecodeH264ProfileInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkQueryPoolCreateInfo_pnext_temp(dec, lookup) as _; 
+            vn_decode_VkVideoDecodeH264ProfileInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_PROFILE_INFO_KHR => {
+            let p = dec.alloc::<VkVideoDecodeH265ProfileInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkQueryPoolCreateInfo_pnext_temp(dec, lookup) as _; 
+            vn_decode_VkVideoDecodeH265ProfileInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_PROFILE_INFO_KHR => {
+            let p = dec.alloc::<VkVideoDecodeAV1ProfileInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkQueryPoolCreateInfo_pnext_temp(dec, lookup) as _; 
+            vn_decode_VkVideoDecodeAV1ProfileInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        _ => { dec.set_fatal(); core::ptr::null_mut() }
+    }
     }
 }
 pub unsafe fn vn_decode_VkQueryPoolCreateInfo_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkQueryPoolCreateInfo) {
@@ -17045,6 +17213,11 @@ pub unsafe fn vn_replace_VkQueryPoolCreateInfo_handle(val: *mut VkQueryPoolCreat
     while !pnext.is_null() {
         match (*pnext).sType {
             VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO => vn_replace_VkQueryPoolCreateInfo_handle_self(pnext as *mut VkQueryPoolCreateInfo, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_PROFILE_INFO_KHR => vn_replace_VkVideoProfileInfoKHR_handle_self(pnext as *mut VkVideoProfileInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_DECODE_USAGE_INFO_KHR => vn_replace_VkVideoDecodeUsageInfoKHR_handle_self(pnext as *mut VkVideoDecodeUsageInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PROFILE_INFO_KHR => vn_replace_VkVideoDecodeH264ProfileInfoKHR_handle_self(pnext as *mut VkVideoDecodeH264ProfileInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_PROFILE_INFO_KHR => vn_replace_VkVideoDecodeH265ProfileInfoKHR_handle_self(pnext as *mut VkVideoDecodeH265ProfileInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_PROFILE_INFO_KHR => vn_replace_VkVideoDecodeAV1ProfileInfoKHR_handle_self(pnext as *mut VkVideoDecodeAV1ProfileInfoKHR, lookup),
             _ => {}
         }
         pnext = (*pnext).pNext;
@@ -21699,6 +21872,2710 @@ pub unsafe fn vn_replace_VkMultisampledRenderToSingleSampledInfoEXT_handle_self(
     unsafe {
     }
 }
+pub unsafe fn vn_encode_VkQueueFamilyVideoPropertiesKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkQueueFamilyVideoPropertiesKHR) {
+    unsafe {
+        enc.write_u32(*(&((*val).videoCodecOperations)) as u32);
+    }
+}
+pub unsafe fn vn_decode_VkQueueFamilyVideoPropertiesKHR_self_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkQueueFamilyVideoPropertiesKHR) {
+    unsafe {
+        // skip INVALID scalar videoCodecOperations
+    }
+}
+pub unsafe fn vn_encode_VkQueueFamilyQueryResultStatusPropertiesKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkQueueFamilyQueryResultStatusPropertiesKHR) {
+    unsafe {
+        enc.write_u32(*(&((*val).queryResultStatusSupport)) as u32);
+    }
+}
+pub unsafe fn vn_decode_VkQueueFamilyQueryResultStatusPropertiesKHR_self_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkQueueFamilyQueryResultStatusPropertiesKHR) {
+    unsafe {
+        // skip INVALID scalar queryResultStatusSupport
+    }
+}
+pub unsafe fn vn_decode_VkVideoProfileListInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoProfileListInfoKHR) {
+    unsafe {
+        *(&mut ((*val).profileCount)) = dec.read_u32() as _;
+        if dec.peek_array_size() != 0 {
+            let iter_count_0 = dec.read_array_size((((*val).profileCount as usize)) as u64) as usize;
+            let ptr_0 = dec.alloc_array::<VkVideoProfileInfoKHR>(iter_count_0);
+            if ptr_0.is_null() { return; }
+            (*val).pProfiles = ptr_0 as _;
+            for i in 0..iter_count_0 {
+                vn_decode_VkVideoProfileInfoKHR_temp(dec, lookup, ptr_0.add(i) as *mut VkVideoProfileInfoKHR);
+            }
+        } else {
+            dec.read_array_size((((*val).profileCount as usize)) as u64);
+            (*val).pProfiles = core::ptr::null_mut() as _;
+        }
+    }
+}
+pub unsafe fn vn_replace_VkVideoProfileListInfoKHR_handle_self(val: *mut VkVideoProfileListInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        if !((*val).pProfiles).is_null() {
+            for i in 0..((((*val).profileCount as usize)) as usize) {
+                vn_replace_VkVideoProfileInfoKHR_handle(((*val).pProfiles as *mut VkVideoProfileInfoKHR).add(i) as *mut _, lookup);
+            }
+        }
+    }
+}
+pub unsafe fn vn_decode_VkVideoProfileInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
+    unsafe {
+    if !dec.read_simple_pointer() { return core::ptr::null_mut(); }
+    let stype = dec.read_i32();
+    match stype {
+        VK_STRUCTURE_TYPE_VIDEO_DECODE_USAGE_INFO_KHR => {
+            let p = dec.alloc::<VkVideoDecodeUsageInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoProfileInfoKHR_pnext_temp(dec, lookup) as _; 
+            vn_decode_VkVideoDecodeUsageInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PROFILE_INFO_KHR => {
+            let p = dec.alloc::<VkVideoDecodeH264ProfileInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoProfileInfoKHR_pnext_temp(dec, lookup) as _; 
+            vn_decode_VkVideoDecodeH264ProfileInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_PROFILE_INFO_KHR => {
+            let p = dec.alloc::<VkVideoDecodeH265ProfileInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoProfileInfoKHR_pnext_temp(dec, lookup) as _; 
+            vn_decode_VkVideoDecodeH265ProfileInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_PROFILE_INFO_KHR => {
+            let p = dec.alloc::<VkVideoDecodeAV1ProfileInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoProfileInfoKHR_pnext_temp(dec, lookup) as _; 
+            vn_decode_VkVideoDecodeAV1ProfileInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        _ => { dec.set_fatal(); core::ptr::null_mut() }
+    }
+    }
+}
+pub unsafe fn vn_decode_VkVideoProfileInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoProfileInfoKHR) {
+    unsafe {
+        *(&mut ((*val).videoCodecOperation)) = dec.read_i32() as _;
+        *(&mut ((*val).chromaSubsampling)) = dec.read_u32() as _;
+        *(&mut ((*val).lumaBitDepth)) = dec.read_u32() as _;
+        *(&mut ((*val).chromaBitDepth)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_decode_VkVideoProfileInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoProfileInfoKHR) {
+    unsafe {
+    let stype = dec.read_i32();
+    if stype != VK_STRUCTURE_TYPE_VIDEO_PROFILE_INFO_KHR { dec.set_fatal(); }
+    (*val).sType = stype;
+    (*val).pNext = vn_decode_VkVideoProfileInfoKHR_pnext_temp(dec, lookup) as _;
+    vn_decode_VkVideoProfileInfoKHR_self_temp(dec, lookup, val);
+    }
+}
+pub unsafe fn vn_replace_VkVideoProfileInfoKHR_handle_self(val: *mut VkVideoProfileInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+pub unsafe fn vn_replace_VkVideoProfileInfoKHR_handle(val: *mut VkVideoProfileInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    let mut pnext = val as *mut VkBaseOutStructure;
+    while !pnext.is_null() {
+        match (*pnext).sType {
+            VK_STRUCTURE_TYPE_VIDEO_PROFILE_INFO_KHR => vn_replace_VkVideoProfileInfoKHR_handle_self(pnext as *mut VkVideoProfileInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_DECODE_USAGE_INFO_KHR => vn_replace_VkVideoDecodeUsageInfoKHR_handle_self(pnext as *mut VkVideoDecodeUsageInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PROFILE_INFO_KHR => vn_replace_VkVideoDecodeH264ProfileInfoKHR_handle_self(pnext as *mut VkVideoDecodeH264ProfileInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_PROFILE_INFO_KHR => vn_replace_VkVideoDecodeH265ProfileInfoKHR_handle_self(pnext as *mut VkVideoDecodeH265ProfileInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_PROFILE_INFO_KHR => vn_replace_VkVideoDecodeAV1ProfileInfoKHR_handle_self(pnext as *mut VkVideoDecodeAV1ProfileInfoKHR, lookup),
+            _ => {}
+        }
+        pnext = (*pnext).pNext;
+    }
+    }
+}
+
+pub unsafe fn vn_decode_VkPhysicalDeviceVideoFormatInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
+    unsafe {
+    if !dec.read_simple_pointer() { return core::ptr::null_mut(); }
+    let stype = dec.read_i32();
+    match stype {
+        VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR => {
+            let p = dec.alloc::<VkVideoProfileListInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkPhysicalDeviceVideoFormatInfoKHR_pnext_temp(dec, lookup) as _; 
+            vn_decode_VkVideoProfileListInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        _ => { dec.set_fatal(); core::ptr::null_mut() }
+    }
+    }
+}
+pub unsafe fn vn_decode_VkPhysicalDeviceVideoFormatInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPhysicalDeviceVideoFormatInfoKHR) {
+    unsafe {
+        *(&mut ((*val).imageUsage)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_decode_VkPhysicalDeviceVideoFormatInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPhysicalDeviceVideoFormatInfoKHR) {
+    unsafe {
+    let stype = dec.read_i32();
+    if stype != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_FORMAT_INFO_KHR { dec.set_fatal(); }
+    (*val).sType = stype;
+    (*val).pNext = vn_decode_VkPhysicalDeviceVideoFormatInfoKHR_pnext_temp(dec, lookup) as _;
+    vn_decode_VkPhysicalDeviceVideoFormatInfoKHR_self_temp(dec, lookup, val);
+    }
+}
+pub unsafe fn vn_replace_VkPhysicalDeviceVideoFormatInfoKHR_handle_self(val: *mut VkPhysicalDeviceVideoFormatInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+pub unsafe fn vn_replace_VkPhysicalDeviceVideoFormatInfoKHR_handle(val: *mut VkPhysicalDeviceVideoFormatInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    let mut pnext = val as *mut VkBaseOutStructure;
+    while !pnext.is_null() {
+        match (*pnext).sType {
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_FORMAT_INFO_KHR => vn_replace_VkPhysicalDeviceVideoFormatInfoKHR_handle_self(pnext as *mut VkPhysicalDeviceVideoFormatInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR => vn_replace_VkVideoProfileListInfoKHR_handle_self(pnext as *mut VkVideoProfileListInfoKHR, lookup),
+            _ => {}
+        }
+        pnext = (*pnext).pNext;
+    }
+    }
+}
+
+pub unsafe fn vn_encode_VkVideoFormatPropertiesKHR_pnext(enc: &mut CsEncoderGuard<'_>, val: *const c_void) {
+    enc.write_simple_pointer(false);
+}
+pub unsafe fn vn_encode_VkVideoFormatPropertiesKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoFormatPropertiesKHR) {
+    unsafe {
+        enc.write_i32(*(&((*val).format)) as i32);
+        vn_encode_VkComponentMapping(enc, &((*val).componentMapping));
+        enc.write_u32(*(&((*val).imageCreateFlags)) as u32);
+        enc.write_i32(*(&((*val).imageType)) as i32);
+        enc.write_i32(*(&((*val).imageTiling)) as i32);
+        enc.write_u32(*(&((*val).imageUsageFlags)) as u32);
+    }
+}
+pub unsafe fn vn_encode_VkVideoFormatPropertiesKHR(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoFormatPropertiesKHR) {
+    unsafe {
+    enc.write_i32(VK_STRUCTURE_TYPE_VIDEO_FORMAT_PROPERTIES_KHR);
+    vn_encode_VkVideoFormatPropertiesKHR_pnext(enc, (*val).pNext as *const c_void);
+    vn_encode_VkVideoFormatPropertiesKHR_self(enc, val);
+    }
+}
+pub unsafe fn vn_decode_VkVideoFormatPropertiesKHR_pnext_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
+    unsafe {
+    if dec.read_simple_pointer() { dec.set_fatal(); }
+    core::ptr::null_mut()
+    }
+}
+pub unsafe fn vn_decode_VkVideoFormatPropertiesKHR_self_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoFormatPropertiesKHR) {
+    unsafe {
+        // skip INVALID scalar format
+        vn_decode_VkComponentMapping_partial_temp(dec, lookup, &mut ((*val).componentMapping) as *mut VkComponentMapping);
+        // skip INVALID scalar imageCreateFlags
+        // skip INVALID scalar imageType
+        // skip INVALID scalar imageTiling
+        // skip INVALID scalar imageUsageFlags
+    }
+}
+pub unsafe fn vn_decode_VkVideoFormatPropertiesKHR_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoFormatPropertiesKHR) {
+    unsafe {
+    let stype = dec.read_i32();
+    if stype != VK_STRUCTURE_TYPE_VIDEO_FORMAT_PROPERTIES_KHR { dec.set_fatal(); }
+    (*val).sType = stype;
+    (*val).pNext = vn_decode_VkVideoFormatPropertiesKHR_pnext_partial_temp(dec, lookup) as _;
+    vn_decode_VkVideoFormatPropertiesKHR_self_partial_temp(dec, lookup, val);
+    }
+}
+pub unsafe fn vn_encode_VkVideoCapabilitiesKHR_pnext(enc: &mut CsEncoderGuard<'_>, val: *const c_void) {
+    unsafe {
+    let mut pnext = val;
+    while !pnext.is_null() {
+        let stype = (*(pnext as *const VkBaseInStructure)).sType;
+        match stype {
+            VK_STRUCTURE_TYPE_VIDEO_DECODE_CAPABILITIES_KHR => {
+                enc.write_simple_pointer(true);
+                enc.write_i32(stype);
+                let node = pnext as *const VkVideoDecodeCapabilitiesKHR;
+                vn_encode_VkVideoCapabilitiesKHR_pnext(enc, (*node).pNext as *const c_void);
+                vn_encode_VkVideoDecodeCapabilitiesKHR_self(enc, node);
+                return;
+            }
+            VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_CAPABILITIES_KHR => {
+                enc.write_simple_pointer(true);
+                enc.write_i32(stype);
+                let node = pnext as *const VkVideoDecodeH264CapabilitiesKHR;
+                vn_encode_VkVideoCapabilitiesKHR_pnext(enc, (*node).pNext as *const c_void);
+                vn_encode_VkVideoDecodeH264CapabilitiesKHR_self(enc, node);
+                return;
+            }
+            VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_CAPABILITIES_KHR => {
+                enc.write_simple_pointer(true);
+                enc.write_i32(stype);
+                let node = pnext as *const VkVideoDecodeH265CapabilitiesKHR;
+                vn_encode_VkVideoCapabilitiesKHR_pnext(enc, (*node).pNext as *const c_void);
+                vn_encode_VkVideoDecodeH265CapabilitiesKHR_self(enc, node);
+                return;
+            }
+            VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_CAPABILITIES_KHR => {
+                enc.write_simple_pointer(true);
+                enc.write_i32(stype);
+                let node = pnext as *const VkVideoDecodeAV1CapabilitiesKHR;
+                vn_encode_VkVideoCapabilitiesKHR_pnext(enc, (*node).pNext as *const c_void);
+                vn_encode_VkVideoDecodeAV1CapabilitiesKHR_self(enc, node);
+                return;
+            }
+            _ => {}
+        }
+        pnext = (*(pnext as *const VkBaseInStructure)).pNext as *const c_void;
+    }
+    enc.write_simple_pointer(false);
+    }
+}
+pub unsafe fn vn_encode_VkVideoCapabilitiesKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoCapabilitiesKHR) {
+    unsafe {
+        enc.write_u32(*(&((*val).flags)) as u32);
+        enc.write_u64(*(&((*val).minBitstreamBufferOffsetAlignment)) as u64);
+        enc.write_u64(*(&((*val).minBitstreamBufferSizeAlignment)) as u64);
+        vn_encode_VkExtent2D(enc, &((*val).pictureAccessGranularity));
+        vn_encode_VkExtent2D(enc, &((*val).minCodedExtent));
+        vn_encode_VkExtent2D(enc, &((*val).maxCodedExtent));
+        enc.write_u32(*(&((*val).maxDpbSlots)) as u32);
+        enc.write_u32(*(&((*val).maxActiveReferencePictures)) as u32);
+        vn_encode_VkExtensionProperties(enc, &((*val).stdHeaderVersion));
+    }
+}
+pub unsafe fn vn_encode_VkVideoCapabilitiesKHR(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoCapabilitiesKHR) {
+    unsafe {
+    enc.write_i32(VK_STRUCTURE_TYPE_VIDEO_CAPABILITIES_KHR);
+    vn_encode_VkVideoCapabilitiesKHR_pnext(enc, (*val).pNext as *const c_void);
+    vn_encode_VkVideoCapabilitiesKHR_self(enc, val);
+    }
+}
+pub unsafe fn vn_decode_VkVideoCapabilitiesKHR_pnext_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
+    unsafe {
+    if !dec.read_simple_pointer() { return core::ptr::null_mut(); }
+    let stype = dec.read_i32();
+    match stype {
+        VK_STRUCTURE_TYPE_VIDEO_DECODE_CAPABILITIES_KHR => {
+            let p = dec.alloc::<VkVideoDecodeCapabilitiesKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoCapabilitiesKHR_pnext_partial_temp(dec, lookup) as _; 
+            vn_decode_VkVideoDecodeCapabilitiesKHR_self_partial_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_CAPABILITIES_KHR => {
+            let p = dec.alloc::<VkVideoDecodeH264CapabilitiesKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoCapabilitiesKHR_pnext_partial_temp(dec, lookup) as _; 
+            vn_decode_VkVideoDecodeH264CapabilitiesKHR_self_partial_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_CAPABILITIES_KHR => {
+            let p = dec.alloc::<VkVideoDecodeH265CapabilitiesKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoCapabilitiesKHR_pnext_partial_temp(dec, lookup) as _; 
+            vn_decode_VkVideoDecodeH265CapabilitiesKHR_self_partial_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_CAPABILITIES_KHR => {
+            let p = dec.alloc::<VkVideoDecodeAV1CapabilitiesKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoCapabilitiesKHR_pnext_partial_temp(dec, lookup) as _; 
+            vn_decode_VkVideoDecodeAV1CapabilitiesKHR_self_partial_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        _ => { dec.set_fatal(); core::ptr::null_mut() }
+    }
+    }
+}
+pub unsafe fn vn_decode_VkVideoCapabilitiesKHR_self_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoCapabilitiesKHR) {
+    unsafe {
+        // skip INVALID scalar flags
+        // skip INVALID scalar minBitstreamBufferOffsetAlignment
+        // skip INVALID scalar minBitstreamBufferSizeAlignment
+        vn_decode_VkExtent2D_partial_temp(dec, lookup, &mut ((*val).pictureAccessGranularity) as *mut VkExtent2D);
+        vn_decode_VkExtent2D_partial_temp(dec, lookup, &mut ((*val).minCodedExtent) as *mut VkExtent2D);
+        vn_decode_VkExtent2D_partial_temp(dec, lookup, &mut ((*val).maxCodedExtent) as *mut VkExtent2D);
+        // skip INVALID scalar maxDpbSlots
+        // skip INVALID scalar maxActiveReferencePictures
+        vn_decode_VkExtensionProperties_partial_temp(dec, lookup, &mut ((*val).stdHeaderVersion) as *mut VkExtensionProperties);
+    }
+}
+pub unsafe fn vn_decode_VkVideoCapabilitiesKHR_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoCapabilitiesKHR) {
+    unsafe {
+    let stype = dec.read_i32();
+    if stype != VK_STRUCTURE_TYPE_VIDEO_CAPABILITIES_KHR { dec.set_fatal(); }
+    (*val).sType = stype;
+    (*val).pNext = vn_decode_VkVideoCapabilitiesKHR_pnext_partial_temp(dec, lookup) as _;
+    vn_decode_VkVideoCapabilitiesKHR_self_partial_temp(dec, lookup, val);
+    }
+}
+pub unsafe fn vn_encode_VkVideoSessionMemoryRequirementsKHR_pnext(enc: &mut CsEncoderGuard<'_>, val: *const c_void) {
+    enc.write_simple_pointer(false);
+}
+pub unsafe fn vn_encode_VkVideoSessionMemoryRequirementsKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoSessionMemoryRequirementsKHR) {
+    unsafe {
+        enc.write_u32(*(&((*val).memoryBindIndex)) as u32);
+        vn_encode_VkMemoryRequirements(enc, &((*val).memoryRequirements));
+    }
+}
+pub unsafe fn vn_encode_VkVideoSessionMemoryRequirementsKHR(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoSessionMemoryRequirementsKHR) {
+    unsafe {
+    enc.write_i32(VK_STRUCTURE_TYPE_VIDEO_SESSION_MEMORY_REQUIREMENTS_KHR);
+    vn_encode_VkVideoSessionMemoryRequirementsKHR_pnext(enc, (*val).pNext as *const c_void);
+    vn_encode_VkVideoSessionMemoryRequirementsKHR_self(enc, val);
+    }
+}
+pub unsafe fn vn_decode_VkVideoSessionMemoryRequirementsKHR_pnext_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
+    unsafe {
+    if dec.read_simple_pointer() { dec.set_fatal(); }
+    core::ptr::null_mut()
+    }
+}
+pub unsafe fn vn_decode_VkVideoSessionMemoryRequirementsKHR_self_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoSessionMemoryRequirementsKHR) {
+    unsafe {
+        // skip INVALID scalar memoryBindIndex
+        vn_decode_VkMemoryRequirements_partial_temp(dec, lookup, &mut ((*val).memoryRequirements) as *mut VkMemoryRequirements);
+    }
+}
+pub unsafe fn vn_decode_VkVideoSessionMemoryRequirementsKHR_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoSessionMemoryRequirementsKHR) {
+    unsafe {
+    let stype = dec.read_i32();
+    if stype != VK_STRUCTURE_TYPE_VIDEO_SESSION_MEMORY_REQUIREMENTS_KHR { dec.set_fatal(); }
+    (*val).sType = stype;
+    (*val).pNext = vn_decode_VkVideoSessionMemoryRequirementsKHR_pnext_partial_temp(dec, lookup) as _;
+    vn_decode_VkVideoSessionMemoryRequirementsKHR_self_partial_temp(dec, lookup, val);
+    }
+}
+pub unsafe fn vn_decode_VkBindVideoSessionMemoryInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
+    unsafe {
+    if dec.read_simple_pointer() { dec.set_fatal(); }
+    core::ptr::null_mut()
+    }
+}
+pub unsafe fn vn_decode_VkBindVideoSessionMemoryInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkBindVideoSessionMemoryInfoKHR) {
+    unsafe {
+        *(&mut ((*val).memoryBindIndex)) = dec.read_u32() as _;
+        *(&mut ((*val).memory)) = dec.read_handle_lookup(lookup, VK_OBJECT_TYPE_DEVICE_MEMORY);
+        *(&mut ((*val).memoryOffset)) = dec.read_u64() as _;
+        *(&mut ((*val).memorySize)) = dec.read_u64() as _;
+    }
+}
+pub unsafe fn vn_decode_VkBindVideoSessionMemoryInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkBindVideoSessionMemoryInfoKHR) {
+    unsafe {
+    let stype = dec.read_i32();
+    if stype != VK_STRUCTURE_TYPE_BIND_VIDEO_SESSION_MEMORY_INFO_KHR { dec.set_fatal(); }
+    (*val).sType = stype;
+    (*val).pNext = vn_decode_VkBindVideoSessionMemoryInfoKHR_pnext_temp(dec, lookup) as _;
+    vn_decode_VkBindVideoSessionMemoryInfoKHR_self_temp(dec, lookup, val);
+    }
+}
+pub unsafe fn vn_replace_VkBindVideoSessionMemoryInfoKHR_handle_self(val: *mut VkBindVideoSessionMemoryInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_VkDeviceMemory_handle(&mut ((*val).memory) as *mut _, lookup);
+    }
+}
+pub unsafe fn vn_replace_VkBindVideoSessionMemoryInfoKHR_handle(val: *mut VkBindVideoSessionMemoryInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    let mut pnext = val as *mut VkBaseOutStructure;
+    while !pnext.is_null() {
+        match (*pnext).sType {
+            VK_STRUCTURE_TYPE_BIND_VIDEO_SESSION_MEMORY_INFO_KHR => vn_replace_VkBindVideoSessionMemoryInfoKHR_handle_self(pnext as *mut VkBindVideoSessionMemoryInfoKHR, lookup),
+            _ => {}
+        }
+        pnext = (*pnext).pNext;
+    }
+    }
+}
+
+pub unsafe fn vn_encode_VkVideoPictureResourceInfoKHR_pnext(enc: &mut CsEncoderGuard<'_>, val: *const c_void) {
+    enc.write_simple_pointer(false);
+}
+pub unsafe fn vn_encode_VkVideoPictureResourceInfoKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoPictureResourceInfoKHR) {
+    unsafe {
+        vn_encode_VkOffset2D(enc, &((*val).codedOffset));
+        vn_encode_VkExtent2D(enc, &((*val).codedExtent));
+        enc.write_u32(*(&((*val).baseArrayLayer)) as u32);
+        enc.write_u64(*(&((*val).imageViewBinding)));
+    }
+}
+pub unsafe fn vn_encode_VkVideoPictureResourceInfoKHR(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoPictureResourceInfoKHR) {
+    unsafe {
+    enc.write_i32(VK_STRUCTURE_TYPE_VIDEO_PICTURE_RESOURCE_INFO_KHR);
+    vn_encode_VkVideoPictureResourceInfoKHR_pnext(enc, (*val).pNext as *const c_void);
+    vn_encode_VkVideoPictureResourceInfoKHR_self(enc, val);
+    }
+}
+pub unsafe fn vn_decode_VkVideoPictureResourceInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
+    unsafe {
+    if dec.read_simple_pointer() { dec.set_fatal(); }
+    core::ptr::null_mut()
+    }
+}
+pub unsafe fn vn_decode_VkVideoPictureResourceInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoPictureResourceInfoKHR) {
+    unsafe {
+        vn_decode_VkOffset2D_temp(dec, lookup, &mut ((*val).codedOffset) as *mut VkOffset2D);
+        vn_decode_VkExtent2D_temp(dec, lookup, &mut ((*val).codedExtent) as *mut VkExtent2D);
+        *(&mut ((*val).baseArrayLayer)) = dec.read_u32() as _;
+        *(&mut ((*val).imageViewBinding)) = dec.read_handle_lookup(lookup, VK_OBJECT_TYPE_IMAGE_VIEW);
+    }
+}
+pub unsafe fn vn_decode_VkVideoPictureResourceInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoPictureResourceInfoKHR) {
+    unsafe {
+    let stype = dec.read_i32();
+    if stype != VK_STRUCTURE_TYPE_VIDEO_PICTURE_RESOURCE_INFO_KHR { dec.set_fatal(); }
+    (*val).sType = stype;
+    (*val).pNext = vn_decode_VkVideoPictureResourceInfoKHR_pnext_temp(dec, lookup) as _;
+    vn_decode_VkVideoPictureResourceInfoKHR_self_temp(dec, lookup, val);
+    }
+}
+pub unsafe fn vn_replace_VkVideoPictureResourceInfoKHR_handle_self(val: *mut VkVideoPictureResourceInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_VkOffset2D_handle(&mut ((*val).codedOffset) as *mut _, lookup);
+        vn_replace_VkExtent2D_handle(&mut ((*val).codedExtent) as *mut _, lookup);
+        vn_replace_VkImageView_handle(&mut ((*val).imageViewBinding) as *mut _, lookup);
+    }
+}
+pub unsafe fn vn_replace_VkVideoPictureResourceInfoKHR_handle(val: *mut VkVideoPictureResourceInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    let mut pnext = val as *mut VkBaseOutStructure;
+    while !pnext.is_null() {
+        match (*pnext).sType {
+            VK_STRUCTURE_TYPE_VIDEO_PICTURE_RESOURCE_INFO_KHR => vn_replace_VkVideoPictureResourceInfoKHR_handle_self(pnext as *mut VkVideoPictureResourceInfoKHR, lookup),
+            _ => {}
+        }
+        pnext = (*pnext).pNext;
+    }
+    }
+}
+
+pub unsafe fn vn_encode_VkVideoReferenceSlotInfoKHR_pnext(enc: &mut CsEncoderGuard<'_>, val: *const c_void) {
+    unsafe {
+    let mut pnext = val;
+    while !pnext.is_null() {
+        let stype = (*(pnext as *const VkBaseInStructure)).sType;
+        match stype {
+            VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_DPB_SLOT_INFO_KHR => {
+                enc.write_simple_pointer(true);
+                enc.write_i32(stype);
+                let node = pnext as *const VkVideoDecodeH264DpbSlotInfoKHR;
+                vn_encode_VkVideoReferenceSlotInfoKHR_pnext(enc, (*node).pNext as *const c_void);
+                vn_encode_VkVideoDecodeH264DpbSlotInfoKHR_self(enc, node);
+                return;
+            }
+            VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_DPB_SLOT_INFO_KHR => {
+                enc.write_simple_pointer(true);
+                enc.write_i32(stype);
+                let node = pnext as *const VkVideoDecodeH265DpbSlotInfoKHR;
+                vn_encode_VkVideoReferenceSlotInfoKHR_pnext(enc, (*node).pNext as *const c_void);
+                vn_encode_VkVideoDecodeH265DpbSlotInfoKHR_self(enc, node);
+                return;
+            }
+            VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_DPB_SLOT_INFO_KHR => {
+                enc.write_simple_pointer(true);
+                enc.write_i32(stype);
+                let node = pnext as *const VkVideoDecodeAV1DpbSlotInfoKHR;
+                vn_encode_VkVideoReferenceSlotInfoKHR_pnext(enc, (*node).pNext as *const c_void);
+                vn_encode_VkVideoDecodeAV1DpbSlotInfoKHR_self(enc, node);
+                return;
+            }
+            _ => {}
+        }
+        pnext = (*(pnext as *const VkBaseInStructure)).pNext as *const c_void;
+    }
+    enc.write_simple_pointer(false);
+    }
+}
+pub unsafe fn vn_encode_VkVideoReferenceSlotInfoKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoReferenceSlotInfoKHR) {
+    unsafe {
+        enc.write_i32(*(&((*val).slotIndex)) as i32);
+        if enc.write_simple_pointer(!((*val).pPictureResource).is_null()) {
+            vn_encode_VkVideoPictureResourceInfoKHR(enc, (*val).pPictureResource);
+        }
+    }
+}
+pub unsafe fn vn_encode_VkVideoReferenceSlotInfoKHR(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoReferenceSlotInfoKHR) {
+    unsafe {
+    enc.write_i32(VK_STRUCTURE_TYPE_VIDEO_REFERENCE_SLOT_INFO_KHR);
+    vn_encode_VkVideoReferenceSlotInfoKHR_pnext(enc, (*val).pNext as *const c_void);
+    vn_encode_VkVideoReferenceSlotInfoKHR_self(enc, val);
+    }
+}
+pub unsafe fn vn_decode_VkVideoReferenceSlotInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
+    unsafe {
+    if !dec.read_simple_pointer() { return core::ptr::null_mut(); }
+    let stype = dec.read_i32();
+    match stype {
+        VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_DPB_SLOT_INFO_KHR => {
+            let p = dec.alloc::<VkVideoDecodeH264DpbSlotInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoReferenceSlotInfoKHR_pnext_temp(dec, lookup) as _; 
+            vn_decode_VkVideoDecodeH264DpbSlotInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_DPB_SLOT_INFO_KHR => {
+            let p = dec.alloc::<VkVideoDecodeH265DpbSlotInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoReferenceSlotInfoKHR_pnext_temp(dec, lookup) as _; 
+            vn_decode_VkVideoDecodeH265DpbSlotInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_DPB_SLOT_INFO_KHR => {
+            let p = dec.alloc::<VkVideoDecodeAV1DpbSlotInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoReferenceSlotInfoKHR_pnext_temp(dec, lookup) as _; 
+            vn_decode_VkVideoDecodeAV1DpbSlotInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        _ => { dec.set_fatal(); core::ptr::null_mut() }
+    }
+    }
+}
+pub unsafe fn vn_decode_VkVideoReferenceSlotInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoReferenceSlotInfoKHR) {
+    unsafe {
+        *(&mut ((*val).slotIndex)) = dec.read_i32() as _;
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<VkVideoPictureResourceInfoKHR>();
+            if ptr_0.is_null() { return; }
+            (*val).pPictureResource = ptr_0 as _;
+            vn_decode_VkVideoPictureResourceInfoKHR_temp(dec, lookup, ptr_0 as *mut VkVideoPictureResourceInfoKHR);
+        } else {
+            (*val).pPictureResource = core::ptr::null_mut() as _;
+        }
+    }
+}
+pub unsafe fn vn_decode_VkVideoReferenceSlotInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoReferenceSlotInfoKHR) {
+    unsafe {
+    let stype = dec.read_i32();
+    if stype != VK_STRUCTURE_TYPE_VIDEO_REFERENCE_SLOT_INFO_KHR { dec.set_fatal(); }
+    (*val).sType = stype;
+    (*val).pNext = vn_decode_VkVideoReferenceSlotInfoKHR_pnext_temp(dec, lookup) as _;
+    vn_decode_VkVideoReferenceSlotInfoKHR_self_temp(dec, lookup, val);
+    }
+}
+pub unsafe fn vn_replace_VkVideoReferenceSlotInfoKHR_handle_self(val: *mut VkVideoReferenceSlotInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        if !((*val).pPictureResource).is_null() { vn_replace_VkVideoPictureResourceInfoKHR_handle((*val).pPictureResource as *mut _, lookup); }
+    }
+}
+pub unsafe fn vn_replace_VkVideoReferenceSlotInfoKHR_handle(val: *mut VkVideoReferenceSlotInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    let mut pnext = val as *mut VkBaseOutStructure;
+    while !pnext.is_null() {
+        match (*pnext).sType {
+            VK_STRUCTURE_TYPE_VIDEO_REFERENCE_SLOT_INFO_KHR => vn_replace_VkVideoReferenceSlotInfoKHR_handle_self(pnext as *mut VkVideoReferenceSlotInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_DPB_SLOT_INFO_KHR => vn_replace_VkVideoDecodeH264DpbSlotInfoKHR_handle_self(pnext as *mut VkVideoDecodeH264DpbSlotInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_DPB_SLOT_INFO_KHR => vn_replace_VkVideoDecodeH265DpbSlotInfoKHR_handle_self(pnext as *mut VkVideoDecodeH265DpbSlotInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_DPB_SLOT_INFO_KHR => vn_replace_VkVideoDecodeAV1DpbSlotInfoKHR_handle_self(pnext as *mut VkVideoDecodeAV1DpbSlotInfoKHR, lookup),
+            _ => {}
+        }
+        pnext = (*pnext).pNext;
+    }
+    }
+}
+
+pub unsafe fn vn_encode_VkVideoDecodeCapabilitiesKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoDecodeCapabilitiesKHR) {
+    unsafe {
+        enc.write_u32(*(&((*val).flags)) as u32);
+    }
+}
+pub unsafe fn vn_decode_VkVideoDecodeCapabilitiesKHR_self_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoDecodeCapabilitiesKHR) {
+    unsafe {
+        // skip INVALID scalar flags
+    }
+}
+pub unsafe fn vn_decode_VkVideoDecodeUsageInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoDecodeUsageInfoKHR) {
+    unsafe {
+        *(&mut ((*val).videoUsageHints)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_VkVideoDecodeUsageInfoKHR_handle_self(val: *mut VkVideoDecodeUsageInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+pub unsafe fn vn_encode_VkVideoDecodeInfoKHR_pnext(enc: &mut CsEncoderGuard<'_>, val: *const c_void) {
+    unsafe {
+    let mut pnext = val;
+    while !pnext.is_null() {
+        let stype = (*(pnext as *const VkBaseInStructure)).sType;
+        match stype {
+            VK_STRUCTURE_TYPE_VIDEO_INLINE_QUERY_INFO_KHR => {
+                enc.write_simple_pointer(true);
+                enc.write_i32(stype);
+                let node = pnext as *const VkVideoInlineQueryInfoKHR;
+                vn_encode_VkVideoDecodeInfoKHR_pnext(enc, (*node).pNext as *const c_void);
+                vn_encode_VkVideoInlineQueryInfoKHR_self(enc, node);
+                return;
+            }
+            VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PICTURE_INFO_KHR => {
+                enc.write_simple_pointer(true);
+                enc.write_i32(stype);
+                let node = pnext as *const VkVideoDecodeH264PictureInfoKHR;
+                vn_encode_VkVideoDecodeInfoKHR_pnext(enc, (*node).pNext as *const c_void);
+                vn_encode_VkVideoDecodeH264PictureInfoKHR_self(enc, node);
+                return;
+            }
+            VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_PICTURE_INFO_KHR => {
+                enc.write_simple_pointer(true);
+                enc.write_i32(stype);
+                let node = pnext as *const VkVideoDecodeH265PictureInfoKHR;
+                vn_encode_VkVideoDecodeInfoKHR_pnext(enc, (*node).pNext as *const c_void);
+                vn_encode_VkVideoDecodeH265PictureInfoKHR_self(enc, node);
+                return;
+            }
+            VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_PICTURE_INFO_KHR => {
+                enc.write_simple_pointer(true);
+                enc.write_i32(stype);
+                let node = pnext as *const VkVideoDecodeAV1PictureInfoKHR;
+                vn_encode_VkVideoDecodeInfoKHR_pnext(enc, (*node).pNext as *const c_void);
+                vn_encode_VkVideoDecodeAV1PictureInfoKHR_self(enc, node);
+                return;
+            }
+            _ => {}
+        }
+        pnext = (*(pnext as *const VkBaseInStructure)).pNext as *const c_void;
+    }
+    enc.write_simple_pointer(false);
+    }
+}
+pub unsafe fn vn_encode_VkVideoDecodeInfoKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoDecodeInfoKHR) {
+    unsafe {
+        enc.write_u32(*(&((*val).flags)) as u32);
+        enc.write_u64(*(&((*val).srcBuffer)));
+        enc.write_u64(*(&((*val).srcBufferOffset)) as u64);
+        enc.write_u64(*(&((*val).srcBufferRange)) as u64);
+        vn_encode_VkVideoPictureResourceInfoKHR(enc, &((*val).dstPictureResource));
+        if enc.write_simple_pointer(!((*val).pSetupReferenceSlot).is_null()) {
+            vn_encode_VkVideoReferenceSlotInfoKHR(enc, (*val).pSetupReferenceSlot);
+        }
+        enc.write_u32(*(&((*val).referenceSlotCount)) as u32);
+        if !((*val).pReferenceSlots).is_null() {
+            let n0 = (((*val).referenceSlotCount as usize)) as usize;
+            enc.write_array_size(n0 as u64);
+            for i in 0..n0 {
+                vn_encode_VkVideoReferenceSlotInfoKHR(enc, ((*val).pReferenceSlots).add(i));
+            }
+        } else {
+            enc.write_array_size(0);
+        }
+    }
+}
+pub unsafe fn vn_encode_VkVideoDecodeInfoKHR(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoDecodeInfoKHR) {
+    unsafe {
+    enc.write_i32(VK_STRUCTURE_TYPE_VIDEO_DECODE_INFO_KHR);
+    vn_encode_VkVideoDecodeInfoKHR_pnext(enc, (*val).pNext as *const c_void);
+    vn_encode_VkVideoDecodeInfoKHR_self(enc, val);
+    }
+}
+pub unsafe fn vn_decode_VkVideoDecodeInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
+    unsafe {
+    if !dec.read_simple_pointer() { return core::ptr::null_mut(); }
+    let stype = dec.read_i32();
+    match stype {
+        VK_STRUCTURE_TYPE_VIDEO_INLINE_QUERY_INFO_KHR => {
+            let p = dec.alloc::<VkVideoInlineQueryInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoDecodeInfoKHR_pnext_temp(dec, lookup) as _; 
+            vn_decode_VkVideoInlineQueryInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PICTURE_INFO_KHR => {
+            let p = dec.alloc::<VkVideoDecodeH264PictureInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoDecodeInfoKHR_pnext_temp(dec, lookup) as _; 
+            vn_decode_VkVideoDecodeH264PictureInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_PICTURE_INFO_KHR => {
+            let p = dec.alloc::<VkVideoDecodeH265PictureInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoDecodeInfoKHR_pnext_temp(dec, lookup) as _; 
+            vn_decode_VkVideoDecodeH265PictureInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_PICTURE_INFO_KHR => {
+            let p = dec.alloc::<VkVideoDecodeAV1PictureInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoDecodeInfoKHR_pnext_temp(dec, lookup) as _; 
+            vn_decode_VkVideoDecodeAV1PictureInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        _ => { dec.set_fatal(); core::ptr::null_mut() }
+    }
+    }
+}
+pub unsafe fn vn_decode_VkVideoDecodeInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoDecodeInfoKHR) {
+    unsafe {
+        *(&mut ((*val).flags)) = dec.read_u32() as _;
+        *(&mut ((*val).srcBuffer)) = dec.read_handle_lookup(lookup, VK_OBJECT_TYPE_BUFFER);
+        *(&mut ((*val).srcBufferOffset)) = dec.read_u64() as _;
+        *(&mut ((*val).srcBufferRange)) = dec.read_u64() as _;
+        vn_decode_VkVideoPictureResourceInfoKHR_temp(dec, lookup, &mut ((*val).dstPictureResource) as *mut VkVideoPictureResourceInfoKHR);
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<VkVideoReferenceSlotInfoKHR>();
+            if ptr_0.is_null() { return; }
+            (*val).pSetupReferenceSlot = ptr_0 as _;
+            vn_decode_VkVideoReferenceSlotInfoKHR_temp(dec, lookup, ptr_0 as *mut VkVideoReferenceSlotInfoKHR);
+        } else {
+            (*val).pSetupReferenceSlot = core::ptr::null_mut() as _;
+        }
+        *(&mut ((*val).referenceSlotCount)) = dec.read_u32() as _;
+        if dec.peek_array_size() != 0 {
+            let iter_count_0 = dec.read_array_size((((*val).referenceSlotCount as usize)) as u64) as usize;
+            let ptr_0 = dec.alloc_array::<VkVideoReferenceSlotInfoKHR>(iter_count_0);
+            if ptr_0.is_null() { return; }
+            (*val).pReferenceSlots = ptr_0 as _;
+            for i in 0..iter_count_0 {
+                vn_decode_VkVideoReferenceSlotInfoKHR_temp(dec, lookup, ptr_0.add(i) as *mut VkVideoReferenceSlotInfoKHR);
+            }
+        } else {
+            dec.read_array_size((((*val).referenceSlotCount as usize)) as u64);
+            (*val).pReferenceSlots = core::ptr::null_mut() as _;
+        }
+    }
+}
+pub unsafe fn vn_decode_VkVideoDecodeInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoDecodeInfoKHR) {
+    unsafe {
+    let stype = dec.read_i32();
+    if stype != VK_STRUCTURE_TYPE_VIDEO_DECODE_INFO_KHR { dec.set_fatal(); }
+    (*val).sType = stype;
+    (*val).pNext = vn_decode_VkVideoDecodeInfoKHR_pnext_temp(dec, lookup) as _;
+    vn_decode_VkVideoDecodeInfoKHR_self_temp(dec, lookup, val);
+    }
+}
+pub unsafe fn vn_replace_VkVideoDecodeInfoKHR_handle_self(val: *mut VkVideoDecodeInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_VkBuffer_handle(&mut ((*val).srcBuffer) as *mut _, lookup);
+        vn_replace_VkVideoPictureResourceInfoKHR_handle(&mut ((*val).dstPictureResource) as *mut _, lookup);
+        if !((*val).pSetupReferenceSlot).is_null() { vn_replace_VkVideoReferenceSlotInfoKHR_handle((*val).pSetupReferenceSlot as *mut _, lookup); }
+        if !((*val).pReferenceSlots).is_null() {
+            for i in 0..((((*val).referenceSlotCount as usize)) as usize) {
+                vn_replace_VkVideoReferenceSlotInfoKHR_handle(((*val).pReferenceSlots as *mut VkVideoReferenceSlotInfoKHR).add(i) as *mut _, lookup);
+            }
+        }
+    }
+}
+pub unsafe fn vn_replace_VkVideoDecodeInfoKHR_handle(val: *mut VkVideoDecodeInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    let mut pnext = val as *mut VkBaseOutStructure;
+    while !pnext.is_null() {
+        match (*pnext).sType {
+            VK_STRUCTURE_TYPE_VIDEO_DECODE_INFO_KHR => vn_replace_VkVideoDecodeInfoKHR_handle_self(pnext as *mut VkVideoDecodeInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_INLINE_QUERY_INFO_KHR => vn_replace_VkVideoInlineQueryInfoKHR_handle_self(pnext as *mut VkVideoInlineQueryInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PICTURE_INFO_KHR => vn_replace_VkVideoDecodeH264PictureInfoKHR_handle_self(pnext as *mut VkVideoDecodeH264PictureInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_PICTURE_INFO_KHR => vn_replace_VkVideoDecodeH265PictureInfoKHR_handle_self(pnext as *mut VkVideoDecodeH265PictureInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_PICTURE_INFO_KHR => vn_replace_VkVideoDecodeAV1PictureInfoKHR_handle_self(pnext as *mut VkVideoDecodeAV1PictureInfoKHR, lookup),
+            _ => {}
+        }
+        pnext = (*pnext).pNext;
+    }
+    }
+}
+
+pub unsafe fn vn_encode_VkPhysicalDeviceVideoMaintenance1FeaturesKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkPhysicalDeviceVideoMaintenance1FeaturesKHR) {
+    unsafe {
+        enc.write_u32(*(&((*val).videoMaintenance1)) as u32);
+    }
+}
+pub unsafe fn vn_decode_VkPhysicalDeviceVideoMaintenance1FeaturesKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPhysicalDeviceVideoMaintenance1FeaturesKHR) {
+    unsafe {
+        *(&mut ((*val).videoMaintenance1)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_decode_VkPhysicalDeviceVideoMaintenance1FeaturesKHR_self_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPhysicalDeviceVideoMaintenance1FeaturesKHR) {
+    unsafe {
+        // skip INVALID scalar videoMaintenance1
+    }
+}
+pub unsafe fn vn_replace_VkPhysicalDeviceVideoMaintenance1FeaturesKHR_handle_self(val: *mut VkPhysicalDeviceVideoMaintenance1FeaturesKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+pub unsafe fn vn_encode_VkVideoInlineQueryInfoKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoInlineQueryInfoKHR) {
+    unsafe {
+        enc.write_u64(*(&((*val).queryPool)));
+        enc.write_u32(*(&((*val).firstQuery)) as u32);
+        enc.write_u32(*(&((*val).queryCount)) as u32);
+    }
+}
+pub unsafe fn vn_decode_VkVideoInlineQueryInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoInlineQueryInfoKHR) {
+    unsafe {
+        *(&mut ((*val).queryPool)) = dec.read_handle_lookup(lookup, VK_OBJECT_TYPE_QUERY_POOL);
+        *(&mut ((*val).firstQuery)) = dec.read_u32() as _;
+        *(&mut ((*val).queryCount)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_VkVideoInlineQueryInfoKHR_handle_self(val: *mut VkVideoInlineQueryInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_VkQueryPool_handle(&mut ((*val).queryPool) as *mut _, lookup);
+    }
+}
+pub unsafe fn vn_encode_StdVideoDecodeH264PictureInfo(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoDecodeH264PictureInfo) {
+    unsafe {
+        vn_encode_StdVideoDecodeH264PictureInfoFlags(enc, &((*val).flags));
+        enc.write_u8(*(&((*val).seq_parameter_set_id)) as u8);
+        enc.write_u8(*(&((*val).pic_parameter_set_id)) as u8);
+        enc.write_u8(*(&((*val).reserved1)) as u8);
+        enc.write_u8(*(&((*val).reserved2)) as u8);
+        enc.write_u16(*(&((*val).frame_num)) as u16);
+        enc.write_u16(*(&((*val).idr_pic_id)) as u16);
+        enc.write_array_size(((STD_VIDEO_DECODE_H264_FIELD_ORDER_COUNT_LIST_SIZE as usize)) as u64);
+        enc.write_i32_array(((*val).PicOrderCnt).as_ptr() as *const _, (STD_VIDEO_DECODE_H264_FIELD_ORDER_COUNT_LIST_SIZE as usize));
+    }
+}
+pub unsafe fn vn_decode_StdVideoDecodeH264PictureInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoDecodeH264PictureInfo) {
+    unsafe {
+        vn_decode_StdVideoDecodeH264PictureInfoFlags_temp(dec, lookup, &mut ((*val).flags) as *mut StdVideoDecodeH264PictureInfoFlags);
+        *(&mut ((*val).seq_parameter_set_id)) = dec.read_u8() as _;
+        *(&mut ((*val).pic_parameter_set_id)) = dec.read_u8() as _;
+        *(&mut ((*val).reserved1)) = dec.read_u8() as _;
+        *(&mut ((*val).reserved2)) = dec.read_u8() as _;
+        *(&mut ((*val).frame_num)) = dec.read_u16() as _;
+        *(&mut ((*val).idr_pic_id)) = dec.read_u16() as _;
+        let array_size = dec.read_array_size((STD_VIDEO_DECODE_H264_FIELD_ORDER_COUNT_LIST_SIZE as usize) as u64) as usize;
+        dec.read_i32_array((*val).PicOrderCnt.as_mut_ptr() as *mut _, array_size);
+    }
+}
+pub unsafe fn vn_replace_StdVideoDecodeH264PictureInfo_handle(val: *mut StdVideoDecodeH264PictureInfo, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_StdVideoDecodeH264PictureInfoFlags_handle(&mut ((*val).flags) as *mut _, lookup);
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoDecodeH264ReferenceInfo(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoDecodeH264ReferenceInfo) {
+    unsafe {
+        vn_encode_StdVideoDecodeH264ReferenceInfoFlags(enc, &((*val).flags));
+        enc.write_u16(*(&((*val).FrameNum)) as u16);
+        enc.write_u16(*(&((*val).reserved)) as u16);
+        enc.write_array_size(((STD_VIDEO_DECODE_H264_FIELD_ORDER_COUNT_LIST_SIZE as usize)) as u64);
+        enc.write_i32_array(((*val).PicOrderCnt).as_ptr() as *const _, (STD_VIDEO_DECODE_H264_FIELD_ORDER_COUNT_LIST_SIZE as usize));
+    }
+}
+pub unsafe fn vn_decode_StdVideoDecodeH264ReferenceInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoDecodeH264ReferenceInfo) {
+    unsafe {
+        vn_decode_StdVideoDecodeH264ReferenceInfoFlags_temp(dec, lookup, &mut ((*val).flags) as *mut StdVideoDecodeH264ReferenceInfoFlags);
+        *(&mut ((*val).FrameNum)) = dec.read_u16() as _;
+        *(&mut ((*val).reserved)) = dec.read_u16() as _;
+        let array_size = dec.read_array_size((STD_VIDEO_DECODE_H264_FIELD_ORDER_COUNT_LIST_SIZE as usize) as u64) as usize;
+        dec.read_i32_array((*val).PicOrderCnt.as_mut_ptr() as *mut _, array_size);
+    }
+}
+pub unsafe fn vn_replace_StdVideoDecodeH264ReferenceInfo_handle(val: *mut StdVideoDecodeH264ReferenceInfo, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_StdVideoDecodeH264ReferenceInfoFlags_handle(&mut ((*val).flags) as *mut _, lookup);
+    }
+}
+
+pub unsafe fn vn_decode_VkVideoDecodeH264ProfileInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoDecodeH264ProfileInfoKHR) {
+    unsafe {
+        *(&mut ((*val).stdProfileIdc)) = dec.read_i32() as _;
+        *(&mut ((*val).pictureLayout)) = dec.read_i32() as _;
+    }
+}
+pub unsafe fn vn_replace_VkVideoDecodeH264ProfileInfoKHR_handle_self(val: *mut VkVideoDecodeH264ProfileInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+pub unsafe fn vn_encode_VkVideoDecodeH264CapabilitiesKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoDecodeH264CapabilitiesKHR) {
+    unsafe {
+        enc.write_i32(*(&((*val).maxLevelIdc)) as i32);
+        vn_encode_VkOffset2D(enc, &((*val).fieldOffsetGranularity));
+    }
+}
+pub unsafe fn vn_decode_VkVideoDecodeH264CapabilitiesKHR_self_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoDecodeH264CapabilitiesKHR) {
+    unsafe {
+        // skip INVALID scalar maxLevelIdc
+        vn_decode_VkOffset2D_partial_temp(dec, lookup, &mut ((*val).fieldOffsetGranularity) as *mut VkOffset2D);
+    }
+}
+pub unsafe fn vn_encode_StdVideoH264SequenceParameterSet(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoH264SequenceParameterSet) {
+    unsafe {
+        vn_encode_StdVideoH264SpsFlags(enc, &((*val).flags));
+        enc.write_i32(*(&((*val).profile_idc)) as i32);
+        enc.write_i32(*(&((*val).level_idc)) as i32);
+        enc.write_i32(*(&((*val).chroma_format_idc)) as i32);
+        enc.write_u8(*(&((*val).seq_parameter_set_id)) as u8);
+        enc.write_u8(*(&((*val).bit_depth_luma_minus8)) as u8);
+        enc.write_u8(*(&((*val).bit_depth_chroma_minus8)) as u8);
+        enc.write_u8(*(&((*val).log2_max_frame_num_minus4)) as u8);
+        enc.write_i32(*(&((*val).pic_order_cnt_type)) as i32);
+        enc.write_i32(*(&((*val).offset_for_non_ref_pic)) as i32);
+        enc.write_i32(*(&((*val).offset_for_top_to_bottom_field)) as i32);
+        enc.write_u8(*(&((*val).log2_max_pic_order_cnt_lsb_minus4)) as u8);
+        enc.write_u8(*(&((*val).num_ref_frames_in_pic_order_cnt_cycle)) as u8);
+        enc.write_u8(*(&((*val).max_num_ref_frames)) as u8);
+        enc.write_u8(*(&((*val).reserved1)) as u8);
+        enc.write_u32(*(&((*val).pic_width_in_mbs_minus1)) as u32);
+        enc.write_u32(*(&((*val).pic_height_in_map_units_minus1)) as u32);
+        enc.write_u32(*(&((*val).frame_crop_left_offset)) as u32);
+        enc.write_u32(*(&((*val).frame_crop_right_offset)) as u32);
+        enc.write_u32(*(&((*val).frame_crop_top_offset)) as u32);
+        enc.write_u32(*(&((*val).frame_crop_bottom_offset)) as u32);
+        enc.write_u32(*(&((*val).reserved2)) as u32);
+        if !((*val).pOffsetForRefFrame).is_null() {
+            let n0 = (((*val).num_ref_frames_in_pic_order_cnt_cycle as usize)) as usize;
+            enc.write_array_size(n0 as u64);
+            enc.write_i32_array((*val).pOffsetForRefFrame as *const _, n0);
+        } else {
+            enc.write_array_size(0);
+        }
+        if enc.write_simple_pointer(!((*val).pScalingLists).is_null()) {
+            vn_encode_StdVideoH264ScalingLists(enc, (*val).pScalingLists);
+        }
+        if enc.write_simple_pointer(!((*val).pSequenceParameterSetVui).is_null()) {
+            vn_encode_StdVideoH264SequenceParameterSetVui(enc, (*val).pSequenceParameterSetVui);
+        }
+    }
+}
+pub unsafe fn vn_decode_StdVideoH264SequenceParameterSet_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoH264SequenceParameterSet) {
+    unsafe {
+        vn_decode_StdVideoH264SpsFlags_temp(dec, lookup, &mut ((*val).flags) as *mut StdVideoH264SpsFlags);
+        *(&mut ((*val).profile_idc)) = dec.read_i32() as _;
+        *(&mut ((*val).level_idc)) = dec.read_i32() as _;
+        *(&mut ((*val).chroma_format_idc)) = dec.read_i32() as _;
+        *(&mut ((*val).seq_parameter_set_id)) = dec.read_u8() as _;
+        *(&mut ((*val).bit_depth_luma_minus8)) = dec.read_u8() as _;
+        *(&mut ((*val).bit_depth_chroma_minus8)) = dec.read_u8() as _;
+        *(&mut ((*val).log2_max_frame_num_minus4)) = dec.read_u8() as _;
+        *(&mut ((*val).pic_order_cnt_type)) = dec.read_i32() as _;
+        *(&mut ((*val).offset_for_non_ref_pic)) = dec.read_i32() as _;
+        *(&mut ((*val).offset_for_top_to_bottom_field)) = dec.read_i32() as _;
+        *(&mut ((*val).log2_max_pic_order_cnt_lsb_minus4)) = dec.read_u8() as _;
+        *(&mut ((*val).num_ref_frames_in_pic_order_cnt_cycle)) = dec.read_u8() as _;
+        *(&mut ((*val).max_num_ref_frames)) = dec.read_u8() as _;
+        *(&mut ((*val).reserved1)) = dec.read_u8() as _;
+        *(&mut ((*val).pic_width_in_mbs_minus1)) = dec.read_u32() as _;
+        *(&mut ((*val).pic_height_in_map_units_minus1)) = dec.read_u32() as _;
+        *(&mut ((*val).frame_crop_left_offset)) = dec.read_u32() as _;
+        *(&mut ((*val).frame_crop_right_offset)) = dec.read_u32() as _;
+        *(&mut ((*val).frame_crop_top_offset)) = dec.read_u32() as _;
+        *(&mut ((*val).frame_crop_bottom_offset)) = dec.read_u32() as _;
+        *(&mut ((*val).reserved2)) = dec.read_u32() as _;
+        if dec.peek_array_size() != 0 {
+            let array_size = dec.read_array_size((((*val).num_ref_frames_in_pic_order_cnt_cycle as usize)) as u64) as usize;
+            let ptr_0 = dec.alloc_array::<i32>(array_size);
+            if ptr_0.is_null() { return; }
+            (*val).pOffsetForRefFrame = ptr_0 as _;
+            dec.read_i32_array(ptr_0 as *mut _, array_size);
+        } else {
+            dec.read_array_size_unchecked();
+            (*val).pOffsetForRefFrame = core::ptr::null_mut() as _;
+        }
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoH264ScalingLists>();
+            if ptr_0.is_null() { return; }
+            (*val).pScalingLists = ptr_0 as _;
+            vn_decode_StdVideoH264ScalingLists_temp(dec, lookup, ptr_0 as *mut StdVideoH264ScalingLists);
+        } else {
+            (*val).pScalingLists = core::ptr::null_mut() as _;
+        }
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoH264SequenceParameterSetVui>();
+            if ptr_0.is_null() { return; }
+            (*val).pSequenceParameterSetVui = ptr_0 as _;
+            vn_decode_StdVideoH264SequenceParameterSetVui_temp(dec, lookup, ptr_0 as *mut StdVideoH264SequenceParameterSetVui);
+        } else {
+            (*val).pSequenceParameterSetVui = core::ptr::null_mut() as _;
+        }
+    }
+}
+pub unsafe fn vn_replace_StdVideoH264SequenceParameterSet_handle(val: *mut StdVideoH264SequenceParameterSet, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_StdVideoH264SpsFlags_handle(&mut ((*val).flags) as *mut _, lookup);
+        if !((*val).pScalingLists).is_null() { vn_replace_StdVideoH264ScalingLists_handle((*val).pScalingLists as *mut _, lookup); }
+        if !((*val).pSequenceParameterSetVui).is_null() { vn_replace_StdVideoH264SequenceParameterSetVui_handle((*val).pSequenceParameterSetVui as *mut _, lookup); }
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoH264PictureParameterSet(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoH264PictureParameterSet) {
+    unsafe {
+        vn_encode_StdVideoH264PpsFlags(enc, &((*val).flags));
+        enc.write_u8(*(&((*val).seq_parameter_set_id)) as u8);
+        enc.write_u8(*(&((*val).pic_parameter_set_id)) as u8);
+        enc.write_u8(*(&((*val).num_ref_idx_l0_default_active_minus1)) as u8);
+        enc.write_u8(*(&((*val).num_ref_idx_l1_default_active_minus1)) as u8);
+        enc.write_i32(*(&((*val).weighted_bipred_idc)) as i32);
+        enc.write_i8(*(&((*val).pic_init_qp_minus26)) as i8);
+        enc.write_i8(*(&((*val).pic_init_qs_minus26)) as i8);
+        enc.write_i8(*(&((*val).chroma_qp_index_offset)) as i8);
+        enc.write_i8(*(&((*val).second_chroma_qp_index_offset)) as i8);
+        if enc.write_simple_pointer(!((*val).pScalingLists).is_null()) {
+            vn_encode_StdVideoH264ScalingLists(enc, (*val).pScalingLists);
+        }
+    }
+}
+pub unsafe fn vn_decode_StdVideoH264PictureParameterSet_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoH264PictureParameterSet) {
+    unsafe {
+        vn_decode_StdVideoH264PpsFlags_temp(dec, lookup, &mut ((*val).flags) as *mut StdVideoH264PpsFlags);
+        *(&mut ((*val).seq_parameter_set_id)) = dec.read_u8() as _;
+        *(&mut ((*val).pic_parameter_set_id)) = dec.read_u8() as _;
+        *(&mut ((*val).num_ref_idx_l0_default_active_minus1)) = dec.read_u8() as _;
+        *(&mut ((*val).num_ref_idx_l1_default_active_minus1)) = dec.read_u8() as _;
+        *(&mut ((*val).weighted_bipred_idc)) = dec.read_i32() as _;
+        *(&mut ((*val).pic_init_qp_minus26)) = dec.read_i8() as _;
+        *(&mut ((*val).pic_init_qs_minus26)) = dec.read_i8() as _;
+        *(&mut ((*val).chroma_qp_index_offset)) = dec.read_i8() as _;
+        *(&mut ((*val).second_chroma_qp_index_offset)) = dec.read_i8() as _;
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoH264ScalingLists>();
+            if ptr_0.is_null() { return; }
+            (*val).pScalingLists = ptr_0 as _;
+            vn_decode_StdVideoH264ScalingLists_temp(dec, lookup, ptr_0 as *mut StdVideoH264ScalingLists);
+        } else {
+            (*val).pScalingLists = core::ptr::null_mut() as _;
+        }
+    }
+}
+pub unsafe fn vn_replace_StdVideoH264PictureParameterSet_handle(val: *mut StdVideoH264PictureParameterSet, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_StdVideoH264PpsFlags_handle(&mut ((*val).flags) as *mut _, lookup);
+        if !((*val).pScalingLists).is_null() { vn_replace_StdVideoH264ScalingLists_handle((*val).pScalingLists as *mut _, lookup); }
+    }
+}
+
+pub unsafe fn vn_encode_VkVideoDecodeH264SessionParametersAddInfoKHR_pnext(enc: &mut CsEncoderGuard<'_>, val: *const c_void) {
+    enc.write_simple_pointer(false);
+}
+pub unsafe fn vn_encode_VkVideoDecodeH264SessionParametersAddInfoKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoDecodeH264SessionParametersAddInfoKHR) {
+    unsafe {
+        enc.write_u32(*(&((*val).stdSPSCount)) as u32);
+        if !((*val).pStdSPSs).is_null() {
+            let n0 = (((*val).stdSPSCount as usize)) as usize;
+            enc.write_array_size(n0 as u64);
+            for i in 0..n0 {
+                vn_encode_StdVideoH264SequenceParameterSet(enc, ((*val).pStdSPSs).add(i));
+            }
+        } else {
+            enc.write_array_size(0);
+        }
+        enc.write_u32(*(&((*val).stdPPSCount)) as u32);
+        if !((*val).pStdPPSs).is_null() {
+            let n0 = (((*val).stdPPSCount as usize)) as usize;
+            enc.write_array_size(n0 as u64);
+            for i in 0..n0 {
+                vn_encode_StdVideoH264PictureParameterSet(enc, ((*val).pStdPPSs).add(i));
+            }
+        } else {
+            enc.write_array_size(0);
+        }
+    }
+}
+pub unsafe fn vn_encode_VkVideoDecodeH264SessionParametersAddInfoKHR(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoDecodeH264SessionParametersAddInfoKHR) {
+    unsafe {
+    enc.write_i32(VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_SESSION_PARAMETERS_ADD_INFO_KHR);
+    vn_encode_VkVideoDecodeH264SessionParametersAddInfoKHR_pnext(enc, (*val).pNext as *const c_void);
+    vn_encode_VkVideoDecodeH264SessionParametersAddInfoKHR_self(enc, val);
+    }
+}
+pub unsafe fn vn_decode_VkVideoDecodeH264SessionParametersAddInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
+    unsafe {
+    if dec.read_simple_pointer() { dec.set_fatal(); }
+    core::ptr::null_mut()
+    }
+}
+pub unsafe fn vn_decode_VkVideoDecodeH264SessionParametersAddInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoDecodeH264SessionParametersAddInfoKHR) {
+    unsafe {
+        *(&mut ((*val).stdSPSCount)) = dec.read_u32() as _;
+        if dec.peek_array_size() != 0 {
+            let iter_count_0 = dec.read_array_size((((*val).stdSPSCount as usize)) as u64) as usize;
+            let ptr_0 = dec.alloc_array::<StdVideoH264SequenceParameterSet>(iter_count_0);
+            if ptr_0.is_null() { return; }
+            (*val).pStdSPSs = ptr_0 as _;
+            for i in 0..iter_count_0 {
+                vn_decode_StdVideoH264SequenceParameterSet_temp(dec, lookup, ptr_0.add(i) as *mut StdVideoH264SequenceParameterSet);
+            }
+        } else {
+            dec.read_array_size((((*val).stdSPSCount as usize)) as u64);
+            (*val).pStdSPSs = core::ptr::null_mut() as _;
+        }
+        *(&mut ((*val).stdPPSCount)) = dec.read_u32() as _;
+        if dec.peek_array_size() != 0 {
+            let iter_count_0 = dec.read_array_size((((*val).stdPPSCount as usize)) as u64) as usize;
+            let ptr_0 = dec.alloc_array::<StdVideoH264PictureParameterSet>(iter_count_0);
+            if ptr_0.is_null() { return; }
+            (*val).pStdPPSs = ptr_0 as _;
+            for i in 0..iter_count_0 {
+                vn_decode_StdVideoH264PictureParameterSet_temp(dec, lookup, ptr_0.add(i) as *mut StdVideoH264PictureParameterSet);
+            }
+        } else {
+            dec.read_array_size((((*val).stdPPSCount as usize)) as u64);
+            (*val).pStdPPSs = core::ptr::null_mut() as _;
+        }
+    }
+}
+pub unsafe fn vn_decode_VkVideoDecodeH264SessionParametersAddInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoDecodeH264SessionParametersAddInfoKHR) {
+    unsafe {
+    let stype = dec.read_i32();
+    if stype != VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_SESSION_PARAMETERS_ADD_INFO_KHR { dec.set_fatal(); }
+    (*val).sType = stype;
+    (*val).pNext = vn_decode_VkVideoDecodeH264SessionParametersAddInfoKHR_pnext_temp(dec, lookup) as _;
+    vn_decode_VkVideoDecodeH264SessionParametersAddInfoKHR_self_temp(dec, lookup, val);
+    }
+}
+pub unsafe fn vn_replace_VkVideoDecodeH264SessionParametersAddInfoKHR_handle_self(val: *mut VkVideoDecodeH264SessionParametersAddInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        if !((*val).pStdSPSs).is_null() {
+            for i in 0..((((*val).stdSPSCount as usize)) as usize) {
+                vn_replace_StdVideoH264SequenceParameterSet_handle(((*val).pStdSPSs as *mut StdVideoH264SequenceParameterSet).add(i) as *mut _, lookup);
+            }
+        }
+        if !((*val).pStdPPSs).is_null() {
+            for i in 0..((((*val).stdPPSCount as usize)) as usize) {
+                vn_replace_StdVideoH264PictureParameterSet_handle(((*val).pStdPPSs as *mut StdVideoH264PictureParameterSet).add(i) as *mut _, lookup);
+            }
+        }
+    }
+}
+pub unsafe fn vn_replace_VkVideoDecodeH264SessionParametersAddInfoKHR_handle(val: *mut VkVideoDecodeH264SessionParametersAddInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    let mut pnext = val as *mut VkBaseOutStructure;
+    while !pnext.is_null() {
+        match (*pnext).sType {
+            VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_SESSION_PARAMETERS_ADD_INFO_KHR => vn_replace_VkVideoDecodeH264SessionParametersAddInfoKHR_handle_self(pnext as *mut VkVideoDecodeH264SessionParametersAddInfoKHR, lookup),
+            _ => {}
+        }
+        pnext = (*pnext).pNext;
+    }
+    }
+}
+
+pub unsafe fn vn_encode_VkVideoDecodeH264SessionParametersCreateInfoKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoDecodeH264SessionParametersCreateInfoKHR) {
+    unsafe {
+        enc.write_u32(*(&((*val).maxStdSPSCount)) as u32);
+        enc.write_u32(*(&((*val).maxStdPPSCount)) as u32);
+        if enc.write_simple_pointer(!((*val).pParametersAddInfo).is_null()) {
+            vn_encode_VkVideoDecodeH264SessionParametersAddInfoKHR(enc, (*val).pParametersAddInfo);
+        }
+    }
+}
+pub unsafe fn vn_decode_VkVideoDecodeH264SessionParametersCreateInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoDecodeH264SessionParametersCreateInfoKHR) {
+    unsafe {
+        *(&mut ((*val).maxStdSPSCount)) = dec.read_u32() as _;
+        *(&mut ((*val).maxStdPPSCount)) = dec.read_u32() as _;
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<VkVideoDecodeH264SessionParametersAddInfoKHR>();
+            if ptr_0.is_null() { return; }
+            (*val).pParametersAddInfo = ptr_0 as _;
+            vn_decode_VkVideoDecodeH264SessionParametersAddInfoKHR_temp(dec, lookup, ptr_0 as *mut VkVideoDecodeH264SessionParametersAddInfoKHR);
+        } else {
+            (*val).pParametersAddInfo = core::ptr::null_mut() as _;
+        }
+    }
+}
+pub unsafe fn vn_replace_VkVideoDecodeH264SessionParametersCreateInfoKHR_handle_self(val: *mut VkVideoDecodeH264SessionParametersCreateInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        if !((*val).pParametersAddInfo).is_null() { vn_replace_VkVideoDecodeH264SessionParametersAddInfoKHR_handle((*val).pParametersAddInfo as *mut _, lookup); }
+    }
+}
+pub unsafe fn vn_encode_VkVideoDecodeH264PictureInfoKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoDecodeH264PictureInfoKHR) {
+    unsafe {
+        if enc.write_simple_pointer(!((*val).pStdPictureInfo).is_null()) {
+            vn_encode_StdVideoDecodeH264PictureInfo(enc, (*val).pStdPictureInfo);
+        }
+        enc.write_u32(*(&((*val).sliceCount)) as u32);
+        if !((*val).pSliceOffsets).is_null() {
+            let n0 = (((*val).sliceCount as usize)) as usize;
+            enc.write_array_size(n0 as u64);
+            enc.write_u32_array((*val).pSliceOffsets as *const _, n0);
+        } else {
+            enc.write_array_size(0);
+        }
+    }
+}
+pub unsafe fn vn_decode_VkVideoDecodeH264PictureInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoDecodeH264PictureInfoKHR) {
+    unsafe {
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoDecodeH264PictureInfo>();
+            if ptr_0.is_null() { return; }
+            (*val).pStdPictureInfo = ptr_0 as _;
+            vn_decode_StdVideoDecodeH264PictureInfo_temp(dec, lookup, ptr_0 as *mut StdVideoDecodeH264PictureInfo);
+        } else {
+            (*val).pStdPictureInfo = core::ptr::null_mut() as _;
+            dec.set_fatal();
+        }
+        *(&mut ((*val).sliceCount)) = dec.read_u32() as _;
+        if dec.peek_array_size() != 0 {
+            let array_size = dec.read_array_size((((*val).sliceCount as usize)) as u64) as usize;
+            let ptr_0 = dec.alloc_array::<u32>(array_size);
+            if ptr_0.is_null() { return; }
+            (*val).pSliceOffsets = ptr_0 as _;
+            dec.read_u32_array(ptr_0 as *mut _, array_size);
+        } else {
+            dec.read_array_size((((*val).sliceCount as usize)) as u64);
+            (*val).pSliceOffsets = core::ptr::null_mut() as _;
+        }
+    }
+}
+pub unsafe fn vn_replace_VkVideoDecodeH264PictureInfoKHR_handle_self(val: *mut VkVideoDecodeH264PictureInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        if !((*val).pStdPictureInfo).is_null() { vn_replace_StdVideoDecodeH264PictureInfo_handle((*val).pStdPictureInfo as *mut _, lookup); }
+    }
+}
+pub unsafe fn vn_encode_VkVideoDecodeH264DpbSlotInfoKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoDecodeH264DpbSlotInfoKHR) {
+    unsafe {
+        if enc.write_simple_pointer(!((*val).pStdReferenceInfo).is_null()) {
+            vn_encode_StdVideoDecodeH264ReferenceInfo(enc, (*val).pStdReferenceInfo);
+        }
+    }
+}
+pub unsafe fn vn_decode_VkVideoDecodeH264DpbSlotInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoDecodeH264DpbSlotInfoKHR) {
+    unsafe {
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoDecodeH264ReferenceInfo>();
+            if ptr_0.is_null() { return; }
+            (*val).pStdReferenceInfo = ptr_0 as _;
+            vn_decode_StdVideoDecodeH264ReferenceInfo_temp(dec, lookup, ptr_0 as *mut StdVideoDecodeH264ReferenceInfo);
+        } else {
+            (*val).pStdReferenceInfo = core::ptr::null_mut() as _;
+            dec.set_fatal();
+        }
+    }
+}
+pub unsafe fn vn_replace_VkVideoDecodeH264DpbSlotInfoKHR_handle_self(val: *mut VkVideoDecodeH264DpbSlotInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        if !((*val).pStdReferenceInfo).is_null() { vn_replace_StdVideoDecodeH264ReferenceInfo_handle((*val).pStdReferenceInfo as *mut _, lookup); }
+    }
+}
+pub unsafe fn vn_encode_StdVideoH265VideoParameterSet(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoH265VideoParameterSet) {
+    unsafe {
+        vn_encode_StdVideoH265VpsFlags(enc, &((*val).flags));
+        enc.write_u8(*(&((*val).vps_video_parameter_set_id)) as u8);
+        enc.write_u8(*(&((*val).vps_max_sub_layers_minus1)) as u8);
+        enc.write_u8(*(&((*val).reserved1)) as u8);
+        enc.write_u8(*(&((*val).reserved2)) as u8);
+        enc.write_u32(*(&((*val).vps_num_units_in_tick)) as u32);
+        enc.write_u32(*(&((*val).vps_time_scale)) as u32);
+        enc.write_u32(*(&((*val).vps_num_ticks_poc_diff_one_minus1)) as u32);
+        enc.write_u32(*(&((*val).reserved3)) as u32);
+        if enc.write_simple_pointer(!((*val).pDecPicBufMgr).is_null()) {
+            vn_encode_StdVideoH265DecPicBufMgr(enc, (*val).pDecPicBufMgr);
+        }
+        if enc.write_simple_pointer(!((*val).pHrdParameters).is_null()) {
+            vn_encode_StdVideoH265HrdParameters(enc, (*val).pHrdParameters);
+        }
+        if enc.write_simple_pointer(!((*val).pProfileTierLevel).is_null()) {
+            vn_encode_StdVideoH265ProfileTierLevel(enc, (*val).pProfileTierLevel);
+        }
+    }
+}
+pub unsafe fn vn_decode_StdVideoH265VideoParameterSet_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoH265VideoParameterSet) {
+    unsafe {
+        vn_decode_StdVideoH265VpsFlags_temp(dec, lookup, &mut ((*val).flags) as *mut StdVideoH265VpsFlags);
+        *(&mut ((*val).vps_video_parameter_set_id)) = dec.read_u8() as _;
+        *(&mut ((*val).vps_max_sub_layers_minus1)) = dec.read_u8() as _;
+        *(&mut ((*val).reserved1)) = dec.read_u8() as _;
+        *(&mut ((*val).reserved2)) = dec.read_u8() as _;
+        *(&mut ((*val).vps_num_units_in_tick)) = dec.read_u32() as _;
+        *(&mut ((*val).vps_time_scale)) = dec.read_u32() as _;
+        *(&mut ((*val).vps_num_ticks_poc_diff_one_minus1)) = dec.read_u32() as _;
+        *(&mut ((*val).reserved3)) = dec.read_u32() as _;
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoH265DecPicBufMgr>();
+            if ptr_0.is_null() { return; }
+            (*val).pDecPicBufMgr = ptr_0 as _;
+            vn_decode_StdVideoH265DecPicBufMgr_temp(dec, lookup, ptr_0 as *mut StdVideoH265DecPicBufMgr);
+        } else {
+            (*val).pDecPicBufMgr = core::ptr::null_mut() as _;
+        }
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoH265HrdParameters>();
+            if ptr_0.is_null() { return; }
+            (*val).pHrdParameters = ptr_0 as _;
+            vn_decode_StdVideoH265HrdParameters_temp(dec, lookup, ptr_0 as *mut StdVideoH265HrdParameters);
+        } else {
+            (*val).pHrdParameters = core::ptr::null_mut() as _;
+        }
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoH265ProfileTierLevel>();
+            if ptr_0.is_null() { return; }
+            (*val).pProfileTierLevel = ptr_0 as _;
+            vn_decode_StdVideoH265ProfileTierLevel_temp(dec, lookup, ptr_0 as *mut StdVideoH265ProfileTierLevel);
+        } else {
+            (*val).pProfileTierLevel = core::ptr::null_mut() as _;
+        }
+    }
+}
+pub unsafe fn vn_replace_StdVideoH265VideoParameterSet_handle(val: *mut StdVideoH265VideoParameterSet, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_StdVideoH265VpsFlags_handle(&mut ((*val).flags) as *mut _, lookup);
+        if !((*val).pDecPicBufMgr).is_null() { vn_replace_StdVideoH265DecPicBufMgr_handle((*val).pDecPicBufMgr as *mut _, lookup); }
+        if !((*val).pHrdParameters).is_null() { vn_replace_StdVideoH265HrdParameters_handle((*val).pHrdParameters as *mut _, lookup); }
+        if !((*val).pProfileTierLevel).is_null() { vn_replace_StdVideoH265ProfileTierLevel_handle((*val).pProfileTierLevel as *mut _, lookup); }
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoH265SequenceParameterSet(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoH265SequenceParameterSet) {
+    unsafe {
+        vn_encode_StdVideoH265SpsFlags(enc, &((*val).flags));
+        enc.write_i32(*(&((*val).chroma_format_idc)) as i32);
+        enc.write_u32(*(&((*val).pic_width_in_luma_samples)) as u32);
+        enc.write_u32(*(&((*val).pic_height_in_luma_samples)) as u32);
+        enc.write_u8(*(&((*val).sps_video_parameter_set_id)) as u8);
+        enc.write_u8(*(&((*val).sps_max_sub_layers_minus1)) as u8);
+        enc.write_u8(*(&((*val).sps_seq_parameter_set_id)) as u8);
+        enc.write_u8(*(&((*val).bit_depth_luma_minus8)) as u8);
+        enc.write_u8(*(&((*val).bit_depth_chroma_minus8)) as u8);
+        enc.write_u8(*(&((*val).log2_max_pic_order_cnt_lsb_minus4)) as u8);
+        enc.write_u8(*(&((*val).log2_min_luma_coding_block_size_minus3)) as u8);
+        enc.write_u8(*(&((*val).log2_diff_max_min_luma_coding_block_size)) as u8);
+        enc.write_u8(*(&((*val).log2_min_luma_transform_block_size_minus2)) as u8);
+        enc.write_u8(*(&((*val).log2_diff_max_min_luma_transform_block_size)) as u8);
+        enc.write_u8(*(&((*val).max_transform_hierarchy_depth_inter)) as u8);
+        enc.write_u8(*(&((*val).max_transform_hierarchy_depth_intra)) as u8);
+        enc.write_u8(*(&((*val).num_short_term_ref_pic_sets)) as u8);
+        enc.write_u8(*(&((*val).num_long_term_ref_pics_sps)) as u8);
+        enc.write_u8(*(&((*val).pcm_sample_bit_depth_luma_minus1)) as u8);
+        enc.write_u8(*(&((*val).pcm_sample_bit_depth_chroma_minus1)) as u8);
+        enc.write_u8(*(&((*val).log2_min_pcm_luma_coding_block_size_minus3)) as u8);
+        enc.write_u8(*(&((*val).log2_diff_max_min_pcm_luma_coding_block_size)) as u8);
+        enc.write_u8(*(&((*val).reserved1)) as u8);
+        enc.write_u8(*(&((*val).reserved2)) as u8);
+        enc.write_u8(*(&((*val).palette_max_size)) as u8);
+        enc.write_u8(*(&((*val).delta_palette_max_predictor_size)) as u8);
+        enc.write_u8(*(&((*val).motion_vector_resolution_control_idc)) as u8);
+        enc.write_u8(*(&((*val).sps_num_palette_predictor_initializers_minus1)) as u8);
+        enc.write_u32(*(&((*val).conf_win_left_offset)) as u32);
+        enc.write_u32(*(&((*val).conf_win_right_offset)) as u32);
+        enc.write_u32(*(&((*val).conf_win_top_offset)) as u32);
+        enc.write_u32(*(&((*val).conf_win_bottom_offset)) as u32);
+        if enc.write_simple_pointer(!((*val).pProfileTierLevel).is_null()) {
+            vn_encode_StdVideoH265ProfileTierLevel(enc, (*val).pProfileTierLevel);
+        }
+        if enc.write_simple_pointer(!((*val).pDecPicBufMgr).is_null()) {
+            vn_encode_StdVideoH265DecPicBufMgr(enc, (*val).pDecPicBufMgr);
+        }
+        if enc.write_simple_pointer(!((*val).pScalingLists).is_null()) {
+            vn_encode_StdVideoH265ScalingLists(enc, (*val).pScalingLists);
+        }
+        if !((*val).pShortTermRefPicSet).is_null() {
+            let n0 = (((*val).num_short_term_ref_pic_sets as usize)) as usize;
+            enc.write_array_size(n0 as u64);
+            for i in 0..n0 {
+                vn_encode_StdVideoH265ShortTermRefPicSet(enc, ((*val).pShortTermRefPicSet).add(i));
+            }
+        } else {
+            enc.write_array_size(0);
+        }
+        if enc.write_simple_pointer(!((*val).pLongTermRefPicsSps).is_null()) {
+            vn_encode_StdVideoH265LongTermRefPicsSps(enc, (*val).pLongTermRefPicsSps);
+        }
+        if enc.write_simple_pointer(!((*val).pSequenceParameterSetVui).is_null()) {
+            vn_encode_StdVideoH265SequenceParameterSetVui(enc, (*val).pSequenceParameterSetVui);
+        }
+        if enc.write_simple_pointer(!((*val).pPredictorPaletteEntries).is_null()) {
+            vn_encode_StdVideoH265PredictorPaletteEntries(enc, (*val).pPredictorPaletteEntries);
+        }
+    }
+}
+pub unsafe fn vn_decode_StdVideoH265SequenceParameterSet_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoH265SequenceParameterSet) {
+    unsafe {
+        vn_decode_StdVideoH265SpsFlags_temp(dec, lookup, &mut ((*val).flags) as *mut StdVideoH265SpsFlags);
+        *(&mut ((*val).chroma_format_idc)) = dec.read_i32() as _;
+        *(&mut ((*val).pic_width_in_luma_samples)) = dec.read_u32() as _;
+        *(&mut ((*val).pic_height_in_luma_samples)) = dec.read_u32() as _;
+        *(&mut ((*val).sps_video_parameter_set_id)) = dec.read_u8() as _;
+        *(&mut ((*val).sps_max_sub_layers_minus1)) = dec.read_u8() as _;
+        *(&mut ((*val).sps_seq_parameter_set_id)) = dec.read_u8() as _;
+        *(&mut ((*val).bit_depth_luma_minus8)) = dec.read_u8() as _;
+        *(&mut ((*val).bit_depth_chroma_minus8)) = dec.read_u8() as _;
+        *(&mut ((*val).log2_max_pic_order_cnt_lsb_minus4)) = dec.read_u8() as _;
+        *(&mut ((*val).log2_min_luma_coding_block_size_minus3)) = dec.read_u8() as _;
+        *(&mut ((*val).log2_diff_max_min_luma_coding_block_size)) = dec.read_u8() as _;
+        *(&mut ((*val).log2_min_luma_transform_block_size_minus2)) = dec.read_u8() as _;
+        *(&mut ((*val).log2_diff_max_min_luma_transform_block_size)) = dec.read_u8() as _;
+        *(&mut ((*val).max_transform_hierarchy_depth_inter)) = dec.read_u8() as _;
+        *(&mut ((*val).max_transform_hierarchy_depth_intra)) = dec.read_u8() as _;
+        *(&mut ((*val).num_short_term_ref_pic_sets)) = dec.read_u8() as _;
+        *(&mut ((*val).num_long_term_ref_pics_sps)) = dec.read_u8() as _;
+        *(&mut ((*val).pcm_sample_bit_depth_luma_minus1)) = dec.read_u8() as _;
+        *(&mut ((*val).pcm_sample_bit_depth_chroma_minus1)) = dec.read_u8() as _;
+        *(&mut ((*val).log2_min_pcm_luma_coding_block_size_minus3)) = dec.read_u8() as _;
+        *(&mut ((*val).log2_diff_max_min_pcm_luma_coding_block_size)) = dec.read_u8() as _;
+        *(&mut ((*val).reserved1)) = dec.read_u8() as _;
+        *(&mut ((*val).reserved2)) = dec.read_u8() as _;
+        *(&mut ((*val).palette_max_size)) = dec.read_u8() as _;
+        *(&mut ((*val).delta_palette_max_predictor_size)) = dec.read_u8() as _;
+        *(&mut ((*val).motion_vector_resolution_control_idc)) = dec.read_u8() as _;
+        *(&mut ((*val).sps_num_palette_predictor_initializers_minus1)) = dec.read_u8() as _;
+        *(&mut ((*val).conf_win_left_offset)) = dec.read_u32() as _;
+        *(&mut ((*val).conf_win_right_offset)) = dec.read_u32() as _;
+        *(&mut ((*val).conf_win_top_offset)) = dec.read_u32() as _;
+        *(&mut ((*val).conf_win_bottom_offset)) = dec.read_u32() as _;
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoH265ProfileTierLevel>();
+            if ptr_0.is_null() { return; }
+            (*val).pProfileTierLevel = ptr_0 as _;
+            vn_decode_StdVideoH265ProfileTierLevel_temp(dec, lookup, ptr_0 as *mut StdVideoH265ProfileTierLevel);
+        } else {
+            (*val).pProfileTierLevel = core::ptr::null_mut() as _;
+        }
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoH265DecPicBufMgr>();
+            if ptr_0.is_null() { return; }
+            (*val).pDecPicBufMgr = ptr_0 as _;
+            vn_decode_StdVideoH265DecPicBufMgr_temp(dec, lookup, ptr_0 as *mut StdVideoH265DecPicBufMgr);
+        } else {
+            (*val).pDecPicBufMgr = core::ptr::null_mut() as _;
+        }
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoH265ScalingLists>();
+            if ptr_0.is_null() { return; }
+            (*val).pScalingLists = ptr_0 as _;
+            vn_decode_StdVideoH265ScalingLists_temp(dec, lookup, ptr_0 as *mut StdVideoH265ScalingLists);
+        } else {
+            (*val).pScalingLists = core::ptr::null_mut() as _;
+        }
+        if dec.peek_array_size() != 0 {
+            let iter_count_0 = dec.read_array_size((((*val).num_short_term_ref_pic_sets as usize)) as u64) as usize;
+            let ptr_0 = dec.alloc_array::<StdVideoH265ShortTermRefPicSet>(iter_count_0);
+            if ptr_0.is_null() { return; }
+            (*val).pShortTermRefPicSet = ptr_0 as _;
+            for i in 0..iter_count_0 {
+                vn_decode_StdVideoH265ShortTermRefPicSet_temp(dec, lookup, ptr_0.add(i) as *mut StdVideoH265ShortTermRefPicSet);
+            }
+        } else {
+            dec.read_array_size_unchecked();
+            (*val).pShortTermRefPicSet = core::ptr::null_mut() as _;
+        }
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoH265LongTermRefPicsSps>();
+            if ptr_0.is_null() { return; }
+            (*val).pLongTermRefPicsSps = ptr_0 as _;
+            vn_decode_StdVideoH265LongTermRefPicsSps_temp(dec, lookup, ptr_0 as *mut StdVideoH265LongTermRefPicsSps);
+        } else {
+            (*val).pLongTermRefPicsSps = core::ptr::null_mut() as _;
+        }
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoH265SequenceParameterSetVui>();
+            if ptr_0.is_null() { return; }
+            (*val).pSequenceParameterSetVui = ptr_0 as _;
+            vn_decode_StdVideoH265SequenceParameterSetVui_temp(dec, lookup, ptr_0 as *mut StdVideoH265SequenceParameterSetVui);
+        } else {
+            (*val).pSequenceParameterSetVui = core::ptr::null_mut() as _;
+        }
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoH265PredictorPaletteEntries>();
+            if ptr_0.is_null() { return; }
+            (*val).pPredictorPaletteEntries = ptr_0 as _;
+            vn_decode_StdVideoH265PredictorPaletteEntries_temp(dec, lookup, ptr_0 as *mut StdVideoH265PredictorPaletteEntries);
+        } else {
+            (*val).pPredictorPaletteEntries = core::ptr::null_mut() as _;
+        }
+    }
+}
+pub unsafe fn vn_replace_StdVideoH265SequenceParameterSet_handle(val: *mut StdVideoH265SequenceParameterSet, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_StdVideoH265SpsFlags_handle(&mut ((*val).flags) as *mut _, lookup);
+        if !((*val).pProfileTierLevel).is_null() { vn_replace_StdVideoH265ProfileTierLevel_handle((*val).pProfileTierLevel as *mut _, lookup); }
+        if !((*val).pDecPicBufMgr).is_null() { vn_replace_StdVideoH265DecPicBufMgr_handle((*val).pDecPicBufMgr as *mut _, lookup); }
+        if !((*val).pScalingLists).is_null() { vn_replace_StdVideoH265ScalingLists_handle((*val).pScalingLists as *mut _, lookup); }
+        if !((*val).pShortTermRefPicSet).is_null() {
+            for i in 0..((((*val).num_short_term_ref_pic_sets as usize)) as usize) {
+                vn_replace_StdVideoH265ShortTermRefPicSet_handle(((*val).pShortTermRefPicSet as *mut StdVideoH265ShortTermRefPicSet).add(i) as *mut _, lookup);
+            }
+        }
+        if !((*val).pLongTermRefPicsSps).is_null() { vn_replace_StdVideoH265LongTermRefPicsSps_handle((*val).pLongTermRefPicsSps as *mut _, lookup); }
+        if !((*val).pSequenceParameterSetVui).is_null() { vn_replace_StdVideoH265SequenceParameterSetVui_handle((*val).pSequenceParameterSetVui as *mut _, lookup); }
+        if !((*val).pPredictorPaletteEntries).is_null() { vn_replace_StdVideoH265PredictorPaletteEntries_handle((*val).pPredictorPaletteEntries as *mut _, lookup); }
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoH265PictureParameterSet(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoH265PictureParameterSet) {
+    unsafe {
+        vn_encode_StdVideoH265PpsFlags(enc, &((*val).flags));
+        enc.write_u8(*(&((*val).pps_pic_parameter_set_id)) as u8);
+        enc.write_u8(*(&((*val).pps_seq_parameter_set_id)) as u8);
+        enc.write_u8(*(&((*val).sps_video_parameter_set_id)) as u8);
+        enc.write_u8(*(&((*val).num_extra_slice_header_bits)) as u8);
+        enc.write_u8(*(&((*val).num_ref_idx_l0_default_active_minus1)) as u8);
+        enc.write_u8(*(&((*val).num_ref_idx_l1_default_active_minus1)) as u8);
+        enc.write_i8(*(&((*val).init_qp_minus26)) as i8);
+        enc.write_u8(*(&((*val).diff_cu_qp_delta_depth)) as u8);
+        enc.write_i8(*(&((*val).pps_cb_qp_offset)) as i8);
+        enc.write_i8(*(&((*val).pps_cr_qp_offset)) as i8);
+        enc.write_i8(*(&((*val).pps_beta_offset_div2)) as i8);
+        enc.write_i8(*(&((*val).pps_tc_offset_div2)) as i8);
+        enc.write_u8(*(&((*val).log2_parallel_merge_level_minus2)) as u8);
+        enc.write_u8(*(&((*val).log2_max_transform_skip_block_size_minus2)) as u8);
+        enc.write_u8(*(&((*val).diff_cu_chroma_qp_offset_depth)) as u8);
+        enc.write_u8(*(&((*val).chroma_qp_offset_list_len_minus1)) as u8);
+        enc.write_array_size(((STD_VIDEO_H265_CHROMA_QP_OFFSET_LIST_SIZE as usize)) as u64);
+        enc.write_i8_array(((*val).cb_qp_offset_list).as_ptr() as *const _, (STD_VIDEO_H265_CHROMA_QP_OFFSET_LIST_SIZE as usize));
+        enc.write_array_size(((STD_VIDEO_H265_CHROMA_QP_OFFSET_LIST_SIZE as usize)) as u64);
+        enc.write_i8_array(((*val).cr_qp_offset_list).as_ptr() as *const _, (STD_VIDEO_H265_CHROMA_QP_OFFSET_LIST_SIZE as usize));
+        enc.write_u8(*(&((*val).log2_sao_offset_scale_luma)) as u8);
+        enc.write_u8(*(&((*val).log2_sao_offset_scale_chroma)) as u8);
+        enc.write_i8(*(&((*val).pps_act_y_qp_offset_plus5)) as i8);
+        enc.write_i8(*(&((*val).pps_act_cb_qp_offset_plus5)) as i8);
+        enc.write_i8(*(&((*val).pps_act_cr_qp_offset_plus3)) as i8);
+        enc.write_u8(*(&((*val).pps_num_palette_predictor_initializers)) as u8);
+        enc.write_u8(*(&((*val).luma_bit_depth_entry_minus8)) as u8);
+        enc.write_u8(*(&((*val).chroma_bit_depth_entry_minus8)) as u8);
+        enc.write_u8(*(&((*val).num_tile_columns_minus1)) as u8);
+        enc.write_u8(*(&((*val).num_tile_rows_minus1)) as u8);
+        enc.write_u8(*(&((*val).reserved1)) as u8);
+        enc.write_u8(*(&((*val).reserved2)) as u8);
+        enc.write_array_size(((STD_VIDEO_H265_CHROMA_QP_OFFSET_TILE_COLS_LIST_SIZE as usize)) as u64);
+        enc.write_u16_array(((*val).column_width_minus1).as_ptr() as *const _, (STD_VIDEO_H265_CHROMA_QP_OFFSET_TILE_COLS_LIST_SIZE as usize));
+        enc.write_array_size(((STD_VIDEO_H265_CHROMA_QP_OFFSET_TILE_ROWS_LIST_SIZE as usize)) as u64);
+        enc.write_u16_array(((*val).row_height_minus1).as_ptr() as *const _, (STD_VIDEO_H265_CHROMA_QP_OFFSET_TILE_ROWS_LIST_SIZE as usize));
+        enc.write_u32(*(&((*val).reserved3)) as u32);
+        if enc.write_simple_pointer(!((*val).pScalingLists).is_null()) {
+            vn_encode_StdVideoH265ScalingLists(enc, (*val).pScalingLists);
+        }
+        if enc.write_simple_pointer(!((*val).pPredictorPaletteEntries).is_null()) {
+            vn_encode_StdVideoH265PredictorPaletteEntries(enc, (*val).pPredictorPaletteEntries);
+        }
+    }
+}
+pub unsafe fn vn_decode_StdVideoH265PictureParameterSet_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoH265PictureParameterSet) {
+    unsafe {
+        vn_decode_StdVideoH265PpsFlags_temp(dec, lookup, &mut ((*val).flags) as *mut StdVideoH265PpsFlags);
+        *(&mut ((*val).pps_pic_parameter_set_id)) = dec.read_u8() as _;
+        *(&mut ((*val).pps_seq_parameter_set_id)) = dec.read_u8() as _;
+        *(&mut ((*val).sps_video_parameter_set_id)) = dec.read_u8() as _;
+        *(&mut ((*val).num_extra_slice_header_bits)) = dec.read_u8() as _;
+        *(&mut ((*val).num_ref_idx_l0_default_active_minus1)) = dec.read_u8() as _;
+        *(&mut ((*val).num_ref_idx_l1_default_active_minus1)) = dec.read_u8() as _;
+        *(&mut ((*val).init_qp_minus26)) = dec.read_i8() as _;
+        *(&mut ((*val).diff_cu_qp_delta_depth)) = dec.read_u8() as _;
+        *(&mut ((*val).pps_cb_qp_offset)) = dec.read_i8() as _;
+        *(&mut ((*val).pps_cr_qp_offset)) = dec.read_i8() as _;
+        *(&mut ((*val).pps_beta_offset_div2)) = dec.read_i8() as _;
+        *(&mut ((*val).pps_tc_offset_div2)) = dec.read_i8() as _;
+        *(&mut ((*val).log2_parallel_merge_level_minus2)) = dec.read_u8() as _;
+        *(&mut ((*val).log2_max_transform_skip_block_size_minus2)) = dec.read_u8() as _;
+        *(&mut ((*val).diff_cu_chroma_qp_offset_depth)) = dec.read_u8() as _;
+        *(&mut ((*val).chroma_qp_offset_list_len_minus1)) = dec.read_u8() as _;
+        let array_size = dec.read_array_size((STD_VIDEO_H265_CHROMA_QP_OFFSET_LIST_SIZE as usize) as u64) as usize;
+        dec.read_i8_array((*val).cb_qp_offset_list.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_H265_CHROMA_QP_OFFSET_LIST_SIZE as usize) as u64) as usize;
+        dec.read_i8_array((*val).cr_qp_offset_list.as_mut_ptr() as *mut _, array_size);
+        *(&mut ((*val).log2_sao_offset_scale_luma)) = dec.read_u8() as _;
+        *(&mut ((*val).log2_sao_offset_scale_chroma)) = dec.read_u8() as _;
+        *(&mut ((*val).pps_act_y_qp_offset_plus5)) = dec.read_i8() as _;
+        *(&mut ((*val).pps_act_cb_qp_offset_plus5)) = dec.read_i8() as _;
+        *(&mut ((*val).pps_act_cr_qp_offset_plus3)) = dec.read_i8() as _;
+        *(&mut ((*val).pps_num_palette_predictor_initializers)) = dec.read_u8() as _;
+        *(&mut ((*val).luma_bit_depth_entry_minus8)) = dec.read_u8() as _;
+        *(&mut ((*val).chroma_bit_depth_entry_minus8)) = dec.read_u8() as _;
+        *(&mut ((*val).num_tile_columns_minus1)) = dec.read_u8() as _;
+        *(&mut ((*val).num_tile_rows_minus1)) = dec.read_u8() as _;
+        *(&mut ((*val).reserved1)) = dec.read_u8() as _;
+        *(&mut ((*val).reserved2)) = dec.read_u8() as _;
+        let array_size = dec.read_array_size((STD_VIDEO_H265_CHROMA_QP_OFFSET_TILE_COLS_LIST_SIZE as usize) as u64) as usize;
+        dec.read_u16_array((*val).column_width_minus1.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_H265_CHROMA_QP_OFFSET_TILE_ROWS_LIST_SIZE as usize) as u64) as usize;
+        dec.read_u16_array((*val).row_height_minus1.as_mut_ptr() as *mut _, array_size);
+        *(&mut ((*val).reserved3)) = dec.read_u32() as _;
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoH265ScalingLists>();
+            if ptr_0.is_null() { return; }
+            (*val).pScalingLists = ptr_0 as _;
+            vn_decode_StdVideoH265ScalingLists_temp(dec, lookup, ptr_0 as *mut StdVideoH265ScalingLists);
+        } else {
+            (*val).pScalingLists = core::ptr::null_mut() as _;
+        }
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoH265PredictorPaletteEntries>();
+            if ptr_0.is_null() { return; }
+            (*val).pPredictorPaletteEntries = ptr_0 as _;
+            vn_decode_StdVideoH265PredictorPaletteEntries_temp(dec, lookup, ptr_0 as *mut StdVideoH265PredictorPaletteEntries);
+        } else {
+            (*val).pPredictorPaletteEntries = core::ptr::null_mut() as _;
+        }
+    }
+}
+pub unsafe fn vn_replace_StdVideoH265PictureParameterSet_handle(val: *mut StdVideoH265PictureParameterSet, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_StdVideoH265PpsFlags_handle(&mut ((*val).flags) as *mut _, lookup);
+        if !((*val).pScalingLists).is_null() { vn_replace_StdVideoH265ScalingLists_handle((*val).pScalingLists as *mut _, lookup); }
+        if !((*val).pPredictorPaletteEntries).is_null() { vn_replace_StdVideoH265PredictorPaletteEntries_handle((*val).pPredictorPaletteEntries as *mut _, lookup); }
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoDecodeH265PictureInfo(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoDecodeH265PictureInfo) {
+    unsafe {
+        vn_encode_StdVideoDecodeH265PictureInfoFlags(enc, &((*val).flags));
+        enc.write_u8(*(&((*val).sps_video_parameter_set_id)) as u8);
+        enc.write_u8(*(&((*val).pps_seq_parameter_set_id)) as u8);
+        enc.write_u8(*(&((*val).pps_pic_parameter_set_id)) as u8);
+        enc.write_u8(*(&((*val).NumDeltaPocsOfRefRpsIdx)) as u8);
+        enc.write_i32(*(&((*val).PicOrderCntVal)) as i32);
+        enc.write_u16(*(&((*val).NumBitsForSTRefPicSetInSlice)) as u16);
+        enc.write_u16(*(&((*val).reserved)) as u16);
+        enc.write_array_size(((STD_VIDEO_DECODE_H265_REF_PIC_SET_LIST_SIZE as usize)) as u64);
+        enc.write_u8_array(((*val).RefPicSetStCurrBefore).as_ptr() as *const _, (STD_VIDEO_DECODE_H265_REF_PIC_SET_LIST_SIZE as usize));
+        enc.write_array_size(((STD_VIDEO_DECODE_H265_REF_PIC_SET_LIST_SIZE as usize)) as u64);
+        enc.write_u8_array(((*val).RefPicSetStCurrAfter).as_ptr() as *const _, (STD_VIDEO_DECODE_H265_REF_PIC_SET_LIST_SIZE as usize));
+        enc.write_array_size(((STD_VIDEO_DECODE_H265_REF_PIC_SET_LIST_SIZE as usize)) as u64);
+        enc.write_u8_array(((*val).RefPicSetLtCurr).as_ptr() as *const _, (STD_VIDEO_DECODE_H265_REF_PIC_SET_LIST_SIZE as usize));
+    }
+}
+pub unsafe fn vn_decode_StdVideoDecodeH265PictureInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoDecodeH265PictureInfo) {
+    unsafe {
+        vn_decode_StdVideoDecodeH265PictureInfoFlags_temp(dec, lookup, &mut ((*val).flags) as *mut StdVideoDecodeH265PictureInfoFlags);
+        *(&mut ((*val).sps_video_parameter_set_id)) = dec.read_u8() as _;
+        *(&mut ((*val).pps_seq_parameter_set_id)) = dec.read_u8() as _;
+        *(&mut ((*val).pps_pic_parameter_set_id)) = dec.read_u8() as _;
+        *(&mut ((*val).NumDeltaPocsOfRefRpsIdx)) = dec.read_u8() as _;
+        *(&mut ((*val).PicOrderCntVal)) = dec.read_i32() as _;
+        *(&mut ((*val).NumBitsForSTRefPicSetInSlice)) = dec.read_u16() as _;
+        *(&mut ((*val).reserved)) = dec.read_u16() as _;
+        let array_size = dec.read_array_size((STD_VIDEO_DECODE_H265_REF_PIC_SET_LIST_SIZE as usize) as u64) as usize;
+        dec.read_u8_array((*val).RefPicSetStCurrBefore.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_DECODE_H265_REF_PIC_SET_LIST_SIZE as usize) as u64) as usize;
+        dec.read_u8_array((*val).RefPicSetStCurrAfter.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_DECODE_H265_REF_PIC_SET_LIST_SIZE as usize) as u64) as usize;
+        dec.read_u8_array((*val).RefPicSetLtCurr.as_mut_ptr() as *mut _, array_size);
+    }
+}
+pub unsafe fn vn_replace_StdVideoDecodeH265PictureInfo_handle(val: *mut StdVideoDecodeH265PictureInfo, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_StdVideoDecodeH265PictureInfoFlags_handle(&mut ((*val).flags) as *mut _, lookup);
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoDecodeH265ReferenceInfo(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoDecodeH265ReferenceInfo) {
+    unsafe {
+        vn_encode_StdVideoDecodeH265ReferenceInfoFlags(enc, &((*val).flags));
+        enc.write_i32(*(&((*val).PicOrderCntVal)) as i32);
+    }
+}
+pub unsafe fn vn_decode_StdVideoDecodeH265ReferenceInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoDecodeH265ReferenceInfo) {
+    unsafe {
+        vn_decode_StdVideoDecodeH265ReferenceInfoFlags_temp(dec, lookup, &mut ((*val).flags) as *mut StdVideoDecodeH265ReferenceInfoFlags);
+        *(&mut ((*val).PicOrderCntVal)) = dec.read_i32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoDecodeH265ReferenceInfo_handle(val: *mut StdVideoDecodeH265ReferenceInfo, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_StdVideoDecodeH265ReferenceInfoFlags_handle(&mut ((*val).flags) as *mut _, lookup);
+    }
+}
+
+pub unsafe fn vn_decode_VkVideoDecodeH265ProfileInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoDecodeH265ProfileInfoKHR) {
+    unsafe {
+        *(&mut ((*val).stdProfileIdc)) = dec.read_i32() as _;
+    }
+}
+pub unsafe fn vn_replace_VkVideoDecodeH265ProfileInfoKHR_handle_self(val: *mut VkVideoDecodeH265ProfileInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+pub unsafe fn vn_encode_VkVideoDecodeH265CapabilitiesKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoDecodeH265CapabilitiesKHR) {
+    unsafe {
+        enc.write_i32(*(&((*val).maxLevelIdc)) as i32);
+    }
+}
+pub unsafe fn vn_decode_VkVideoDecodeH265CapabilitiesKHR_self_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoDecodeH265CapabilitiesKHR) {
+    unsafe {
+        // skip INVALID scalar maxLevelIdc
+    }
+}
+pub unsafe fn vn_encode_VkVideoDecodeH265SessionParametersAddInfoKHR_pnext(enc: &mut CsEncoderGuard<'_>, val: *const c_void) {
+    enc.write_simple_pointer(false);
+}
+pub unsafe fn vn_encode_VkVideoDecodeH265SessionParametersAddInfoKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoDecodeH265SessionParametersAddInfoKHR) {
+    unsafe {
+        enc.write_u32(*(&((*val).stdVPSCount)) as u32);
+        if !((*val).pStdVPSs).is_null() {
+            let n0 = (((*val).stdVPSCount as usize)) as usize;
+            enc.write_array_size(n0 as u64);
+            for i in 0..n0 {
+                vn_encode_StdVideoH265VideoParameterSet(enc, ((*val).pStdVPSs).add(i));
+            }
+        } else {
+            enc.write_array_size(0);
+        }
+        enc.write_u32(*(&((*val).stdSPSCount)) as u32);
+        if !((*val).pStdSPSs).is_null() {
+            let n0 = (((*val).stdSPSCount as usize)) as usize;
+            enc.write_array_size(n0 as u64);
+            for i in 0..n0 {
+                vn_encode_StdVideoH265SequenceParameterSet(enc, ((*val).pStdSPSs).add(i));
+            }
+        } else {
+            enc.write_array_size(0);
+        }
+        enc.write_u32(*(&((*val).stdPPSCount)) as u32);
+        if !((*val).pStdPPSs).is_null() {
+            let n0 = (((*val).stdPPSCount as usize)) as usize;
+            enc.write_array_size(n0 as u64);
+            for i in 0..n0 {
+                vn_encode_StdVideoH265PictureParameterSet(enc, ((*val).pStdPPSs).add(i));
+            }
+        } else {
+            enc.write_array_size(0);
+        }
+    }
+}
+pub unsafe fn vn_encode_VkVideoDecodeH265SessionParametersAddInfoKHR(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoDecodeH265SessionParametersAddInfoKHR) {
+    unsafe {
+    enc.write_i32(VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_SESSION_PARAMETERS_ADD_INFO_KHR);
+    vn_encode_VkVideoDecodeH265SessionParametersAddInfoKHR_pnext(enc, (*val).pNext as *const c_void);
+    vn_encode_VkVideoDecodeH265SessionParametersAddInfoKHR_self(enc, val);
+    }
+}
+pub unsafe fn vn_decode_VkVideoDecodeH265SessionParametersAddInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
+    unsafe {
+    if dec.read_simple_pointer() { dec.set_fatal(); }
+    core::ptr::null_mut()
+    }
+}
+pub unsafe fn vn_decode_VkVideoDecodeH265SessionParametersAddInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoDecodeH265SessionParametersAddInfoKHR) {
+    unsafe {
+        *(&mut ((*val).stdVPSCount)) = dec.read_u32() as _;
+        if dec.peek_array_size() != 0 {
+            let iter_count_0 = dec.read_array_size((((*val).stdVPSCount as usize)) as u64) as usize;
+            let ptr_0 = dec.alloc_array::<StdVideoH265VideoParameterSet>(iter_count_0);
+            if ptr_0.is_null() { return; }
+            (*val).pStdVPSs = ptr_0 as _;
+            for i in 0..iter_count_0 {
+                vn_decode_StdVideoH265VideoParameterSet_temp(dec, lookup, ptr_0.add(i) as *mut StdVideoH265VideoParameterSet);
+            }
+        } else {
+            dec.read_array_size((((*val).stdVPSCount as usize)) as u64);
+            (*val).pStdVPSs = core::ptr::null_mut() as _;
+        }
+        *(&mut ((*val).stdSPSCount)) = dec.read_u32() as _;
+        if dec.peek_array_size() != 0 {
+            let iter_count_0 = dec.read_array_size((((*val).stdSPSCount as usize)) as u64) as usize;
+            let ptr_0 = dec.alloc_array::<StdVideoH265SequenceParameterSet>(iter_count_0);
+            if ptr_0.is_null() { return; }
+            (*val).pStdSPSs = ptr_0 as _;
+            for i in 0..iter_count_0 {
+                vn_decode_StdVideoH265SequenceParameterSet_temp(dec, lookup, ptr_0.add(i) as *mut StdVideoH265SequenceParameterSet);
+            }
+        } else {
+            dec.read_array_size((((*val).stdSPSCount as usize)) as u64);
+            (*val).pStdSPSs = core::ptr::null_mut() as _;
+        }
+        *(&mut ((*val).stdPPSCount)) = dec.read_u32() as _;
+        if dec.peek_array_size() != 0 {
+            let iter_count_0 = dec.read_array_size((((*val).stdPPSCount as usize)) as u64) as usize;
+            let ptr_0 = dec.alloc_array::<StdVideoH265PictureParameterSet>(iter_count_0);
+            if ptr_0.is_null() { return; }
+            (*val).pStdPPSs = ptr_0 as _;
+            for i in 0..iter_count_0 {
+                vn_decode_StdVideoH265PictureParameterSet_temp(dec, lookup, ptr_0.add(i) as *mut StdVideoH265PictureParameterSet);
+            }
+        } else {
+            dec.read_array_size((((*val).stdPPSCount as usize)) as u64);
+            (*val).pStdPPSs = core::ptr::null_mut() as _;
+        }
+    }
+}
+pub unsafe fn vn_decode_VkVideoDecodeH265SessionParametersAddInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoDecodeH265SessionParametersAddInfoKHR) {
+    unsafe {
+    let stype = dec.read_i32();
+    if stype != VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_SESSION_PARAMETERS_ADD_INFO_KHR { dec.set_fatal(); }
+    (*val).sType = stype;
+    (*val).pNext = vn_decode_VkVideoDecodeH265SessionParametersAddInfoKHR_pnext_temp(dec, lookup) as _;
+    vn_decode_VkVideoDecodeH265SessionParametersAddInfoKHR_self_temp(dec, lookup, val);
+    }
+}
+pub unsafe fn vn_replace_VkVideoDecodeH265SessionParametersAddInfoKHR_handle_self(val: *mut VkVideoDecodeH265SessionParametersAddInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        if !((*val).pStdVPSs).is_null() {
+            for i in 0..((((*val).stdVPSCount as usize)) as usize) {
+                vn_replace_StdVideoH265VideoParameterSet_handle(((*val).pStdVPSs as *mut StdVideoH265VideoParameterSet).add(i) as *mut _, lookup);
+            }
+        }
+        if !((*val).pStdSPSs).is_null() {
+            for i in 0..((((*val).stdSPSCount as usize)) as usize) {
+                vn_replace_StdVideoH265SequenceParameterSet_handle(((*val).pStdSPSs as *mut StdVideoH265SequenceParameterSet).add(i) as *mut _, lookup);
+            }
+        }
+        if !((*val).pStdPPSs).is_null() {
+            for i in 0..((((*val).stdPPSCount as usize)) as usize) {
+                vn_replace_StdVideoH265PictureParameterSet_handle(((*val).pStdPPSs as *mut StdVideoH265PictureParameterSet).add(i) as *mut _, lookup);
+            }
+        }
+    }
+}
+pub unsafe fn vn_replace_VkVideoDecodeH265SessionParametersAddInfoKHR_handle(val: *mut VkVideoDecodeH265SessionParametersAddInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    let mut pnext = val as *mut VkBaseOutStructure;
+    while !pnext.is_null() {
+        match (*pnext).sType {
+            VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_SESSION_PARAMETERS_ADD_INFO_KHR => vn_replace_VkVideoDecodeH265SessionParametersAddInfoKHR_handle_self(pnext as *mut VkVideoDecodeH265SessionParametersAddInfoKHR, lookup),
+            _ => {}
+        }
+        pnext = (*pnext).pNext;
+    }
+    }
+}
+
+pub unsafe fn vn_encode_VkVideoDecodeH265SessionParametersCreateInfoKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoDecodeH265SessionParametersCreateInfoKHR) {
+    unsafe {
+        enc.write_u32(*(&((*val).maxStdVPSCount)) as u32);
+        enc.write_u32(*(&((*val).maxStdSPSCount)) as u32);
+        enc.write_u32(*(&((*val).maxStdPPSCount)) as u32);
+        if enc.write_simple_pointer(!((*val).pParametersAddInfo).is_null()) {
+            vn_encode_VkVideoDecodeH265SessionParametersAddInfoKHR(enc, (*val).pParametersAddInfo);
+        }
+    }
+}
+pub unsafe fn vn_decode_VkVideoDecodeH265SessionParametersCreateInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoDecodeH265SessionParametersCreateInfoKHR) {
+    unsafe {
+        *(&mut ((*val).maxStdVPSCount)) = dec.read_u32() as _;
+        *(&mut ((*val).maxStdSPSCount)) = dec.read_u32() as _;
+        *(&mut ((*val).maxStdPPSCount)) = dec.read_u32() as _;
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<VkVideoDecodeH265SessionParametersAddInfoKHR>();
+            if ptr_0.is_null() { return; }
+            (*val).pParametersAddInfo = ptr_0 as _;
+            vn_decode_VkVideoDecodeH265SessionParametersAddInfoKHR_temp(dec, lookup, ptr_0 as *mut VkVideoDecodeH265SessionParametersAddInfoKHR);
+        } else {
+            (*val).pParametersAddInfo = core::ptr::null_mut() as _;
+        }
+    }
+}
+pub unsafe fn vn_replace_VkVideoDecodeH265SessionParametersCreateInfoKHR_handle_self(val: *mut VkVideoDecodeH265SessionParametersCreateInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        if !((*val).pParametersAddInfo).is_null() { vn_replace_VkVideoDecodeH265SessionParametersAddInfoKHR_handle((*val).pParametersAddInfo as *mut _, lookup); }
+    }
+}
+pub unsafe fn vn_encode_VkVideoDecodeH265PictureInfoKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoDecodeH265PictureInfoKHR) {
+    unsafe {
+        if enc.write_simple_pointer(!((*val).pStdPictureInfo).is_null()) {
+            vn_encode_StdVideoDecodeH265PictureInfo(enc, (*val).pStdPictureInfo);
+        }
+        enc.write_u32(*(&((*val).sliceSegmentCount)) as u32);
+        if !((*val).pSliceSegmentOffsets).is_null() {
+            let n0 = (((*val).sliceSegmentCount as usize)) as usize;
+            enc.write_array_size(n0 as u64);
+            enc.write_u32_array((*val).pSliceSegmentOffsets as *const _, n0);
+        } else {
+            enc.write_array_size(0);
+        }
+    }
+}
+pub unsafe fn vn_decode_VkVideoDecodeH265PictureInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoDecodeH265PictureInfoKHR) {
+    unsafe {
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoDecodeH265PictureInfo>();
+            if ptr_0.is_null() { return; }
+            (*val).pStdPictureInfo = ptr_0 as _;
+            vn_decode_StdVideoDecodeH265PictureInfo_temp(dec, lookup, ptr_0 as *mut StdVideoDecodeH265PictureInfo);
+        } else {
+            (*val).pStdPictureInfo = core::ptr::null_mut() as _;
+            dec.set_fatal();
+        }
+        *(&mut ((*val).sliceSegmentCount)) = dec.read_u32() as _;
+        if dec.peek_array_size() != 0 {
+            let array_size = dec.read_array_size((((*val).sliceSegmentCount as usize)) as u64) as usize;
+            let ptr_0 = dec.alloc_array::<u32>(array_size);
+            if ptr_0.is_null() { return; }
+            (*val).pSliceSegmentOffsets = ptr_0 as _;
+            dec.read_u32_array(ptr_0 as *mut _, array_size);
+        } else {
+            dec.read_array_size((((*val).sliceSegmentCount as usize)) as u64);
+            (*val).pSliceSegmentOffsets = core::ptr::null_mut() as _;
+        }
+    }
+}
+pub unsafe fn vn_replace_VkVideoDecodeH265PictureInfoKHR_handle_self(val: *mut VkVideoDecodeH265PictureInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        if !((*val).pStdPictureInfo).is_null() { vn_replace_StdVideoDecodeH265PictureInfo_handle((*val).pStdPictureInfo as *mut _, lookup); }
+    }
+}
+pub unsafe fn vn_encode_VkVideoDecodeH265DpbSlotInfoKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoDecodeH265DpbSlotInfoKHR) {
+    unsafe {
+        if enc.write_simple_pointer(!((*val).pStdReferenceInfo).is_null()) {
+            vn_encode_StdVideoDecodeH265ReferenceInfo(enc, (*val).pStdReferenceInfo);
+        }
+    }
+}
+pub unsafe fn vn_decode_VkVideoDecodeH265DpbSlotInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoDecodeH265DpbSlotInfoKHR) {
+    unsafe {
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoDecodeH265ReferenceInfo>();
+            if ptr_0.is_null() { return; }
+            (*val).pStdReferenceInfo = ptr_0 as _;
+            vn_decode_StdVideoDecodeH265ReferenceInfo_temp(dec, lookup, ptr_0 as *mut StdVideoDecodeH265ReferenceInfo);
+        } else {
+            (*val).pStdReferenceInfo = core::ptr::null_mut() as _;
+            dec.set_fatal();
+        }
+    }
+}
+pub unsafe fn vn_replace_VkVideoDecodeH265DpbSlotInfoKHR_handle_self(val: *mut VkVideoDecodeH265DpbSlotInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        if !((*val).pStdReferenceInfo).is_null() { vn_replace_StdVideoDecodeH265ReferenceInfo_handle((*val).pStdReferenceInfo as *mut _, lookup); }
+    }
+}
+pub unsafe fn vn_encode_StdVideoAV1SequenceHeader(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoAV1SequenceHeader) {
+    unsafe {
+        vn_encode_StdVideoAV1SequenceHeaderFlags(enc, &((*val).flags));
+        enc.write_i32(*(&((*val).seq_profile)) as i32);
+        enc.write_u8(*(&((*val).frame_width_bits_minus_1)) as u8);
+        enc.write_u8(*(&((*val).frame_height_bits_minus_1)) as u8);
+        enc.write_u16(*(&((*val).max_frame_width_minus_1)) as u16);
+        enc.write_u16(*(&((*val).max_frame_height_minus_1)) as u16);
+        enc.write_u8(*(&((*val).delta_frame_id_length_minus_2)) as u8);
+        enc.write_u8(*(&((*val).additional_frame_id_length_minus_1)) as u8);
+        enc.write_u8(*(&((*val).order_hint_bits_minus_1)) as u8);
+        enc.write_u8(*(&((*val).seq_force_integer_mv)) as u8);
+        enc.write_u8(*(&((*val).seq_force_screen_content_tools)) as u8);
+        enc.write_array_size((5) as u64);
+        enc.write_u8_array(((*val).reserved1).as_ptr() as *const _, 5);
+        if enc.write_simple_pointer(!((*val).pColorConfig).is_null()) {
+            vn_encode_StdVideoAV1ColorConfig(enc, (*val).pColorConfig);
+        }
+        if enc.write_simple_pointer(!((*val).pTimingInfo).is_null()) {
+            vn_encode_StdVideoAV1TimingInfo(enc, (*val).pTimingInfo);
+        }
+    }
+}
+pub unsafe fn vn_decode_StdVideoAV1SequenceHeader_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoAV1SequenceHeader) {
+    unsafe {
+        vn_decode_StdVideoAV1SequenceHeaderFlags_temp(dec, lookup, &mut ((*val).flags) as *mut StdVideoAV1SequenceHeaderFlags);
+        *(&mut ((*val).seq_profile)) = dec.read_i32() as _;
+        *(&mut ((*val).frame_width_bits_minus_1)) = dec.read_u8() as _;
+        *(&mut ((*val).frame_height_bits_minus_1)) = dec.read_u8() as _;
+        *(&mut ((*val).max_frame_width_minus_1)) = dec.read_u16() as _;
+        *(&mut ((*val).max_frame_height_minus_1)) = dec.read_u16() as _;
+        *(&mut ((*val).delta_frame_id_length_minus_2)) = dec.read_u8() as _;
+        *(&mut ((*val).additional_frame_id_length_minus_1)) = dec.read_u8() as _;
+        *(&mut ((*val).order_hint_bits_minus_1)) = dec.read_u8() as _;
+        *(&mut ((*val).seq_force_integer_mv)) = dec.read_u8() as _;
+        *(&mut ((*val).seq_force_screen_content_tools)) = dec.read_u8() as _;
+        let array_size = dec.read_array_size(5 as u64) as usize;
+        dec.read_u8_array((*val).reserved1.as_mut_ptr() as *mut _, array_size);
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoAV1ColorConfig>();
+            if ptr_0.is_null() { return; }
+            (*val).pColorConfig = ptr_0 as _;
+            vn_decode_StdVideoAV1ColorConfig_temp(dec, lookup, ptr_0 as *mut StdVideoAV1ColorConfig);
+        } else {
+            (*val).pColorConfig = core::ptr::null_mut() as _;
+        }
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoAV1TimingInfo>();
+            if ptr_0.is_null() { return; }
+            (*val).pTimingInfo = ptr_0 as _;
+            vn_decode_StdVideoAV1TimingInfo_temp(dec, lookup, ptr_0 as *mut StdVideoAV1TimingInfo);
+        } else {
+            (*val).pTimingInfo = core::ptr::null_mut() as _;
+        }
+    }
+}
+pub unsafe fn vn_replace_StdVideoAV1SequenceHeader_handle(val: *mut StdVideoAV1SequenceHeader, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_StdVideoAV1SequenceHeaderFlags_handle(&mut ((*val).flags) as *mut _, lookup);
+        if !((*val).pColorConfig).is_null() { vn_replace_StdVideoAV1ColorConfig_handle((*val).pColorConfig as *mut _, lookup); }
+        if !((*val).pTimingInfo).is_null() { vn_replace_StdVideoAV1TimingInfo_handle((*val).pTimingInfo as *mut _, lookup); }
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoDecodeAV1PictureInfo(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoDecodeAV1PictureInfo) {
+    unsafe {
+        vn_encode_StdVideoDecodeAV1PictureInfoFlags(enc, &((*val).flags));
+        enc.write_i32(*(&((*val).frame_type)) as i32);
+        enc.write_u32(*(&((*val).current_frame_id)) as u32);
+        enc.write_u8(*(&((*val).OrderHint)) as u8);
+        enc.write_u8(*(&((*val).primary_ref_frame)) as u8);
+        enc.write_u8(*(&((*val).refresh_frame_flags)) as u8);
+        enc.write_u8(*(&((*val).reserved1)) as u8);
+        enc.write_i32(*(&((*val).interpolation_filter)) as i32);
+        enc.write_i32(*(&((*val).TxMode)) as i32);
+        enc.write_u8(*(&((*val).delta_q_res)) as u8);
+        enc.write_u8(*(&((*val).delta_lf_res)) as u8);
+        enc.write_array_size(((STD_VIDEO_AV1_SKIP_MODE_FRAMES as usize)) as u64);
+        enc.write_u8_array(((*val).SkipModeFrame).as_ptr() as *const _, (STD_VIDEO_AV1_SKIP_MODE_FRAMES as usize));
+        enc.write_u8(*(&((*val).coded_denom)) as u8);
+        enc.write_array_size((3) as u64);
+        enc.write_u8_array(((*val).reserved2).as_ptr() as *const _, 3);
+        enc.write_array_size(((STD_VIDEO_AV1_NUM_REF_FRAMES as usize)) as u64);
+        enc.write_u8_array(((*val).OrderHints).as_ptr() as *const _, (STD_VIDEO_AV1_NUM_REF_FRAMES as usize));
+        enc.write_array_size(((STD_VIDEO_AV1_NUM_REF_FRAMES as usize)) as u64);
+        enc.write_u32_array(((*val).expectedFrameId).as_ptr() as *const _, (STD_VIDEO_AV1_NUM_REF_FRAMES as usize));
+        if enc.write_simple_pointer(!((*val).pTileInfo).is_null()) {
+            vn_encode_StdVideoAV1TileInfo(enc, (*val).pTileInfo);
+        }
+        if enc.write_simple_pointer(!((*val).pQuantization).is_null()) {
+            vn_encode_StdVideoAV1Quantization(enc, (*val).pQuantization);
+        }
+        if enc.write_simple_pointer(!((*val).pSegmentation).is_null()) {
+            vn_encode_StdVideoAV1Segmentation(enc, (*val).pSegmentation);
+        }
+        if enc.write_simple_pointer(!((*val).pLoopFilter).is_null()) {
+            vn_encode_StdVideoAV1LoopFilter(enc, (*val).pLoopFilter);
+        }
+        if enc.write_simple_pointer(!((*val).pCDEF).is_null()) {
+            vn_encode_StdVideoAV1CDEF(enc, (*val).pCDEF);
+        }
+        if enc.write_simple_pointer(!((*val).pLoopRestoration).is_null()) {
+            vn_encode_StdVideoAV1LoopRestoration(enc, (*val).pLoopRestoration);
+        }
+        if enc.write_simple_pointer(!((*val).pGlobalMotion).is_null()) {
+            vn_encode_StdVideoAV1GlobalMotion(enc, (*val).pGlobalMotion);
+        }
+        if enc.write_simple_pointer(!((*val).pFilmGrain).is_null()) {
+            vn_encode_StdVideoAV1FilmGrain(enc, (*val).pFilmGrain);
+        }
+    }
+}
+pub unsafe fn vn_decode_StdVideoDecodeAV1PictureInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoDecodeAV1PictureInfo) {
+    unsafe {
+        vn_decode_StdVideoDecodeAV1PictureInfoFlags_temp(dec, lookup, &mut ((*val).flags) as *mut StdVideoDecodeAV1PictureInfoFlags);
+        *(&mut ((*val).frame_type)) = dec.read_i32() as _;
+        *(&mut ((*val).current_frame_id)) = dec.read_u32() as _;
+        *(&mut ((*val).OrderHint)) = dec.read_u8() as _;
+        *(&mut ((*val).primary_ref_frame)) = dec.read_u8() as _;
+        *(&mut ((*val).refresh_frame_flags)) = dec.read_u8() as _;
+        *(&mut ((*val).reserved1)) = dec.read_u8() as _;
+        *(&mut ((*val).interpolation_filter)) = dec.read_i32() as _;
+        *(&mut ((*val).TxMode)) = dec.read_i32() as _;
+        *(&mut ((*val).delta_q_res)) = dec.read_u8() as _;
+        *(&mut ((*val).delta_lf_res)) = dec.read_u8() as _;
+        let array_size = dec.read_array_size((STD_VIDEO_AV1_SKIP_MODE_FRAMES as usize) as u64) as usize;
+        dec.read_u8_array((*val).SkipModeFrame.as_mut_ptr() as *mut _, array_size);
+        *(&mut ((*val).coded_denom)) = dec.read_u8() as _;
+        let array_size = dec.read_array_size(3 as u64) as usize;
+        dec.read_u8_array((*val).reserved2.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_AV1_NUM_REF_FRAMES as usize) as u64) as usize;
+        dec.read_u8_array((*val).OrderHints.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_AV1_NUM_REF_FRAMES as usize) as u64) as usize;
+        dec.read_u32_array((*val).expectedFrameId.as_mut_ptr() as *mut _, array_size);
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoAV1TileInfo>();
+            if ptr_0.is_null() { return; }
+            (*val).pTileInfo = ptr_0 as _;
+            vn_decode_StdVideoAV1TileInfo_temp(dec, lookup, ptr_0 as *mut StdVideoAV1TileInfo);
+        } else {
+            (*val).pTileInfo = core::ptr::null_mut() as _;
+        }
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoAV1Quantization>();
+            if ptr_0.is_null() { return; }
+            (*val).pQuantization = ptr_0 as _;
+            vn_decode_StdVideoAV1Quantization_temp(dec, lookup, ptr_0 as *mut StdVideoAV1Quantization);
+        } else {
+            (*val).pQuantization = core::ptr::null_mut() as _;
+        }
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoAV1Segmentation>();
+            if ptr_0.is_null() { return; }
+            (*val).pSegmentation = ptr_0 as _;
+            vn_decode_StdVideoAV1Segmentation_temp(dec, lookup, ptr_0 as *mut StdVideoAV1Segmentation);
+        } else {
+            (*val).pSegmentation = core::ptr::null_mut() as _;
+        }
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoAV1LoopFilter>();
+            if ptr_0.is_null() { return; }
+            (*val).pLoopFilter = ptr_0 as _;
+            vn_decode_StdVideoAV1LoopFilter_temp(dec, lookup, ptr_0 as *mut StdVideoAV1LoopFilter);
+        } else {
+            (*val).pLoopFilter = core::ptr::null_mut() as _;
+        }
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoAV1CDEF>();
+            if ptr_0.is_null() { return; }
+            (*val).pCDEF = ptr_0 as _;
+            vn_decode_StdVideoAV1CDEF_temp(dec, lookup, ptr_0 as *mut StdVideoAV1CDEF);
+        } else {
+            (*val).pCDEF = core::ptr::null_mut() as _;
+        }
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoAV1LoopRestoration>();
+            if ptr_0.is_null() { return; }
+            (*val).pLoopRestoration = ptr_0 as _;
+            vn_decode_StdVideoAV1LoopRestoration_temp(dec, lookup, ptr_0 as *mut StdVideoAV1LoopRestoration);
+        } else {
+            (*val).pLoopRestoration = core::ptr::null_mut() as _;
+        }
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoAV1GlobalMotion>();
+            if ptr_0.is_null() { return; }
+            (*val).pGlobalMotion = ptr_0 as _;
+            vn_decode_StdVideoAV1GlobalMotion_temp(dec, lookup, ptr_0 as *mut StdVideoAV1GlobalMotion);
+        } else {
+            (*val).pGlobalMotion = core::ptr::null_mut() as _;
+        }
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoAV1FilmGrain>();
+            if ptr_0.is_null() { return; }
+            (*val).pFilmGrain = ptr_0 as _;
+            vn_decode_StdVideoAV1FilmGrain_temp(dec, lookup, ptr_0 as *mut StdVideoAV1FilmGrain);
+        } else {
+            (*val).pFilmGrain = core::ptr::null_mut() as _;
+        }
+    }
+}
+pub unsafe fn vn_replace_StdVideoDecodeAV1PictureInfo_handle(val: *mut StdVideoDecodeAV1PictureInfo, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_StdVideoDecodeAV1PictureInfoFlags_handle(&mut ((*val).flags) as *mut _, lookup);
+        if !((*val).pTileInfo).is_null() { vn_replace_StdVideoAV1TileInfo_handle((*val).pTileInfo as *mut _, lookup); }
+        if !((*val).pQuantization).is_null() { vn_replace_StdVideoAV1Quantization_handle((*val).pQuantization as *mut _, lookup); }
+        if !((*val).pSegmentation).is_null() { vn_replace_StdVideoAV1Segmentation_handle((*val).pSegmentation as *mut _, lookup); }
+        if !((*val).pLoopFilter).is_null() { vn_replace_StdVideoAV1LoopFilter_handle((*val).pLoopFilter as *mut _, lookup); }
+        if !((*val).pCDEF).is_null() { vn_replace_StdVideoAV1CDEF_handle((*val).pCDEF as *mut _, lookup); }
+        if !((*val).pLoopRestoration).is_null() { vn_replace_StdVideoAV1LoopRestoration_handle((*val).pLoopRestoration as *mut _, lookup); }
+        if !((*val).pGlobalMotion).is_null() { vn_replace_StdVideoAV1GlobalMotion_handle((*val).pGlobalMotion as *mut _, lookup); }
+        if !((*val).pFilmGrain).is_null() { vn_replace_StdVideoAV1FilmGrain_handle((*val).pFilmGrain as *mut _, lookup); }
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoDecodeAV1ReferenceInfo(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoDecodeAV1ReferenceInfo) {
+    unsafe {
+        vn_encode_StdVideoDecodeAV1ReferenceInfoFlags(enc, &((*val).flags));
+        enc.write_u8(*(&((*val).frame_type)) as u8);
+        enc.write_u8(*(&((*val).RefFrameSignBias)) as u8);
+        enc.write_u8(*(&((*val).OrderHint)) as u8);
+        enc.write_array_size(((STD_VIDEO_AV1_NUM_REF_FRAMES as usize)) as u64);
+        enc.write_u8_array(((*val).SavedOrderHints).as_ptr() as *const _, (STD_VIDEO_AV1_NUM_REF_FRAMES as usize));
+    }
+}
+pub unsafe fn vn_decode_StdVideoDecodeAV1ReferenceInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoDecodeAV1ReferenceInfo) {
+    unsafe {
+        vn_decode_StdVideoDecodeAV1ReferenceInfoFlags_temp(dec, lookup, &mut ((*val).flags) as *mut StdVideoDecodeAV1ReferenceInfoFlags);
+        *(&mut ((*val).frame_type)) = dec.read_u8() as _;
+        *(&mut ((*val).RefFrameSignBias)) = dec.read_u8() as _;
+        *(&mut ((*val).OrderHint)) = dec.read_u8() as _;
+        let array_size = dec.read_array_size((STD_VIDEO_AV1_NUM_REF_FRAMES as usize) as u64) as usize;
+        dec.read_u8_array((*val).SavedOrderHints.as_mut_ptr() as *mut _, array_size);
+    }
+}
+pub unsafe fn vn_replace_StdVideoDecodeAV1ReferenceInfo_handle(val: *mut StdVideoDecodeAV1ReferenceInfo, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_StdVideoDecodeAV1ReferenceInfoFlags_handle(&mut ((*val).flags) as *mut _, lookup);
+    }
+}
+
+pub unsafe fn vn_decode_VkVideoDecodeAV1ProfileInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoDecodeAV1ProfileInfoKHR) {
+    unsafe {
+        *(&mut ((*val).stdProfile)) = dec.read_i32() as _;
+        *(&mut ((*val).filmGrainSupport)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_VkVideoDecodeAV1ProfileInfoKHR_handle_self(val: *mut VkVideoDecodeAV1ProfileInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+pub unsafe fn vn_encode_VkVideoDecodeAV1CapabilitiesKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoDecodeAV1CapabilitiesKHR) {
+    unsafe {
+        enc.write_i32(*(&((*val).maxLevel)) as i32);
+    }
+}
+pub unsafe fn vn_decode_VkVideoDecodeAV1CapabilitiesKHR_self_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoDecodeAV1CapabilitiesKHR) {
+    unsafe {
+        // skip INVALID scalar maxLevel
+    }
+}
+pub unsafe fn vn_encode_VkVideoDecodeAV1SessionParametersCreateInfoKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoDecodeAV1SessionParametersCreateInfoKHR) {
+    unsafe {
+        if enc.write_simple_pointer(!((*val).pStdSequenceHeader).is_null()) {
+            vn_encode_StdVideoAV1SequenceHeader(enc, (*val).pStdSequenceHeader);
+        }
+    }
+}
+pub unsafe fn vn_decode_VkVideoDecodeAV1SessionParametersCreateInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoDecodeAV1SessionParametersCreateInfoKHR) {
+    unsafe {
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoAV1SequenceHeader>();
+            if ptr_0.is_null() { return; }
+            (*val).pStdSequenceHeader = ptr_0 as _;
+            vn_decode_StdVideoAV1SequenceHeader_temp(dec, lookup, ptr_0 as *mut StdVideoAV1SequenceHeader);
+        } else {
+            (*val).pStdSequenceHeader = core::ptr::null_mut() as _;
+            dec.set_fatal();
+        }
+    }
+}
+pub unsafe fn vn_replace_VkVideoDecodeAV1SessionParametersCreateInfoKHR_handle_self(val: *mut VkVideoDecodeAV1SessionParametersCreateInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        if !((*val).pStdSequenceHeader).is_null() { vn_replace_StdVideoAV1SequenceHeader_handle((*val).pStdSequenceHeader as *mut _, lookup); }
+    }
+}
+pub unsafe fn vn_encode_VkVideoDecodeAV1PictureInfoKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoDecodeAV1PictureInfoKHR) {
+    unsafe {
+        if enc.write_simple_pointer(!((*val).pStdPictureInfo).is_null()) {
+            vn_encode_StdVideoDecodeAV1PictureInfo(enc, (*val).pStdPictureInfo);
+        }
+        enc.write_array_size(((VK_MAX_VIDEO_AV1_REFERENCES_PER_FRAME_KHR as usize)) as u64);
+        enc.write_i32_array(((*val).referenceNameSlotIndices).as_ptr() as *const _, (VK_MAX_VIDEO_AV1_REFERENCES_PER_FRAME_KHR as usize));
+        enc.write_u32(*(&((*val).frameHeaderOffset)) as u32);
+        enc.write_u32(*(&((*val).tileCount)) as u32);
+        if !((*val).pTileOffsets).is_null() {
+            let n0 = (((*val).tileCount as usize)) as usize;
+            enc.write_array_size(n0 as u64);
+            enc.write_u32_array((*val).pTileOffsets as *const _, n0);
+        } else {
+            enc.write_array_size(0);
+        }
+        if !((*val).pTileSizes).is_null() {
+            let n0 = (((*val).tileCount as usize)) as usize;
+            enc.write_array_size(n0 as u64);
+            enc.write_u32_array((*val).pTileSizes as *const _, n0);
+        } else {
+            enc.write_array_size(0);
+        }
+    }
+}
+pub unsafe fn vn_decode_VkVideoDecodeAV1PictureInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoDecodeAV1PictureInfoKHR) {
+    unsafe {
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoDecodeAV1PictureInfo>();
+            if ptr_0.is_null() { return; }
+            (*val).pStdPictureInfo = ptr_0 as _;
+            vn_decode_StdVideoDecodeAV1PictureInfo_temp(dec, lookup, ptr_0 as *mut StdVideoDecodeAV1PictureInfo);
+        } else {
+            (*val).pStdPictureInfo = core::ptr::null_mut() as _;
+            dec.set_fatal();
+        }
+        let array_size = dec.read_array_size((VK_MAX_VIDEO_AV1_REFERENCES_PER_FRAME_KHR as usize) as u64) as usize;
+        dec.read_i32_array((*val).referenceNameSlotIndices.as_mut_ptr() as *mut _, array_size);
+        *(&mut ((*val).frameHeaderOffset)) = dec.read_u32() as _;
+        *(&mut ((*val).tileCount)) = dec.read_u32() as _;
+        if dec.peek_array_size() != 0 {
+            let array_size = dec.read_array_size((((*val).tileCount as usize)) as u64) as usize;
+            let ptr_0 = dec.alloc_array::<u32>(array_size);
+            if ptr_0.is_null() { return; }
+            (*val).pTileOffsets = ptr_0 as _;
+            dec.read_u32_array(ptr_0 as *mut _, array_size);
+        } else {
+            dec.read_array_size((((*val).tileCount as usize)) as u64);
+            (*val).pTileOffsets = core::ptr::null_mut() as _;
+        }
+        if dec.peek_array_size() != 0 {
+            let array_size = dec.read_array_size((((*val).tileCount as usize)) as u64) as usize;
+            let ptr_0 = dec.alloc_array::<u32>(array_size);
+            if ptr_0.is_null() { return; }
+            (*val).pTileSizes = ptr_0 as _;
+            dec.read_u32_array(ptr_0 as *mut _, array_size);
+        } else {
+            dec.read_array_size((((*val).tileCount as usize)) as u64);
+            (*val).pTileSizes = core::ptr::null_mut() as _;
+        }
+    }
+}
+pub unsafe fn vn_replace_VkVideoDecodeAV1PictureInfoKHR_handle_self(val: *mut VkVideoDecodeAV1PictureInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        if !((*val).pStdPictureInfo).is_null() { vn_replace_StdVideoDecodeAV1PictureInfo_handle((*val).pStdPictureInfo as *mut _, lookup); }
+    }
+}
+pub unsafe fn vn_encode_VkVideoDecodeAV1DpbSlotInfoKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoDecodeAV1DpbSlotInfoKHR) {
+    unsafe {
+        if enc.write_simple_pointer(!((*val).pStdReferenceInfo).is_null()) {
+            vn_encode_StdVideoDecodeAV1ReferenceInfo(enc, (*val).pStdReferenceInfo);
+        }
+    }
+}
+pub unsafe fn vn_decode_VkVideoDecodeAV1DpbSlotInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoDecodeAV1DpbSlotInfoKHR) {
+    unsafe {
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoDecodeAV1ReferenceInfo>();
+            if ptr_0.is_null() { return; }
+            (*val).pStdReferenceInfo = ptr_0 as _;
+            vn_decode_StdVideoDecodeAV1ReferenceInfo_temp(dec, lookup, ptr_0 as *mut StdVideoDecodeAV1ReferenceInfo);
+        } else {
+            (*val).pStdReferenceInfo = core::ptr::null_mut() as _;
+            dec.set_fatal();
+        }
+    }
+}
+pub unsafe fn vn_replace_VkVideoDecodeAV1DpbSlotInfoKHR_handle_self(val: *mut VkVideoDecodeAV1DpbSlotInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        if !((*val).pStdReferenceInfo).is_null() { vn_replace_StdVideoDecodeAV1ReferenceInfo_handle((*val).pStdReferenceInfo as *mut _, lookup); }
+    }
+}
+pub unsafe fn vn_decode_VkVideoSessionCreateInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
+    unsafe {
+    if dec.read_simple_pointer() { dec.set_fatal(); }
+    core::ptr::null_mut()
+    }
+}
+pub unsafe fn vn_decode_VkVideoSessionCreateInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoSessionCreateInfoKHR) {
+    unsafe {
+        *(&mut ((*val).queueFamilyIndex)) = dec.read_u32() as _;
+        *(&mut ((*val).flags)) = dec.read_u32() as _;
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<VkVideoProfileInfoKHR>();
+            if ptr_0.is_null() { return; }
+            (*val).pVideoProfile = ptr_0 as _;
+            vn_decode_VkVideoProfileInfoKHR_temp(dec, lookup, ptr_0 as *mut VkVideoProfileInfoKHR);
+        } else {
+            (*val).pVideoProfile = core::ptr::null_mut() as _;
+            dec.set_fatal();
+        }
+        *(&mut ((*val).pictureFormat)) = dec.read_i32() as _;
+        vn_decode_VkExtent2D_temp(dec, lookup, &mut ((*val).maxCodedExtent) as *mut VkExtent2D);
+        *(&mut ((*val).referencePictureFormat)) = dec.read_i32() as _;
+        *(&mut ((*val).maxDpbSlots)) = dec.read_u32() as _;
+        *(&mut ((*val).maxActiveReferencePictures)) = dec.read_u32() as _;
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<VkExtensionProperties>();
+            if ptr_0.is_null() { return; }
+            (*val).pStdHeaderVersion = ptr_0 as _;
+            vn_decode_VkExtensionProperties_temp(dec, lookup, ptr_0 as *mut VkExtensionProperties);
+        } else {
+            (*val).pStdHeaderVersion = core::ptr::null_mut() as _;
+            dec.set_fatal();
+        }
+    }
+}
+pub unsafe fn vn_decode_VkVideoSessionCreateInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoSessionCreateInfoKHR) {
+    unsafe {
+    let stype = dec.read_i32();
+    if stype != VK_STRUCTURE_TYPE_VIDEO_SESSION_CREATE_INFO_KHR { dec.set_fatal(); }
+    (*val).sType = stype;
+    (*val).pNext = vn_decode_VkVideoSessionCreateInfoKHR_pnext_temp(dec, lookup) as _;
+    vn_decode_VkVideoSessionCreateInfoKHR_self_temp(dec, lookup, val);
+    }
+}
+pub unsafe fn vn_replace_VkVideoSessionCreateInfoKHR_handle_self(val: *mut VkVideoSessionCreateInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        if !((*val).pVideoProfile).is_null() { vn_replace_VkVideoProfileInfoKHR_handle((*val).pVideoProfile as *mut _, lookup); }
+        vn_replace_VkExtent2D_handle(&mut ((*val).maxCodedExtent) as *mut _, lookup);
+        if !((*val).pStdHeaderVersion).is_null() { vn_replace_VkExtensionProperties_handle((*val).pStdHeaderVersion as *mut _, lookup); }
+    }
+}
+pub unsafe fn vn_replace_VkVideoSessionCreateInfoKHR_handle(val: *mut VkVideoSessionCreateInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    let mut pnext = val as *mut VkBaseOutStructure;
+    while !pnext.is_null() {
+        match (*pnext).sType {
+            VK_STRUCTURE_TYPE_VIDEO_SESSION_CREATE_INFO_KHR => vn_replace_VkVideoSessionCreateInfoKHR_handle_self(pnext as *mut VkVideoSessionCreateInfoKHR, lookup),
+            _ => {}
+        }
+        pnext = (*pnext).pNext;
+    }
+    }
+}
+
+pub unsafe fn vn_encode_VkVideoSessionParametersCreateInfoKHR_pnext(enc: &mut CsEncoderGuard<'_>, val: *const c_void) {
+    unsafe {
+    let mut pnext = val;
+    while !pnext.is_null() {
+        let stype = (*(pnext as *const VkBaseInStructure)).sType;
+        match stype {
+            VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_SESSION_PARAMETERS_CREATE_INFO_KHR => {
+                enc.write_simple_pointer(true);
+                enc.write_i32(stype);
+                let node = pnext as *const VkVideoDecodeH264SessionParametersCreateInfoKHR;
+                vn_encode_VkVideoSessionParametersCreateInfoKHR_pnext(enc, (*node).pNext as *const c_void);
+                vn_encode_VkVideoDecodeH264SessionParametersCreateInfoKHR_self(enc, node);
+                return;
+            }
+            VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_SESSION_PARAMETERS_CREATE_INFO_KHR => {
+                enc.write_simple_pointer(true);
+                enc.write_i32(stype);
+                let node = pnext as *const VkVideoDecodeH265SessionParametersCreateInfoKHR;
+                vn_encode_VkVideoSessionParametersCreateInfoKHR_pnext(enc, (*node).pNext as *const c_void);
+                vn_encode_VkVideoDecodeH265SessionParametersCreateInfoKHR_self(enc, node);
+                return;
+            }
+            VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_SESSION_PARAMETERS_CREATE_INFO_KHR => {
+                enc.write_simple_pointer(true);
+                enc.write_i32(stype);
+                let node = pnext as *const VkVideoDecodeAV1SessionParametersCreateInfoKHR;
+                vn_encode_VkVideoSessionParametersCreateInfoKHR_pnext(enc, (*node).pNext as *const c_void);
+                vn_encode_VkVideoDecodeAV1SessionParametersCreateInfoKHR_self(enc, node);
+                return;
+            }
+            _ => {}
+        }
+        pnext = (*(pnext as *const VkBaseInStructure)).pNext as *const c_void;
+    }
+    enc.write_simple_pointer(false);
+    }
+}
+pub unsafe fn vn_encode_VkVideoSessionParametersCreateInfoKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoSessionParametersCreateInfoKHR) {
+    unsafe {
+        enc.write_u32(*(&((*val).flags)) as u32);
+        enc.write_u64(*(&((*val).videoSessionParametersTemplate)));
+        enc.write_u64(*(&((*val).videoSession)));
+    }
+}
+pub unsafe fn vn_encode_VkVideoSessionParametersCreateInfoKHR(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoSessionParametersCreateInfoKHR) {
+    unsafe {
+    enc.write_i32(VK_STRUCTURE_TYPE_VIDEO_SESSION_PARAMETERS_CREATE_INFO_KHR);
+    vn_encode_VkVideoSessionParametersCreateInfoKHR_pnext(enc, (*val).pNext as *const c_void);
+    vn_encode_VkVideoSessionParametersCreateInfoKHR_self(enc, val);
+    }
+}
+pub unsafe fn vn_decode_VkVideoSessionParametersCreateInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
+    unsafe {
+    if !dec.read_simple_pointer() { return core::ptr::null_mut(); }
+    let stype = dec.read_i32();
+    match stype {
+        VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_SESSION_PARAMETERS_CREATE_INFO_KHR => {
+            let p = dec.alloc::<VkVideoDecodeH264SessionParametersCreateInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoSessionParametersCreateInfoKHR_pnext_temp(dec, lookup) as _; 
+            vn_decode_VkVideoDecodeH264SessionParametersCreateInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_SESSION_PARAMETERS_CREATE_INFO_KHR => {
+            let p = dec.alloc::<VkVideoDecodeH265SessionParametersCreateInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoSessionParametersCreateInfoKHR_pnext_temp(dec, lookup) as _; 
+            vn_decode_VkVideoDecodeH265SessionParametersCreateInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_SESSION_PARAMETERS_CREATE_INFO_KHR => {
+            let p = dec.alloc::<VkVideoDecodeAV1SessionParametersCreateInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoSessionParametersCreateInfoKHR_pnext_temp(dec, lookup) as _; 
+            vn_decode_VkVideoDecodeAV1SessionParametersCreateInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        _ => { dec.set_fatal(); core::ptr::null_mut() }
+    }
+    }
+}
+pub unsafe fn vn_decode_VkVideoSessionParametersCreateInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoSessionParametersCreateInfoKHR) {
+    unsafe {
+        *(&mut ((*val).flags)) = dec.read_u32() as _;
+        *(&mut ((*val).videoSessionParametersTemplate)) = dec.read_handle_lookup(lookup, VK_OBJECT_TYPE_VIDEO_SESSION_PARAMETERS_KHR);
+        *(&mut ((*val).videoSession)) = dec.read_handle_lookup(lookup, VK_OBJECT_TYPE_VIDEO_SESSION_KHR);
+    }
+}
+pub unsafe fn vn_decode_VkVideoSessionParametersCreateInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoSessionParametersCreateInfoKHR) {
+    unsafe {
+    let stype = dec.read_i32();
+    if stype != VK_STRUCTURE_TYPE_VIDEO_SESSION_PARAMETERS_CREATE_INFO_KHR { dec.set_fatal(); }
+    (*val).sType = stype;
+    (*val).pNext = vn_decode_VkVideoSessionParametersCreateInfoKHR_pnext_temp(dec, lookup) as _;
+    vn_decode_VkVideoSessionParametersCreateInfoKHR_self_temp(dec, lookup, val);
+    }
+}
+pub unsafe fn vn_replace_VkVideoSessionParametersCreateInfoKHR_handle_self(val: *mut VkVideoSessionParametersCreateInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_VkVideoSessionParametersKHR_handle(&mut ((*val).videoSessionParametersTemplate) as *mut _, lookup);
+        vn_replace_VkVideoSessionKHR_handle(&mut ((*val).videoSession) as *mut _, lookup);
+    }
+}
+pub unsafe fn vn_replace_VkVideoSessionParametersCreateInfoKHR_handle(val: *mut VkVideoSessionParametersCreateInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    let mut pnext = val as *mut VkBaseOutStructure;
+    while !pnext.is_null() {
+        match (*pnext).sType {
+            VK_STRUCTURE_TYPE_VIDEO_SESSION_PARAMETERS_CREATE_INFO_KHR => vn_replace_VkVideoSessionParametersCreateInfoKHR_handle_self(pnext as *mut VkVideoSessionParametersCreateInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_SESSION_PARAMETERS_CREATE_INFO_KHR => vn_replace_VkVideoDecodeH264SessionParametersCreateInfoKHR_handle_self(pnext as *mut VkVideoDecodeH264SessionParametersCreateInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_SESSION_PARAMETERS_CREATE_INFO_KHR => vn_replace_VkVideoDecodeH265SessionParametersCreateInfoKHR_handle_self(pnext as *mut VkVideoDecodeH265SessionParametersCreateInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_SESSION_PARAMETERS_CREATE_INFO_KHR => vn_replace_VkVideoDecodeAV1SessionParametersCreateInfoKHR_handle_self(pnext as *mut VkVideoDecodeAV1SessionParametersCreateInfoKHR, lookup),
+            _ => {}
+        }
+        pnext = (*pnext).pNext;
+    }
+    }
+}
+
+pub unsafe fn vn_decode_VkVideoSessionParametersUpdateInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
+    unsafe {
+    if !dec.read_simple_pointer() { return core::ptr::null_mut(); }
+    let stype = dec.read_i32();
+    match stype {
+        VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_SESSION_PARAMETERS_ADD_INFO_KHR => {
+            let p = dec.alloc::<VkVideoDecodeH264SessionParametersAddInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoSessionParametersUpdateInfoKHR_pnext_temp(dec, lookup) as _; 
+            vn_decode_VkVideoDecodeH264SessionParametersAddInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_SESSION_PARAMETERS_ADD_INFO_KHR => {
+            let p = dec.alloc::<VkVideoDecodeH265SessionParametersAddInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoSessionParametersUpdateInfoKHR_pnext_temp(dec, lookup) as _; 
+            vn_decode_VkVideoDecodeH265SessionParametersAddInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        _ => { dec.set_fatal(); core::ptr::null_mut() }
+    }
+    }
+}
+pub unsafe fn vn_decode_VkVideoSessionParametersUpdateInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoSessionParametersUpdateInfoKHR) {
+    unsafe {
+        *(&mut ((*val).updateSequenceCount)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_decode_VkVideoSessionParametersUpdateInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoSessionParametersUpdateInfoKHR) {
+    unsafe {
+    let stype = dec.read_i32();
+    if stype != VK_STRUCTURE_TYPE_VIDEO_SESSION_PARAMETERS_UPDATE_INFO_KHR { dec.set_fatal(); }
+    (*val).sType = stype;
+    (*val).pNext = vn_decode_VkVideoSessionParametersUpdateInfoKHR_pnext_temp(dec, lookup) as _;
+    vn_decode_VkVideoSessionParametersUpdateInfoKHR_self_temp(dec, lookup, val);
+    }
+}
+pub unsafe fn vn_replace_VkVideoSessionParametersUpdateInfoKHR_handle_self(val: *mut VkVideoSessionParametersUpdateInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+pub unsafe fn vn_replace_VkVideoSessionParametersUpdateInfoKHR_handle(val: *mut VkVideoSessionParametersUpdateInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    let mut pnext = val as *mut VkBaseOutStructure;
+    while !pnext.is_null() {
+        match (*pnext).sType {
+            VK_STRUCTURE_TYPE_VIDEO_SESSION_PARAMETERS_UPDATE_INFO_KHR => vn_replace_VkVideoSessionParametersUpdateInfoKHR_handle_self(pnext as *mut VkVideoSessionParametersUpdateInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_SESSION_PARAMETERS_ADD_INFO_KHR => vn_replace_VkVideoDecodeH264SessionParametersAddInfoKHR_handle_self(pnext as *mut VkVideoDecodeH264SessionParametersAddInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_SESSION_PARAMETERS_ADD_INFO_KHR => vn_replace_VkVideoDecodeH265SessionParametersAddInfoKHR_handle_self(pnext as *mut VkVideoDecodeH265SessionParametersAddInfoKHR, lookup),
+            _ => {}
+        }
+        pnext = (*pnext).pNext;
+    }
+    }
+}
+
+pub unsafe fn vn_decode_VkVideoBeginCodingInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
+    unsafe {
+    if dec.read_simple_pointer() { dec.set_fatal(); }
+    core::ptr::null_mut()
+    }
+}
+pub unsafe fn vn_decode_VkVideoBeginCodingInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoBeginCodingInfoKHR) {
+    unsafe {
+        *(&mut ((*val).flags)) = dec.read_u32() as _;
+        *(&mut ((*val).videoSession)) = dec.read_handle_lookup(lookup, VK_OBJECT_TYPE_VIDEO_SESSION_KHR);
+        *(&mut ((*val).videoSessionParameters)) = dec.read_handle_lookup(lookup, VK_OBJECT_TYPE_VIDEO_SESSION_PARAMETERS_KHR);
+        *(&mut ((*val).referenceSlotCount)) = dec.read_u32() as _;
+        if dec.peek_array_size() != 0 {
+            let iter_count_0 = dec.read_array_size((((*val).referenceSlotCount as usize)) as u64) as usize;
+            let ptr_0 = dec.alloc_array::<VkVideoReferenceSlotInfoKHR>(iter_count_0);
+            if ptr_0.is_null() { return; }
+            (*val).pReferenceSlots = ptr_0 as _;
+            for i in 0..iter_count_0 {
+                vn_decode_VkVideoReferenceSlotInfoKHR_temp(dec, lookup, ptr_0.add(i) as *mut VkVideoReferenceSlotInfoKHR);
+            }
+        } else {
+            dec.read_array_size((((*val).referenceSlotCount as usize)) as u64);
+            (*val).pReferenceSlots = core::ptr::null_mut() as _;
+        }
+    }
+}
+pub unsafe fn vn_decode_VkVideoBeginCodingInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoBeginCodingInfoKHR) {
+    unsafe {
+    let stype = dec.read_i32();
+    if stype != VK_STRUCTURE_TYPE_VIDEO_BEGIN_CODING_INFO_KHR { dec.set_fatal(); }
+    (*val).sType = stype;
+    (*val).pNext = vn_decode_VkVideoBeginCodingInfoKHR_pnext_temp(dec, lookup) as _;
+    vn_decode_VkVideoBeginCodingInfoKHR_self_temp(dec, lookup, val);
+    }
+}
+pub unsafe fn vn_replace_VkVideoBeginCodingInfoKHR_handle_self(val: *mut VkVideoBeginCodingInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_VkVideoSessionKHR_handle(&mut ((*val).videoSession) as *mut _, lookup);
+        vn_replace_VkVideoSessionParametersKHR_handle(&mut ((*val).videoSessionParameters) as *mut _, lookup);
+        if !((*val).pReferenceSlots).is_null() {
+            for i in 0..((((*val).referenceSlotCount as usize)) as usize) {
+                vn_replace_VkVideoReferenceSlotInfoKHR_handle(((*val).pReferenceSlots as *mut VkVideoReferenceSlotInfoKHR).add(i) as *mut _, lookup);
+            }
+        }
+    }
+}
+pub unsafe fn vn_replace_VkVideoBeginCodingInfoKHR_handle(val: *mut VkVideoBeginCodingInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    let mut pnext = val as *mut VkBaseOutStructure;
+    while !pnext.is_null() {
+        match (*pnext).sType {
+            VK_STRUCTURE_TYPE_VIDEO_BEGIN_CODING_INFO_KHR => vn_replace_VkVideoBeginCodingInfoKHR_handle_self(pnext as *mut VkVideoBeginCodingInfoKHR, lookup),
+            _ => {}
+        }
+        pnext = (*pnext).pNext;
+    }
+    }
+}
+
+pub unsafe fn vn_decode_VkVideoEndCodingInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
+    unsafe {
+    if dec.read_simple_pointer() { dec.set_fatal(); }
+    core::ptr::null_mut()
+    }
+}
+pub unsafe fn vn_decode_VkVideoEndCodingInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEndCodingInfoKHR) {
+    unsafe {
+        *(&mut ((*val).flags)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_decode_VkVideoEndCodingInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEndCodingInfoKHR) {
+    unsafe {
+    let stype = dec.read_i32();
+    if stype != VK_STRUCTURE_TYPE_VIDEO_END_CODING_INFO_KHR { dec.set_fatal(); }
+    (*val).sType = stype;
+    (*val).pNext = vn_decode_VkVideoEndCodingInfoKHR_pnext_temp(dec, lookup) as _;
+    vn_decode_VkVideoEndCodingInfoKHR_self_temp(dec, lookup, val);
+    }
+}
+pub unsafe fn vn_replace_VkVideoEndCodingInfoKHR_handle_self(val: *mut VkVideoEndCodingInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+pub unsafe fn vn_replace_VkVideoEndCodingInfoKHR_handle(val: *mut VkVideoEndCodingInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    let mut pnext = val as *mut VkBaseOutStructure;
+    while !pnext.is_null() {
+        match (*pnext).sType {
+            VK_STRUCTURE_TYPE_VIDEO_END_CODING_INFO_KHR => vn_replace_VkVideoEndCodingInfoKHR_handle_self(pnext as *mut VkVideoEndCodingInfoKHR, lookup),
+            _ => {}
+        }
+        pnext = (*pnext).pNext;
+    }
+    }
+}
+
+pub unsafe fn vn_decode_VkVideoCodingControlInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
+    unsafe {
+    if dec.read_simple_pointer() { dec.set_fatal(); }
+    core::ptr::null_mut()
+    }
+}
+pub unsafe fn vn_decode_VkVideoCodingControlInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoCodingControlInfoKHR) {
+    unsafe {
+        *(&mut ((*val).flags)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_decode_VkVideoCodingControlInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoCodingControlInfoKHR) {
+    unsafe {
+    let stype = dec.read_i32();
+    if stype != VK_STRUCTURE_TYPE_VIDEO_CODING_CONTROL_INFO_KHR { dec.set_fatal(); }
+    (*val).sType = stype;
+    (*val).pNext = vn_decode_VkVideoCodingControlInfoKHR_pnext_temp(dec, lookup) as _;
+    vn_decode_VkVideoCodingControlInfoKHR_self_temp(dec, lookup, val);
+    }
+}
+pub unsafe fn vn_replace_VkVideoCodingControlInfoKHR_handle_self(val: *mut VkVideoCodingControlInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+pub unsafe fn vn_replace_VkVideoCodingControlInfoKHR_handle(val: *mut VkVideoCodingControlInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    let mut pnext = val as *mut VkBaseOutStructure;
+    while !pnext.is_null() {
+        match (*pnext).sType {
+            VK_STRUCTURE_TYPE_VIDEO_CODING_CONTROL_INFO_KHR => vn_replace_VkVideoCodingControlInfoKHR_handle_self(pnext as *mut VkVideoCodingControlInfoKHR, lookup),
+            _ => {}
+        }
+        pnext = (*pnext).pNext;
+    }
+    }
+}
+
 pub unsafe fn vn_encode_VkPhysicalDeviceYcbcr2Plane444FormatsFeaturesEXT_self(enc: &mut CsEncoderGuard<'_>, val: *const VkPhysicalDeviceYcbcr2Plane444FormatsFeaturesEXT) {
     unsafe {
         enc.write_u32(*(&((*val).ycbcr2plane444Formats)) as u32);
@@ -23664,6 +26541,1210 @@ pub unsafe fn vn_replace_VkCopyMemoryToImageInfoMESA_handle(val: *mut VkCopyMemo
         }
         pnext = (*pnext).pNext;
     }
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoH264SpsVuiFlags(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoH264SpsVuiFlags) {
+    unsafe {
+        enc.write_u32(*(&((*val)._bitfield_0)) as u32);
+    }
+}
+pub unsafe fn vn_decode_StdVideoH264SpsVuiFlags_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoH264SpsVuiFlags) {
+    unsafe {
+        *(&mut ((*val)._bitfield_0)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoH264SpsVuiFlags_handle(val: *mut StdVideoH264SpsVuiFlags, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoH264HrdParameters(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoH264HrdParameters) {
+    unsafe {
+        enc.write_u8(*(&((*val).cpb_cnt_minus1)) as u8);
+        enc.write_u8(*(&((*val).bit_rate_scale)) as u8);
+        enc.write_u8(*(&((*val).cpb_size_scale)) as u8);
+        enc.write_u8(*(&((*val).reserved1)) as u8);
+        enc.write_array_size(((STD_VIDEO_H264_CPB_CNT_LIST_SIZE as usize)) as u64);
+        enc.write_u32_array(((*val).bit_rate_value_minus1).as_ptr() as *const _, (STD_VIDEO_H264_CPB_CNT_LIST_SIZE as usize));
+        enc.write_array_size(((STD_VIDEO_H264_CPB_CNT_LIST_SIZE as usize)) as u64);
+        enc.write_u32_array(((*val).cpb_size_value_minus1).as_ptr() as *const _, (STD_VIDEO_H264_CPB_CNT_LIST_SIZE as usize));
+        enc.write_array_size(((STD_VIDEO_H264_CPB_CNT_LIST_SIZE as usize)) as u64);
+        enc.write_u8_array(((*val).cbr_flag).as_ptr() as *const _, (STD_VIDEO_H264_CPB_CNT_LIST_SIZE as usize));
+        enc.write_u32(*(&((*val).initial_cpb_removal_delay_length_minus1)) as u32);
+        enc.write_u32(*(&((*val).cpb_removal_delay_length_minus1)) as u32);
+        enc.write_u32(*(&((*val).dpb_output_delay_length_minus1)) as u32);
+        enc.write_u32(*(&((*val).time_offset_length)) as u32);
+    }
+}
+pub unsafe fn vn_decode_StdVideoH264HrdParameters_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoH264HrdParameters) {
+    unsafe {
+        *(&mut ((*val).cpb_cnt_minus1)) = dec.read_u8() as _;
+        *(&mut ((*val).bit_rate_scale)) = dec.read_u8() as _;
+        *(&mut ((*val).cpb_size_scale)) = dec.read_u8() as _;
+        *(&mut ((*val).reserved1)) = dec.read_u8() as _;
+        let array_size = dec.read_array_size((STD_VIDEO_H264_CPB_CNT_LIST_SIZE as usize) as u64) as usize;
+        dec.read_u32_array((*val).bit_rate_value_minus1.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_H264_CPB_CNT_LIST_SIZE as usize) as u64) as usize;
+        dec.read_u32_array((*val).cpb_size_value_minus1.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_H264_CPB_CNT_LIST_SIZE as usize) as u64) as usize;
+        dec.read_u8_array((*val).cbr_flag.as_mut_ptr() as *mut _, array_size);
+        *(&mut ((*val).initial_cpb_removal_delay_length_minus1)) = dec.read_u32() as _;
+        *(&mut ((*val).cpb_removal_delay_length_minus1)) = dec.read_u32() as _;
+        *(&mut ((*val).dpb_output_delay_length_minus1)) = dec.read_u32() as _;
+        *(&mut ((*val).time_offset_length)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoH264HrdParameters_handle(val: *mut StdVideoH264HrdParameters, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoH264SequenceParameterSetVui(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoH264SequenceParameterSetVui) {
+    unsafe {
+        vn_encode_StdVideoH264SpsVuiFlags(enc, &((*val).flags));
+        enc.write_i32(*(&((*val).aspect_ratio_idc)) as i32);
+        enc.write_u16(*(&((*val).sar_width)) as u16);
+        enc.write_u16(*(&((*val).sar_height)) as u16);
+        enc.write_u8(*(&((*val).video_format)) as u8);
+        enc.write_u8(*(&((*val).colour_primaries)) as u8);
+        enc.write_u8(*(&((*val).transfer_characteristics)) as u8);
+        enc.write_u8(*(&((*val).matrix_coefficients)) as u8);
+        enc.write_u32(*(&((*val).num_units_in_tick)) as u32);
+        enc.write_u32(*(&((*val).time_scale)) as u32);
+        enc.write_u8(*(&((*val).max_num_reorder_frames)) as u8);
+        enc.write_u8(*(&((*val).max_dec_frame_buffering)) as u8);
+        enc.write_u8(*(&((*val).chroma_sample_loc_type_top_field)) as u8);
+        enc.write_u8(*(&((*val).chroma_sample_loc_type_bottom_field)) as u8);
+        enc.write_u32(*(&((*val).reserved1)) as u32);
+        if enc.write_simple_pointer(!((*val).pHrdParameters).is_null()) {
+            vn_encode_StdVideoH264HrdParameters(enc, (*val).pHrdParameters);
+        }
+    }
+}
+pub unsafe fn vn_decode_StdVideoH264SequenceParameterSetVui_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoH264SequenceParameterSetVui) {
+    unsafe {
+        vn_decode_StdVideoH264SpsVuiFlags_temp(dec, lookup, &mut ((*val).flags) as *mut StdVideoH264SpsVuiFlags);
+        *(&mut ((*val).aspect_ratio_idc)) = dec.read_i32() as _;
+        *(&mut ((*val).sar_width)) = dec.read_u16() as _;
+        *(&mut ((*val).sar_height)) = dec.read_u16() as _;
+        *(&mut ((*val).video_format)) = dec.read_u8() as _;
+        *(&mut ((*val).colour_primaries)) = dec.read_u8() as _;
+        *(&mut ((*val).transfer_characteristics)) = dec.read_u8() as _;
+        *(&mut ((*val).matrix_coefficients)) = dec.read_u8() as _;
+        *(&mut ((*val).num_units_in_tick)) = dec.read_u32() as _;
+        *(&mut ((*val).time_scale)) = dec.read_u32() as _;
+        *(&mut ((*val).max_num_reorder_frames)) = dec.read_u8() as _;
+        *(&mut ((*val).max_dec_frame_buffering)) = dec.read_u8() as _;
+        *(&mut ((*val).chroma_sample_loc_type_top_field)) = dec.read_u8() as _;
+        *(&mut ((*val).chroma_sample_loc_type_bottom_field)) = dec.read_u8() as _;
+        *(&mut ((*val).reserved1)) = dec.read_u32() as _;
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoH264HrdParameters>();
+            if ptr_0.is_null() { return; }
+            (*val).pHrdParameters = ptr_0 as _;
+            vn_decode_StdVideoH264HrdParameters_temp(dec, lookup, ptr_0 as *mut StdVideoH264HrdParameters);
+        } else {
+            (*val).pHrdParameters = core::ptr::null_mut() as _;
+        }
+    }
+}
+pub unsafe fn vn_replace_StdVideoH264SequenceParameterSetVui_handle(val: *mut StdVideoH264SequenceParameterSetVui, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_StdVideoH264SpsVuiFlags_handle(&mut ((*val).flags) as *mut _, lookup);
+        if !((*val).pHrdParameters).is_null() { vn_replace_StdVideoH264HrdParameters_handle((*val).pHrdParameters as *mut _, lookup); }
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoH264SpsFlags(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoH264SpsFlags) {
+    unsafe {
+        enc.write_u32(*(&((*val)._bitfield_0)) as u32);
+    }
+}
+pub unsafe fn vn_decode_StdVideoH264SpsFlags_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoH264SpsFlags) {
+    unsafe {
+        *(&mut ((*val)._bitfield_0)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoH264SpsFlags_handle(val: *mut StdVideoH264SpsFlags, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoH264ScalingLists(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoH264ScalingLists) {
+    unsafe {
+        enc.write_u16(*(&((*val).scaling_list_present_mask)) as u16);
+        enc.write_u16(*(&((*val).use_default_scaling_matrix_mask)) as u16);
+        enc.write_array_size((((STD_VIDEO_H264_SCALING_LIST_4X4_NUM_LISTS as usize) * (STD_VIDEO_H264_SCALING_LIST_4X4_NUM_ELEMENTS as usize))) as u64);
+        enc.write_u8_array(((*val).ScalingList4x4).as_ptr() as *const _, ((STD_VIDEO_H264_SCALING_LIST_4X4_NUM_LISTS as usize) * (STD_VIDEO_H264_SCALING_LIST_4X4_NUM_ELEMENTS as usize)));
+        enc.write_array_size((((STD_VIDEO_H264_SCALING_LIST_8X8_NUM_LISTS as usize) * (STD_VIDEO_H264_SCALING_LIST_8X8_NUM_ELEMENTS as usize))) as u64);
+        enc.write_u8_array(((*val).ScalingList8x8).as_ptr() as *const _, ((STD_VIDEO_H264_SCALING_LIST_8X8_NUM_LISTS as usize) * (STD_VIDEO_H264_SCALING_LIST_8X8_NUM_ELEMENTS as usize)));
+    }
+}
+pub unsafe fn vn_decode_StdVideoH264ScalingLists_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoH264ScalingLists) {
+    unsafe {
+        *(&mut ((*val).scaling_list_present_mask)) = dec.read_u16() as _;
+        *(&mut ((*val).use_default_scaling_matrix_mask)) = dec.read_u16() as _;
+        let array_size = dec.read_array_size(((STD_VIDEO_H264_SCALING_LIST_4X4_NUM_LISTS as usize) * (STD_VIDEO_H264_SCALING_LIST_4X4_NUM_ELEMENTS as usize)) as u64) as usize;
+        dec.read_u8_array((*val).ScalingList4x4.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size(((STD_VIDEO_H264_SCALING_LIST_8X8_NUM_LISTS as usize) * (STD_VIDEO_H264_SCALING_LIST_8X8_NUM_ELEMENTS as usize)) as u64) as usize;
+        dec.read_u8_array((*val).ScalingList8x8.as_mut_ptr() as *mut _, array_size);
+    }
+}
+pub unsafe fn vn_replace_StdVideoH264ScalingLists_handle(val: *mut StdVideoH264ScalingLists, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoH264PpsFlags(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoH264PpsFlags) {
+    unsafe {
+        enc.write_u32(*(&((*val)._bitfield_0)) as u32);
+    }
+}
+pub unsafe fn vn_decode_StdVideoH264PpsFlags_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoH264PpsFlags) {
+    unsafe {
+        *(&mut ((*val)._bitfield_0)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoH264PpsFlags_handle(val: *mut StdVideoH264PpsFlags, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoDecodeH264PictureInfoFlags(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoDecodeH264PictureInfoFlags) {
+    unsafe {
+        enc.write_u32(*(&((*val)._bitfield_0)) as u32);
+    }
+}
+pub unsafe fn vn_decode_StdVideoDecodeH264PictureInfoFlags_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoDecodeH264PictureInfoFlags) {
+    unsafe {
+        *(&mut ((*val)._bitfield_0)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoDecodeH264PictureInfoFlags_handle(val: *mut StdVideoDecodeH264PictureInfoFlags, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoDecodeH264ReferenceInfoFlags(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoDecodeH264ReferenceInfoFlags) {
+    unsafe {
+        enc.write_u32(*(&((*val)._bitfield_0)) as u32);
+    }
+}
+pub unsafe fn vn_decode_StdVideoDecodeH264ReferenceInfoFlags_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoDecodeH264ReferenceInfoFlags) {
+    unsafe {
+        *(&mut ((*val)._bitfield_0)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoDecodeH264ReferenceInfoFlags_handle(val: *mut StdVideoDecodeH264ReferenceInfoFlags, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoH265DecPicBufMgr(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoH265DecPicBufMgr) {
+    unsafe {
+        enc.write_array_size(((STD_VIDEO_H265_SUBLAYERS_LIST_SIZE as usize)) as u64);
+        enc.write_u32_array(((*val).max_latency_increase_plus1).as_ptr() as *const _, (STD_VIDEO_H265_SUBLAYERS_LIST_SIZE as usize));
+        enc.write_array_size(((STD_VIDEO_H265_SUBLAYERS_LIST_SIZE as usize)) as u64);
+        enc.write_u8_array(((*val).max_dec_pic_buffering_minus1).as_ptr() as *const _, (STD_VIDEO_H265_SUBLAYERS_LIST_SIZE as usize));
+        enc.write_array_size(((STD_VIDEO_H265_SUBLAYERS_LIST_SIZE as usize)) as u64);
+        enc.write_u8_array(((*val).max_num_reorder_pics).as_ptr() as *const _, (STD_VIDEO_H265_SUBLAYERS_LIST_SIZE as usize));
+    }
+}
+pub unsafe fn vn_decode_StdVideoH265DecPicBufMgr_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoH265DecPicBufMgr) {
+    unsafe {
+        let array_size = dec.read_array_size((STD_VIDEO_H265_SUBLAYERS_LIST_SIZE as usize) as u64) as usize;
+        dec.read_u32_array((*val).max_latency_increase_plus1.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_H265_SUBLAYERS_LIST_SIZE as usize) as u64) as usize;
+        dec.read_u8_array((*val).max_dec_pic_buffering_minus1.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_H265_SUBLAYERS_LIST_SIZE as usize) as u64) as usize;
+        dec.read_u8_array((*val).max_num_reorder_pics.as_mut_ptr() as *mut _, array_size);
+    }
+}
+pub unsafe fn vn_replace_StdVideoH265DecPicBufMgr_handle(val: *mut StdVideoH265DecPicBufMgr, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoH265SubLayerHrdParameters(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoH265SubLayerHrdParameters) {
+    unsafe {
+        enc.write_array_size(((STD_VIDEO_H265_CPB_CNT_LIST_SIZE as usize)) as u64);
+        enc.write_u32_array(((*val).bit_rate_value_minus1).as_ptr() as *const _, (STD_VIDEO_H265_CPB_CNT_LIST_SIZE as usize));
+        enc.write_array_size(((STD_VIDEO_H265_CPB_CNT_LIST_SIZE as usize)) as u64);
+        enc.write_u32_array(((*val).cpb_size_value_minus1).as_ptr() as *const _, (STD_VIDEO_H265_CPB_CNT_LIST_SIZE as usize));
+        enc.write_array_size(((STD_VIDEO_H265_CPB_CNT_LIST_SIZE as usize)) as u64);
+        enc.write_u32_array(((*val).cpb_size_du_value_minus1).as_ptr() as *const _, (STD_VIDEO_H265_CPB_CNT_LIST_SIZE as usize));
+        enc.write_array_size(((STD_VIDEO_H265_CPB_CNT_LIST_SIZE as usize)) as u64);
+        enc.write_u32_array(((*val).bit_rate_du_value_minus1).as_ptr() as *const _, (STD_VIDEO_H265_CPB_CNT_LIST_SIZE as usize));
+        enc.write_u32(*(&((*val).cbr_flag)) as u32);
+    }
+}
+pub unsafe fn vn_decode_StdVideoH265SubLayerHrdParameters_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoH265SubLayerHrdParameters) {
+    unsafe {
+        let array_size = dec.read_array_size((STD_VIDEO_H265_CPB_CNT_LIST_SIZE as usize) as u64) as usize;
+        dec.read_u32_array((*val).bit_rate_value_minus1.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_H265_CPB_CNT_LIST_SIZE as usize) as u64) as usize;
+        dec.read_u32_array((*val).cpb_size_value_minus1.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_H265_CPB_CNT_LIST_SIZE as usize) as u64) as usize;
+        dec.read_u32_array((*val).cpb_size_du_value_minus1.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_H265_CPB_CNT_LIST_SIZE as usize) as u64) as usize;
+        dec.read_u32_array((*val).bit_rate_du_value_minus1.as_mut_ptr() as *mut _, array_size);
+        *(&mut ((*val).cbr_flag)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoH265SubLayerHrdParameters_handle(val: *mut StdVideoH265SubLayerHrdParameters, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoH265HrdFlags(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoH265HrdFlags) {
+    unsafe {
+        enc.write_u32(*(&((*val)._bitfield_0)) as u32);
+    }
+}
+pub unsafe fn vn_decode_StdVideoH265HrdFlags_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoH265HrdFlags) {
+    unsafe {
+        *(&mut ((*val)._bitfield_0)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoH265HrdFlags_handle(val: *mut StdVideoH265HrdFlags, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoH265HrdParameters(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoH265HrdParameters) {
+    unsafe {
+        vn_encode_StdVideoH265HrdFlags(enc, &((*val).flags));
+        enc.write_u8(*(&((*val).tick_divisor_minus2)) as u8);
+        enc.write_u8(*(&((*val).du_cpb_removal_delay_increment_length_minus1)) as u8);
+        enc.write_u8(*(&((*val).dpb_output_delay_du_length_minus1)) as u8);
+        enc.write_u8(*(&((*val).bit_rate_scale)) as u8);
+        enc.write_u8(*(&((*val).cpb_size_scale)) as u8);
+        enc.write_u8(*(&((*val).cpb_size_du_scale)) as u8);
+        enc.write_u8(*(&((*val).initial_cpb_removal_delay_length_minus1)) as u8);
+        enc.write_u8(*(&((*val).au_cpb_removal_delay_length_minus1)) as u8);
+        enc.write_u8(*(&((*val).dpb_output_delay_length_minus1)) as u8);
+        enc.write_array_size(((STD_VIDEO_H265_SUBLAYERS_LIST_SIZE as usize)) as u64);
+        enc.write_u8_array(((*val).cpb_cnt_minus1).as_ptr() as *const _, (STD_VIDEO_H265_SUBLAYERS_LIST_SIZE as usize));
+        enc.write_array_size(((STD_VIDEO_H265_SUBLAYERS_LIST_SIZE as usize)) as u64);
+        enc.write_u16_array(((*val).elemental_duration_in_tc_minus1).as_ptr() as *const _, (STD_VIDEO_H265_SUBLAYERS_LIST_SIZE as usize));
+        enc.write_array_size((3) as u64);
+        enc.write_u16_array(((*val).reserved).as_ptr() as *const _, 3);
+        if enc.write_simple_pointer(!((*val).pSubLayerHrdParametersNal).is_null()) {
+            vn_encode_StdVideoH265SubLayerHrdParameters(enc, (*val).pSubLayerHrdParametersNal);
+        }
+        if enc.write_simple_pointer(!((*val).pSubLayerHrdParametersVcl).is_null()) {
+            vn_encode_StdVideoH265SubLayerHrdParameters(enc, (*val).pSubLayerHrdParametersVcl);
+        }
+    }
+}
+pub unsafe fn vn_decode_StdVideoH265HrdParameters_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoH265HrdParameters) {
+    unsafe {
+        vn_decode_StdVideoH265HrdFlags_temp(dec, lookup, &mut ((*val).flags) as *mut StdVideoH265HrdFlags);
+        *(&mut ((*val).tick_divisor_minus2)) = dec.read_u8() as _;
+        *(&mut ((*val).du_cpb_removal_delay_increment_length_minus1)) = dec.read_u8() as _;
+        *(&mut ((*val).dpb_output_delay_du_length_minus1)) = dec.read_u8() as _;
+        *(&mut ((*val).bit_rate_scale)) = dec.read_u8() as _;
+        *(&mut ((*val).cpb_size_scale)) = dec.read_u8() as _;
+        *(&mut ((*val).cpb_size_du_scale)) = dec.read_u8() as _;
+        *(&mut ((*val).initial_cpb_removal_delay_length_minus1)) = dec.read_u8() as _;
+        *(&mut ((*val).au_cpb_removal_delay_length_minus1)) = dec.read_u8() as _;
+        *(&mut ((*val).dpb_output_delay_length_minus1)) = dec.read_u8() as _;
+        let array_size = dec.read_array_size((STD_VIDEO_H265_SUBLAYERS_LIST_SIZE as usize) as u64) as usize;
+        dec.read_u8_array((*val).cpb_cnt_minus1.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_H265_SUBLAYERS_LIST_SIZE as usize) as u64) as usize;
+        dec.read_u16_array((*val).elemental_duration_in_tc_minus1.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size(3 as u64) as usize;
+        dec.read_u16_array((*val).reserved.as_mut_ptr() as *mut _, array_size);
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoH265SubLayerHrdParameters>();
+            if ptr_0.is_null() { return; }
+            (*val).pSubLayerHrdParametersNal = ptr_0 as _;
+            vn_decode_StdVideoH265SubLayerHrdParameters_temp(dec, lookup, ptr_0 as *mut StdVideoH265SubLayerHrdParameters);
+        } else {
+            (*val).pSubLayerHrdParametersNal = core::ptr::null_mut() as _;
+        }
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoH265SubLayerHrdParameters>();
+            if ptr_0.is_null() { return; }
+            (*val).pSubLayerHrdParametersVcl = ptr_0 as _;
+            vn_decode_StdVideoH265SubLayerHrdParameters_temp(dec, lookup, ptr_0 as *mut StdVideoH265SubLayerHrdParameters);
+        } else {
+            (*val).pSubLayerHrdParametersVcl = core::ptr::null_mut() as _;
+        }
+    }
+}
+pub unsafe fn vn_replace_StdVideoH265HrdParameters_handle(val: *mut StdVideoH265HrdParameters, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_StdVideoH265HrdFlags_handle(&mut ((*val).flags) as *mut _, lookup);
+        if !((*val).pSubLayerHrdParametersNal).is_null() { vn_replace_StdVideoH265SubLayerHrdParameters_handle((*val).pSubLayerHrdParametersNal as *mut _, lookup); }
+        if !((*val).pSubLayerHrdParametersVcl).is_null() { vn_replace_StdVideoH265SubLayerHrdParameters_handle((*val).pSubLayerHrdParametersVcl as *mut _, lookup); }
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoH265VpsFlags(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoH265VpsFlags) {
+    unsafe {
+        enc.write_u32(*(&((*val)._bitfield_0)) as u32);
+    }
+}
+pub unsafe fn vn_decode_StdVideoH265VpsFlags_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoH265VpsFlags) {
+    unsafe {
+        *(&mut ((*val)._bitfield_0)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoH265VpsFlags_handle(val: *mut StdVideoH265VpsFlags, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoH265ProfileTierLevelFlags(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoH265ProfileTierLevelFlags) {
+    unsafe {
+        enc.write_u32(*(&((*val)._bitfield_0)) as u32);
+    }
+}
+pub unsafe fn vn_decode_StdVideoH265ProfileTierLevelFlags_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoH265ProfileTierLevelFlags) {
+    unsafe {
+        *(&mut ((*val)._bitfield_0)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoH265ProfileTierLevelFlags_handle(val: *mut StdVideoH265ProfileTierLevelFlags, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoH265ProfileTierLevel(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoH265ProfileTierLevel) {
+    unsafe {
+        vn_encode_StdVideoH265ProfileTierLevelFlags(enc, &((*val).flags));
+        enc.write_i32(*(&((*val).general_profile_idc)) as i32);
+        enc.write_i32(*(&((*val).general_level_idc)) as i32);
+    }
+}
+pub unsafe fn vn_decode_StdVideoH265ProfileTierLevel_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoH265ProfileTierLevel) {
+    unsafe {
+        vn_decode_StdVideoH265ProfileTierLevelFlags_temp(dec, lookup, &mut ((*val).flags) as *mut StdVideoH265ProfileTierLevelFlags);
+        *(&mut ((*val).general_profile_idc)) = dec.read_i32() as _;
+        *(&mut ((*val).general_level_idc)) = dec.read_i32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoH265ProfileTierLevel_handle(val: *mut StdVideoH265ProfileTierLevel, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_StdVideoH265ProfileTierLevelFlags_handle(&mut ((*val).flags) as *mut _, lookup);
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoH265ScalingLists(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoH265ScalingLists) {
+    unsafe {
+        enc.write_array_size((((STD_VIDEO_H265_SCALING_LIST_4X4_NUM_LISTS as usize) * (STD_VIDEO_H265_SCALING_LIST_4X4_NUM_ELEMENTS as usize))) as u64);
+        enc.write_u8_array(((*val).ScalingList4x4).as_ptr() as *const _, ((STD_VIDEO_H265_SCALING_LIST_4X4_NUM_LISTS as usize) * (STD_VIDEO_H265_SCALING_LIST_4X4_NUM_ELEMENTS as usize)));
+        enc.write_array_size((((STD_VIDEO_H265_SCALING_LIST_8X8_NUM_LISTS as usize) * (STD_VIDEO_H265_SCALING_LIST_8X8_NUM_ELEMENTS as usize))) as u64);
+        enc.write_u8_array(((*val).ScalingList8x8).as_ptr() as *const _, ((STD_VIDEO_H265_SCALING_LIST_8X8_NUM_LISTS as usize) * (STD_VIDEO_H265_SCALING_LIST_8X8_NUM_ELEMENTS as usize)));
+        enc.write_array_size((((STD_VIDEO_H265_SCALING_LIST_16X16_NUM_LISTS as usize) * (STD_VIDEO_H265_SCALING_LIST_16X16_NUM_ELEMENTS as usize))) as u64);
+        enc.write_u8_array(((*val).ScalingList16x16).as_ptr() as *const _, ((STD_VIDEO_H265_SCALING_LIST_16X16_NUM_LISTS as usize) * (STD_VIDEO_H265_SCALING_LIST_16X16_NUM_ELEMENTS as usize)));
+        enc.write_array_size((((STD_VIDEO_H265_SCALING_LIST_32X32_NUM_LISTS as usize) * (STD_VIDEO_H265_SCALING_LIST_32X32_NUM_ELEMENTS as usize))) as u64);
+        enc.write_u8_array(((*val).ScalingList32x32).as_ptr() as *const _, ((STD_VIDEO_H265_SCALING_LIST_32X32_NUM_LISTS as usize) * (STD_VIDEO_H265_SCALING_LIST_32X32_NUM_ELEMENTS as usize)));
+        enc.write_array_size(((STD_VIDEO_H265_SCALING_LIST_16X16_NUM_LISTS as usize)) as u64);
+        enc.write_u8_array(((*val).ScalingListDCCoef16x16).as_ptr() as *const _, (STD_VIDEO_H265_SCALING_LIST_16X16_NUM_LISTS as usize));
+        enc.write_array_size(((STD_VIDEO_H265_SCALING_LIST_32X32_NUM_LISTS as usize)) as u64);
+        enc.write_u8_array(((*val).ScalingListDCCoef32x32).as_ptr() as *const _, (STD_VIDEO_H265_SCALING_LIST_32X32_NUM_LISTS as usize));
+    }
+}
+pub unsafe fn vn_decode_StdVideoH265ScalingLists_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoH265ScalingLists) {
+    unsafe {
+        let array_size = dec.read_array_size(((STD_VIDEO_H265_SCALING_LIST_4X4_NUM_LISTS as usize) * (STD_VIDEO_H265_SCALING_LIST_4X4_NUM_ELEMENTS as usize)) as u64) as usize;
+        dec.read_u8_array((*val).ScalingList4x4.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size(((STD_VIDEO_H265_SCALING_LIST_8X8_NUM_LISTS as usize) * (STD_VIDEO_H265_SCALING_LIST_8X8_NUM_ELEMENTS as usize)) as u64) as usize;
+        dec.read_u8_array((*val).ScalingList8x8.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size(((STD_VIDEO_H265_SCALING_LIST_16X16_NUM_LISTS as usize) * (STD_VIDEO_H265_SCALING_LIST_16X16_NUM_ELEMENTS as usize)) as u64) as usize;
+        dec.read_u8_array((*val).ScalingList16x16.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size(((STD_VIDEO_H265_SCALING_LIST_32X32_NUM_LISTS as usize) * (STD_VIDEO_H265_SCALING_LIST_32X32_NUM_ELEMENTS as usize)) as u64) as usize;
+        dec.read_u8_array((*val).ScalingList32x32.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_H265_SCALING_LIST_16X16_NUM_LISTS as usize) as u64) as usize;
+        dec.read_u8_array((*val).ScalingListDCCoef16x16.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_H265_SCALING_LIST_32X32_NUM_LISTS as usize) as u64) as usize;
+        dec.read_u8_array((*val).ScalingListDCCoef32x32.as_mut_ptr() as *mut _, array_size);
+    }
+}
+pub unsafe fn vn_replace_StdVideoH265ScalingLists_handle(val: *mut StdVideoH265ScalingLists, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoH265SpsVuiFlags(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoH265SpsVuiFlags) {
+    unsafe {
+        enc.write_u32(*(&((*val)._bitfield_0)) as u32);
+    }
+}
+pub unsafe fn vn_decode_StdVideoH265SpsVuiFlags_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoH265SpsVuiFlags) {
+    unsafe {
+        *(&mut ((*val)._bitfield_0)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoH265SpsVuiFlags_handle(val: *mut StdVideoH265SpsVuiFlags, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoH265SequenceParameterSetVui(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoH265SequenceParameterSetVui) {
+    unsafe {
+        vn_encode_StdVideoH265SpsVuiFlags(enc, &((*val).flags));
+        enc.write_i32(*(&((*val).aspect_ratio_idc)) as i32);
+        enc.write_u16(*(&((*val).sar_width)) as u16);
+        enc.write_u16(*(&((*val).sar_height)) as u16);
+        enc.write_u8(*(&((*val).video_format)) as u8);
+        enc.write_u8(*(&((*val).colour_primaries)) as u8);
+        enc.write_u8(*(&((*val).transfer_characteristics)) as u8);
+        enc.write_u8(*(&((*val).matrix_coeffs)) as u8);
+        enc.write_u8(*(&((*val).chroma_sample_loc_type_top_field)) as u8);
+        enc.write_u8(*(&((*val).chroma_sample_loc_type_bottom_field)) as u8);
+        enc.write_u8(*(&((*val).reserved1)) as u8);
+        enc.write_u8(*(&((*val).reserved2)) as u8);
+        enc.write_u16(*(&((*val).def_disp_win_left_offset)) as u16);
+        enc.write_u16(*(&((*val).def_disp_win_right_offset)) as u16);
+        enc.write_u16(*(&((*val).def_disp_win_top_offset)) as u16);
+        enc.write_u16(*(&((*val).def_disp_win_bottom_offset)) as u16);
+        enc.write_u32(*(&((*val).vui_num_units_in_tick)) as u32);
+        enc.write_u32(*(&((*val).vui_time_scale)) as u32);
+        enc.write_u32(*(&((*val).vui_num_ticks_poc_diff_one_minus1)) as u32);
+        enc.write_u16(*(&((*val).min_spatial_segmentation_idc)) as u16);
+        enc.write_u16(*(&((*val).reserved3)) as u16);
+        enc.write_u8(*(&((*val).max_bytes_per_pic_denom)) as u8);
+        enc.write_u8(*(&((*val).max_bits_per_min_cu_denom)) as u8);
+        enc.write_u8(*(&((*val).log2_max_mv_length_horizontal)) as u8);
+        enc.write_u8(*(&((*val).log2_max_mv_length_vertical)) as u8);
+        if enc.write_simple_pointer(!((*val).pHrdParameters).is_null()) {
+            vn_encode_StdVideoH265HrdParameters(enc, (*val).pHrdParameters);
+        }
+    }
+}
+pub unsafe fn vn_decode_StdVideoH265SequenceParameterSetVui_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoH265SequenceParameterSetVui) {
+    unsafe {
+        vn_decode_StdVideoH265SpsVuiFlags_temp(dec, lookup, &mut ((*val).flags) as *mut StdVideoH265SpsVuiFlags);
+        *(&mut ((*val).aspect_ratio_idc)) = dec.read_i32() as _;
+        *(&mut ((*val).sar_width)) = dec.read_u16() as _;
+        *(&mut ((*val).sar_height)) = dec.read_u16() as _;
+        *(&mut ((*val).video_format)) = dec.read_u8() as _;
+        *(&mut ((*val).colour_primaries)) = dec.read_u8() as _;
+        *(&mut ((*val).transfer_characteristics)) = dec.read_u8() as _;
+        *(&mut ((*val).matrix_coeffs)) = dec.read_u8() as _;
+        *(&mut ((*val).chroma_sample_loc_type_top_field)) = dec.read_u8() as _;
+        *(&mut ((*val).chroma_sample_loc_type_bottom_field)) = dec.read_u8() as _;
+        *(&mut ((*val).reserved1)) = dec.read_u8() as _;
+        *(&mut ((*val).reserved2)) = dec.read_u8() as _;
+        *(&mut ((*val).def_disp_win_left_offset)) = dec.read_u16() as _;
+        *(&mut ((*val).def_disp_win_right_offset)) = dec.read_u16() as _;
+        *(&mut ((*val).def_disp_win_top_offset)) = dec.read_u16() as _;
+        *(&mut ((*val).def_disp_win_bottom_offset)) = dec.read_u16() as _;
+        *(&mut ((*val).vui_num_units_in_tick)) = dec.read_u32() as _;
+        *(&mut ((*val).vui_time_scale)) = dec.read_u32() as _;
+        *(&mut ((*val).vui_num_ticks_poc_diff_one_minus1)) = dec.read_u32() as _;
+        *(&mut ((*val).min_spatial_segmentation_idc)) = dec.read_u16() as _;
+        *(&mut ((*val).reserved3)) = dec.read_u16() as _;
+        *(&mut ((*val).max_bytes_per_pic_denom)) = dec.read_u8() as _;
+        *(&mut ((*val).max_bits_per_min_cu_denom)) = dec.read_u8() as _;
+        *(&mut ((*val).log2_max_mv_length_horizontal)) = dec.read_u8() as _;
+        *(&mut ((*val).log2_max_mv_length_vertical)) = dec.read_u8() as _;
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoH265HrdParameters>();
+            if ptr_0.is_null() { return; }
+            (*val).pHrdParameters = ptr_0 as _;
+            vn_decode_StdVideoH265HrdParameters_temp(dec, lookup, ptr_0 as *mut StdVideoH265HrdParameters);
+        } else {
+            (*val).pHrdParameters = core::ptr::null_mut() as _;
+        }
+    }
+}
+pub unsafe fn vn_replace_StdVideoH265SequenceParameterSetVui_handle(val: *mut StdVideoH265SequenceParameterSetVui, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_StdVideoH265SpsVuiFlags_handle(&mut ((*val).flags) as *mut _, lookup);
+        if !((*val).pHrdParameters).is_null() { vn_replace_StdVideoH265HrdParameters_handle((*val).pHrdParameters as *mut _, lookup); }
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoH265PredictorPaletteEntries(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoH265PredictorPaletteEntries) {
+    unsafe {
+        enc.write_array_size((((STD_VIDEO_H265_PREDICTOR_PALETTE_COMPONENTS_LIST_SIZE as usize) * (STD_VIDEO_H265_PREDICTOR_PALETTE_COMP_ENTRIES_LIST_SIZE as usize))) as u64);
+        enc.write_u16_array(((*val).PredictorPaletteEntries).as_ptr() as *const _, ((STD_VIDEO_H265_PREDICTOR_PALETTE_COMPONENTS_LIST_SIZE as usize) * (STD_VIDEO_H265_PREDICTOR_PALETTE_COMP_ENTRIES_LIST_SIZE as usize)));
+    }
+}
+pub unsafe fn vn_decode_StdVideoH265PredictorPaletteEntries_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoH265PredictorPaletteEntries) {
+    unsafe {
+        let array_size = dec.read_array_size(((STD_VIDEO_H265_PREDICTOR_PALETTE_COMPONENTS_LIST_SIZE as usize) * (STD_VIDEO_H265_PREDICTOR_PALETTE_COMP_ENTRIES_LIST_SIZE as usize)) as u64) as usize;
+        dec.read_u16_array((*val).PredictorPaletteEntries.as_mut_ptr() as *mut _, array_size);
+    }
+}
+pub unsafe fn vn_replace_StdVideoH265PredictorPaletteEntries_handle(val: *mut StdVideoH265PredictorPaletteEntries, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoH265SpsFlags(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoH265SpsFlags) {
+    unsafe {
+        enc.write_u32(*(&((*val)._bitfield_0)) as u32);
+    }
+}
+pub unsafe fn vn_decode_StdVideoH265SpsFlags_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoH265SpsFlags) {
+    unsafe {
+        *(&mut ((*val)._bitfield_0)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoH265SpsFlags_handle(val: *mut StdVideoH265SpsFlags, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoH265ShortTermRefPicSetFlags(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoH265ShortTermRefPicSetFlags) {
+    unsafe {
+        enc.write_u32(*(&((*val)._bitfield_0)) as u32);
+    }
+}
+pub unsafe fn vn_decode_StdVideoH265ShortTermRefPicSetFlags_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoH265ShortTermRefPicSetFlags) {
+    unsafe {
+        *(&mut ((*val)._bitfield_0)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoH265ShortTermRefPicSetFlags_handle(val: *mut StdVideoH265ShortTermRefPicSetFlags, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoH265ShortTermRefPicSet(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoH265ShortTermRefPicSet) {
+    unsafe {
+        vn_encode_StdVideoH265ShortTermRefPicSetFlags(enc, &((*val).flags));
+        enc.write_u32(*(&((*val).delta_idx_minus1)) as u32);
+        enc.write_u16(*(&((*val).use_delta_flag)) as u16);
+        enc.write_u16(*(&((*val).abs_delta_rps_minus1)) as u16);
+        enc.write_u16(*(&((*val).used_by_curr_pic_flag)) as u16);
+        enc.write_u16(*(&((*val).used_by_curr_pic_s0_flag)) as u16);
+        enc.write_u16(*(&((*val).used_by_curr_pic_s1_flag)) as u16);
+        enc.write_u16(*(&((*val).reserved1)) as u16);
+        enc.write_u8(*(&((*val).reserved2)) as u8);
+        enc.write_u8(*(&((*val).reserved3)) as u8);
+        enc.write_u8(*(&((*val).num_negative_pics)) as u8);
+        enc.write_u8(*(&((*val).num_positive_pics)) as u8);
+        enc.write_array_size(((STD_VIDEO_H265_MAX_DPB_SIZE as usize)) as u64);
+        enc.write_u16_array(((*val).delta_poc_s0_minus1).as_ptr() as *const _, (STD_VIDEO_H265_MAX_DPB_SIZE as usize));
+        enc.write_array_size(((STD_VIDEO_H265_MAX_DPB_SIZE as usize)) as u64);
+        enc.write_u16_array(((*val).delta_poc_s1_minus1).as_ptr() as *const _, (STD_VIDEO_H265_MAX_DPB_SIZE as usize));
+    }
+}
+pub unsafe fn vn_decode_StdVideoH265ShortTermRefPicSet_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoH265ShortTermRefPicSet) {
+    unsafe {
+        vn_decode_StdVideoH265ShortTermRefPicSetFlags_temp(dec, lookup, &mut ((*val).flags) as *mut StdVideoH265ShortTermRefPicSetFlags);
+        *(&mut ((*val).delta_idx_minus1)) = dec.read_u32() as _;
+        *(&mut ((*val).use_delta_flag)) = dec.read_u16() as _;
+        *(&mut ((*val).abs_delta_rps_minus1)) = dec.read_u16() as _;
+        *(&mut ((*val).used_by_curr_pic_flag)) = dec.read_u16() as _;
+        *(&mut ((*val).used_by_curr_pic_s0_flag)) = dec.read_u16() as _;
+        *(&mut ((*val).used_by_curr_pic_s1_flag)) = dec.read_u16() as _;
+        *(&mut ((*val).reserved1)) = dec.read_u16() as _;
+        *(&mut ((*val).reserved2)) = dec.read_u8() as _;
+        *(&mut ((*val).reserved3)) = dec.read_u8() as _;
+        *(&mut ((*val).num_negative_pics)) = dec.read_u8() as _;
+        *(&mut ((*val).num_positive_pics)) = dec.read_u8() as _;
+        let array_size = dec.read_array_size((STD_VIDEO_H265_MAX_DPB_SIZE as usize) as u64) as usize;
+        dec.read_u16_array((*val).delta_poc_s0_minus1.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_H265_MAX_DPB_SIZE as usize) as u64) as usize;
+        dec.read_u16_array((*val).delta_poc_s1_minus1.as_mut_ptr() as *mut _, array_size);
+    }
+}
+pub unsafe fn vn_replace_StdVideoH265ShortTermRefPicSet_handle(val: *mut StdVideoH265ShortTermRefPicSet, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_StdVideoH265ShortTermRefPicSetFlags_handle(&mut ((*val).flags) as *mut _, lookup);
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoH265LongTermRefPicsSps(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoH265LongTermRefPicsSps) {
+    unsafe {
+        enc.write_u32(*(&((*val).used_by_curr_pic_lt_sps_flag)) as u32);
+        enc.write_array_size(((STD_VIDEO_H265_MAX_LONG_TERM_REF_PICS_SPS as usize)) as u64);
+        enc.write_u32_array(((*val).lt_ref_pic_poc_lsb_sps).as_ptr() as *const _, (STD_VIDEO_H265_MAX_LONG_TERM_REF_PICS_SPS as usize));
+    }
+}
+pub unsafe fn vn_decode_StdVideoH265LongTermRefPicsSps_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoH265LongTermRefPicsSps) {
+    unsafe {
+        *(&mut ((*val).used_by_curr_pic_lt_sps_flag)) = dec.read_u32() as _;
+        let array_size = dec.read_array_size((STD_VIDEO_H265_MAX_LONG_TERM_REF_PICS_SPS as usize) as u64) as usize;
+        dec.read_u32_array((*val).lt_ref_pic_poc_lsb_sps.as_mut_ptr() as *mut _, array_size);
+    }
+}
+pub unsafe fn vn_replace_StdVideoH265LongTermRefPicsSps_handle(val: *mut StdVideoH265LongTermRefPicsSps, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoH265PpsFlags(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoH265PpsFlags) {
+    unsafe {
+        enc.write_u32(*(&((*val)._bitfield_0)) as u32);
+    }
+}
+pub unsafe fn vn_decode_StdVideoH265PpsFlags_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoH265PpsFlags) {
+    unsafe {
+        *(&mut ((*val)._bitfield_0)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoH265PpsFlags_handle(val: *mut StdVideoH265PpsFlags, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoDecodeH265PictureInfoFlags(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoDecodeH265PictureInfoFlags) {
+    unsafe {
+        enc.write_u32(*(&((*val)._bitfield_0)) as u32);
+    }
+}
+pub unsafe fn vn_decode_StdVideoDecodeH265PictureInfoFlags_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoDecodeH265PictureInfoFlags) {
+    unsafe {
+        *(&mut ((*val)._bitfield_0)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoDecodeH265PictureInfoFlags_handle(val: *mut StdVideoDecodeH265PictureInfoFlags, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoDecodeH265ReferenceInfoFlags(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoDecodeH265ReferenceInfoFlags) {
+    unsafe {
+        enc.write_u32(*(&((*val)._bitfield_0)) as u32);
+    }
+}
+pub unsafe fn vn_decode_StdVideoDecodeH265ReferenceInfoFlags_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoDecodeH265ReferenceInfoFlags) {
+    unsafe {
+        *(&mut ((*val)._bitfield_0)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoDecodeH265ReferenceInfoFlags_handle(val: *mut StdVideoDecodeH265ReferenceInfoFlags, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoAV1ColorConfigFlags(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoAV1ColorConfigFlags) {
+    unsafe {
+        enc.write_u32(*(&((*val)._bitfield_0)) as u32);
+    }
+}
+pub unsafe fn vn_decode_StdVideoAV1ColorConfigFlags_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoAV1ColorConfigFlags) {
+    unsafe {
+        *(&mut ((*val)._bitfield_0)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoAV1ColorConfigFlags_handle(val: *mut StdVideoAV1ColorConfigFlags, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoAV1ColorConfig(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoAV1ColorConfig) {
+    unsafe {
+        vn_encode_StdVideoAV1ColorConfigFlags(enc, &((*val).flags));
+        enc.write_u8(*(&((*val).BitDepth)) as u8);
+        enc.write_u8(*(&((*val).subsampling_x)) as u8);
+        enc.write_u8(*(&((*val).subsampling_y)) as u8);
+        enc.write_u8(*(&((*val).reserved1)) as u8);
+        enc.write_i32(*(&((*val).color_primaries)) as i32);
+        enc.write_i32(*(&((*val).transfer_characteristics)) as i32);
+        enc.write_i32(*(&((*val).matrix_coefficients)) as i32);
+        enc.write_i32(*(&((*val).chroma_sample_position)) as i32);
+    }
+}
+pub unsafe fn vn_decode_StdVideoAV1ColorConfig_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoAV1ColorConfig) {
+    unsafe {
+        vn_decode_StdVideoAV1ColorConfigFlags_temp(dec, lookup, &mut ((*val).flags) as *mut StdVideoAV1ColorConfigFlags);
+        *(&mut ((*val).BitDepth)) = dec.read_u8() as _;
+        *(&mut ((*val).subsampling_x)) = dec.read_u8() as _;
+        *(&mut ((*val).subsampling_y)) = dec.read_u8() as _;
+        *(&mut ((*val).reserved1)) = dec.read_u8() as _;
+        *(&mut ((*val).color_primaries)) = dec.read_i32() as _;
+        *(&mut ((*val).transfer_characteristics)) = dec.read_i32() as _;
+        *(&mut ((*val).matrix_coefficients)) = dec.read_i32() as _;
+        *(&mut ((*val).chroma_sample_position)) = dec.read_i32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoAV1ColorConfig_handle(val: *mut StdVideoAV1ColorConfig, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_StdVideoAV1ColorConfigFlags_handle(&mut ((*val).flags) as *mut _, lookup);
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoAV1TimingInfoFlags(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoAV1TimingInfoFlags) {
+    unsafe {
+        enc.write_u32(*(&((*val)._bitfield_0)) as u32);
+    }
+}
+pub unsafe fn vn_decode_StdVideoAV1TimingInfoFlags_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoAV1TimingInfoFlags) {
+    unsafe {
+        *(&mut ((*val)._bitfield_0)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoAV1TimingInfoFlags_handle(val: *mut StdVideoAV1TimingInfoFlags, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoAV1TimingInfo(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoAV1TimingInfo) {
+    unsafe {
+        vn_encode_StdVideoAV1TimingInfoFlags(enc, &((*val).flags));
+        enc.write_u32(*(&((*val).num_units_in_display_tick)) as u32);
+        enc.write_u32(*(&((*val).time_scale)) as u32);
+        enc.write_u32(*(&((*val).num_ticks_per_picture_minus_1)) as u32);
+    }
+}
+pub unsafe fn vn_decode_StdVideoAV1TimingInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoAV1TimingInfo) {
+    unsafe {
+        vn_decode_StdVideoAV1TimingInfoFlags_temp(dec, lookup, &mut ((*val).flags) as *mut StdVideoAV1TimingInfoFlags);
+        *(&mut ((*val).num_units_in_display_tick)) = dec.read_u32() as _;
+        *(&mut ((*val).time_scale)) = dec.read_u32() as _;
+        *(&mut ((*val).num_ticks_per_picture_minus_1)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoAV1TimingInfo_handle(val: *mut StdVideoAV1TimingInfo, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_StdVideoAV1TimingInfoFlags_handle(&mut ((*val).flags) as *mut _, lookup);
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoAV1LoopFilterFlags(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoAV1LoopFilterFlags) {
+    unsafe {
+        enc.write_u32(*(&((*val)._bitfield_0)) as u32);
+    }
+}
+pub unsafe fn vn_decode_StdVideoAV1LoopFilterFlags_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoAV1LoopFilterFlags) {
+    unsafe {
+        *(&mut ((*val)._bitfield_0)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoAV1LoopFilterFlags_handle(val: *mut StdVideoAV1LoopFilterFlags, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoAV1LoopFilter(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoAV1LoopFilter) {
+    unsafe {
+        vn_encode_StdVideoAV1LoopFilterFlags(enc, &((*val).flags));
+        enc.write_array_size(((STD_VIDEO_AV1_MAX_LOOP_FILTER_STRENGTHS as usize)) as u64);
+        enc.write_u8_array(((*val).loop_filter_level).as_ptr() as *const _, (STD_VIDEO_AV1_MAX_LOOP_FILTER_STRENGTHS as usize));
+        enc.write_u8(*(&((*val).loop_filter_sharpness)) as u8);
+        enc.write_u8(*(&((*val).update_ref_delta)) as u8);
+        enc.write_array_size(((STD_VIDEO_AV1_TOTAL_REFS_PER_FRAME as usize)) as u64);
+        enc.write_i8_array(((*val).loop_filter_ref_deltas).as_ptr() as *const _, (STD_VIDEO_AV1_TOTAL_REFS_PER_FRAME as usize));
+        enc.write_u8(*(&((*val).update_mode_delta)) as u8);
+        enc.write_array_size(((STD_VIDEO_AV1_LOOP_FILTER_ADJUSTMENTS as usize)) as u64);
+        enc.write_i8_array(((*val).loop_filter_mode_deltas).as_ptr() as *const _, (STD_VIDEO_AV1_LOOP_FILTER_ADJUSTMENTS as usize));
+    }
+}
+pub unsafe fn vn_decode_StdVideoAV1LoopFilter_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoAV1LoopFilter) {
+    unsafe {
+        vn_decode_StdVideoAV1LoopFilterFlags_temp(dec, lookup, &mut ((*val).flags) as *mut StdVideoAV1LoopFilterFlags);
+        let array_size = dec.read_array_size((STD_VIDEO_AV1_MAX_LOOP_FILTER_STRENGTHS as usize) as u64) as usize;
+        dec.read_u8_array((*val).loop_filter_level.as_mut_ptr() as *mut _, array_size);
+        *(&mut ((*val).loop_filter_sharpness)) = dec.read_u8() as _;
+        *(&mut ((*val).update_ref_delta)) = dec.read_u8() as _;
+        let array_size = dec.read_array_size((STD_VIDEO_AV1_TOTAL_REFS_PER_FRAME as usize) as u64) as usize;
+        dec.read_i8_array((*val).loop_filter_ref_deltas.as_mut_ptr() as *mut _, array_size);
+        *(&mut ((*val).update_mode_delta)) = dec.read_u8() as _;
+        let array_size = dec.read_array_size((STD_VIDEO_AV1_LOOP_FILTER_ADJUSTMENTS as usize) as u64) as usize;
+        dec.read_i8_array((*val).loop_filter_mode_deltas.as_mut_ptr() as *mut _, array_size);
+    }
+}
+pub unsafe fn vn_replace_StdVideoAV1LoopFilter_handle(val: *mut StdVideoAV1LoopFilter, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_StdVideoAV1LoopFilterFlags_handle(&mut ((*val).flags) as *mut _, lookup);
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoAV1QuantizationFlags(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoAV1QuantizationFlags) {
+    unsafe {
+        enc.write_u32(*(&((*val)._bitfield_0)) as u32);
+    }
+}
+pub unsafe fn vn_decode_StdVideoAV1QuantizationFlags_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoAV1QuantizationFlags) {
+    unsafe {
+        *(&mut ((*val)._bitfield_0)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoAV1QuantizationFlags_handle(val: *mut StdVideoAV1QuantizationFlags, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoAV1Quantization(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoAV1Quantization) {
+    unsafe {
+        vn_encode_StdVideoAV1QuantizationFlags(enc, &((*val).flags));
+        enc.write_u8(*(&((*val).base_q_idx)) as u8);
+        enc.write_i8(*(&((*val).DeltaQYDc)) as i8);
+        enc.write_i8(*(&((*val).DeltaQUDc)) as i8);
+        enc.write_i8(*(&((*val).DeltaQUAc)) as i8);
+        enc.write_i8(*(&((*val).DeltaQVDc)) as i8);
+        enc.write_i8(*(&((*val).DeltaQVAc)) as i8);
+        enc.write_u8(*(&((*val).qm_y)) as u8);
+        enc.write_u8(*(&((*val).qm_u)) as u8);
+        enc.write_u8(*(&((*val).qm_v)) as u8);
+    }
+}
+pub unsafe fn vn_decode_StdVideoAV1Quantization_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoAV1Quantization) {
+    unsafe {
+        vn_decode_StdVideoAV1QuantizationFlags_temp(dec, lookup, &mut ((*val).flags) as *mut StdVideoAV1QuantizationFlags);
+        *(&mut ((*val).base_q_idx)) = dec.read_u8() as _;
+        *(&mut ((*val).DeltaQYDc)) = dec.read_i8() as _;
+        *(&mut ((*val).DeltaQUDc)) = dec.read_i8() as _;
+        *(&mut ((*val).DeltaQUAc)) = dec.read_i8() as _;
+        *(&mut ((*val).DeltaQVDc)) = dec.read_i8() as _;
+        *(&mut ((*val).DeltaQVAc)) = dec.read_i8() as _;
+        *(&mut ((*val).qm_y)) = dec.read_u8() as _;
+        *(&mut ((*val).qm_u)) = dec.read_u8() as _;
+        *(&mut ((*val).qm_v)) = dec.read_u8() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoAV1Quantization_handle(val: *mut StdVideoAV1Quantization, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_StdVideoAV1QuantizationFlags_handle(&mut ((*val).flags) as *mut _, lookup);
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoAV1Segmentation(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoAV1Segmentation) {
+    unsafe {
+        enc.write_array_size(((STD_VIDEO_AV1_MAX_SEGMENTS as usize)) as u64);
+        enc.write_u8_array(((*val).FeatureEnabled).as_ptr() as *const _, (STD_VIDEO_AV1_MAX_SEGMENTS as usize));
+        enc.write_array_size((((STD_VIDEO_AV1_MAX_SEGMENTS as usize) * (STD_VIDEO_AV1_SEG_LVL_MAX as usize))) as u64);
+        enc.write_i16_array(((*val).FeatureData).as_ptr() as *const _, ((STD_VIDEO_AV1_MAX_SEGMENTS as usize) * (STD_VIDEO_AV1_SEG_LVL_MAX as usize)));
+    }
+}
+pub unsafe fn vn_decode_StdVideoAV1Segmentation_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoAV1Segmentation) {
+    unsafe {
+        let array_size = dec.read_array_size((STD_VIDEO_AV1_MAX_SEGMENTS as usize) as u64) as usize;
+        dec.read_u8_array((*val).FeatureEnabled.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size(((STD_VIDEO_AV1_MAX_SEGMENTS as usize) * (STD_VIDEO_AV1_SEG_LVL_MAX as usize)) as u64) as usize;
+        dec.read_i16_array((*val).FeatureData.as_mut_ptr() as *mut _, array_size);
+    }
+}
+pub unsafe fn vn_replace_StdVideoAV1Segmentation_handle(val: *mut StdVideoAV1Segmentation, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoAV1TileInfoFlags(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoAV1TileInfoFlags) {
+    unsafe {
+        enc.write_u32(*(&((*val)._bitfield_0)) as u32);
+    }
+}
+pub unsafe fn vn_decode_StdVideoAV1TileInfoFlags_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoAV1TileInfoFlags) {
+    unsafe {
+        *(&mut ((*val)._bitfield_0)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoAV1TileInfoFlags_handle(val: *mut StdVideoAV1TileInfoFlags, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoAV1TileInfo(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoAV1TileInfo) {
+    unsafe {
+        vn_encode_StdVideoAV1TileInfoFlags(enc, &((*val).flags));
+        enc.write_u8(*(&((*val).TileCols)) as u8);
+        enc.write_u8(*(&((*val).TileRows)) as u8);
+        enc.write_u16(*(&((*val).context_update_tile_id)) as u16);
+        enc.write_u8(*(&((*val).tile_size_bytes_minus_1)) as u8);
+        enc.write_array_size((7) as u64);
+        enc.write_u8_array(((*val).reserved1).as_ptr() as *const _, 7);
+        if !((*val).pMiColStarts).is_null() {
+            let n0 = (((*val).TileCols as usize)) as usize;
+            enc.write_array_size(n0 as u64);
+            enc.write_u16_array((*val).pMiColStarts as *const _, n0);
+        } else {
+            enc.write_array_size(0);
+        }
+        if !((*val).pMiRowStarts).is_null() {
+            let n0 = (((*val).TileRows as usize)) as usize;
+            enc.write_array_size(n0 as u64);
+            enc.write_u16_array((*val).pMiRowStarts as *const _, n0);
+        } else {
+            enc.write_array_size(0);
+        }
+        if !((*val).pWidthInSbsMinus1).is_null() {
+            let n0 = (((*val).TileCols as usize)) as usize;
+            enc.write_array_size(n0 as u64);
+            enc.write_u16_array((*val).pWidthInSbsMinus1 as *const _, n0);
+        } else {
+            enc.write_array_size(0);
+        }
+        if !((*val).pHeightInSbsMinus1).is_null() {
+            let n0 = (((*val).TileRows as usize)) as usize;
+            enc.write_array_size(n0 as u64);
+            enc.write_u16_array((*val).pHeightInSbsMinus1 as *const _, n0);
+        } else {
+            enc.write_array_size(0);
+        }
+    }
+}
+pub unsafe fn vn_decode_StdVideoAV1TileInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoAV1TileInfo) {
+    unsafe {
+        vn_decode_StdVideoAV1TileInfoFlags_temp(dec, lookup, &mut ((*val).flags) as *mut StdVideoAV1TileInfoFlags);
+        *(&mut ((*val).TileCols)) = dec.read_u8() as _;
+        *(&mut ((*val).TileRows)) = dec.read_u8() as _;
+        *(&mut ((*val).context_update_tile_id)) = dec.read_u16() as _;
+        *(&mut ((*val).tile_size_bytes_minus_1)) = dec.read_u8() as _;
+        let array_size = dec.read_array_size(7 as u64) as usize;
+        dec.read_u8_array((*val).reserved1.as_mut_ptr() as *mut _, array_size);
+        if dec.peek_array_size() != 0 {
+            let array_size = dec.read_array_size((((*val).TileCols as usize)) as u64) as usize;
+            let ptr_0 = dec.alloc_array::<u16>(array_size);
+            if ptr_0.is_null() { return; }
+            (*val).pMiColStarts = ptr_0 as _;
+            dec.read_u16_array(ptr_0 as *mut _, array_size);
+        } else {
+            dec.read_array_size_unchecked();
+            (*val).pMiColStarts = core::ptr::null_mut() as _;
+        }
+        if dec.peek_array_size() != 0 {
+            let array_size = dec.read_array_size((((*val).TileRows as usize)) as u64) as usize;
+            let ptr_0 = dec.alloc_array::<u16>(array_size);
+            if ptr_0.is_null() { return; }
+            (*val).pMiRowStarts = ptr_0 as _;
+            dec.read_u16_array(ptr_0 as *mut _, array_size);
+        } else {
+            dec.read_array_size_unchecked();
+            (*val).pMiRowStarts = core::ptr::null_mut() as _;
+        }
+        if dec.peek_array_size() != 0 {
+            let array_size = dec.read_array_size((((*val).TileCols as usize)) as u64) as usize;
+            let ptr_0 = dec.alloc_array::<u16>(array_size);
+            if ptr_0.is_null() { return; }
+            (*val).pWidthInSbsMinus1 = ptr_0 as _;
+            dec.read_u16_array(ptr_0 as *mut _, array_size);
+        } else {
+            dec.read_array_size_unchecked();
+            (*val).pWidthInSbsMinus1 = core::ptr::null_mut() as _;
+        }
+        if dec.peek_array_size() != 0 {
+            let array_size = dec.read_array_size((((*val).TileRows as usize)) as u64) as usize;
+            let ptr_0 = dec.alloc_array::<u16>(array_size);
+            if ptr_0.is_null() { return; }
+            (*val).pHeightInSbsMinus1 = ptr_0 as _;
+            dec.read_u16_array(ptr_0 as *mut _, array_size);
+        } else {
+            dec.read_array_size_unchecked();
+            (*val).pHeightInSbsMinus1 = core::ptr::null_mut() as _;
+        }
+    }
+}
+pub unsafe fn vn_replace_StdVideoAV1TileInfo_handle(val: *mut StdVideoAV1TileInfo, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_StdVideoAV1TileInfoFlags_handle(&mut ((*val).flags) as *mut _, lookup);
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoAV1CDEF(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoAV1CDEF) {
+    unsafe {
+        enc.write_u8(*(&((*val).cdef_damping_minus_3)) as u8);
+        enc.write_u8(*(&((*val).cdef_bits)) as u8);
+        enc.write_array_size(((STD_VIDEO_AV1_MAX_CDEF_FILTER_STRENGTHS as usize)) as u64);
+        enc.write_u8_array(((*val).cdef_y_pri_strength).as_ptr() as *const _, (STD_VIDEO_AV1_MAX_CDEF_FILTER_STRENGTHS as usize));
+        enc.write_array_size(((STD_VIDEO_AV1_MAX_CDEF_FILTER_STRENGTHS as usize)) as u64);
+        enc.write_u8_array(((*val).cdef_y_sec_strength).as_ptr() as *const _, (STD_VIDEO_AV1_MAX_CDEF_FILTER_STRENGTHS as usize));
+        enc.write_array_size(((STD_VIDEO_AV1_MAX_CDEF_FILTER_STRENGTHS as usize)) as u64);
+        enc.write_u8_array(((*val).cdef_uv_pri_strength).as_ptr() as *const _, (STD_VIDEO_AV1_MAX_CDEF_FILTER_STRENGTHS as usize));
+        enc.write_array_size(((STD_VIDEO_AV1_MAX_CDEF_FILTER_STRENGTHS as usize)) as u64);
+        enc.write_u8_array(((*val).cdef_uv_sec_strength).as_ptr() as *const _, (STD_VIDEO_AV1_MAX_CDEF_FILTER_STRENGTHS as usize));
+    }
+}
+pub unsafe fn vn_decode_StdVideoAV1CDEF_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoAV1CDEF) {
+    unsafe {
+        *(&mut ((*val).cdef_damping_minus_3)) = dec.read_u8() as _;
+        *(&mut ((*val).cdef_bits)) = dec.read_u8() as _;
+        let array_size = dec.read_array_size((STD_VIDEO_AV1_MAX_CDEF_FILTER_STRENGTHS as usize) as u64) as usize;
+        dec.read_u8_array((*val).cdef_y_pri_strength.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_AV1_MAX_CDEF_FILTER_STRENGTHS as usize) as u64) as usize;
+        dec.read_u8_array((*val).cdef_y_sec_strength.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_AV1_MAX_CDEF_FILTER_STRENGTHS as usize) as u64) as usize;
+        dec.read_u8_array((*val).cdef_uv_pri_strength.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_AV1_MAX_CDEF_FILTER_STRENGTHS as usize) as u64) as usize;
+        dec.read_u8_array((*val).cdef_uv_sec_strength.as_mut_ptr() as *mut _, array_size);
+    }
+}
+pub unsafe fn vn_replace_StdVideoAV1CDEF_handle(val: *mut StdVideoAV1CDEF, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoAV1LoopRestoration(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoAV1LoopRestoration) {
+    unsafe {
+        enc.write_array_size(((STD_VIDEO_AV1_MAX_NUM_PLANES as usize)) as u64);
+        enc.write_i32_array(((*val).FrameRestorationType).as_ptr() as *const _, (STD_VIDEO_AV1_MAX_NUM_PLANES as usize));
+        enc.write_array_size(((STD_VIDEO_AV1_MAX_NUM_PLANES as usize)) as u64);
+        enc.write_u16_array(((*val).LoopRestorationSize).as_ptr() as *const _, (STD_VIDEO_AV1_MAX_NUM_PLANES as usize));
+    }
+}
+pub unsafe fn vn_decode_StdVideoAV1LoopRestoration_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoAV1LoopRestoration) {
+    unsafe {
+        let array_size = dec.read_array_size((STD_VIDEO_AV1_MAX_NUM_PLANES as usize) as u64) as usize;
+        dec.read_i32_array((*val).FrameRestorationType.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_AV1_MAX_NUM_PLANES as usize) as u64) as usize;
+        dec.read_u16_array((*val).LoopRestorationSize.as_mut_ptr() as *mut _, array_size);
+    }
+}
+pub unsafe fn vn_replace_StdVideoAV1LoopRestoration_handle(val: *mut StdVideoAV1LoopRestoration, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoAV1GlobalMotion(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoAV1GlobalMotion) {
+    unsafe {
+        enc.write_array_size(((STD_VIDEO_AV1_NUM_REF_FRAMES as usize)) as u64);
+        enc.write_u8_array(((*val).GmType).as_ptr() as *const _, (STD_VIDEO_AV1_NUM_REF_FRAMES as usize));
+        enc.write_array_size((((STD_VIDEO_AV1_NUM_REF_FRAMES as usize) * (STD_VIDEO_AV1_GLOBAL_MOTION_PARAMS as usize))) as u64);
+        enc.write_i32_array(((*val).gm_params).as_ptr() as *const _, ((STD_VIDEO_AV1_NUM_REF_FRAMES as usize) * (STD_VIDEO_AV1_GLOBAL_MOTION_PARAMS as usize)));
+    }
+}
+pub unsafe fn vn_decode_StdVideoAV1GlobalMotion_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoAV1GlobalMotion) {
+    unsafe {
+        let array_size = dec.read_array_size((STD_VIDEO_AV1_NUM_REF_FRAMES as usize) as u64) as usize;
+        dec.read_u8_array((*val).GmType.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size(((STD_VIDEO_AV1_NUM_REF_FRAMES as usize) * (STD_VIDEO_AV1_GLOBAL_MOTION_PARAMS as usize)) as u64) as usize;
+        dec.read_i32_array((*val).gm_params.as_mut_ptr() as *mut _, array_size);
+    }
+}
+pub unsafe fn vn_replace_StdVideoAV1GlobalMotion_handle(val: *mut StdVideoAV1GlobalMotion, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoAV1FilmGrainFlags(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoAV1FilmGrainFlags) {
+    unsafe {
+        enc.write_u32(*(&((*val)._bitfield_0)) as u32);
+    }
+}
+pub unsafe fn vn_decode_StdVideoAV1FilmGrainFlags_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoAV1FilmGrainFlags) {
+    unsafe {
+        *(&mut ((*val)._bitfield_0)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoAV1FilmGrainFlags_handle(val: *mut StdVideoAV1FilmGrainFlags, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoAV1FilmGrain(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoAV1FilmGrain) {
+    unsafe {
+        vn_encode_StdVideoAV1FilmGrainFlags(enc, &((*val).flags));
+        enc.write_u8(*(&((*val).grain_scaling_minus_8)) as u8);
+        enc.write_u8(*(&((*val).ar_coeff_lag)) as u8);
+        enc.write_u8(*(&((*val).ar_coeff_shift_minus_6)) as u8);
+        enc.write_u8(*(&((*val).grain_scale_shift)) as u8);
+        enc.write_u16(*(&((*val).grain_seed)) as u16);
+        enc.write_u8(*(&((*val).film_grain_params_ref_idx)) as u8);
+        enc.write_u8(*(&((*val).num_y_points)) as u8);
+        enc.write_array_size(((STD_VIDEO_AV1_MAX_NUM_Y_POINTS as usize)) as u64);
+        enc.write_u8_array(((*val).point_y_value).as_ptr() as *const _, (STD_VIDEO_AV1_MAX_NUM_Y_POINTS as usize));
+        enc.write_array_size(((STD_VIDEO_AV1_MAX_NUM_Y_POINTS as usize)) as u64);
+        enc.write_u8_array(((*val).point_y_scaling).as_ptr() as *const _, (STD_VIDEO_AV1_MAX_NUM_Y_POINTS as usize));
+        enc.write_u8(*(&((*val).num_cb_points)) as u8);
+        enc.write_array_size(((STD_VIDEO_AV1_MAX_NUM_CB_POINTS as usize)) as u64);
+        enc.write_u8_array(((*val).point_cb_value).as_ptr() as *const _, (STD_VIDEO_AV1_MAX_NUM_CB_POINTS as usize));
+        enc.write_array_size(((STD_VIDEO_AV1_MAX_NUM_CB_POINTS as usize)) as u64);
+        enc.write_u8_array(((*val).point_cb_scaling).as_ptr() as *const _, (STD_VIDEO_AV1_MAX_NUM_CB_POINTS as usize));
+        enc.write_u8(*(&((*val).num_cr_points)) as u8);
+        enc.write_array_size(((STD_VIDEO_AV1_MAX_NUM_CR_POINTS as usize)) as u64);
+        enc.write_u8_array(((*val).point_cr_value).as_ptr() as *const _, (STD_VIDEO_AV1_MAX_NUM_CR_POINTS as usize));
+        enc.write_array_size(((STD_VIDEO_AV1_MAX_NUM_CR_POINTS as usize)) as u64);
+        enc.write_u8_array(((*val).point_cr_scaling).as_ptr() as *const _, (STD_VIDEO_AV1_MAX_NUM_CR_POINTS as usize));
+        enc.write_array_size(((STD_VIDEO_AV1_MAX_NUM_POS_LUMA as usize)) as u64);
+        enc.write_i8_array(((*val).ar_coeffs_y_plus_128).as_ptr() as *const _, (STD_VIDEO_AV1_MAX_NUM_POS_LUMA as usize));
+        enc.write_array_size(((STD_VIDEO_AV1_MAX_NUM_POS_CHROMA as usize)) as u64);
+        enc.write_i8_array(((*val).ar_coeffs_cb_plus_128).as_ptr() as *const _, (STD_VIDEO_AV1_MAX_NUM_POS_CHROMA as usize));
+        enc.write_array_size(((STD_VIDEO_AV1_MAX_NUM_POS_CHROMA as usize)) as u64);
+        enc.write_i8_array(((*val).ar_coeffs_cr_plus_128).as_ptr() as *const _, (STD_VIDEO_AV1_MAX_NUM_POS_CHROMA as usize));
+        enc.write_u8(*(&((*val).cb_mult)) as u8);
+        enc.write_u8(*(&((*val).cb_luma_mult)) as u8);
+        enc.write_u16(*(&((*val).cb_offset)) as u16);
+        enc.write_u8(*(&((*val).cr_mult)) as u8);
+        enc.write_u8(*(&((*val).cr_luma_mult)) as u8);
+        enc.write_u16(*(&((*val).cr_offset)) as u16);
+    }
+}
+pub unsafe fn vn_decode_StdVideoAV1FilmGrain_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoAV1FilmGrain) {
+    unsafe {
+        vn_decode_StdVideoAV1FilmGrainFlags_temp(dec, lookup, &mut ((*val).flags) as *mut StdVideoAV1FilmGrainFlags);
+        *(&mut ((*val).grain_scaling_minus_8)) = dec.read_u8() as _;
+        *(&mut ((*val).ar_coeff_lag)) = dec.read_u8() as _;
+        *(&mut ((*val).ar_coeff_shift_minus_6)) = dec.read_u8() as _;
+        *(&mut ((*val).grain_scale_shift)) = dec.read_u8() as _;
+        *(&mut ((*val).grain_seed)) = dec.read_u16() as _;
+        *(&mut ((*val).film_grain_params_ref_idx)) = dec.read_u8() as _;
+        *(&mut ((*val).num_y_points)) = dec.read_u8() as _;
+        let array_size = dec.read_array_size((STD_VIDEO_AV1_MAX_NUM_Y_POINTS as usize) as u64) as usize;
+        dec.read_u8_array((*val).point_y_value.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_AV1_MAX_NUM_Y_POINTS as usize) as u64) as usize;
+        dec.read_u8_array((*val).point_y_scaling.as_mut_ptr() as *mut _, array_size);
+        *(&mut ((*val).num_cb_points)) = dec.read_u8() as _;
+        let array_size = dec.read_array_size((STD_VIDEO_AV1_MAX_NUM_CB_POINTS as usize) as u64) as usize;
+        dec.read_u8_array((*val).point_cb_value.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_AV1_MAX_NUM_CB_POINTS as usize) as u64) as usize;
+        dec.read_u8_array((*val).point_cb_scaling.as_mut_ptr() as *mut _, array_size);
+        *(&mut ((*val).num_cr_points)) = dec.read_u8() as _;
+        let array_size = dec.read_array_size((STD_VIDEO_AV1_MAX_NUM_CR_POINTS as usize) as u64) as usize;
+        dec.read_u8_array((*val).point_cr_value.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_AV1_MAX_NUM_CR_POINTS as usize) as u64) as usize;
+        dec.read_u8_array((*val).point_cr_scaling.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_AV1_MAX_NUM_POS_LUMA as usize) as u64) as usize;
+        dec.read_i8_array((*val).ar_coeffs_y_plus_128.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_AV1_MAX_NUM_POS_CHROMA as usize) as u64) as usize;
+        dec.read_i8_array((*val).ar_coeffs_cb_plus_128.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_AV1_MAX_NUM_POS_CHROMA as usize) as u64) as usize;
+        dec.read_i8_array((*val).ar_coeffs_cr_plus_128.as_mut_ptr() as *mut _, array_size);
+        *(&mut ((*val).cb_mult)) = dec.read_u8() as _;
+        *(&mut ((*val).cb_luma_mult)) = dec.read_u8() as _;
+        *(&mut ((*val).cb_offset)) = dec.read_u16() as _;
+        *(&mut ((*val).cr_mult)) = dec.read_u8() as _;
+        *(&mut ((*val).cr_luma_mult)) = dec.read_u8() as _;
+        *(&mut ((*val).cr_offset)) = dec.read_u16() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoAV1FilmGrain_handle(val: *mut StdVideoAV1FilmGrain, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_StdVideoAV1FilmGrainFlags_handle(&mut ((*val).flags) as *mut _, lookup);
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoAV1SequenceHeaderFlags(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoAV1SequenceHeaderFlags) {
+    unsafe {
+        enc.write_u32(*(&((*val)._bitfield_0)) as u32);
+    }
+}
+pub unsafe fn vn_decode_StdVideoAV1SequenceHeaderFlags_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoAV1SequenceHeaderFlags) {
+    unsafe {
+        *(&mut ((*val)._bitfield_0)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoAV1SequenceHeaderFlags_handle(val: *mut StdVideoAV1SequenceHeaderFlags, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoDecodeAV1PictureInfoFlags(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoDecodeAV1PictureInfoFlags) {
+    unsafe {
+        enc.write_u32(*(&((*val)._bitfield_0)) as u32);
+    }
+}
+pub unsafe fn vn_decode_StdVideoDecodeAV1PictureInfoFlags_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoDecodeAV1PictureInfoFlags) {
+    unsafe {
+        *(&mut ((*val)._bitfield_0)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoDecodeAV1PictureInfoFlags_handle(val: *mut StdVideoDecodeAV1PictureInfoFlags, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoDecodeAV1ReferenceInfoFlags(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoDecodeAV1ReferenceInfoFlags) {
+    unsafe {
+        enc.write_u32(*(&((*val)._bitfield_0)) as u32);
+    }
+}
+pub unsafe fn vn_decode_StdVideoDecodeAV1ReferenceInfoFlags_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoDecodeAV1ReferenceInfoFlags) {
+    unsafe {
+        *(&mut ((*val)._bitfield_0)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoDecodeAV1ReferenceInfoFlags_handle(val: *mut StdVideoDecodeAV1ReferenceInfoFlags, lookup: &dyn HandleLookup) {
+    unsafe {
     }
 }
 

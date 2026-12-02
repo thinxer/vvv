@@ -701,3 +701,257 @@ fn c_array_params_decay_to_pointers_in_passthrough() {
     assert!(!host.fatal.load(std::sync::atomic::Ordering::Relaxed));
     assert_eq!(*RECORDED_FSR.lock().unwrap(), Some((0x4200, 2, 4, ops)));
 }
+
+#[test]
+fn video_decode_std_structs_and_nested_handle_translation() {
+    use venus_renderer::generated::wire_structs::{
+        vn_decode_VkVideoDecodeInfoKHR_temp, vn_decode_VkVideoSessionParametersCreateInfoKHR_temp,
+        vn_encode_VkVideoDecodeInfoKHR, vn_encode_VkVideoSessionParametersCreateInfoKHR,
+        vn_replace_VkVideoDecodeInfoKHR_handle,
+    };
+
+    struct MapLookup;
+    impl HandleLookup for MapLookup {
+        fn validate_handle(&self, id: u64, _obj_type: i32) -> bool {
+            id == 0 || id >= 10
+        }
+        fn resolve_handle(&self, id: u64, _obj_type: i32) -> u64 {
+            if id == 0 { 0 } else { id * 0x100 }
+        }
+    }
+
+    let (_fatal, enc, mut dec) = make_encoder_decoder();
+    let mut buf = vec![0u8; 65536];
+    unsafe { enc.set_stream(1, buf.as_mut_ptr(), buf.len(), 0, buf.len()) };
+
+    // 1. H.264 SessionParametersCreateInfo with nested SPS/PPS + pOffsetForRefFrame + 2D ScalingLists + VUI + HRD.
+    let ref_offsets = [-4i32, 8i32, -12i32];
+    let mut scaling = StdVideoH264ScalingLists::default();
+    scaling.scaling_list_present_mask = 0x3f;
+    scaling.ScalingList4x4[0][0] = 16;
+    scaling.ScalingList4x4[5][15] = 99;
+    scaling.ScalingList8x8[1][63] = 200;
+    let hrd = StdVideoH264HrdParameters {
+        cpb_cnt_minus1: 1,
+        bit_rate_scale: 4,
+        ..Default::default()
+    };
+    let vui = StdVideoH264SequenceParameterSetVui {
+        flags: StdVideoH264SpsVuiFlags { _bitfield_0: 0b101 },
+        num_units_in_tick: 1001,
+        time_scale: 60000,
+        pHrdParameters: &hrd,
+        ..Default::default()
+    };
+    let sps = StdVideoH264SequenceParameterSet {
+        flags: StdVideoH264SpsFlags { _bitfield_0: 0x0000_c100 },
+        profile_idc: STD_VIDEO_H264_PROFILE_IDC_HIGH,
+        level_idc: STD_VIDEO_H264_LEVEL_IDC_5_1,
+        seq_parameter_set_id: 2,
+        num_ref_frames_in_pic_order_cnt_cycle: ref_offsets.len() as u8,
+        pic_width_in_mbs_minus1: 119,
+        pic_height_in_map_units_minus1: 67,
+        pOffsetForRefFrame: ref_offsets.as_ptr(),
+        pScalingLists: &scaling,
+        pSequenceParameterSetVui: &vui,
+        ..Default::default()
+    };
+    let pps = StdVideoH264PictureParameterSet {
+        flags: StdVideoH264PpsFlags { _bitfield_0: 0x41 },
+        seq_parameter_set_id: 2,
+        pic_parameter_set_id: 1,
+        pic_init_qp_minus26: -6,
+        chroma_qp_index_offset: -2,
+        pScalingLists: &scaling,
+        ..Default::default()
+    };
+    let h264_add = VkVideoDecodeH264SessionParametersAddInfoKHR {
+        sType: VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_SESSION_PARAMETERS_ADD_INFO_KHR,
+        pNext: ptr::null(),
+        stdSPSCount: 1,
+        pStdSPSs: &sps,
+        stdPPSCount: 1,
+        pStdPPSs: &pps,
+    };
+    let h264_ci = VkVideoDecodeH264SessionParametersCreateInfoKHR {
+        sType: VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_SESSION_PARAMETERS_CREATE_INFO_KHR,
+        pNext: ptr::null(),
+        maxStdSPSCount: 4,
+        maxStdPPSCount: 4,
+        pParametersAddInfo: &h264_add,
+    };
+    let params_ci = VkVideoSessionParametersCreateInfoKHR {
+        sType: VK_STRUCTURE_TYPE_VIDEO_SESSION_PARAMETERS_CREATE_INFO_KHR,
+        pNext: (&h264_ci as *const VkVideoDecodeH264SessionParametersCreateInfoKHR).cast(),
+        flags: 0,
+        videoSessionParametersTemplate: 0,
+        videoSession: 20,
+    };
+    {
+        let mut g = enc.acquire().unwrap();
+        unsafe { vn_encode_VkVideoSessionParametersCreateInfoKHR(&mut g, &params_ci) };
+        g.write_u32(0xdead_beef);
+    }
+    unsafe { dec.set_stream(buf.as_ptr(), buf.len()) };
+    let mut out_params_ci = VkVideoSessionParametersCreateInfoKHR::default();
+    unsafe {
+        vn_decode_VkVideoSessionParametersCreateInfoKHR_temp(&mut dec, &MapLookup, &mut out_params_ci);
+    }
+    assert!(!dec.get_fatal());
+    assert_eq!(dec.read_u32(), 0xdead_beef);
+    assert_eq!(out_params_ci.videoSession, 20);
+    unsafe {
+        let out_h264_ci = &*(out_params_ci.pNext as *const VkVideoDecodeH264SessionParametersCreateInfoKHR);
+        assert_eq!(out_h264_ci.maxStdSPSCount, 4);
+        let out_add = &*out_h264_ci.pParametersAddInfo;
+        assert_eq!(out_add.stdSPSCount, 1);
+        let out_sps = &*out_add.pStdSPSs;
+        assert_eq!(out_sps.flags._bitfield_0, 0x0000_c100);
+        assert_eq!(out_sps.pic_width_in_mbs_minus1, 119);
+        assert_eq!(
+            std::slice::from_raw_parts(out_sps.pOffsetForRefFrame, 3),
+            &ref_offsets
+        );
+        let out_sc = &*out_sps.pScalingLists;
+        assert_eq!(out_sc.ScalingList4x4[5][15], 99);
+        assert_eq!(out_sc.ScalingList8x8[1][63], 200);
+        let out_vui = &*out_sps.pSequenceParameterSetVui;
+        assert_eq!(out_vui.time_scale, 60000);
+        assert_eq!((*out_vui.pHrdParameters).bit_rate_scale, 4);
+        let out_pps = &*out_add.pStdPPSs;
+        assert_eq!(out_pps.pic_init_qp_minus26, -6);
+        assert_eq!(out_pps.chroma_qp_index_offset, -2);
+    }
+
+    // 2. AV1 VkVideoDecodeInfoKHR with TileInfo arrays, inline query handle, and DPB reference ImageView handles.
+    enc.seek_stream(0);
+    dec.reset();
+    let mi_cols = [0u16, 16u16];
+    let mi_rows = [0u16, 8u16, 16u16];
+    let tile_info = StdVideoAV1TileInfo {
+        flags: StdVideoAV1TileInfoFlags { _bitfield_0: 1 },
+        TileCols: 2,
+        TileRows: 3,
+        context_update_tile_id: 1,
+        tile_size_bytes_minus_1: 3,
+        pMiColStarts: mi_cols.as_ptr(),
+        pMiRowStarts: mi_rows.as_ptr(),
+        pWidthInSbsMinus1: mi_cols.as_ptr(),
+        pHeightInSbsMinus1: mi_rows.as_ptr(),
+        ..Default::default()
+    };
+    let std_av1_pic = StdVideoDecodeAV1PictureInfo {
+        flags: StdVideoDecodeAV1PictureInfoFlags { _bitfield_0: 0x15 },
+        frame_type: STD_VIDEO_AV1_FRAME_TYPE_INTER,
+        OrderHint: 7,
+        pTileInfo: &tile_info,
+        ..Default::default()
+    };
+    let tile_offsets = [128u32, 512u32];
+    let tile_sizes = [384u32, 256u32];
+    let inline_query = VkVideoInlineQueryInfoKHR {
+        sType: VK_STRUCTURE_TYPE_VIDEO_INLINE_QUERY_INFO_KHR,
+        pNext: ptr::null(),
+        queryPool: 55,
+        firstQuery: 0,
+        queryCount: 1,
+    };
+    let av1_pic = VkVideoDecodeAV1PictureInfoKHR {
+        sType: VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_PICTURE_INFO_KHR,
+        pNext: (&inline_query as *const VkVideoInlineQueryInfoKHR).cast(),
+        pStdPictureInfo: &std_av1_pic,
+        referenceNameSlotIndices: [0, 1, -1, -1, -1, -1, -1],
+        frameHeaderOffset: 16,
+        tileCount: 2,
+        pTileOffsets: tile_offsets.as_ptr(),
+        pTileSizes: tile_sizes.as_ptr(),
+    };
+    let std_ref = StdVideoDecodeAV1ReferenceInfo {
+        flags: StdVideoDecodeAV1ReferenceInfoFlags { _bitfield_0: 3 },
+        frame_type: 1,
+        OrderHint: 6,
+        ..Default::default()
+    };
+    let dpb_slot_ext = VkVideoDecodeAV1DpbSlotInfoKHR {
+        sType: VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_DPB_SLOT_INFO_KHR,
+        pNext: ptr::null(),
+        pStdReferenceInfo: &std_ref,
+    };
+    let setup_pic = VkVideoPictureResourceInfoKHR {
+        sType: VK_STRUCTURE_TYPE_VIDEO_PICTURE_RESOURCE_INFO_KHR,
+        pNext: ptr::null(),
+        codedOffset: VkOffset2D { x: 0, y: 0 },
+        codedExtent: VkExtent2D { width: 1920, height: 1080 },
+        baseArrayLayer: 0,
+        imageViewBinding: 31,
+    };
+    let ref_pic = VkVideoPictureResourceInfoKHR {
+        sType: VK_STRUCTURE_TYPE_VIDEO_PICTURE_RESOURCE_INFO_KHR,
+        pNext: ptr::null(),
+        codedOffset: VkOffset2D { x: 0, y: 0 },
+        codedExtent: VkExtent2D { width: 1920, height: 1080 },
+        baseArrayLayer: 1,
+        imageViewBinding: 32,
+    };
+    let setup_slot = VkVideoReferenceSlotInfoKHR {
+        sType: VK_STRUCTURE_TYPE_VIDEO_REFERENCE_SLOT_INFO_KHR,
+        pNext: ptr::null(),
+        slotIndex: 0,
+        pPictureResource: &setup_pic,
+    };
+    let ref_slot = VkVideoReferenceSlotInfoKHR {
+        sType: VK_STRUCTURE_TYPE_VIDEO_REFERENCE_SLOT_INFO_KHR,
+        pNext: (&dpb_slot_ext as *const VkVideoDecodeAV1DpbSlotInfoKHR).cast(),
+        slotIndex: 1,
+        pPictureResource: &ref_pic,
+    };
+    let decode_info = VkVideoDecodeInfoKHR {
+        sType: VK_STRUCTURE_TYPE_VIDEO_DECODE_INFO_KHR,
+        pNext: (&av1_pic as *const VkVideoDecodeAV1PictureInfoKHR).cast(),
+        flags: 0,
+        srcBuffer: 40,
+        srcBufferOffset: 256,
+        srcBufferRange: 4096,
+        dstPictureResource: VkVideoPictureResourceInfoKHR {
+            sType: VK_STRUCTURE_TYPE_VIDEO_PICTURE_RESOURCE_INFO_KHR,
+            pNext: ptr::null(),
+            codedOffset: VkOffset2D { x: 0, y: 0 },
+            codedExtent: VkExtent2D { width: 1920, height: 1080 },
+            baseArrayLayer: 0,
+            imageViewBinding: 30,
+        },
+        pSetupReferenceSlot: &setup_slot,
+        referenceSlotCount: 1,
+        pReferenceSlots: &ref_slot,
+    };
+    {
+        let mut g = enc.acquire().unwrap();
+        unsafe { vn_encode_VkVideoDecodeInfoKHR(&mut g, &decode_info) };
+        g.write_u32(0xcafe_babe);
+    }
+    unsafe { dec.set_stream(buf.as_ptr(), buf.len()) };
+    let mut out_decode = VkVideoDecodeInfoKHR::default();
+    unsafe {
+        vn_decode_VkVideoDecodeInfoKHR_temp(&mut dec, &MapLookup, &mut out_decode);
+    }
+    assert!(!dec.get_fatal());
+    assert_eq!(dec.read_u32(), 0xcafe_babe);
+    unsafe {
+        vn_replace_VkVideoDecodeInfoKHR_handle(&mut out_decode, &MapLookup);
+        assert_eq!(out_decode.srcBuffer, 0x2800);
+        assert_eq!(out_decode.dstPictureResource.imageViewBinding, 0x1e00);
+        assert_eq!((*(*out_decode.pSetupReferenceSlot).pPictureResource).imageViewBinding, 0x1f00);
+        let rs0 = &*out_decode.pReferenceSlots;
+        assert_eq!((*rs0.pPictureResource).imageViewBinding, 0x2000);
+        let rs0_av1 = &*(rs0.pNext as *const VkVideoDecodeAV1DpbSlotInfoKHR);
+        assert_eq!((*rs0_av1.pStdReferenceInfo).OrderHint, 6);
+        let out_av1 = &*(out_decode.pNext as *const VkVideoDecodeAV1PictureInfoKHR);
+        assert_eq!(out_av1.tileCount, 2);
+        assert_eq!(std::slice::from_raw_parts(out_av1.pTileSizes, 2), &tile_sizes);
+        let out_ti = &*(*out_av1.pStdPictureInfo).pTileInfo;
+        assert_eq!(std::slice::from_raw_parts(out_ti.pMiColStarts, 2), &mi_cols);
+        assert_eq!(std::slice::from_raw_parts(out_ti.pMiRowStarts, 3), &mi_rows);
+        let out_iq = &*(out_av1.pNext as *const VkVideoInlineQueryInfoKHR);
+        assert_eq!(out_iq.queryPool, 0x3700);
+    }
+}
