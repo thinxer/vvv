@@ -209,11 +209,11 @@ if [[ -n ${VVV_GUEST_DISK:-} || -n ${VVV_GUEST_KERNEL:-} ]]; then
 else
     example="${VVV_EXAMPLE:-kde}"
     case "$example" in
-        kde|debian)
+        kde|debian|macos)
             source "examples/$example/prepare.sh"
             ;;
         *)
-            echo "Unsupported VVV_EXAMPLE=$example (expected kde or debian)" >&2
+            echo "Unsupported VVV_EXAMPLE=$example (expected kde, debian, or macos)" >&2
             exit 1
             ;;
     esac

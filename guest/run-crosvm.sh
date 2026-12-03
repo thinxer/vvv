@@ -16,23 +16,37 @@ NET_ARGS=()
 if [[ -n "${CROSVM_VHOST_NET_SOCK:-}" ]]; then
     NET_ARGS=(--vhost-user "type=net,socket=$CROSVM_VHOST_NET_SOCK,max-queue-size=256")
 fi
-case "$CMDLINE" in
-  *MESA_LOADER_DRIVER_OVERRIDE=*) ;;
-  *) CMDLINE="$CMDLINE systemd.setenv=MESA_LOADER_DRIVER_OVERRIDE=zink" ;;
-esac
-case "$CMDLINE" in
-  *LIBGL_KOPPER_DISABLE=*) ;;
-  *) CMDLINE="$CMDLINE systemd.setenv=LIBGL_KOPPER_DISABLE=1" ;;
-esac
+if [[ "${CROSVM_SKIP_ZINK_ENV:-0}" != "1" ]]; then
+    case "$CMDLINE" in
+      *MESA_LOADER_DRIVER_OVERRIDE=*) ;;
+      *) CMDLINE="$CMDLINE systemd.setenv=MESA_LOADER_DRIVER_OVERRIDE=zink" ;;
+    esac
+    case "$CMDLINE" in
+      *LIBGL_KOPPER_DISABLE=*) ;;
+      *) CMDLINE="$CMDLINE systemd.setenv=LIBGL_KOPPER_DISABLE=1" ;;
+    esac
+fi
+EXTRA_DISK_ARGS=()
+if [[ -n "${CROSVM_EXTRA_DISKS:-}" ]]; then
+    IFS=':' read -r -a _extra_disks <<< "$CROSVM_EXTRA_DISKS"
+    for _d in "${_extra_disks[@]}"; do
+        [[ -z "$_d" ]] || EXTRA_DISK_ARGS+=(--block "$_d")
+    done
+fi
 initrd_args=()
 if [[ -n ${CROSVM_INITRD-"$ROOT/guest/initramfs-arm64.img"} ]]; then
     initrd_args+=(--initrd "${CROSVM_INITRD-"$ROOT/guest/initramfs-arm64.img"}")
 fi
-exec "${CROSVM_BIN:-$ROOT/crosvm/target/debug/crosvm}" run \
+TASKSET_PREFIX=()
+if [[ -n "${CROSVM_CPU_AFFINITY:-}" ]] && command -v taskset >/dev/null 2>&1; then
+    TASKSET_PREFIX=(taskset -c "$CROSVM_CPU_AFFINITY")
+fi
+exec "${TASKSET_PREFIX[@]}" "${CROSVM_BIN:-$ROOT/crosvm/target/debug/crosvm}" run \
   --disable-sandbox \
   --cpus "$CPUS" \
   --mem "$MEM" \
   --block "$DISK" \
+  "${EXTRA_DISK_ARGS[@]}" \
   "${initrd_args[@]}" \
   "${GPU_ARGS[@]}" \
   "${NET_ARGS[@]}" \
