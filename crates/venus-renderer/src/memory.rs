@@ -23,7 +23,9 @@ pub struct VenusDeviceMemory {
     pub id: u64,
     pub handle: VkDeviceMemory,
     pub dev: Arc<VenusDevice>,
+    pub alloc_size: u64,
     pub might_export_to_share: bool,
+    pub is_nv_optimal_redirect: bool,
     pub property_flags: u32,
     pub valid_fd_types: u32,
     pub shm: Mutex<Option<ShmBacking>>,
@@ -129,6 +131,9 @@ pub fn dispatch_allocate_memory(
                 } else {
                     VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT
                 };
+                if fd_type == BlobFdType::Opaque && res.size() > alloc_info.allocationSize {
+                    alloc_info.allocationSize = res.size();
+                }
                 if fd_type == BlobFdType::Dmabuf && pd.is_nvidia {
                     let dmabuf_size = check_fd_seek_size(raw_fd).unwrap_or_else(|| res.size());
                     if dmabuf_size > alloc_info.allocationSize {
@@ -174,6 +179,21 @@ pub fn dispatch_allocate_memory(
         }
     }
 
+    // Check whether this dedicated allocation targets an NVIDIA redirected OPTIMAL image
+    // (must run before `vn_replace_vkAllocateMemory_args_handle` replaces guest handles).
+    let is_nv_optimal_redirect = {
+        let ded = unsafe {
+            pnext::find_struct(
+                alloc_info.pNext,
+                VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
+            ) as *const VkMemoryDedicatedAllocateInfo
+        };
+        !ded.is_null() && unsafe {
+            let img_id = (*ded).image;
+            img_id != 0 && objects.get_image_nv_optimal_redirect(img_id).is_some()
+        }
+    };
+
     // Replace VkExportMemoryAllocateInfo if chained.
     let mut might_export_to_share = false;
     let prev_of_export = unsafe {
@@ -190,7 +210,16 @@ pub fn dispatch_allocate_memory(
         unsafe { pnext::pnext_set_next(prev_of_export, orig_exp.pNext) };
 
         if !is_import && orig_exp.handleTypes != 0 {
-            if (orig_exp.handleTypes & VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT as u32) != 0
+            if is_nv_optimal_redirect && pd.is_opaque_fd_export_supported {
+                export_info = VkExportMemoryAllocateInfo {
+                    sType: VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
+                    pNext: alloc_info.pNext,
+                    handleTypes: VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT as u32,
+                };
+                alloc_info.pNext = (&export_info as *const VkExportMemoryAllocateInfo).cast();
+                valid_fd_types = fd_type_bit(BlobFdType::Opaque);
+            } else if (orig_exp.handleTypes & VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT as u32)
+                != 0
                 && pd.is_dma_buf_fd_export_supported
             {
                 export_info = VkExportMemoryAllocateInfo {
@@ -289,11 +318,14 @@ pub fn dispatch_allocate_memory(
         let _ = owned.into_raw_fd();
     }
 
+    let alloc_size = alloc_info.allocationSize;
     let mem = Arc::new(VenusDeviceMemory {
         id: guest_id,
         handle: host_handle,
         dev: dev.clone(),
+        alloc_size,
         might_export_to_share,
+        is_nv_optimal_redirect,
         property_flags,
         valid_fd_types,
         shm: Mutex::new(shm_backing),
@@ -378,6 +410,7 @@ pub fn dispatch_get_memory_resource_properties_mesa(
                 return Ok(());
             }
             props.memoryTypeBits = fd_props.memoryTypeBits;
+            dev.physical_device.mem_type_spoof_bits(&mut props.memoryTypeBits);
         }
         BlobFdType::Shm => {
             let pd = &dev.physical_device;
@@ -410,14 +443,33 @@ pub fn dispatch_get_memory_resource_properties_mesa(
                 return Ok(());
             }
             props.memoryTypeBits = hp_props.memoryTypeBits;
+            dev.physical_device.mem_type_spoof_bits(&mut props.memoryTypeBits);
         }
         BlobFdType::Opaque => {
-            args.ret = VK_ERROR_INVALID_EXTERNAL_HANDLE;
-            return Ok(());
+            let pd = &dev.physical_device;
+            let mut bits = 0u32;
+            if pd.mem_type_spoof {
+                // Guest memory type 0 is synthetic DEVICE_LOCAL-only.
+                bits = 1u32;
+            } else {
+                for i in 0..pd.memory_properties.memoryTypeCount as usize {
+                    if (pd.memory_properties.memoryTypes[i].propertyFlags
+                        & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT as u32)
+                        != 0
+                    {
+                        bits |= 1u32 << i;
+                    }
+                }
+            }
+            if bits == 0 {
+                args.ret = VK_ERROR_INVALID_EXTERNAL_HANDLE;
+                return Ok(());
+            }
+            props.memoryTypeBits = bits;
+            args.ret = VK_SUCCESS;
         }
     }
 
-    dev.physical_device.mem_type_spoof_bits(&mut props.memoryTypeBits);
     let alloc_size_props = unsafe {
         pnext::find_struct(
             props.pNext,
@@ -439,7 +491,10 @@ pub fn export_device_memory_blob(
         return Err(-libc::EINVAL);
     }
 
-    let map_info = if (blob_flags & VIRGL_RENDERER_BLOB_FLAG_USE_MAPPABLE) != 0 {
+    let map_info = if mem.is_nv_optimal_redirect {
+        // Redirected OPTIMAL scanout images cannot be CPU-mapped via RESOURCE_MAP_BLOB.
+        VIRGL_RENDERER_MAP_CACHE_NONE
+    } else if (blob_flags & VIRGL_RENDERER_BLOB_FLAG_USE_MAPPABLE) != 0 {
         default_mem_type_is_mappable(mem.property_flags)?
     } else {
         VIRGL_RENDERER_MAP_CACHE_NONE
@@ -461,10 +516,13 @@ pub fn export_device_memory_blob(
     let can_dmabuf = (mem.valid_fd_types & fd_type_bit(BlobFdType::Dmabuf)) != 0;
     let can_opaque = (mem.valid_fd_types & fd_type_bit(BlobFdType::Opaque)) != 0;
     let (fd_type, handle_type) = if (blob_flags & VIRGL_RENDERER_BLOB_FLAG_USE_CROSS_DEVICE) != 0 {
-        if !can_dmabuf {
+        if can_dmabuf {
+            (BlobFdType::Dmabuf, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT)
+        } else if can_opaque && mem.is_nv_optimal_redirect {
+            (BlobFdType::Opaque, VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT)
+        } else {
             return Err(-libc::EINVAL);
         }
-        (BlobFdType::Dmabuf, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT)
     } else if can_dmabuf {
         (BlobFdType::Dmabuf, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT)
     } else if can_opaque {

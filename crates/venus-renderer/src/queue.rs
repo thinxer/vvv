@@ -117,6 +117,29 @@ impl VenusQueue {
         true
     }
 
+    /// Wait for all work previously submitted to this queue to complete on the host GPU.
+    /// Acquires `vk_mutex` only for the empty fence submit so concurrent Venus submissions
+    /// are never blocked during the fence wait.
+    pub fn wait_idle(&self) {
+        let Some(submit_fn) = self.dev.proc_table.QueueSubmit else {
+            return;
+        };
+        let Some(wait_fn) = self.dev.proc_table.WaitForFences else {
+            return;
+        };
+        let Some(fence) = self.dev.alloc_sync_fence() else {
+            return;
+        };
+        let ret = {
+            let _vk_guard = self.vk_mutex.lock().unwrap();
+            unsafe { submit_fn(self.handle, 0, ptr::null(), fence) }
+        };
+        if ret == VK_SUCCESS {
+            unsafe { wait_fn(self.dev.handle, 1, &fence, VK_TRUE, 100_000_000) };
+        }
+        self.dev.free_sync_fence(fence);
+    }
+
     pub fn destroy(&self, objects: &ObjectTable, sync_queues: &Mutex<[Option<Arc<VenusQueue>>; 64]>) {
         {
             let mut g = self.sync_state.lock().unwrap();

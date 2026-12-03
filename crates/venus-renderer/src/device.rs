@@ -156,6 +156,13 @@ impl VenusDevice {
         self.free_syncs.lock().unwrap().push(fence);
     }
 
+    pub fn wait_all_queues(&self) {
+        let queues: Vec<Arc<VenusQueue>> = self.queues.lock().unwrap().clone();
+        for q in queues {
+            q.wait_idle();
+        }
+    }
+
     pub fn destroy_child_object(&self, obj_type: VkObjectType, handle: u64, payload: ObjectPayload, objects: &ObjectTable) {
         let vk = &self.proc_table;
         let d = self.handle;
@@ -317,11 +324,6 @@ pub fn dispatch_create_device(
     if pd.khr_external_fence_fd && !has_ext(&ext_ptrs, c"VK_KHR_external_fence_fd") {
         ext_ptrs.push(c"VK_KHR_external_fence_fd".as_ptr());
     }
-    if pd.nv_linear_color_attachment
-        && !has_ext(&ext_ptrs, c"VK_NV_linear_color_attachment")
-    {
-        ext_ptrs.push(c"VK_NV_linear_color_attachment".as_ptr());
-    }
 
     let ci_mut = unsafe { &mut *(args.pCreateInfo as *mut VkDeviceCreateInfo) };
     let orig_ext_count = ci_mut.enabledExtensionCount;
@@ -329,23 +331,12 @@ pub fn dispatch_create_device(
     ci_mut.enabledExtensionCount = ext_ptrs.len() as u32;
     ci_mut.ppEnabledExtensionNames = ext_ptrs.as_ptr();
 
-    let orig_pnext = ci_mut.pNext;
-    let lin_feat = VkPhysicalDeviceLinearColorAttachmentFeaturesNV {
-        sType: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINEAR_COLOR_ATTACHMENT_FEATURES_NV,
-        pNext: orig_pnext as *mut c_void,
-        linearColorAttachment: VK_TRUE,
-    };
-    if pd.nv_linear_color_attachment {
-        ci_mut.pNext = (&lin_feat as *const VkPhysicalDeviceLinearColorAttachmentFeaturesNV).cast();
-    }
-
     let Some(create_fn) = pd.proc_table.CreateDevice else {
         return Err(());
     };
     unsafe { vn_replace_vkCreateDevice_args_handle(args, objects) };
     let mut host_handle: VkDevice = ptr::null_mut();
     args.ret = unsafe { create_fn(args.physicalDevice, args.pCreateInfo, ptr::null(), &mut host_handle) };
-    ci_mut.pNext = orig_pnext;
     ci_mut.enabledExtensionCount = orig_ext_count;
     ci_mut.ppEnabledExtensionNames = orig_ext_names;
     if args.ret != VK_SUCCESS {
@@ -430,6 +421,104 @@ pub fn dispatch_destroy_device(
     }
 }
 
+/// RAII guard that temporarily rewrites a guest `LINEAR` / `mod 0` `VkImageCreateInfo`
+/// into a host `VK_IMAGE_TILING_OPTIMAL` + `OPAQUE_FD` create info and restores all
+/// mutated fields and `pNext` links on drop.
+struct OptimalRedirectGuard {
+    ci: *mut VkImageCreateInfo,
+    orig_tiling: VkImageTiling,
+    prev_mod_list: *mut c_void,
+    mod_list_node: *const c_void,
+    prev_mod_exp: *mut c_void,
+    mod_exp_node: *const c_void,
+    ext_mem: *mut VkExternalMemoryImageCreateInfo,
+    orig_handle_types: VkExternalMemoryHandleTypeFlags,
+}
+
+impl OptimalRedirectGuard {
+    unsafe fn apply(ci: *mut VkImageCreateInfo) -> Self {
+        let orig_tiling = unsafe { (*ci).tiling };
+        unsafe { (*ci).tiling = VK_IMAGE_TILING_OPTIMAL };
+
+        let prev_mod_list = unsafe {
+            pnext::find_prev_struct(
+                ci.cast(),
+                VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
+            )
+        };
+        let mod_list_node = if !prev_mod_list.is_null() {
+            let node = unsafe { pnext::pnext_get_next(prev_mod_list) };
+            let next_after = unsafe { (*(node as *const VkBaseInStructure)).pNext };
+            unsafe { pnext::pnext_set_next(prev_mod_list, next_after.cast()) };
+            node
+        } else {
+            ptr::null()
+        };
+
+        let prev_mod_exp = unsafe {
+            pnext::find_prev_struct(
+                ci.cast(),
+                VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
+            )
+        };
+        let mod_exp_node = if !prev_mod_exp.is_null() {
+            let node = unsafe { pnext::pnext_get_next(prev_mod_exp) };
+            let next_after = unsafe { (*(node as *const VkBaseInStructure)).pNext };
+            unsafe { pnext::pnext_set_next(prev_mod_exp, next_after.cast()) };
+            node
+        } else {
+            ptr::null()
+        };
+
+        let mut ext_mem = unsafe {
+            pnext::find_struct((*ci).pNext, VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO)
+                as *mut VkExternalMemoryImageCreateInfo
+        };
+        let mut orig_handle_types = 0u32;
+        if !ext_mem.is_null() {
+            let ht = unsafe { (*ext_mem).handleTypes };
+            if (ht & VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT as u32) != 0 {
+                orig_handle_types = ht;
+                unsafe {
+                    (*ext_mem).handleTypes =
+                        (ht & !(VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT as u32))
+                            | (VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT as u32);
+                }
+            } else {
+                ext_mem = ptr::null_mut();
+            }
+        }
+
+        Self {
+            ci,
+            orig_tiling,
+            prev_mod_list,
+            mod_list_node,
+            prev_mod_exp,
+            mod_exp_node,
+            ext_mem,
+            orig_handle_types,
+        }
+    }
+}
+
+impl Drop for OptimalRedirectGuard {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.ext_mem.is_null() {
+                (*self.ext_mem).handleTypes = self.orig_handle_types;
+            }
+            if !self.prev_mod_exp.is_null() {
+                pnext::pnext_set_next(self.prev_mod_exp, self.mod_exp_node);
+            }
+            if !self.prev_mod_list.is_null() {
+                pnext::pnext_set_next(self.prev_mod_list, self.mod_list_node);
+            }
+            (*self.ci).tiling = self.orig_tiling;
+        }
+    }
+}
+
 pub fn dispatch_create_image(objects: &ObjectTable, args: &mut Cmd_vkCreateImage) -> Result<(), ()> {
     let dev_id = args.device as usize as u64;
     let Some(dev) = objects.get_device(dev_id) else {
@@ -441,69 +530,15 @@ pub fn dispatch_create_image(objects: &ObjectTable, args: &mut Cmd_vkCreateImage
     }
 
     let ci = unsafe { &mut *(args.pCreateInfo as *mut VkImageCreateInfo) };
-    let strip_usage = dev.physical_device.nv_linear_color_attachment
-        && unsafe { nvidia_quirks::image_create_info_is_linear_mod_only(ci) }
-        && (ci.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT as u32) != 0
-        && (ci.usage & nvidia_quirks::NV_LINEAR_UNSUPPORTED_USAGE_MASK) != 0;
-    let orig_usage = ci.usage;
-    if strip_usage {
-        ci.usage &= !nvidia_quirks::NV_LINEAR_UNSUPPORTED_USAGE_MASK;
-    }
+    let nv_optimal_redirect = unsafe {
+        nvidia_quirks::should_redirect_linear_color_image(
+            dev.physical_device.nv_optimal_linear_redirect(),
+            ci,
+        )
+    };
+    let _redirect_guard = nv_optimal_redirect.map(|_| unsafe { OptimalRedirectGuard::apply(ci) });
 
-    let mut prev_mod_list: *mut c_void = ptr::null_mut();
-    let mut mod_list_ptr: *const VkImageDrmFormatModifierListCreateInfoEXT = ptr::null();
-    let mut replaced_mod_list = false;
-    let mut plane_layout = VkSubresourceLayout::default();
-    let mod_explicit;
-
-    if dev.physical_device.nv_linear_color_attachment
-        && ci.tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT
-        && (ci.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT as u32) != 0
-        && ci.imageType == VK_IMAGE_TYPE_2D
-        && ci.mipLevels == 1
-        && ci.arrayLayers == 1
-        && ci.samples == VK_SAMPLE_COUNT_1_BIT
-    {
-        prev_mod_list = unsafe {
-            pnext::find_prev_struct(
-                (ci as *mut VkImageCreateInfo).cast(),
-                VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
-            )
-        };
-        if !prev_mod_list.is_null() {
-            mod_list_ptr = unsafe {
-                pnext::pnext_get_next(prev_mod_list)
-                    as *const VkImageDrmFormatModifierListCreateInfoEXT
-            };
-            let ml = unsafe { &*mod_list_ptr };
-            if ml.drmFormatModifierCount == 1
-                && !ml.pDrmFormatModifiers.is_null()
-                && unsafe { *ml.pDrmFormatModifiers } == 0
-            {
-                if let Some(aligned_pitch) =
-                    nvidia_quirks::probe_linear_row_pitch(&dev.proc_table, dev.handle, ci)
-                {
-                    plane_layout.rowPitch = aligned_pitch;
-                    mod_explicit = VkImageDrmFormatModifierExplicitCreateInfoEXT {
-                        sType: VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
-                        pNext: ml.pNext,
-                        drmFormatModifier: 0,
-                        drmFormatModifierPlaneCount: 1,
-                        pPlaneLayouts: &plane_layout,
-                    };
-                    unsafe {
-                        pnext::pnext_set_next(
-                            prev_mod_list,
-                            (&mod_explicit as *const VkImageDrmFormatModifierExplicitCreateInfoEXT).cast(),
-                        );
-                    }
-                    replaced_mod_list = true;
-                }
-            }
-        }
-    }
-
-    let shifted_plane0_layout = if dev.physical_device.is_nvidia {
+    let shifted_plane0_layout = if nv_optimal_redirect.is_none() && dev.physical_device.is_nvidia {
         unsafe { nvidia_quirks::find_explicit_linear_plane0_layout_mut(ci) }
     } else {
         None
@@ -530,12 +565,7 @@ pub fn dispatch_create_image(objects: &ObjectTable, args: &mut Cmd_vkCreateImage
     if let Some(layout_ptr) = shifted_plane0_layout {
         unsafe { (*layout_ptr).offset = shifted_plane0_offset };
     }
-    if replaced_mod_list {
-        unsafe { pnext::pnext_set_next(prev_mod_list, mod_list_ptr.cast()) };
-    }
-    if strip_usage {
-        ci.usage = orig_usage;
-    }
+    drop(_redirect_guard);
     if args.ret != VK_SUCCESS {
         return Ok(());
     }
@@ -546,8 +576,8 @@ pub fn dispatch_create_image(objects: &ObjectTable, args: &mut Cmd_vkCreateImage
         host_handle,
         ObjectPayload::Image {
             dev_id,
-            stripped_nv_linear_usage: strip_usage,
             shifted_plane0_offset,
+            nv_optimal_redirect,
         },
     ) {
         if let Some(destroy_fn) = dev.proc_table.DestroyImage {
@@ -594,41 +624,15 @@ pub fn dispatch_create_image_view(
     if !objects.reserve_check(guest_id) {
         return Err(());
     }
-
-    let mut usage_info: *mut VkImageViewUsageCreateInfo = ptr::null_mut();
-    let mut orig_usage = 0u32;
-    if !args.pCreateInfo.is_null() {
-        let img_id = unsafe { (*args.pCreateInfo).image };
-        if objects.get_image_stripped(img_id) {
-            let ui = unsafe {
-                pnext::find_struct(
-                    (*args.pCreateInfo).pNext,
-                    VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
-                ) as *mut VkImageViewUsageCreateInfo
-            };
-            if !ui.is_null()
-                && unsafe { ((*ui).usage & nvidia_quirks::NV_LINEAR_UNSUPPORTED_USAGE_MASK) != 0 }
-            {
-                orig_usage = unsafe { (*ui).usage };
-                unsafe { (*ui).usage &= !nvidia_quirks::NV_LINEAR_UNSUPPORTED_USAGE_MASK };
-                usage_info = ui;
-            }
-        }
-    }
-
     let Some(create_fn) = dev.proc_table.CreateImageView else {
         return Err(());
     };
     unsafe { vn_replace_vkCreateImageView_args_handle(args, objects) };
     let mut host_handle: VkImageView = 0;
     args.ret = unsafe { create_fn(args.device, args.pCreateInfo, ptr::null(), &mut host_handle) };
-    if !usage_info.is_null() {
-        unsafe { (*usage_info).usage = orig_usage };
-    }
     if args.ret != VK_SUCCESS {
         return Ok(());
     }
-
     if !objects.insert(
         guest_id,
         VK_OBJECT_TYPE_IMAGE_VIEW,
@@ -1222,10 +1226,14 @@ pub fn dispatch_get_image_memory_requirements2(
     let Some(f) = dev.proc_table.GetImageMemoryRequirements2 else {
         return Err(());
     };
-    let shifted_plane0_offset = if !args.pInfo.is_null() {
-        objects.get_image_shifted_plane0_offset(unsafe { (*args.pInfo).image })
+    let (shifted_plane0_offset, is_redirected) = if !args.pInfo.is_null() {
+        let img_id = unsafe { (*args.pInfo).image };
+        (
+            objects.get_image_shifted_plane0_offset(img_id),
+            objects.get_image_nv_optimal_redirect(img_id).is_some(),
+        )
     } else {
-        0
+        (0, false)
     };
     unsafe {
         vn_replace_vkGetImageMemoryRequirements2_args_handle(args, objects);
@@ -1236,6 +1244,16 @@ pub fn dispatch_get_image_memory_requirements2(
         );
         dev.physical_device
             .mem_type_spoof_bits(&mut (*args.pMemoryRequirements).memoryRequirements.memoryTypeBits);
+        if is_redirected {
+            let ded = pnext::find_struct(
+                (*args.pMemoryRequirements).pNext,
+                VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS,
+            ) as *mut VkMemoryDedicatedRequirements;
+            if !ded.is_null() {
+                (*ded).prefersDedicatedAllocation = VK_TRUE;
+                (*ded).requiresDedicatedAllocation = VK_TRUE;
+            }
+        }
     }
     Ok(())
 }
@@ -1250,11 +1268,141 @@ pub fn dispatch_get_device_image_memory_requirements(
     let Some(f) = dev.proc_table.GetDeviceImageMemoryRequirements else {
         return Err(());
     };
+    let mut is_redirected = false;
+    let _redirect_guard = if !args.pInfo.is_null() && unsafe { !(*args.pInfo).pCreateInfo.is_null() } {
+        let ci = unsafe { &mut *((*args.pInfo).pCreateInfo as *mut VkImageCreateInfo) };
+        if unsafe {
+            nvidia_quirks::should_redirect_linear_color_image(
+                dev.physical_device.nv_optimal_linear_redirect(),
+                ci,
+            )
+            .is_some()
+        } {
+            is_redirected = true;
+            Some(unsafe { OptimalRedirectGuard::apply(ci) })
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     unsafe {
         vn_replace_vkGetDeviceImageMemoryRequirements_args_handle(args, objects);
         f(args.device, args.pInfo, args.pMemoryRequirements);
         dev.physical_device
             .mem_type_spoof_bits(&mut (*args.pMemoryRequirements).memoryRequirements.memoryTypeBits);
+        if is_redirected {
+            let ded = pnext::find_struct(
+                (*args.pMemoryRequirements).pNext,
+                VK_STRUCTURE_TYPE_MEMORY_DEDICATED_REQUIREMENTS,
+            ) as *mut VkMemoryDedicatedRequirements;
+            if !ded.is_null() {
+                (*ded).prefersDedicatedAllocation = VK_TRUE;
+                (*ded).requiresDedicatedAllocation = VK_TRUE;
+            }
+        }
+    }
+    drop(_redirect_guard);
+    Ok(())
+}
+
+pub fn dispatch_get_image_subresource_layout(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkGetImageSubresourceLayout,
+) -> Result<(), ()> {
+    let Some(dev) = objects.get_device(args.device as usize as u64) else {
+        return Err(());
+    };
+    if let Some(meta) = objects.get_image_nv_optimal_redirect(args.image) {
+        if !args.pLayout.is_null() {
+            unsafe { *args.pLayout = meta.synthesized_layout() };
+        }
+        return Ok(());
+    }
+    let Some(f) = dev.proc_table.GetImageSubresourceLayout else {
+        return Err(());
+    };
+    unsafe {
+        vn_replace_vkGetImageSubresourceLayout_args_handle(args, objects);
+        f(args.device, args.image, args.pSubresource, args.pLayout);
+    }
+    Ok(())
+}
+
+pub fn dispatch_get_image_subresource_layout2(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkGetImageSubresourceLayout2,
+) -> Result<(), ()> {
+    let Some(dev) = objects.get_device(args.device as usize as u64) else {
+        return Err(());
+    };
+    if let Some(meta) = objects.get_image_nv_optimal_redirect(args.image) {
+        if !args.pLayout.is_null() {
+            unsafe { (*args.pLayout).subresourceLayout = meta.synthesized_layout() };
+        }
+        return Ok(());
+    }
+    let Some(f) = dev.proc_table.GetImageSubresourceLayout2 else {
+        return Err(());
+    };
+    unsafe {
+        vn_replace_vkGetImageSubresourceLayout2_args_handle(args, objects);
+        f(args.device, args.image, args.pSubresource, args.pLayout);
+    }
+    Ok(())
+}
+
+pub fn dispatch_get_device_image_subresource_layout(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkGetDeviceImageSubresourceLayout,
+) -> Result<(), ()> {
+    let Some(dev) = objects.get_device(args.device as usize as u64) else {
+        return Err(());
+    };
+    if !args.pInfo.is_null() && unsafe { !(*args.pInfo).pCreateInfo.is_null() } {
+        let ci = unsafe { &*(*args.pInfo).pCreateInfo };
+        if let Some(meta) = unsafe {
+            nvidia_quirks::should_redirect_linear_color_image(
+                dev.physical_device.nv_optimal_linear_redirect(),
+                ci,
+            )
+        } {
+            if !args.pLayout.is_null() {
+                unsafe { (*args.pLayout).subresourceLayout = meta.synthesized_layout() };
+            }
+            return Ok(());
+        }
+    }
+    let Some(f) = dev.proc_table.GetDeviceImageSubresourceLayout else {
+        return Err(());
+    };
+    unsafe {
+        vn_replace_vkGetDeviceImageSubresourceLayout_args_handle(args, objects);
+        f(args.device, args.pInfo, args.pLayout);
+    }
+    Ok(())
+}
+
+pub fn dispatch_get_image_drm_format_modifier_properties_ext(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkGetImageDrmFormatModifierPropertiesEXT,
+) -> Result<(), ()> {
+    let Some(dev) = objects.get_device(args.device as usize as u64) else {
+        return Err(());
+    };
+    if objects.get_image_nv_optimal_redirect(args.image).is_some() {
+        if !args.pProperties.is_null() {
+            unsafe { (*args.pProperties).drmFormatModifier = 0 };
+        }
+        args.ret = VK_SUCCESS;
+        return Ok(());
+    }
+    let Some(f) = dev.proc_table.GetImageDrmFormatModifierPropertiesEXT else {
+        return Err(());
+    };
+    unsafe {
+        vn_replace_vkGetImageDrmFormatModifierPropertiesEXT_args_handle(args, objects);
+        args.ret = f(args.device, args.image, args.pProperties);
     }
     Ok(())
 }
@@ -1513,7 +1661,6 @@ mod tests {
             khr_external_fence_fd: true,
             ext_external_memory_host: false,
             is_nvidia: false,
-            nv_linear_color_attachment: false,
             memory_properties: VkPhysicalDeviceMemoryProperties::default(),
             mem_type_spoof: false,
             host_ptr_props: VkPhysicalDeviceExternalMemoryHostPropertiesEXT::default(),

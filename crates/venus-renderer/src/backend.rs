@@ -162,7 +162,12 @@ impl VenusBackend for RustVenusBackend {
             return;
         };
         if let Ok(duped) = dup_cloexec(fd.as_raw_fd()) {
-            let _ = ctx.import_resource_if_absent(res_id, fd_type, duped, res.size);
+            let _ = ctx.import_resource_if_absent(
+                res_id,
+                fd_type,
+                duped,
+                res.alloc_size.unwrap_or(res.size).max(res.size),
+            );
         }
     }
 
@@ -207,10 +212,12 @@ impl VenusBackend for RustVenusBackend {
                 args.res_handle,
                 GlobalResource {
                     size: args.size,
+                    alloc_size: None,
                     fd_type: None,
                     fd: None,
                     map_info: VIRGL_RENDERER_MAP_CACHE_CACHED,
                     has_backing,
+                    sync_dev: None,
                 },
             );
             return Ok(());
@@ -219,16 +226,18 @@ impl VenusBackend for RustVenusBackend {
         let Some(ctx) = self.contexts.get(&args.ctx_id) else {
             return Err(-libc::EINVAL);
         };
-        let (fd_type, fd, map_info) =
+        let (fd_type, fd, map_info, alloc_size, sync_dev) =
             ctx.create_resource(args.res_handle, args.blob_id, args.size, args.blob_flags)?;
         self.resources.insert(
             args.res_handle,
             GlobalResource {
                 size: args.size,
+                alloc_size,
                 fd_type: Some(fd_type),
                 fd: Some(fd),
                 map_info,
                 has_backing,
+                sync_dev,
             },
         );
         Ok(())
@@ -291,6 +300,23 @@ impl VenusBackend for RustVenusBackend {
             return Err(-libc::EINVAL);
         };
         Ok((fd_type, dup_cloexec(fd.as_raw_fd())?))
+    }
+
+    fn blob_alloc_size(&self, res_id: u32) -> Option<u64> {
+        let res = self.resources.get(&res_id)?;
+        res.alloc_size.or(Some(res.size))
+    }
+
+    fn sync_blob(&mut self, res_id: u32) {
+        let Some(dev) = self
+            .resources
+            .get(&res_id)
+            .and_then(|res| res.sync_dev.as_ref())
+            .and_then(|w| w.upgrade())
+        else {
+            return;
+        };
+        dev.wait_all_queues();
     }
 
     fn get_map_info(&self, res_id: u32) -> Result<u32, i32> {

@@ -1,4 +1,4 @@
-//! Zero-copy Linux DMA-BUF import via direct CUDA external memory (GB10 linear buffers).
+//! Zero-copy Linux DMA-BUF and Vulkan `OPAQUE_FD` optimal image import into CUDA.
 use crate::{GpuSource, driver::*};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -7,6 +7,7 @@ use std::{
     fs::File,
     io::{Seek, SeekFrom},
     os::fd::{AsRawFd, RawFd},
+    ptr,
     sync::Arc,
 };
 
@@ -91,14 +92,25 @@ fn wait_dmabuf_read(fd: RawFd) {
     }
 }
 
-/// Persistent zero-copy CUDA view of a linear Linux DMA-BUF `wl_buffer`.
+enum ImportedBacking {
+    Linear {
+        fd: File,
+        base_ptr: u64,
+        ptr: u64,
+        pitch: u32,
+    },
+    OpaqueOptimal {
+        mip_array: usize,
+        array: usize,
+        tex: u64,
+    },
+}
+
+/// Persistent zero-copy CUDA view of a Linux DMA-BUF or dedicated Vulkan `OPAQUE_FD` image.
 pub struct ImportedDmabuf {
     cuda: &'static Driver,
-    fd: File,
     ext_mem: usize,
-    base_ptr: u64,
-    ptr: u64,
-    pitch: u32,
+    backing: ImportedBacking,
     pub width: u32,
     pub height: u32,
     pub fourcc: u32,
@@ -109,7 +121,9 @@ unsafe impl Sync for ImportedDmabuf {}
 
 impl ImportedDmabuf {
     pub fn wait_ready(&self) {
-        wait_dmabuf_read(self.fd.as_raw_fd());
+        if let ImportedBacking::Linear { fd, .. } = &self.backing {
+            wait_dmabuf_read(fd.as_raw_fd());
+        }
     }
 
     pub fn is_bgra(&self) -> bool {
@@ -117,27 +131,36 @@ impl ImportedDmabuf {
     }
 
     pub fn gpu_source(&self) -> GpuSource {
-        GpuSource {
-            ptr: self.ptr,
-            pitch: self.pitch,
-            width: self.width,
-            height: self.height,
-            bgra: self.is_bgra(),
+        match &self.backing {
+            ImportedBacking::Linear { ptr, pitch, .. } => {
+                GpuSource::linear(*ptr, *pitch, self.width, self.height, self.is_bgra())
+            }
+            ImportedBacking::OpaqueOptimal { tex, .. } => {
+                GpuSource::texture(*tex, self.width, self.height, self.is_bgra())
+            }
         }
     }
 
-    /// Direct 1-copy readback from the DMA-BUF's CUDA mapping into tightly packed BGRA host memory.
+    /// Direct 1-copy readback from the imported CUDA buffer/array into tightly packed BGRA host memory.
     pub fn read_bgra(&self) -> Result<Vec<u8>> {
         let row = self.width as usize * 4;
         let mut data = vec![0u8; row * self.height as usize];
         let _ctx = self.cuda.enter()?;
-        let copy = Copy2D {
-            src: CopySide {
+        let src = match &self.backing {
+            ImportedBacking::Linear { ptr, pitch, .. } => CopySide {
                 kind: 2,
-                device: self.ptr,
-                pitch: self.pitch as usize,
+                device: *ptr,
+                pitch: *pitch as usize,
                 ..Default::default()
             },
+            ImportedBacking::OpaqueOptimal { array, .. } => CopySide {
+                kind: CU_MEMORYTYPE_ARRAY,
+                array: *array,
+                ..Default::default()
+            },
+        };
+        let copy = Copy2D {
+            src,
             dst: CopySide {
                 kind: 1,
                 host: data.as_mut_ptr() as usize,
@@ -171,12 +194,111 @@ impl Drop for ImportedDmabuf {
     fn drop(&mut self) {
         if let Ok(_ctx) = self.cuda.enter() {
             unsafe {
-                // Mapped external buffers use cuMemFree_v2 directly without affecting alloc_stats().
-                (self.cuda.free)(self.base_ptr);
+                match &self.backing {
+                    ImportedBacking::Linear { base_ptr, .. } => {
+                        // Mapped external buffers use cuMemFree_v2 directly without affecting alloc_stats().
+                        (self.cuda.free)(*base_ptr);
+                    }
+                    ImportedBacking::OpaqueOptimal { mip_array, tex, .. } => {
+                        (self.cuda.tex_destroy)(*tex);
+                        (self.cuda.mip_array_destroy)(*mip_array);
+                    }
+                }
                 (self.cuda.destroy_ext_mem)(self.ext_mem);
             }
         }
     }
+}
+
+fn import_opaque_cuda(
+    cuda: &'static Driver,
+    fd: File,
+    alloc_size: u64,
+    width: u32,
+    height: u32,
+) -> Result<(usize, usize, usize, u64)> {
+    let _ctx = cuda.enter()?;
+    let mut ext_mem = 0usize;
+    let hdesc = ExternalMemoryHandleDesc {
+        handle_type: CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD,
+        fd: fd.as_raw_fd(),
+        size: alloc_size,
+        flags: CUDA_EXTERNAL_MEMORY_DEDICATED,
+        ..Default::default()
+    };
+    unsafe {
+        ok(
+            (cuda.import_ext_mem)(&mut ext_mem, &hdesc),
+            "import Vulkan OPAQUE_FD into CUDA",
+        )?;
+    }
+    // CUDA takes ownership of the OPAQUE_FD descriptor upon successful import.
+    std::mem::forget(fd);
+
+    let mdesc = ExternalMemoryMipmappedArrayDesc {
+        offset: 0,
+        array_desc: Array3dDescriptor {
+            width: width as usize,
+            height: height as usize,
+            depth: 0,
+            format: CU_AD_FORMAT_UNSIGNED_INT8,
+            num_channels: 4,
+            flags: 0,
+            _pad: 0,
+        },
+        num_levels: 1,
+        ..Default::default()
+    };
+    let mut mip_array = 0usize;
+    if let Err(err) = unsafe {
+        ok(
+            (cuda.ext_mem_map_mip_array)(&mut mip_array, ext_mem, &mdesc),
+            "map imported OPAQUE_FD as mipmapped array",
+        )
+    } {
+        unsafe { (cuda.destroy_ext_mem)(ext_mem) };
+        return Err(err);
+    }
+
+    let mut array = 0usize;
+    if let Err(err) = unsafe {
+        ok(
+            (cuda.mip_array_get_level)(&mut array, mip_array, 0),
+            "get mipmapped array level 0",
+        )
+    } {
+        unsafe {
+            (cuda.mip_array_destroy)(mip_array);
+            (cuda.destroy_ext_mem)(ext_mem);
+        }
+        return Err(err);
+    }
+
+    let rdesc = ResourceDesc {
+        res_type: CU_RESOURCE_TYPE_ARRAY,
+        array,
+        ..Default::default()
+    };
+    let tdesc = TextureDesc {
+        address_mode: [CU_TR_ADDRESS_MODE_CLAMP; 3],
+        filter_mode: CU_TR_FILTER_MODE_POINT,
+        flags: CU_TRSF_READ_AS_INTEGER,
+        ..Default::default()
+    };
+    let mut tex = 0u64;
+    if let Err(err) = unsafe {
+        ok(
+            (cuda.tex_create)(&mut tex, &rdesc, &tdesc, ptr::null()),
+            "create CUDA texture object for optimal scanout",
+        )
+    } {
+        unsafe {
+            (cuda.mip_array_destroy)(mip_array);
+            (cuda.destroy_ext_mem)(ext_mem);
+        }
+        return Err(err);
+    }
+    Ok((ext_mem, mip_array, array, tex))
 }
 
 fn import_direct_cuda(
@@ -275,11 +397,51 @@ impl DmabufImporter {
 
         let imported = Arc::new(ImportedDmabuf {
             cuda: self.cuda,
-            fd,
             ext_mem,
-            base_ptr,
-            ptr,
-            pitch: stride,
+            backing: ImportedBacking::Linear {
+                fd,
+                base_ptr,
+                ptr,
+                pitch: stride,
+            },
+            width,
+            height,
+            fourcc,
+        });
+        self.buffers.insert(id, imported.clone());
+        Ok(imported)
+    }
+
+    pub fn import_opaque(
+        &mut self,
+        id: u64,
+        fd: File,
+        width: u32,
+        height: u32,
+        fourcc: u32,
+        alloc_size: u64,
+    ) -> Result<Arc<ImportedDmabuf>> {
+        ensure!(
+            matches!(fourcc, AB24 | XB24 | AR24 | XR24),
+            "unsupported scanout fourcc {fourcc:#x}"
+        );
+        ensure!(
+            (1..=8192).contains(&width) && (1..=8192).contains(&height),
+            "invalid scanout size {width}x{height}"
+        );
+        ensure!(alloc_size > 0, "empty OPAQUE_FD allocation size");
+
+        let (ext_mem, mip_array, array, tex) =
+            import_opaque_cuda(self.cuda, fd, alloc_size, width, height)?;
+
+        let imported = Arc::new(ImportedDmabuf {
+            cuda: self.cuda,
+            ext_mem,
+            backing: ImportedBacking::OpaqueOptimal {
+                mip_array,
+                array,
+                tex,
+            },
             width,
             height,
             fourcc,

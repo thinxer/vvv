@@ -41,6 +41,7 @@ fn dmabuf_from_info(info: &DmabufInfo) -> Dmabuf {
         stride: info.stride,
         offset: info.offset,
         modifier: info.modifier,
+        opaque_size: info.opaque_size,
     }
 }
 
@@ -1049,6 +1050,7 @@ mod tests {
             stride: 5120,
             offset: 0,
             modifier: 0x0300_0000_00e0_8014,
+            opaque_size: None,
         };
         let fd = temp_fd(b"dmabuf-content")?;
         st.import_dmabuf(7, &dmabuf, fd.as_fd())?;
@@ -1083,6 +1085,7 @@ mod tests {
             stride: 2560,
             offset: 0,
             modifier: 0,
+            opaque_size: None,
         };
         let (tx, rx) = UnixStream::pair()?;
         st.connect_streamer(tx)?;
@@ -1216,6 +1219,7 @@ mod tests {
             stride: 7680,
             offset: 0,
             modifier: 42,
+            opaque_size: None,
         };
         assert!(core.import_dmabuf(10, &dmabuf, 777).is_empty());
         core.frame_dmabuf(0, 10, 10_000).unwrap();

@@ -1,5 +1,5 @@
 //! Shared geometry and pixels for the GPU and bitmap display paths.
-use super::{Frame, GpuSource, driver::*};
+use super::{Frame, GpuSource, GpuSourceData, driver::*};
 use anyhow::Result;
 use std::{
     ffi::c_void,
@@ -291,15 +291,22 @@ pub fn fit_bitmap_with_cursor(
     dst
 }
 
-fn kernel() -> Result<usize> {
-    static KERNEL: OnceLock<Result<usize, String>> = OnceLock::new();
-    KERNEL
+#[derive(Clone, Copy)]
+struct FitKernels {
+    linear: usize,
+    tex: usize,
+}
+
+fn kernels() -> Result<FitKernels> {
+    static KERNELS: OnceLock<Result<FitKernels, String>> = OnceLock::new();
+    KERNELS
         .get_or_init(|| {
             (|| -> Result<_> {
                 let d = driver()?;
                 let _ctx = d.enter()?;
                 let mut module = 0;
                 let mut linear = 0;
+                let mut tex = 0;
                 unsafe {
                     ok(
                         (d.load_module)(&mut module, concat!(include_str!("fit.ptx"), "\0").as_ptr()),
@@ -309,8 +316,12 @@ fn kernel() -> Result<usize> {
                         (d.function)(&mut linear, module, c"fit_linear".as_ptr().cast()),
                         "find fit_linear kernel",
                     )?;
+                    ok(
+                        (d.function)(&mut tex, module, c"fit_tex".as_ptr().cast()),
+                        "find fit_tex kernel",
+                    )?;
                 }
-                Ok(linear)
+                Ok(FitKernels { linear, tex })
             })()
             .map_err(|e| e.to_string())
         })
@@ -437,59 +448,113 @@ impl ObserverCanvas {
         let mut fh_i = fh as i32;
         let mut btn_ptr = btn_ptr;
 
-        let k_linear = kernel()?;
+        let k = kernels()?;
         let arg = |p: *const c_void| p.cast_mut();
-        let mut src_ptr = src.ptr;
-        let mut src_stride_i = src.pitch as i32;
-        let mut args = [
-            arg((&raw mut src_ptr).cast()),
-            arg((&raw mut src_stride_i).cast()),
-            arg((&raw mut sw_i).cast()),
-            arg((&raw mut sh_i).cast()),
-            arg((&raw mut src_bgra).cast()),
-            arg((&raw mut dst_ptr).cast()),
-            arg((&raw mut dst_pitch_px).cast()),
-            arg((&raw mut w_i).cast()),
-            arg((&raw mut h_i).cast()),
-            arg((&raw mut left_i).cast()),
-            arg((&raw mut top_i).cast()),
-            arg((&raw mut fw_i).cast()),
-            arg((&raw mut fh_i).cast()),
-            arg((&raw mut badge_ptr).cast()),
-            arg((&raw mut bx).cast()),
-            arg((&raw mut by).cast()),
-            arg((&raw mut bw).cast()),
-            arg((&raw mut bh).cast()),
-            arg((&raw mut badge_stride).cast()),
-            arg((&raw mut shape).cast()),
-            arg((&raw mut cx).cast()),
-            arg((&raw mut cy).cast()),
-            arg((&raw mut cw).cast()),
-            arg((&raw mut ch).cast()),
-            arg((&raw mut btn_ptr).cast()),
-            arg((&raw mut btn_x).cast()),
-            arg((&raw mut btn_y).cast()),
-            arg((&raw mut btn_w).cast()),
-            arg((&raw mut btn_h).cast()),
-            arg((&raw mut btn_stride).cast()),
-        ];
         unsafe {
-            ok(
-                (d.launch)(
-                    k_linear,
-                    (w as u32).div_ceil(16),
-                    (h as u32).div_ceil(16),
-                    1,
-                    16,
-                    16,
-                    1,
-                    0,
-                    0,
-                    args.as_mut_ptr(),
-                    std::ptr::null_mut(),
-                ),
-                "fit linear view",
-            )?;
+            match src.data {
+                GpuSourceData::Linear { ptr, pitch } => {
+                    let mut src_ptr = ptr;
+                    let mut src_stride_i = pitch as i32;
+                    let mut args = [
+                        arg((&raw mut src_ptr).cast()),
+                        arg((&raw mut src_stride_i).cast()),
+                        arg((&raw mut sw_i).cast()),
+                        arg((&raw mut sh_i).cast()),
+                        arg((&raw mut src_bgra).cast()),
+                        arg((&raw mut dst_ptr).cast()),
+                        arg((&raw mut dst_pitch_px).cast()),
+                        arg((&raw mut w_i).cast()),
+                        arg((&raw mut h_i).cast()),
+                        arg((&raw mut left_i).cast()),
+                        arg((&raw mut top_i).cast()),
+                        arg((&raw mut fw_i).cast()),
+                        arg((&raw mut fh_i).cast()),
+                        arg((&raw mut badge_ptr).cast()),
+                        arg((&raw mut bx).cast()),
+                        arg((&raw mut by).cast()),
+                        arg((&raw mut bw).cast()),
+                        arg((&raw mut bh).cast()),
+                        arg((&raw mut badge_stride).cast()),
+                        arg((&raw mut shape).cast()),
+                        arg((&raw mut cx).cast()),
+                        arg((&raw mut cy).cast()),
+                        arg((&raw mut cw).cast()),
+                        arg((&raw mut ch).cast()),
+                        arg((&raw mut btn_ptr).cast()),
+                        arg((&raw mut btn_x).cast()),
+                        arg((&raw mut btn_y).cast()),
+                        arg((&raw mut btn_w).cast()),
+                        arg((&raw mut btn_h).cast()),
+                        arg((&raw mut btn_stride).cast()),
+                    ];
+                    ok(
+                        (d.launch)(
+                            k.linear,
+                            (w as u32).div_ceil(16),
+                            (h as u32).div_ceil(16),
+                            1,
+                            16,
+                            16,
+                            1,
+                            0,
+                            0,
+                            args.as_mut_ptr(),
+                            std::ptr::null_mut(),
+                        ),
+                        "fit linear view",
+                    )?;
+                }
+                GpuSourceData::Texture { tex } => {
+                    let mut src_tex = tex;
+                    let mut args = [
+                        arg((&raw mut src_tex).cast()),
+                        arg((&raw mut sw_i).cast()),
+                        arg((&raw mut sh_i).cast()),
+                        arg((&raw mut src_bgra).cast()),
+                        arg((&raw mut dst_ptr).cast()),
+                        arg((&raw mut dst_pitch_px).cast()),
+                        arg((&raw mut w_i).cast()),
+                        arg((&raw mut h_i).cast()),
+                        arg((&raw mut left_i).cast()),
+                        arg((&raw mut top_i).cast()),
+                        arg((&raw mut fw_i).cast()),
+                        arg((&raw mut fh_i).cast()),
+                        arg((&raw mut badge_ptr).cast()),
+                        arg((&raw mut bx).cast()),
+                        arg((&raw mut by).cast()),
+                        arg((&raw mut bw).cast()),
+                        arg((&raw mut bh).cast()),
+                        arg((&raw mut badge_stride).cast()),
+                        arg((&raw mut shape).cast()),
+                        arg((&raw mut cx).cast()),
+                        arg((&raw mut cy).cast()),
+                        arg((&raw mut cw).cast()),
+                        arg((&raw mut ch).cast()),
+                        arg((&raw mut btn_ptr).cast()),
+                        arg((&raw mut btn_x).cast()),
+                        arg((&raw mut btn_y).cast()),
+                        arg((&raw mut btn_w).cast()),
+                        arg((&raw mut btn_h).cast()),
+                        arg((&raw mut btn_stride).cast()),
+                    ];
+                    ok(
+                        (d.launch)(
+                            k.tex,
+                            (w as u32).div_ceil(16),
+                            (h as u32).div_ceil(16),
+                            1,
+                            16,
+                            16,
+                            1,
+                            0,
+                            0,
+                            args.as_mut_ptr(),
+                            std::ptr::null_mut(),
+                        ),
+                        "fit texture view",
+                    )?;
+                }
+            }
             ok((d.sync)(), "finish fit view")
         }
     }

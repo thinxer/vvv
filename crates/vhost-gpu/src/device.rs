@@ -19,6 +19,7 @@ pub struct DmabufInfo {
     pub stride: u32,
     pub offset: u32,
     pub modifier: u64,
+    pub opaque_size: Option<u64>,
 }
 
 pub trait DisplaySink {
@@ -875,6 +876,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
                 stride: cmd.strides[0],
                 offset: cmd.offsets[0],
                 modifier: 0,
+                opaque_size: None,
             });
         } else {
             return GpuReply::Err(VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID);
@@ -912,8 +914,29 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
             .backend
             .export_blob(res_id)
             .map_err(|_| VIRTIO_GPU_RESP_ERR_UNSPEC)?;
-        if fd_type != BlobFdType::Dmabuf {
-            return Ok(Err(readback_fd_bgrx(fd.as_fd(), &info)?));
+        let mut import_info = info;
+        match fd_type {
+            BlobFdType::Dmabuf => {
+                import_info.opaque_size = None;
+            }
+            BlobFdType::Opaque => {
+                let alloc_size = self
+                    .backend
+                    .blob_alloc_size(res_id)
+                    .or_else(|| match self.resources.get(&res_id) {
+                        Some(Resource::Blob(b)) => Some(b.size),
+                        _ => None,
+                    })
+                    .unwrap_or(0);
+                if alloc_size == 0 {
+                    eprintln!("vhost-gpu: OPAQUE blob res={res_id} has zero allocation size");
+                    return Err(VIRTIO_GPU_RESP_ERR_UNSPEC);
+                }
+                import_info.opaque_size = Some(alloc_size);
+            }
+            BlobFdType::Shm => {
+                return Ok(Err(readback_fd_bgrx(fd.as_fd(), &info)?));
+            }
         }
         let old_id = match self.resources.get_mut(&res_id) {
             Some(Resource::Blob(b)) => b.imported.take().map(|(id, _)| id),
@@ -924,7 +947,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
         }
         let buf_id = self.next_dmabuf_id;
         self.next_dmabuf_id += 1;
-        if let Err(rc) = sink.import_dmabuf(buf_id, &info, fd.as_fd()) {
+        if let Err(rc) = sink.import_dmabuf(buf_id, &import_info, fd.as_fd()) {
             eprintln!("vhost-gpu: import_dmabuf FAILED res={} err={rc}", res_id);
             return Err(VIRTIO_GPU_RESP_ERR_UNSPEC);
         }
@@ -975,13 +998,17 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
                 sink.frame_shm(0, w, h, pixels);
                 Ok(())
             }
-            Action::PresentExisting { buf_id } => sink
-                .frame_dmabuf(0, buf_id)
-                .map_err(|_| VIRTIO_GPU_RESP_ERR_UNSPEC),
+            Action::PresentExisting { buf_id } => {
+                self.backend.sync_blob(res_id);
+                sink.frame_dmabuf(0, buf_id)
+                    .map_err(|_| VIRTIO_GPU_RESP_ERR_UNSPEC)
+            }
             Action::ImportAndPresent { info } => match self.export_or_import_blob(res_id, info, sink)? {
-                Ok(buf_id) => sink
-                    .frame_dmabuf(0, buf_id)
-                    .map_err(|_| VIRTIO_GPU_RESP_ERR_UNSPEC),
+                Ok(buf_id) => {
+                    self.backend.sync_blob(res_id);
+                    sink.frame_dmabuf(0, buf_id)
+                        .map_err(|_| VIRTIO_GPU_RESP_ERR_UNSPEC)
+                }
                 Err(pixels) => {
                     sink.frame_shm(0, info.width, info.height, pixels);
                     Ok(())
@@ -991,10 +1018,14 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
     }
 
     fn readback_blob_bgrx(&mut self, res_id: u32, meta: &DmabufInfo) -> Result<Vec<u8>, u32> {
-        let (_, fd) = self
+        let (fd_type, fd) = self
             .backend
             .export_blob(res_id)
             .map_err(|_| VIRTIO_GPU_RESP_ERR_UNSPEC)?;
+        if fd_type == BlobFdType::Opaque {
+            eprintln!("vhost-gpu: cannot CPU-mmap OPAQUE scanout blob res={res_id} in --shm mode");
+            return Err(VIRTIO_GPU_RESP_ERR_UNSPEC);
+        }
         readback_fd_bgrx(fd.as_fd(), meta)
     }
 
@@ -1208,6 +1239,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
             stride: 256,
             offset: 0,
             modifier: 0,
+            opaque_size: None,
         };
 
         let action = match self.resources.get(&res_id) {
@@ -1237,14 +1269,18 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
                 sink.cursor_shm(w, h, &pixels, x, y);
                 Ok(())
             }
-            CursorAction::DmabufExisting(buf_id) => sink
-                .cursor_dmabuf(buf_id, x, y)
-                .map_err(|_| VIRTIO_GPU_RESP_ERR_UNSPEC),
+            CursorAction::DmabufExisting(buf_id) => {
+                self.backend.sync_blob(res_id);
+                sink.cursor_dmabuf(buf_id, x, y)
+                    .map_err(|_| VIRTIO_GPU_RESP_ERR_UNSPEC)
+            }
             CursorAction::DmabufImport => {
                 match self.export_or_import_blob(res_id, cursor_info, sink)? {
-                    Ok(buf_id) => sink
-                        .cursor_dmabuf(buf_id, x, y)
-                        .map_err(|_| VIRTIO_GPU_RESP_ERR_UNSPEC),
+                    Ok(buf_id) => {
+                        self.backend.sync_blob(res_id);
+                        sink.cursor_dmabuf(buf_id, x, y)
+                            .map_err(|_| VIRTIO_GPU_RESP_ERR_UNSPEC)
+                    }
                     Err(pixels) => {
                         sink.cursor_shm(64, 64, &pixels, x, y);
                         Ok(())

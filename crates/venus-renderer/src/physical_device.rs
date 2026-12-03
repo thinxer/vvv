@@ -12,6 +12,7 @@ use crate::generated::wire_commands::*;
 use crate::instance::{api_version_cap_minor, VenusInstance, VKR_MAX_API_VERSION};
 use crate::nvidia_quirks;
 use crate::object::{ObjectPayload, ObjectTable};
+use crate::pnext;
 use crate::queue::VenusQueue;
 
 pub struct VenusPhysicalDevice {
@@ -27,7 +28,6 @@ pub struct VenusPhysicalDevice {
     pub khr_external_fence_fd: bool,
     pub ext_external_memory_host: bool,
     pub is_nvidia: bool,
-    pub nv_linear_color_attachment: bool,
     pub memory_properties: VkPhysicalDeviceMemoryProperties,
     pub mem_type_spoof: bool,
     pub host_ptr_props: VkPhysicalDeviceExternalMemoryHostPropertiesEXT,
@@ -59,7 +59,6 @@ impl VenusPhysicalDevice {
         let mut khr_external_fence_fd = false;
         let mut ext_external_memory_host = false;
         let mut khr_portability_subset = false;
-        let mut nv_linear_color_attachment = false;
         let mut advertised_exts: Vec<VkExtensionProperties> = Vec::new();
 
         if let Some(enum_ext) = vk.EnumerateDeviceExtensionProperties {
@@ -78,9 +77,6 @@ impl VenusPhysicalDevice {
                             "VK_EXT_external_memory_dma_buf" => ext_external_memory_dma_buf = true,
                             "VK_KHR_external_fence_fd" => khr_external_fence_fd = true,
                             "VK_EXT_external_memory_host" => ext_external_memory_host = true,
-                            "VK_NV_linear_color_attachment" => {
-                                nv_linear_color_attachment = true;
-                            }
                             "VK_KHR_portability_subset" => khr_portability_subset = true,
                             _ => {}
                         }
@@ -119,14 +115,7 @@ impl VenusPhysicalDevice {
             }
         }
 
-        if nv_linear_color_attachment {
-            nv_linear_color_attachment = nvidia_quirks::probe_nv_linear_color_attachment(&vk, handle);
-        }
-        nvidia_quirks::floor_driver_version_for_dmabuf_wsi(
-            &mut properties,
-            is_nvidia,
-            nv_linear_color_attachment,
-        );
+        nvidia_quirks::floor_driver_version_for_dmabuf_wsi(&mut properties, is_nvidia);
 
         if ext_external_memory_host && !khr_external_memory_fd && !ext_external_memory_dma_buf {
             let mut prop = VkExtensionProperties::default();
@@ -240,7 +229,6 @@ impl VenusPhysicalDevice {
             khr_external_fence_fd,
             ext_external_memory_host,
             is_nvidia,
-            nv_linear_color_attachment,
             memory_properties,
             mem_type_spoof,
             host_ptr_props,
@@ -249,6 +237,11 @@ impl VenusPhysicalDevice {
             queue_family_properties,
             devices: Mutex::new(Vec::new()),
         }
+    }
+
+    #[inline]
+    pub fn nv_optimal_linear_redirect(&self) -> bool {
+        self.is_nvidia && self.is_opaque_fd_export_supported
     }
 
     #[inline]
@@ -532,9 +525,7 @@ pub fn dispatch_get_physical_device_format_properties(
         vn_replace_vkGetPhysicalDeviceFormatProperties_args_handle(args, objects);
         f(args.physicalDevice, args.format, args.pFormatProperties);
         nvidia_quirks::promote_linear_color_attachment(
-            &pd.proc_table,
-            pd.handle,
-            pd.nv_linear_color_attachment,
+            pd.nv_optimal_linear_redirect(),
             args.format,
             &mut *args.pFormatProperties,
             ptr::null_mut(),
@@ -558,9 +549,7 @@ pub fn dispatch_get_physical_device_format_properties2(
         f(args.physicalDevice, args.format, args.pFormatProperties);
         let fp2 = &mut *args.pFormatProperties;
         nvidia_quirks::promote_linear_color_attachment(
-            &pd.proc_table,
-            pd.handle,
-            pd.nv_linear_color_attachment,
+            pd.nv_optimal_linear_redirect(),
             args.format,
             &mut fp2.formatProperties,
             fp2.pNext,
@@ -579,32 +568,30 @@ pub fn dispatch_get_physical_device_image_format_properties(
     let Some(f) = pd.proc_table.GetPhysicalDeviceImageFormatProperties else {
         return Err(());
     };
+    let redirect = pd.nv_optimal_linear_redirect()
+        && args.r#type == VK_IMAGE_TYPE_2D
+        && args.tiling == VK_IMAGE_TILING_LINEAR
+        && (args.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT as u32) != 0
+        && (args.flags & VK_IMAGE_CREATE_DISJOINT_BIT as u32) == 0
+        && nvidia_quirks::linear_redirect_format_bpp(args.format).is_some();
+    let query_tiling = if redirect {
+        VK_IMAGE_TILING_OPTIMAL
+    } else {
+        args.tiling
+    };
     unsafe {
         vn_replace_vkGetPhysicalDeviceImageFormatProperties_args_handle(args, objects);
         args.ret = f(
             args.physicalDevice,
             args.format,
             args.r#type,
-            args.tiling,
+            query_tiling,
             args.usage,
             args.flags,
             args.pImageFormatProperties,
         );
-        if args.ret == VK_ERROR_FORMAT_NOT_SUPPORTED
-            && pd.nv_linear_color_attachment
-            && args.tiling == VK_IMAGE_TILING_LINEAR
-            && (args.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT as u32) != 0
-            && (args.usage & nvidia_quirks::NV_LINEAR_UNSUPPORTED_USAGE_MASK) != 0
-        {
-            args.ret = f(
-                args.physicalDevice,
-                args.format,
-                args.r#type,
-                args.tiling,
-                args.usage & !nvidia_quirks::NV_LINEAR_UNSUPPORTED_USAGE_MASK,
-                args.flags,
-                args.pImageFormatProperties,
-            );
+        if redirect && args.ret == VK_SUCCESS && !args.pImageFormatProperties.is_null() {
+            (*args.pImageFormatProperties).sampleCounts &= VK_SAMPLE_COUNT_1_BIT as u32;
         }
     }
     Ok(())
@@ -622,23 +609,95 @@ pub fn dispatch_get_physical_device_image_format_properties2(
     };
     unsafe {
         vn_replace_vkGetPhysicalDeviceImageFormatProperties2_args_handle(args, objects);
-        args.ret = f(
-            args.physicalDevice,
-            args.pImageFormatInfo,
-            args.pImageFormatProperties,
-        );
-        if args.ret == VK_ERROR_FORMAT_NOT_SUPPORTED
-            && pd.nv_linear_color_attachment
+        let redirect = pd.nv_optimal_linear_redirect()
             && !args.pImageFormatInfo.is_null()
-            && nvidia_quirks::image_format_info_is_linear_mod(&*args.pImageFormatInfo)
+            && (*args.pImageFormatInfo).r#type == VK_IMAGE_TYPE_2D
             && ((*args.pImageFormatInfo).usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT as u32) != 0
-            && ((*args.pImageFormatInfo).usage & nvidia_quirks::NV_LINEAR_UNSUPPORTED_USAGE_MASK) != 0
+            && ((*args.pImageFormatInfo).flags & VK_IMAGE_CREATE_DISJOINT_BIT as u32) == 0
+            && nvidia_quirks::linear_redirect_format_bpp((*args.pImageFormatInfo).format).is_some()
+            && nvidia_quirks::image_format_info_is_linear_mod(&*args.pImageFormatInfo);
+        if !redirect {
+            args.ret = f(
+                args.physicalDevice,
+                args.pImageFormatInfo,
+                args.pImageFormatProperties,
+            );
+            return Ok(());
+        }
+
+        let info = &mut *(args.pImageFormatInfo as *mut VkPhysicalDeviceImageFormatInfo2);
+        let orig_tiling = info.tiling;
+        info.tiling = VK_IMAGE_TILING_OPTIMAL;
+
+        // Unlink VkPhysicalDeviceImageDrmFormatModifierInfoEXT when switching to OPTIMAL.
+        let prev_mod = pnext::find_prev_struct(
+            (info as *mut VkPhysicalDeviceImageFormatInfo2).cast(),
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT,
+        );
+        let mod_ptr = if !prev_mod.is_null() {
+            let p = pnext::pnext_get_next(prev_mod);
+            let next_after = (*(p as *const VkBaseInStructure)).pNext;
+            pnext::pnext_set_next(prev_mod, next_after.cast());
+            p
+        } else {
+            ptr::null()
+        };
+
+        // Translate external handle type DMA_BUF_BIT_EXT -> OPAQUE_FD_BIT for OPTIMAL query.
+        let ext_info = pnext::find_struct(
+            info.pNext,
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
+        ) as *mut VkPhysicalDeviceExternalImageFormatInfo;
+        let mut orig_handle_type: VkExternalMemoryHandleTypeFlagBits = 0;
+        let mut rewrote_dmabuf = false;
+        if !ext_info.is_null()
+            && (*ext_info).handleType == VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT
         {
-            let info = &mut *(args.pImageFormatInfo as *mut VkPhysicalDeviceImageFormatInfo2);
-            let orig_usage = info.usage;
-            info.usage &= !nvidia_quirks::NV_LINEAR_UNSUPPORTED_USAGE_MASK;
-            args.ret = f(args.physicalDevice, info, args.pImageFormatProperties);
-            info.usage = orig_usage;
+            orig_handle_type = (*ext_info).handleType;
+            (*ext_info).handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+            rewrote_dmabuf = true;
+        }
+
+        args.ret = f(args.physicalDevice, info, args.pImageFormatProperties);
+
+        // Restore input structures.
+        if rewrote_dmabuf {
+            (*ext_info).handleType = orig_handle_type;
+        }
+        if !prev_mod.is_null() {
+            pnext::pnext_set_next(prev_mod, mod_ptr);
+        }
+        info.tiling = orig_tiling;
+
+        if args.ret == VK_SUCCESS && !args.pImageFormatProperties.is_null() {
+            (*args.pImageFormatProperties)
+                .imageFormatProperties
+                .sampleCounts &= VK_SAMPLE_COUNT_1_BIT as u32;
+            if rewrote_dmabuf {
+                let ext_props = pnext::find_struct(
+                    (*args.pImageFormatProperties).pNext,
+                    VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,
+                ) as *mut VkExternalImageFormatProperties;
+                if !ext_props.is_null() {
+                    let ep = &mut (*ext_props).externalMemoryProperties;
+                    ep.externalMemoryFeatures |=
+                        VK_EXTERNAL_MEMORY_FEATURE_DEDICATED_ONLY_BIT as u32;
+                    if (ep.exportFromImportedHandleTypes
+                        & VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT as u32)
+                        != 0
+                    {
+                        ep.exportFromImportedHandleTypes |=
+                            VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT as u32;
+                    }
+                    if (ep.compatibleHandleTypes
+                        & VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT as u32)
+                        != 0
+                    {
+                        ep.compatibleHandleTypes |=
+                            VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT as u32;
+                    }
+                }
+            }
         }
     }
     Ok(())

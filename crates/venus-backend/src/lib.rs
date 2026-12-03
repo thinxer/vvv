@@ -100,6 +100,14 @@ pub trait VenusBackend {
         offset: u64,
     ) -> Result<(), i32>;
     fn export_blob(&mut self, res_id: u32) -> Result<(BlobFdType, OwnedFd), i32>;
+    /// Exact Vulkan allocation size for an exported blob when it cannot be queried via `lseek`
+    /// (e.g. dedicated `BlobFdType::Opaque` optimal scanout allocations).
+    fn blob_alloc_size(&self, _res_id: u32) -> Option<u64> {
+        None
+    }
+    /// Wait for host GPU work writing to a scanout blob to finish before presenting it
+    /// to external consumers that cannot wait via `DMA_BUF_IOCTL_EXPORT_SYNC_FILE` (e.g. `Opaque`).
+    fn sync_blob(&mut self, _res_id: u32) {}
     fn get_map_info(&self, res_id: u32) -> Result<u32, i32>;
     fn create_context_fence(
         &mut self,
@@ -197,6 +205,14 @@ impl VenusBackend for Box<dyn VenusBackend + Send> {
 
     fn export_blob(&mut self, res_id: u32) -> Result<(BlobFdType, OwnedFd), i32> {
         (**self).export_blob(res_id)
+    }
+
+    fn blob_alloc_size(&self, res_id: u32) -> Option<u64> {
+        (**self).blob_alloc_size(res_id)
+    }
+
+    fn sync_blob(&mut self, res_id: u32) {
+        (**self).sync_blob(res_id)
     }
 
     fn get_map_info(&self, res_id: u32) -> Result<u32, i32> {

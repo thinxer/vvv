@@ -1,5 +1,5 @@
 //! Reusable device-local NV12 surface and unified 1-pass RGBA/BGRA -> NV12 conversion.
-use crate::{GpuSource, driver::*, overlay::Stamp};
+use crate::{GpuSource, GpuSourceData, driver::*, overlay::Stamp};
 use anyhow::{Result, ensure};
 use std::{ffi::c_void, ptr, sync::OnceLock};
 
@@ -11,15 +11,22 @@ pub enum ColorSpace {
     Bt601Limited = 2,
 }
 
-fn kernel() -> Result<usize> {
-    static KERNEL: OnceLock<Result<usize, String>> = OnceLock::new();
-    KERNEL
+#[derive(Clone, Copy)]
+struct Nv12Kernels {
+    linear: usize,
+    tex: usize,
+}
+
+fn kernels() -> Result<Nv12Kernels> {
+    static KERNELS: OnceLock<Result<Nv12Kernels, String>> = OnceLock::new();
+    KERNELS
         .get_or_init(|| {
             (|| -> Result<_> {
                 let d = driver()?;
                 let _ctx = d.enter()?;
                 let mut module = 0;
                 let mut linear = 0;
+                let mut tex = 0;
                 unsafe {
                     ok(
                         (d.load_module)(&mut module, concat!(include_str!("nv12.ptx"), "\0").as_ptr()),
@@ -29,8 +36,12 @@ fn kernel() -> Result<usize> {
                         (d.function)(&mut linear, module, c"to_nv12_linear".as_ptr().cast()),
                         "find to_nv12_linear kernel",
                     )?;
+                    ok(
+                        (d.function)(&mut tex, module, c"to_nv12_tex".as_ptr().cast()),
+                        "find to_nv12_tex kernel",
+                    )?;
                 }
-                Ok(linear)
+                Ok(Nv12Kernels { linear, tex })
             })()
             .map_err(|e| e.to_string())
         })
@@ -106,9 +117,7 @@ impl Nv12Surface {
             }
         }
 
-        let k_linear = kernel()?;
-        let mut src_ptr = src.ptr;
-        let mut s_pitch = src.pitch as i32;
+        let k = kernels()?;
         let mut dst_ptr = self.ptr;
         let mut dst_pitch = self.pitch as i32;
         let mut dst_width = self.width as i32;
@@ -122,42 +131,85 @@ impl Nv12Surface {
         let d = driver()?;
         let _ctx = d.enter()?;
         let arg = |p: *const c_void| p.cast_mut();
-        let mut args = [
-            arg((&raw mut src_ptr).cast()),
-            arg((&raw mut s_pitch).cast()),
-            arg((&raw mut dst_ptr).cast()),
-            arg((&raw mut dst_pitch).cast()),
-            arg((&raw mut dst_width).cast()),
-            arg((&raw mut dst_height).cast()),
-            arg((&raw mut s_width).cast()),
-            arg((&raw mut s_top).cast()),
-            arg((&raw mut s_rows).cast()),
-            arg((&raw mut is_bgra).cast()),
-            arg((&raw mut color_mode).cast()),
-            arg((&raw mut badge_ptr).cast()),
-            arg((&raw mut bx).cast()),
-            arg((&raw mut by).cast()),
-            arg((&raw mut bw).cast()),
-            arg((&raw mut bh).cast()),
-            arg((&raw mut badge_stride).cast()),
-        ];
         unsafe {
-            ok(
-                (d.launch)(
-                    k_linear,
-                    self.width.div_ceil(32),
-                    self.height.div_ceil(16),
-                    1,
-                    16,
-                    8,
-                    1,
-                    0,
-                    0,
-                    args.as_mut_ptr(),
-                    ptr::null_mut(),
-                ),
-                "convert linear source to NV12",
-            )?;
+            match src.data {
+                GpuSourceData::Linear { ptr, pitch } => {
+                    let mut src_ptr = ptr;
+                    let mut s_pitch = pitch as i32;
+                    let mut args = [
+                        arg((&raw mut src_ptr).cast()),
+                        arg((&raw mut s_pitch).cast()),
+                        arg((&raw mut dst_ptr).cast()),
+                        arg((&raw mut dst_pitch).cast()),
+                        arg((&raw mut dst_width).cast()),
+                        arg((&raw mut dst_height).cast()),
+                        arg((&raw mut s_width).cast()),
+                        arg((&raw mut s_top).cast()),
+                        arg((&raw mut s_rows).cast()),
+                        arg((&raw mut is_bgra).cast()),
+                        arg((&raw mut color_mode).cast()),
+                        arg((&raw mut badge_ptr).cast()),
+                        arg((&raw mut bx).cast()),
+                        arg((&raw mut by).cast()),
+                        arg((&raw mut bw).cast()),
+                        arg((&raw mut bh).cast()),
+                        arg((&raw mut badge_stride).cast()),
+                    ];
+                    ok(
+                        (d.launch)(
+                            k.linear,
+                            self.width.div_ceil(32),
+                            self.height.div_ceil(16),
+                            1,
+                            16,
+                            8,
+                            1,
+                            0,
+                            0,
+                            args.as_mut_ptr(),
+                            ptr::null_mut(),
+                        ),
+                        "convert linear source to NV12",
+                    )?;
+                }
+                GpuSourceData::Texture { tex } => {
+                    let mut src_tex = tex;
+                    let mut args = [
+                        arg((&raw mut src_tex).cast()),
+                        arg((&raw mut dst_ptr).cast()),
+                        arg((&raw mut dst_pitch).cast()),
+                        arg((&raw mut dst_width).cast()),
+                        arg((&raw mut dst_height).cast()),
+                        arg((&raw mut s_width).cast()),
+                        arg((&raw mut s_top).cast()),
+                        arg((&raw mut s_rows).cast()),
+                        arg((&raw mut is_bgra).cast()),
+                        arg((&raw mut color_mode).cast()),
+                        arg((&raw mut badge_ptr).cast()),
+                        arg((&raw mut bx).cast()),
+                        arg((&raw mut by).cast()),
+                        arg((&raw mut bw).cast()),
+                        arg((&raw mut bh).cast()),
+                        arg((&raw mut badge_stride).cast()),
+                    ];
+                    ok(
+                        (d.launch)(
+                            k.tex,
+                            self.width.div_ceil(32),
+                            self.height.div_ceil(16),
+                            1,
+                            16,
+                            8,
+                            1,
+                            0,
+                            0,
+                            args.as_mut_ptr(),
+                            ptr::null_mut(),
+                        ),
+                        "convert texture source to NV12",
+                    )?;
+                }
+            }
             ok((d.sync)(), "finish NV12 conversion")
         }
     }
@@ -274,13 +326,7 @@ mod tests {
         // Fill frame with BGRA red = [0, 0, 255, 255] so BGRX->RGB interprets [B=0, G=0, R=255].
         let bgra = [0u8, 0, 255, 255].repeat((w * h) as usize);
         upload_rgba(&frame, &bgra)?;
-        let src = GpuSource {
-            ptr: frame.device_ptr(),
-            pitch: frame.pitch as u32,
-            width: w,
-            height: h,
-            bgra: true,
-        };
+        let src = GpuSource::linear(frame.device_ptr(), frame.pitch as u32, w, h, true);
         let badge = Stamp::status("Apple", 2);
         let mut surface = Nv12Surface::new(w, h.next_multiple_of(16))?;
         surface.convert(src, 0, ColorSpace::Bt601Limited, Some(&badge))?;
@@ -292,6 +338,113 @@ mod tests {
         assert_eq!(y_plane[207 * w as usize], 81);
         // LowerLeft badge sits at x=12, y=200-32-12=156; blended pixel differs from 81.
         assert_ne!(y_plane[156 * w as usize + 12], 81);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires an NVIDIA GPU and driver"]
+    fn texture_source_matches_linear_for_nv12_and_observer_fit() -> Result<()> {
+        use crate::overlay::{ObserverCanvas, ObserverCursor};
+        let (w, h) = (320u32, 200u32);
+        let mut bgra = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let i = ((y * w + x) * 4) as usize;
+                bgra[i] = (x & 0xff) as u8;
+                bgra[i + 1] = (y & 0xff) as u8;
+                bgra[i + 2] = ((x + y) & 0xff) as u8;
+                bgra[i + 3] = 255;
+            }
+        }
+
+        // Linear reference
+        let frame = Frame::allocate(w, h)?;
+        upload_rgba(&frame, &bgra)?;
+        let linear_src = GpuSource::linear(frame.device_ptr(), frame.pitch as u32, w, h, true);
+
+        // CUarray + CUtexObject source (same texture path used by Vulkan OPAQUE_FD scanouts)
+        let d = driver()?;
+        let _ctx = d.enter()?;
+        let lib = unsafe { libloading::Library::new("libcuda.so.1")? };
+        let array_create = unsafe {
+            *lib.get::<unsafe extern "C" fn(*mut usize, *const Array3dDescriptor) -> i32>(
+                b"cuArray3DCreate_v2",
+            )?
+        };
+        let array_destroy =
+            unsafe { *lib.get::<unsafe extern "C" fn(usize) -> i32>(b"cuArrayDestroy")? };
+        let desc = Array3dDescriptor {
+            width: w as usize,
+            height: h as usize,
+            depth: 0,
+            format: CU_AD_FORMAT_UNSIGNED_INT8,
+            num_channels: 4,
+            flags: 0,
+            _pad: 0,
+        };
+        let mut array = 0usize;
+        unsafe { ok(array_create(&mut array, &desc), "create test CUarray")? };
+        let copy_to_array = Copy2D {
+            src: CopySide {
+                kind: 1,
+                host: bgra.as_ptr() as usize,
+                pitch: w as usize * 4,
+                ..Default::default()
+            },
+            dst: CopySide {
+                kind: CU_MEMORYTYPE_ARRAY,
+                array,
+                ..Default::default()
+            },
+            width: w as usize * 4,
+            height: h as usize,
+        };
+        unsafe { ok((d.copy)(&copy_to_array), "upload BGRA to CUarray")? };
+        let rdesc = ResourceDesc {
+            res_type: CU_RESOURCE_TYPE_ARRAY,
+            array,
+            ..Default::default()
+        };
+        let tdesc = TextureDesc {
+            address_mode: [CU_TR_ADDRESS_MODE_CLAMP; 3],
+            filter_mode: CU_TR_FILTER_MODE_POINT,
+            flags: CU_TRSF_READ_AS_INTEGER,
+            ..Default::default()
+        };
+        let mut tex = 0u64;
+        unsafe {
+            ok(
+                (d.tex_create)(&mut tex, &rdesc, &tdesc, ptr::null()),
+                "create test CUtexObject",
+            )?
+        };
+        let tex_src = GpuSource::texture(tex, w, h, true);
+
+        let badge = Stamp::status("Apple", 2);
+        let mut nv12_lin = Nv12Surface::new(w, h.next_multiple_of(16))?;
+        let mut nv12_tex = Nv12Surface::new(w, h.next_multiple_of(16))?;
+        nv12_lin.convert(linear_src, 0, ColorSpace::Bt709Limited, Some(&badge))?;
+        nv12_tex.convert(tex_src, 0, ColorSpace::Bt709Limited, Some(&badge))?;
+        assert_eq!(download_nv12(&nv12_lin)?, download_nv12(&nv12_tex)?);
+
+        let cursor = ObserverCursor {
+            position: (80, 60),
+            hotspot: (2, 2),
+            width: 4,
+            height: 4,
+            serial: 1,
+            pixels: vec![0x80ff_0000; 16].into(),
+        };
+        let mut canvas_lin = ObserverCanvas::new(160, 240)?;
+        let mut canvas_tex = ObserverCanvas::new(160, 240)?;
+        canvas_lin.fit(linear_src, Some(&badge), Some(&cursor))?;
+        canvas_tex.fit(tex_src, Some(&badge), Some(&cursor))?;
+        assert_eq!(canvas_lin.read_bgra()?, canvas_tex.read_bgra()?);
+
+        unsafe {
+            (d.tex_destroy)(tex);
+            array_destroy(array);
+        }
         Ok(())
     }
 }

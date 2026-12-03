@@ -2,9 +2,9 @@
 use crate::{
     Dmabuf,
     protocol::{
-        self, InputDevice, TAG_CURSOR_DMABUF, TAG_CURSOR_HIDE, TAG_CURSOR_SHM, TAG_DESTROY_DMABUF,
-        TAG_DISPLAY_CONFIG, TAG_IMPORT_DMABUF, TAG_PRESENT, TAG_SCANOUT_REMOVED, TAG_SHM_FRAME,
-        decode_i32, decode_u32, decode_u64,
+        self, IMPORT_FLAG_OPAQUE_OPTIMAL, InputDevice, TAG_CURSOR_DMABUF, TAG_CURSOR_HIDE,
+        TAG_CURSOR_SHM, TAG_DESTROY_DMABUF, TAG_DISPLAY_CONFIG, TAG_IMPORT_DMABUF, TAG_PRESENT,
+        TAG_SCANOUT_REMOVED, TAG_SHM_FRAME, decode_i32, decode_u32, decode_u64,
     },
 };
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -145,20 +145,33 @@ impl BridgeClient {
             Err(rustix::io::Errno::INTR) => return Ok(None),
             Err(err) => return Err(err.into()),
         }
-        let Some((tag, _flags, payload, fd)) = protocol::read_frame(self.stream.as_fd())? else {
+        let Some((tag, flags, payload, fd)) = protocol::read_frame(self.stream.as_fd())? else {
             return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
         };
-        Ok(Some(decode_event(tag, payload, fd)?))
+        Ok(Some(decode_event(tag, flags, payload, fd)?))
     }
 }
 
-fn decode_event(tag: u8, payload: Vec<u8>, fd: Option<OwnedFd>) -> io::Result<BridgeEvent> {
+fn decode_event(
+    tag: u8,
+    flags: u8,
+    payload: Vec<u8>,
+    fd: Option<OwnedFd>,
+) -> io::Result<BridgeEvent> {
     let invalid = |msg: &str| io::Error::new(io::ErrorKind::InvalidData, msg);
     match tag {
         TAG_IMPORT_DMABUF => {
-            if payload.len() != 36 {
-                return Err(invalid("bad ImportDmabuf payload size"));
-            }
+            let opaque_size = match (flags, payload.len()) {
+                (0, 36) => None,
+                (IMPORT_FLAG_OPAQUE_OPTIMAL, 44) => {
+                    let sz = decode_u64(&payload[36..44]);
+                    if sz == 0 {
+                        return Err(invalid("ImportDmabuf opaque allocation size must be > 0"));
+                    }
+                    Some(sz)
+                }
+                _ => return Err(invalid("bad ImportDmabuf flags or payload size")),
+            };
             let fd = fd.ok_or_else(|| invalid("ImportDmabuf missing FD"))?;
             Ok(BridgeEvent::ImportDmabuf {
                 buf_id: decode_u64(&payload[0..8]),
@@ -169,6 +182,7 @@ fn decode_event(tag: u8, payload: Vec<u8>, fd: Option<OwnedFd>) -> io::Result<Br
                     stride: decode_u32(&payload[20..24]),
                     offset: decode_u32(&payload[24..28]),
                     modifier: decode_u64(&payload[28..36]),
+                    opaque_size,
                 },
                 fd,
             })
@@ -292,7 +306,7 @@ mod tests {
             v16.extend_from_slice(&n.to_le_bytes());
         }
         assert!(matches!(
-            decode_event(TAG_DISPLAY_CONFIG, v16, None).unwrap(),
+            decode_event(TAG_DISPLAY_CONFIG, 0, v16, None).unwrap(),
             BridgeEvent::DisplayConfig {
                 width: 1920,
                 height: 1080,
@@ -305,7 +319,7 @@ mod tests {
             v12.extend_from_slice(&n.to_le_bytes());
         }
         assert!(matches!(
-            decode_event(TAG_DISPLAY_CONFIG, v12, None).unwrap(),
+            decode_event(TAG_DISPLAY_CONFIG, 0, v12, None).unwrap(),
             BridgeEvent::DisplayConfig {
                 width: 1280,
                 height: 720,

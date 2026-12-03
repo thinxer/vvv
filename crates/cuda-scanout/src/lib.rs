@@ -9,17 +9,42 @@ pub use driver::alloc_stats;
 use driver::*;
 pub use nv12::{ColorSpace, Nv12Surface};
 
-/// Linear GPU-resident source image accepted by `to_nv12` and `fit` kernels.
+/// Backing storage for a GPU-resident source image accepted by `to_nv12` and `fit` kernels.
+#[derive(Clone, Copy, Debug)]
+pub enum GpuSourceData {
+    Linear { ptr: u64, pitch: u32 },
+    Texture { tex: u64 },
+}
+
+/// GPU-resident source image (pitch-linear device memory or block-linear `CUtexObject`)
+/// accepted by `to_nv12` and `fit` kernels.
 #[derive(Clone, Copy, Debug)]
 pub struct GpuSource {
-    pub ptr: u64,
-    pub pitch: u32,
+    pub data: GpuSourceData,
     pub width: u32,
     pub height: u32,
     pub bgra: bool,
 }
 
 impl GpuSource {
+    pub fn linear(ptr: u64, pitch: u32, width: u32, height: u32, bgra: bool) -> Self {
+        Self {
+            data: GpuSourceData::Linear { ptr, pitch },
+            width,
+            height,
+            bgra,
+        }
+    }
+
+    pub fn texture(tex: u64, width: u32, height: u32, bgra: bool) -> Self {
+        Self {
+            data: GpuSourceData::Texture { tex },
+            width,
+            height,
+            bgra,
+        }
+    }
+
     pub fn width(self) -> u32 {
         self.width
     }
@@ -46,13 +71,13 @@ impl Frame {
     }
 
     pub fn gpu_source(&self) -> GpuSource {
-        GpuSource {
-            ptr: self.ptr,
-            pitch: self.pitch as u32,
-            width: self.width.into(),
-            height: self.height.into(),
-            bgra: false,
-        }
+        GpuSource::linear(
+            self.ptr,
+            self.pitch as u32,
+            self.width.into(),
+            self.height.into(),
+            false,
+        )
     }
 
     pub fn allocate(w: u32, h: u32) -> Result<Self> {

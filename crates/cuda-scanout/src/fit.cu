@@ -9,8 +9,17 @@ struct LinearFetch {
     }
 };
 
+struct TexFetch {
+    cudaTextureObject_t tex;
+
+    __device__ __forceinline__ uchar4 read(int x, int y) const {
+        return tex2D<uchar4>(tex, (float)x, (float)y);
+    }
+};
+
+template <typename Fetch>
 __device__ __forceinline__ uchar4 sample_guest_px(
-    const LinearFetch &fetch,
+    const Fetch &fetch,
     int sx,
     int sy,
     int src_bgra,
@@ -34,8 +43,9 @@ __device__ __forceinline__ uchar4 sample_guest_px(
     return make_uchar4((unsigned char)r, (unsigned char)g, (unsigned char)b, 255);
 }
 
+template <typename Fetch>
 __device__ __forceinline__ void fit_impl(
-    const LinearFetch &fetch,
+    const Fetch &fetch,
     int sw,
     int sh,
     int src_bgra,
@@ -140,6 +150,44 @@ extern "C" __global__ void fit_linear(
     int btn_h,
     int btn_stride) {
     LinearFetch fetch{src, src_stride};
+    fit_impl(
+        fetch, sw, sh, src_bgra, dst, dst_pitch_px, w, h, left, top, fw, fh,
+        badge, bx, by, bw, bh, badge_stride,
+        cursor, cx, cy, cw, ch,
+        button, btn_x, btn_y, btn_w, btn_h, btn_stride);
+}
+
+extern "C" __global__ void fit_tex(
+    cudaTextureObject_t tex,
+    int sw,
+    int sh,
+    int src_bgra,
+    uchar4 *dst,
+    int dst_pitch_px,
+    int w,
+    int h,
+    int left,
+    int top,
+    int fw,
+    int fh,
+    const uchar4 *badge,
+    int bx,
+    int by,
+    int bw,
+    int bh,
+    int badge_stride,
+    const uchar4 *cursor,
+    int cx,
+    int cy,
+    int cw,
+    int ch,
+    const uchar4 *button,
+    int btn_x,
+    int btn_y,
+    int btn_w,
+    int btn_h,
+    int btn_stride) {
+    TexFetch fetch{tex};
     fit_impl(
         fetch, sw, sh, src_bgra, dst, dst_pitch_px, w, h, left, top, fw, fh,
         badge, bx, by, bw, bh, badge_stride,

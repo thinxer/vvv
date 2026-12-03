@@ -35,28 +35,51 @@ impl GuestCapture {
                 let Some(importer) = self.dmabuf.as_mut() else {
                     return Ok(());
                 };
-                importer
-                    .import(
-                        buf_id,
-                        File::from(fd),
-                        dmabuf.width,
-                        dmabuf.height,
-                        dmabuf.fourcc,
-                        dmabuf.stride,
-                        dmabuf.offset,
-                        dmabuf.modifier,
-                    )
-                    .context("DMA-BUF import failed")?;
+                if let Some(alloc_size) = dmabuf.opaque_size {
+                    importer
+                        .import_opaque(
+                            buf_id,
+                            File::from(fd),
+                            dmabuf.width,
+                            dmabuf.height,
+                            dmabuf.fourcc,
+                            alloc_size,
+                        )
+                        .context("Vulkan OPAQUE_FD scanout import failed")?;
+                } else {
+                    importer
+                        .import(
+                            buf_id,
+                            File::from(fd),
+                            dmabuf.width,
+                            dmabuf.height,
+                            dmabuf.fourcc,
+                            dmabuf.stride,
+                            dmabuf.offset,
+                            dmabuf.modifier,
+                        )
+                        .context("DMA-BUF import failed")?;
+                }
                 if !self.dmabuf_logged {
                     self.dmabuf_logged = true;
                     let fourcc = dmabuf.fourcc.to_le_bytes();
-                    tracing::info!(
-                        width = dmabuf.width,
-                        height = dmabuf.height,
-                        fourcc = %String::from_utf8_lossy(&fourcc),
-                        modifier = format_args!("{:#x}", dmabuf.modifier),
-                        "imported GPU DMA-BUF scanout into CUDA"
-                    );
+                    if let Some(alloc_size) = dmabuf.opaque_size {
+                        tracing::info!(
+                            width = dmabuf.width,
+                            height = dmabuf.height,
+                            fourcc = %String::from_utf8_lossy(&fourcc),
+                            alloc_size,
+                            "imported GPU optimal OPAQUE_FD scanout into CUDA"
+                        );
+                    } else {
+                        tracing::info!(
+                            width = dmabuf.width,
+                            height = dmabuf.height,
+                            fourcc = %String::from_utf8_lossy(&fourcc),
+                            modifier = format_args!("{:#x}", dmabuf.modifier),
+                            "imported GPU DMA-BUF scanout into CUDA"
+                        );
+                    }
                 }
             }
             BridgeEvent::DestroyDmabuf { buf_id } => {

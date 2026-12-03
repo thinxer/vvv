@@ -10,7 +10,15 @@ use std::{
     },
 };
 
+pub const CU_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD: u32 = 1;
 pub const CU_EXTERNAL_MEMORY_HANDLE_TYPE_DMABUF_FD: u32 = 9;
+pub const CUDA_EXTERNAL_MEMORY_DEDICATED: u32 = 1;
+pub const CU_AD_FORMAT_UNSIGNED_INT8: u32 = 1;
+pub const CU_MEMORYTYPE_ARRAY: u32 = 3;
+pub const CU_RESOURCE_TYPE_ARRAY: u32 = 0;
+pub const CU_TR_ADDRESS_MODE_CLAMP: u32 = 1;
+pub const CU_TR_FILTER_MODE_POINT: u32 = 0;
+pub const CU_TRSF_READ_AS_INTEGER: u32 = 1;
 
 #[repr(C)]
 #[derive(Default)]
@@ -52,6 +60,54 @@ pub struct ExternalMemoryBufferDesc {
     pub reserved: [u32; 16],
 }
 
+#[repr(C)]
+#[derive(Default)]
+pub struct Array3dDescriptor {
+    pub width: usize,
+    pub height: usize,
+    pub depth: usize,
+    pub format: u32,
+    pub num_channels: u32,
+    pub flags: u32,
+    pub _pad: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct ExternalMemoryMipmappedArrayDesc {
+    pub offset: u64,
+    pub array_desc: Array3dDescriptor,
+    pub num_levels: u32,
+    pub reserved: [u32; 16],
+    pub _pad: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct ResourceDesc {
+    pub res_type: u32,
+    pub _pad0: u32,
+    pub array: usize,
+    pub _pad_union: [u64; 15],
+    pub flags: u32,
+    pub _pad1: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct TextureDesc {
+    pub address_mode: [u32; 3],
+    pub filter_mode: u32,
+    pub flags: u32,
+    pub max_anisotropy: u32,
+    pub mipmap_filter_mode: u32,
+    pub mipmap_level_bias: f32,
+    pub min_mipmap_level_clamp: f32,
+    pub max_mipmap_level_clamp: f32,
+    pub border_color: [f32; 4],
+    pub reserved: [i32; 12],
+}
+
 const _: () = {
     assert!(size_of::<ExternalMemoryHandleDesc>() == 104);
     assert!(offset_of!(ExternalMemoryHandleDesc, fd) == 8);
@@ -62,6 +118,24 @@ const _: () = {
     assert!(offset_of!(ExternalMemoryBufferDesc, size) == 8);
     assert!(offset_of!(ExternalMemoryBufferDesc, flags) == 16);
     assert!(offset_of!(ExternalMemoryBufferDesc, reserved) == 20);
+    assert!(size_of::<Array3dDescriptor>() == 40);
+    assert!(offset_of!(Array3dDescriptor, height) == 8);
+    assert!(offset_of!(Array3dDescriptor, depth) == 16);
+    assert!(offset_of!(Array3dDescriptor, format) == 24);
+    assert!(offset_of!(Array3dDescriptor, num_channels) == 28);
+    assert!(offset_of!(Array3dDescriptor, flags) == 32);
+    assert!(size_of::<ExternalMemoryMipmappedArrayDesc>() == 120);
+    assert!(offset_of!(ExternalMemoryMipmappedArrayDesc, array_desc) == 8);
+    assert!(offset_of!(ExternalMemoryMipmappedArrayDesc, num_levels) == 48);
+    assert!(offset_of!(ExternalMemoryMipmappedArrayDesc, reserved) == 52);
+    assert!(size_of::<ResourceDesc>() == 144);
+    assert!(offset_of!(ResourceDesc, array) == 8);
+    assert!(offset_of!(ResourceDesc, flags) == 136);
+    assert!(size_of::<TextureDesc>() == 104);
+    assert!(offset_of!(TextureDesc, filter_mode) == 12);
+    assert!(offset_of!(TextureDesc, flags) == 16);
+    assert!(offset_of!(TextureDesc, border_color) == 40);
+    assert!(offset_of!(TextureDesc, reserved) == 56);
 };
 
 macro_rules! driver {
@@ -95,6 +169,11 @@ driver! {
     sync:"cuCtxSynchronize"(),
     import_ext_mem:"cuImportExternalMemory"(*mut usize,*const ExternalMemoryHandleDesc),
     ext_mem_map_buf:"cuExternalMemoryGetMappedBuffer"(*mut u64,usize,*const ExternalMemoryBufferDesc),
+    ext_mem_map_mip_array:"cuExternalMemoryGetMappedMipmappedArray"(*mut usize,usize,*const ExternalMemoryMipmappedArrayDesc),
+    mip_array_get_level:"cuMipmappedArrayGetLevel"(*mut usize,usize,u32),
+    mip_array_destroy:"cuMipmappedArrayDestroy"(usize),
+    tex_create:"cuTexObjectCreate"(*mut u64,*const ResourceDesc,*const TextureDesc,*const c_void),
+    tex_destroy:"cuTexObjectDestroy"(u64),
     destroy_ext_mem:"cuDestroyExternalMemory"(usize),
     load_module:"cuModuleLoadData"(*mut usize,*const u8),
     function:"cuModuleGetFunction"(*mut usize,usize,*const u8),

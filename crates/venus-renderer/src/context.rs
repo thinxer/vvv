@@ -222,7 +222,16 @@ impl VenusContext {
         blob_id: u64,
         blob_size: u64,
         blob_flags: u32,
-    ) -> Result<(BlobFdType, std::os::fd::OwnedFd, u32), i32> {
+    ) -> Result<
+        (
+            BlobFdType,
+            std::os::fd::OwnedFd,
+            u32,
+            Option<u64>,
+            Option<std::sync::Weak<device::VenusDevice>>,
+        ),
+        i32,
+    > {
         if blob_id == 0 && blob_flags == VIRGL_RENDERER_BLOB_FLAG_USE_MAPPABLE {
             let ps = page_size() as u64;
             let alloc_size = align_up_u64(blob_size, ps) as usize;
@@ -236,7 +245,13 @@ impl VenusContext {
             if prev.is_some() {
                 return Err(-libc::EINVAL);
             }
-            return Ok((BlobFdType::Shm, fd, VIRGL_RENDERER_MAP_CACHE_CACHED));
+            return Ok((
+                BlobFdType::Shm,
+                fd,
+                VIRGL_RENDERER_MAP_CACHE_CACHED,
+                None,
+                None,
+            ));
         }
 
         let Some(mem) = self.objects.get_device_memory(blob_id) else {
@@ -248,13 +263,14 @@ impl VenusContext {
             Arc::new(ContextResource::Fd {
                 fd: dup,
                 fd_type,
-                size: blob_size,
+                size: mem.alloc_size.max(blob_size),
             })
         } else {
             Arc::new(ContextResource::Empty { size: blob_size })
         };
         self.resources.write().unwrap().insert(res_id, ctx_res);
-        Ok((fd_type, blob_fd, map_info))
+        let sync_dev = (fd_type == BlobFdType::Opaque).then(|| Arc::downgrade(&mem.dev));
+        Ok((fd_type, blob_fd, map_info, Some(mem.alloc_size), sync_dev))
     }
 
     pub fn import_resource_if_absent(
@@ -924,7 +940,6 @@ impl VenusDispatch for ContextDispatcher {
         dispatch_vkCmdBeginQueryIndexedEXT => pass_vkCmdBeginQueryIndexedEXT(Cmd_vkCmdBeginQueryIndexedEXT);
         dispatch_vkCmdBeginRenderPass => pass_vkCmdBeginRenderPass(Cmd_vkCmdBeginRenderPass);
         dispatch_vkCmdBeginRenderPass2 => pass_vkCmdBeginRenderPass2(Cmd_vkCmdBeginRenderPass2);
-        dispatch_vkCmdBeginRendering => pass_vkCmdBeginRendering(Cmd_vkCmdBeginRendering);
         dispatch_vkCmdBeginTransformFeedbackEXT => pass_vkCmdBeginTransformFeedbackEXT(Cmd_vkCmdBeginTransformFeedbackEXT);
         dispatch_vkCmdBindDescriptorSets => pass_vkCmdBindDescriptorSets(Cmd_vkCmdBindDescriptorSets);
         dispatch_vkCmdBindDescriptorSets2 => pass_vkCmdBindDescriptorSets2(Cmd_vkCmdBindDescriptorSets2);
@@ -975,8 +990,6 @@ impl VenusDispatch for ContextDispatcher {
         dispatch_vkCmdEndQueryIndexedEXT => pass_vkCmdEndQueryIndexedEXT(Cmd_vkCmdEndQueryIndexedEXT);
         dispatch_vkCmdEndRenderPass => pass_vkCmdEndRenderPass(Cmd_vkCmdEndRenderPass);
         dispatch_vkCmdEndRenderPass2 => pass_vkCmdEndRenderPass2(Cmd_vkCmdEndRenderPass2);
-        dispatch_vkCmdEndRendering => pass_vkCmdEndRendering(Cmd_vkCmdEndRendering);
-        dispatch_vkCmdEndRendering2KHR => pass_vkCmdEndRendering2KHR(Cmd_vkCmdEndRendering2KHR);
         dispatch_vkCmdEndTransformFeedbackEXT => pass_vkCmdEndTransformFeedbackEXT(Cmd_vkCmdEndTransformFeedbackEXT);
         dispatch_vkCmdExecuteCommands => pass_vkCmdExecuteCommands(Cmd_vkCmdExecuteCommands);
         dispatch_vkCmdFillBuffer => pass_vkCmdFillBuffer(Cmd_vkCmdFillBuffer);
@@ -1108,17 +1121,16 @@ impl VenusDispatch for ContextDispatcher {
         dispatch_vkGetDeviceAccelerationStructureCompatibilityKHR => pass_vkGetDeviceAccelerationStructureCompatibilityKHR(Cmd_vkGetDeviceAccelerationStructureCompatibilityKHR);
         dispatch_vkGetDeviceGroupPeerMemoryFeatures => pass_vkGetDeviceGroupPeerMemoryFeatures(Cmd_vkGetDeviceGroupPeerMemoryFeatures);
         dispatch_vkGetDeviceImageSparseMemoryRequirements => pass_vkGetDeviceImageSparseMemoryRequirements(Cmd_vkGetDeviceImageSparseMemoryRequirements);
-        dispatch_vkGetDeviceImageSubresourceLayout => pass_vkGetDeviceImageSubresourceLayout(Cmd_vkGetDeviceImageSubresourceLayout);
         dispatch_vkGetDeviceMemoryCommitment => pass_vkGetDeviceMemoryCommitment(Cmd_vkGetDeviceMemoryCommitment);
         dispatch_vkGetDeviceMemoryOpaqueCaptureAddress => pass_vkGetDeviceMemoryOpaqueCaptureAddress(Cmd_vkGetDeviceMemoryOpaqueCaptureAddress);
         dispatch_vkGetEventStatus => pass_vkGetEventStatus(Cmd_vkGetEventStatus);
         dispatch_vkGetFenceStatus => pass_vkGetFenceStatus(Cmd_vkGetFenceStatus);
-        dispatch_vkGetImageDrmFormatModifierPropertiesEXT => pass_vkGetImageDrmFormatModifierPropertiesEXT(Cmd_vkGetImageDrmFormatModifierPropertiesEXT);
         dispatch_vkGetImageOpaqueCaptureDataEXT => pass_vkGetImageOpaqueCaptureDataEXT(Cmd_vkGetImageOpaqueCaptureDataEXT);
         dispatch_vkGetImageSparseMemoryRequirements => pass_vkGetImageSparseMemoryRequirements(Cmd_vkGetImageSparseMemoryRequirements);
         dispatch_vkGetImageSparseMemoryRequirements2 => pass_vkGetImageSparseMemoryRequirements2(Cmd_vkGetImageSparseMemoryRequirements2);
-        dispatch_vkGetImageSubresourceLayout => pass_vkGetImageSubresourceLayout(Cmd_vkGetImageSubresourceLayout);
-        dispatch_vkGetImageSubresourceLayout2 => pass_vkGetImageSubresourceLayout2(Cmd_vkGetImageSubresourceLayout2);
+        dispatch_vkCmdBeginRendering => pass_vkCmdBeginRendering(Cmd_vkCmdBeginRendering);
+        dispatch_vkCmdEndRendering => pass_vkCmdEndRendering(Cmd_vkCmdEndRendering);
+        dispatch_vkCmdEndRendering2KHR => pass_vkCmdEndRendering2KHR(Cmd_vkCmdEndRendering2KHR);
         dispatch_vkGetPhysicalDeviceCalibrateableTimeDomainsKHR => pass_vkGetPhysicalDeviceCalibrateableTimeDomainsKHR(Cmd_vkGetPhysicalDeviceCalibrateableTimeDomainsKHR);
         dispatch_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR => pass_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR(Cmd_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR);
         dispatch_vkGetPhysicalDeviceDescriptorSizeEXT => pass_vkGetPhysicalDeviceDescriptorSizeEXT(Cmd_vkGetPhysicalDeviceDescriptorSizeEXT);
@@ -1240,6 +1252,38 @@ impl VenusDispatch for ContextDispatcher {
             pool.clear_all_slabs();
         }
         crate::generated::passthrough::pass_vkResetCommandPool(self, &self.ctx.objects, args);
+    }
+
+    fn dispatch_vkGetImageSubresourceLayout(&mut self, args: &mut Cmd_vkGetImageSubresourceLayout) {
+        if device::dispatch_get_image_subresource_layout(&self.ctx.objects, args).is_err() {
+            self.ctx.set_fatal();
+        }
+    }
+    fn dispatch_vkGetImageSubresourceLayout2(
+        &mut self,
+        args: &mut Cmd_vkGetImageSubresourceLayout2,
+    ) {
+        if device::dispatch_get_image_subresource_layout2(&self.ctx.objects, args).is_err() {
+            self.ctx.set_fatal();
+        }
+    }
+    fn dispatch_vkGetDeviceImageSubresourceLayout(
+        &mut self,
+        args: &mut Cmd_vkGetDeviceImageSubresourceLayout,
+    ) {
+        if device::dispatch_get_device_image_subresource_layout(&self.ctx.objects, args).is_err() {
+            self.ctx.set_fatal();
+        }
+    }
+    fn dispatch_vkGetImageDrmFormatModifierPropertiesEXT(
+        &mut self,
+        args: &mut Cmd_vkGetImageDrmFormatModifierPropertiesEXT,
+    ) {
+        if device::dispatch_get_image_drm_format_modifier_properties_ext(&self.ctx.objects, args)
+            .is_err()
+        {
+            self.ctx.set_fatal();
+        }
     }
 
     fn dispatch_vkCmdBeginVideoCodingKHR(

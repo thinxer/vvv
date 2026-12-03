@@ -9,6 +9,14 @@ struct LinearFetch {
     }
 };
 
+struct TexFetch {
+    cudaTextureObject_t tex;
+
+    __device__ __forceinline__ uchar4 read(int x, int y) const {
+        return tex2D<uchar4>(tex, (float)x, (float)y);
+    }
+};
+
 struct YuvCoeffs {
     int yr, yg, yb;
     int ur, ug, ub;
@@ -27,8 +35,9 @@ __device__ __forceinline__ YuvCoeffs load_coeffs(int color_mode) {
     return YuvCoeffs{11966, 40254, 4064, -6596, -22189, 28784, 28784, -26145, -2639, 16};
 }
 
+template <typename Fetch>
 __device__ __forceinline__ void sample_rgb(
-    const LinearFetch &fetch,
+    const Fetch &fetch,
     int sx,
     int sy,
     int is_bgra,
@@ -58,8 +67,9 @@ __device__ __forceinline__ unsigned char clamp_u8(int v) {
     return (unsigned char)min(max(v, 0), 255);
 }
 
+template <typename Fetch>
 __device__ __forceinline__ void to_nv12_impl(
-    const LinearFetch &fetch,
+    const Fetch &fetch,
     unsigned char *dst,
     int dst_pitch,
     int dst_width,
@@ -163,6 +173,29 @@ extern "C" __global__ void to_nv12_linear(
     int bh,
     int badge_stride) {
     LinearFetch fetch{src, src_stride};
+    to_nv12_impl(
+        fetch, dst, dst_pitch, dst_width, dst_height, src_width, src_top, src_rows,
+        is_bgra, color_mode, badge, bx, by, bw, bh, badge_stride);
+}
+
+extern "C" __global__ void to_nv12_tex(
+    cudaTextureObject_t tex,
+    unsigned char *dst,
+    int dst_pitch,
+    int dst_width,
+    int dst_height,
+    int src_width,
+    int src_top,
+    int src_rows,
+    int is_bgra,
+    int color_mode,
+    const uchar4 *badge,
+    int bx,
+    int by,
+    int bw,
+    int bh,
+    int badge_stride) {
+    TexFetch fetch{tex};
     to_nv12_impl(
         fetch, dst, dst_pitch, dst_width, dst_height, src_width, src_top, src_rows,
         is_bgra, color_mode, badge, bx, by, bw, bh, badge_stride);

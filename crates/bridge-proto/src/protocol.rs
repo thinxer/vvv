@@ -13,6 +13,7 @@ pub const MAX_PAYLOAD_LEN: usize = 256 * 1024 * 1024;
 pub const MAX_INPUT_PAYLOAD: usize = 4096;
 
 pub const TAG_IMPORT_DMABUF: u8 = 1;
+pub const IMPORT_FLAG_OPAQUE_OPTIMAL: u8 = 1;
 pub const TAG_DESTROY_DMABUF: u8 = 2;
 pub const TAG_PRESENT: u8 = 3;
 pub const TAG_SCANOUT_REMOVED: u8 = 4;
@@ -77,7 +78,12 @@ impl<F> OutMsg<F> {
 }
 
 pub fn encode_import_dmabuf_with_fd<F>(buf_id: u64, dmabuf: &Dmabuf, fd: F) -> OutMsg<F> {
-    let mut msg = OutMsg::new(TAG_IMPORT_DMABUF, 0, 36, Some(fd));
+    let (flags, payload_len) = if dmabuf.opaque_size.is_some() {
+        (IMPORT_FLAG_OPAQUE_OPTIMAL, 44)
+    } else {
+        (0, 36)
+    };
+    let mut msg = OutMsg::new(TAG_IMPORT_DMABUF, flags, payload_len, Some(fd));
     msg.bytes.extend_from_slice(&buf_id.to_le_bytes());
     msg.bytes.extend_from_slice(&dmabuf.width.to_le_bytes());
     msg.bytes.extend_from_slice(&dmabuf.height.to_le_bytes());
@@ -85,6 +91,9 @@ pub fn encode_import_dmabuf_with_fd<F>(buf_id: u64, dmabuf: &Dmabuf, fd: F) -> O
     msg.bytes.extend_from_slice(&dmabuf.stride.to_le_bytes());
     msg.bytes.extend_from_slice(&dmabuf.offset.to_le_bytes());
     msg.bytes.extend_from_slice(&dmabuf.modifier.to_le_bytes());
+    if let Some(alloc_size) = dmabuf.opaque_size {
+        msg.bytes.extend_from_slice(&alloc_size.to_le_bytes());
+    }
     msg
 }
 
@@ -494,6 +503,7 @@ mod tests {
             stride: 5120,
             offset: 0,
             modifier: 0x0300_0000_00e0_8014,
+            opaque_size: None,
         };
         let dmabuf2 = Dmabuf {
             width: 864,
@@ -502,6 +512,7 @@ mod tests {
             stride: 3456,
             offset: 64,
             modifier: 0,
+            opaque_size: Some(8_847_360),
         };
 
         send_msg_blocking(tx.as_fd(), encode_cursor_hide())?;
@@ -525,8 +536,8 @@ mod tests {
         let (tag, _, p, fd) = read_frame(rx.as_fd())?.unwrap();
         assert_eq!((tag, p.len(), fd.is_none()), (TAG_CURSOR_HIDE, 0, true));
 
-        let (tag, _, p, fd) = read_frame(rx.as_fd())?.unwrap();
-        assert_eq!(tag, TAG_IMPORT_DMABUF);
+        let (tag, flags, p, fd) = read_frame(rx.as_fd())?.unwrap();
+        assert_eq!((tag, flags, p.len()), (TAG_IMPORT_DMABUF, 0, 36));
         assert_eq!(decode_u64(&p[0..8]), 1);
         assert_eq!(decode_u32(&p[8..12]), 1280);
         assert_eq!(decode_u64(&p[28..36]), 0x0300_0000_00e0_8014);
@@ -534,9 +545,13 @@ mod tests {
         std::fs::File::from(fd.unwrap()).read_to_string(&mut buf)?;
         assert_eq!(buf, "fd-one");
 
-        let (tag, _, p, fd) = read_frame(rx.as_fd())?.unwrap();
-        assert_eq!(tag, TAG_IMPORT_DMABUF);
+        let (tag, flags, p, fd) = read_frame(rx.as_fd())?.unwrap();
+        assert_eq!(
+            (tag, flags, p.len()),
+            (TAG_IMPORT_DMABUF, IMPORT_FLAG_OPAQUE_OPTIMAL, 44)
+        );
         assert_eq!(decode_u64(&p[0..8]), 2);
+        assert_eq!(decode_u64(&p[36..44]), 8_847_360);
         let mut buf = String::new();
         std::fs::File::from(fd.unwrap()).read_to_string(&mut buf)?;
         assert_eq!(buf, "fd-two");

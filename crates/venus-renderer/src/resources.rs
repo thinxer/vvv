@@ -5,8 +5,10 @@ use std::ffi::CStr;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::ptr;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 use venus_backend::{BlobFdType, MappedBacking};
+
+use crate::device::VenusDevice;
 
 pub use venus_backend::{
     BLOB_FLAG_USE_CROSS_DEVICE as VIRGL_RENDERER_BLOB_FLAG_USE_CROSS_DEVICE,
@@ -232,10 +234,12 @@ impl ContextResource {
 
 pub struct GlobalResource {
     pub size: u64,
+    pub alloc_size: Option<u64>,
     pub fd_type: Option<BlobFdType>,
     pub fd: Option<OwnedFd>,
     pub map_info: u32,
     pub has_backing: bool,
+    pub sync_dev: Option<Weak<VenusDevice>>,
 }
 
 pub fn fd_type_bit(t: BlobFdType) -> u32 {

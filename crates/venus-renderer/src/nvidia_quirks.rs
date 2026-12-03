@@ -1,23 +1,21 @@
-//! Isolated NVIDIA + Venus workarounds matching `virglrenderer/src/venus/`.
+//! Isolated NVIDIA + Venus workarounds.
 //!
 //! Covers:
 //! 1. `vendorID` remap `0x10de -> 0x1af4` so guest Mesa `vn_wsi_init` preserves DRM node matching.
-//! 2. `VK_NV_linear_color_attachment` probing and linear/modifier-0 format promotion.
-//! 3. Linear / `DRM_FORMAT_MOD_LINEAR` color-attachment usage stripping (`INPUT_ATTACHMENT | ATTACHMENT_FEEDBACK_LOOP_EXT`).
-//! 4. 128-byte aligned row-pitch splice via `VkImageDrmFormatModifierExplicitCreateInfoEXT` for modifier-0 2D images.
-//! 5. `driverVersion` floor to `590.48.01` (`0x938c0040`) for DMA-BUF WSI when `nv_linear_color_attachment` quirks are active.
+//! 2. `driverVersion` floor to `590.48.01` (`0x938c0040`) so guest Mesa enables zero-copy DMA-BUF WSI.
+//! 3. Canonical `VK_IMAGE_TILING_OPTIMAL` + dedicated `OPAQUE_FD` redirection for guest `LINEAR` /
+//!    `DRM_FORMAT_MOD_LINEAR` (`0`) 2D `COLOR_ATTACHMENT` scanout images, avoiding NVIDIA's
+//!    `VK_NV_linear_color_attachment` extension and its Blackwell `Xid 69` linear-color +
+//!    tiled-depth/stencil hardware fault while enabling direct GPU texture scanout to CUDA/NVENC.
+//! 4. Plane-0 explicit-offset shifting for non-disjoint `DRM_FORMAT_MOD_LINEAR` images (NV12 UV plane).
 
 use core::ffi::c_void;
-use std::ptr;
 
 use crate::generated::vk_sys::*;
 use crate::pnext::find_struct;
 
 pub const PCI_VENDOR_ID_NVIDIA: u32 = 0x10de;
 pub const PCI_VENDOR_ID_VIRTIO: u32 = 0x1af4;
-
-pub const NV_LINEAR_UNSUPPORTED_USAGE_MASK: VkImageUsageFlags =
-    (VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT | VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT) as u32;
 
 #[inline]
 pub fn remap_vendor_id(props: &mut VkPhysicalDeviceProperties) {
@@ -32,79 +30,100 @@ pub fn remap_vendor_id(props: &mut VkPhysicalDeviceProperties) {
 /// i.e. 590.48.0.63).
 pub const NV_MIN_DMABUF_WSI_DRIVER_VERSION: u32 = (590 << 22) | (48 << 14) | (1 << 6); // 0x938c0040
 
-/// Raise pre-590.48 NVIDIA `driverVersion` to `590.48.01` when `NV_linear_color_attachment`
-/// quirks are active so guest Mesa enables zero-copy DMA-BUF WSI.
+/// Raise pre-590.48 NVIDIA `driverVersion` to `590.48.01` so guest Mesa enables
+/// zero-copy DMA-BUF WSI on NVIDIA hosts.
 #[inline]
 pub fn floor_driver_version_for_dmabuf_wsi(
     props: &mut VkPhysicalDeviceProperties,
     is_nvidia: bool,
-    nv_linear_color_attachment: bool,
 ) {
-    if is_nvidia
-        && nv_linear_color_attachment
-        && props.driverVersion < NV_MIN_DMABUF_WSI_DRIVER_VERSION
-    {
+    if is_nvidia && props.driverVersion < NV_MIN_DMABUF_WSI_DRIVER_VERSION {
         props.driverVersion = NV_MIN_DMABUF_WSI_DRIVER_VERSION;
     }
 }
 
-pub fn probe_nv_linear_color_attachment(
-    vk: &PhysicalDeviceProcTable,
-    handle: VkPhysicalDevice,
-) -> bool {
-    let Some(get_features2) = vk.GetPhysicalDeviceFeatures2 else {
-        return false;
-    };
-    if vk.GetPhysicalDeviceFormatProperties2.is_none() {
-        return false;
+/// Single-plane uncompressed RGB(A) color formats eligible for canonical
+/// `VK_IMAGE_TILING_OPTIMAL` redirection when requested as `LINEAR` / `mod 0`
+/// `COLOR_ATTACHMENT` on NVIDIA hosts.
+///
+/// Explicitly excludes `R8_UNORM`, `R8G8_UNORM`, multi-plane YCbCr formats (used
+/// by NV12 video decode DMA-BUFs), depth/stencil, and compressed formats.
+#[inline]
+pub fn linear_redirect_format_bpp(format: VkFormat) -> Option<u32> {
+    match format {
+        VK_FORMAT_B8G8R8A8_UNORM
+        | VK_FORMAT_B8G8R8A8_SRGB
+        | VK_FORMAT_R8G8B8A8_UNORM
+        | VK_FORMAT_R8G8B8A8_SRGB
+        | VK_FORMAT_A8B8G8R8_UNORM_PACK32
+        | VK_FORMAT_A8B8G8R8_SRGB_PACK32
+        | VK_FORMAT_A2B10G10R10_UNORM_PACK32
+        | VK_FORMAT_A2R10G10B10_UNORM_PACK32
+        | VK_FORMAT_B10G11R11_UFLOAT_PACK32 => Some(4),
+        VK_FORMAT_R5G6B5_UNORM_PACK16
+        | VK_FORMAT_B5G6R5_UNORM_PACK16
+        | VK_FORMAT_A1R5G5B5_UNORM_PACK16
+        | VK_FORMAT_R4G4B4A4_UNORM_PACK16
+        | VK_FORMAT_B4G4R4A4_UNORM_PACK16 => Some(2),
+        VK_FORMAT_R16G16B16A16_UNORM | VK_FORMAT_R16G16B16A16_SFLOAT => Some(8),
+        _ => None,
     }
-    let mut lin_feat = VkPhysicalDeviceLinearColorAttachmentFeaturesNV {
-        sType: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_LINEAR_COLOR_ATTACHMENT_FEATURES_NV,
-        pNext: ptr::null_mut(),
-        linearColorAttachment: VK_FALSE,
-    };
-    let mut feat2 = VkPhysicalDeviceFeatures2 {
-        sType: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
-        pNext: (&mut lin_feat as *mut VkPhysicalDeviceLinearColorAttachmentFeaturesNV).cast::<c_void>(),
-        features: VkPhysicalDeviceFeatures::default(),
-    };
-    unsafe { get_features2(handle, &mut feat2) };
-    lin_feat.linearColorAttachment == VK_TRUE
 }
 
+/// Metadata retained for a guest `LINEAR` / `mod 0` `COLOR_ATTACHMENT` 2D image
+/// that was redirected to a canonical host `VK_IMAGE_TILING_OPTIMAL` image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NvOptimalRedirectMeta {
+    pub width: u32,
+    pub height: u32,
+    pub bpp: u32,
+    pub row_pitch: u64,
+    pub size: u64,
+}
+
+impl NvOptimalRedirectMeta {
+    pub fn new(width: u32, height: u32, bpp: u32, explicit_row_pitch: Option<u64>) -> Self {
+        let min_row = (width.max(1) as u64).saturating_mul(bpp as u64);
+        let row_pitch = match explicit_row_pitch {
+            Some(p) if p >= min_row => p,
+            _ => (min_row.saturating_add(255)) & !255,
+        };
+        let size = row_pitch.saturating_mul(height.max(1) as u64);
+        Self {
+            width,
+            height,
+            bpp,
+            row_pitch,
+            size,
+        }
+    }
+
+    pub fn synthesized_layout(&self) -> VkSubresourceLayout {
+        VkSubresourceLayout {
+            offset: 0,
+            size: self.size,
+            rowPitch: self.row_pitch,
+            arrayPitch: 0,
+            depthPitch: 0,
+        }
+    }
+}
+
+/// Advertise `COLOR_ATTACHMENT` (and `COLOR_ATTACHMENT_BLEND` when optimal supports it)
+/// on linear / `DRM_FORMAT_MOD_LINEAR` (`0`) tiling for redirectable scanout formats on
+/// NVIDIA hosts without enabling `VK_NV_linear_color_attachment`.
 pub unsafe fn promote_linear_color_attachment(
-    vk: &PhysicalDeviceProcTable,
-    handle: VkPhysicalDevice,
     enabled: bool,
     format: VkFormat,
     fp: &mut VkFormatProperties,
     pnext: *mut c_void,
 ) {
-    if !enabled {
+    if !enabled || linear_redirect_format_bpp(format).is_none() {
         return;
     }
     if (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT as u32) == 0
         || (fp.linearTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT as u32) != 0
     {
-        return;
-    }
-    let Some(get_fp2) = vk.GetPhysicalDeviceFormatProperties2 else {
-        return;
-    };
-    let mut probe_fp3 = VkFormatProperties3 {
-        sType: VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_3,
-        pNext: ptr::null_mut(),
-        linearTilingFeatures: 0,
-        optimalTilingFeatures: 0,
-        bufferFeatures: 0,
-    };
-    let mut probe_fp2 = VkFormatProperties2 {
-        sType: VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2,
-        pNext: (&mut probe_fp3 as *mut VkFormatProperties3).cast::<c_void>(),
-        formatProperties: VkFormatProperties::default(),
-    };
-    unsafe { get_fp2(handle, format, &mut probe_fp2) };
-    if (probe_fp3.linearTilingFeatures & VK_FORMAT_FEATURE_2_LINEAR_COLOR_ATTACHMENT_BIT_NV) == 0 {
         return;
     }
 
@@ -199,42 +218,54 @@ pub unsafe fn image_create_info_is_linear_mod_only(ci: &VkImageCreateInfo) -> bo
     false
 }
 
-pub fn probe_linear_row_pitch(
-    vk: &DeviceProcTable,
-    device: VkDevice,
+/// Decide whether a `VkImageCreateInfo` on an NVIDIA host should be redirected from
+/// `LINEAR` / `DRM_FORMAT_MOD_LINEAR` (`0`) to canonical `VK_IMAGE_TILING_OPTIMAL`.
+pub unsafe fn should_redirect_linear_color_image(
+    enabled: bool,
     ci: &VkImageCreateInfo,
-) -> Option<VkDeviceSize> {
-    let create_image = vk.CreateImage?;
-    let get_layout = vk.GetImageSubresourceLayout?;
-    let destroy_image = vk.DestroyImage?;
-
-    let mut probe_ci = *ci;
-    probe_ci.pNext = ptr::null();
-    probe_ci.flags = 0;
-    probe_ci.tiling = VK_IMAGE_TILING_LINEAR;
-    probe_ci.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT as u32;
-
-    let mut probe_img: VkImage = 0;
-    if unsafe { create_image(device, &probe_ci, ptr::null(), &mut probe_img) } != VK_SUCCESS {
+) -> Option<NvOptimalRedirectMeta> {
+    if !enabled
+        || ci.imageType != VK_IMAGE_TYPE_2D
+        || ci.mipLevels != 1
+        || ci.arrayLayers != 1
+        || ci.samples != VK_SAMPLE_COUNT_1_BIT
+        || (ci.flags & VK_IMAGE_CREATE_DISJOINT_BIT as u32) != 0
+        || (ci.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT as u32) == 0
+    {
         return None;
     }
-
-    let sub = VkImageSubresource {
-        aspectMask: VK_IMAGE_ASPECT_COLOR_BIT as u32,
-        mipLevel: 0,
-        arrayLayer: 0,
-    };
-    let mut lay = VkSubresourceLayout::default();
-    unsafe {
-        get_layout(device, probe_img, &sub, &mut lay);
-        destroy_image(device, probe_img, ptr::null());
+    let bpp = linear_redirect_format_bpp(ci.format)?;
+    if !unsafe { image_create_info_is_linear_mod_only(ci) } {
+        return None;
     }
-
-    if lay.rowPitch == 0 {
-        None
-    } else {
-        Some((lay.rowPitch + 127) & !127)
+    let mut explicit_row_pitch = None;
+    if ci.tiling == VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT {
+        let mod_exp = unsafe {
+            find_struct(
+                ci.pNext,
+                VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
+            ) as *const VkImageDrmFormatModifierExplicitCreateInfoEXT
+        };
+        if !mod_exp.is_null() {
+            let me = unsafe { &*mod_exp };
+            if me.drmFormatModifierPlaneCount != 1 || me.pPlaneLayouts.is_null() {
+                return None;
+            }
+            let plane0 = unsafe { &*me.pPlaneLayouts };
+            if plane0.offset != 0 {
+                return None;
+            }
+            if plane0.rowPitch > 0 {
+                explicit_row_pitch = Some(plane0.rowPitch);
+            }
+        }
     }
+    Some(NvOptimalRedirectMeta::new(
+        ci.extent.width,
+        ci.extent.height,
+        bpp,
+        explicit_row_pitch,
+    ))
 }
 
 /// Find the mutable plane-0 `VkSubresourceLayout` pointer when creating a non-disjoint
@@ -294,6 +325,7 @@ pub fn adjust_mem_reqs_for_omitted_offset(reqs: &mut VkMemoryRequirements, missi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ptr;
 
     #[test]
     fn dmabuf_wsi_driver_version_threshold() {
@@ -305,19 +337,137 @@ mod tests {
             driverVersion: v580,
             ..Default::default()
         };
-        floor_driver_version_for_dmabuf_wsi(&mut props, true, true);
+        floor_driver_version_for_dmabuf_wsi(&mut props, true);
         assert_eq!(props.driverVersion, 0x938c_0040);
 
         let v595 = 595 << 22;
         props.driverVersion = v595;
-        floor_driver_version_for_dmabuf_wsi(&mut props, true, true);
+        floor_driver_version_for_dmabuf_wsi(&mut props, true);
         assert_eq!(props.driverVersion, v595);
 
         props.driverVersion = v580;
-        floor_driver_version_for_dmabuf_wsi(&mut props, false, true);
+        floor_driver_version_for_dmabuf_wsi(&mut props, false);
         assert_eq!(props.driverVersion, v580);
-        floor_driver_version_for_dmabuf_wsi(&mut props, true, false);
-        assert_eq!(props.driverVersion, v580);
+    }
+
+    #[test]
+    fn linear_color_redirect_filters_formats_modifiers_and_synthesizes_layout() {
+        let mods = [0u64];
+        let mod_list = VkImageDrmFormatModifierListCreateInfoEXT {
+            sType: VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
+            pNext: ptr::null(),
+            drmFormatModifierCount: 1,
+            pDrmFormatModifiers: mods.as_ptr(),
+        };
+        let mut ci = VkImageCreateInfo {
+            sType: VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+            pNext: (&mod_list as *const VkImageDrmFormatModifierListCreateInfoEXT).cast(),
+            imageType: VK_IMAGE_TYPE_2D,
+            format: VK_FORMAT_B8G8R8A8_UNORM,
+            extent: VkExtent3D {
+                width: 1920,
+                height: 1080,
+                depth: 1,
+            },
+            mipLevels: 1,
+            arrayLayers: 1,
+            samples: VK_SAMPLE_COUNT_1_BIT,
+            tiling: VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
+            usage: (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT) as u32,
+            ..Default::default()
+        };
+        let meta = unsafe { should_redirect_linear_color_image(true, &ci) }.unwrap();
+        assert_eq!(meta.row_pitch, 7680);
+        assert_eq!(meta.size, 7680 * 1080);
+        assert_eq!(meta.synthesized_layout().offset, 0);
+        assert_eq!(meta.synthesized_layout().rowPitch, 7680);
+
+        // Disabled -> never redirects.
+        assert!(unsafe { should_redirect_linear_color_image(false, &ci) }.is_none());
+
+        // Multi-modifier list including tiled NVIDIA modifier -> do not redirect.
+        let multi_mods = [0x0300_0000_0060_6014u64, 0u64];
+        let multi_list = VkImageDrmFormatModifierListCreateInfoEXT {
+            drmFormatModifierCount: 2,
+            pDrmFormatModifiers: multi_mods.as_ptr(),
+            ..mod_list
+        };
+        ci.pNext = (&multi_list as *const VkImageDrmFormatModifierListCreateInfoEXT).cast();
+        assert!(unsafe { should_redirect_linear_color_image(true, &ci) }.is_none());
+        ci.pNext = (&mod_list as *const VkImageDrmFormatModifierListCreateInfoEXT).cast();
+
+        // NV12 single-plane Y/UV formats (R8/R8G8) are never promoted or redirected.
+        ci.format = VK_FORMAT_R8_UNORM;
+        assert!(unsafe { should_redirect_linear_color_image(true, &ci) }.is_none());
+        ci.format = VK_FORMAT_R8G8_UNORM;
+        assert!(unsafe { should_redirect_linear_color_image(true, &ci) }.is_none());
+        ci.format = VK_FORMAT_B8G8R8A8_UNORM;
+
+        // Without COLOR_ATTACHMENT_BIT -> stays real linear DMA-BUF.
+        ci.usage = VK_IMAGE_USAGE_SAMPLED_BIT as u32;
+        assert!(unsafe { should_redirect_linear_color_image(true, &ci) }.is_none());
+    }
+
+    #[test]
+    fn promote_linear_color_attachment_updates_mod0_and_skips_r8() {
+        let mut mod_props = [
+            VkDrmFormatModifierPropertiesEXT {
+                drmFormatModifier: 0,
+                drmFormatModifierPlaneCount: 1,
+                drmFormatModifierTilingFeatures: VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT as u32,
+            },
+            VkDrmFormatModifierPropertiesEXT {
+                drmFormatModifier: 0x0300_0000_0060_6014,
+                drmFormatModifierPlaneCount: 1,
+                drmFormatModifierTilingFeatures: VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT as u32,
+            },
+        ];
+        let mut mod_list = VkDrmFormatModifierPropertiesListEXT {
+            sType: VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT,
+            pNext: ptr::null_mut(),
+            drmFormatModifierCount: 2,
+            pDrmFormatModifierProperties: mod_props.as_mut_ptr(),
+        };
+        let mut fp = VkFormatProperties {
+            linearTilingFeatures: VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT as u32,
+            optimalTilingFeatures: (VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT
+                | VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT) as u32,
+            bufferFeatures: 0,
+        };
+        unsafe {
+            promote_linear_color_attachment(
+                true,
+                VK_FORMAT_B8G8R8A8_UNORM,
+                &mut fp,
+                (&mut mod_list as *mut VkDrmFormatModifierPropertiesListEXT).cast(),
+            );
+        }
+        assert_ne!(
+            fp.linearTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT as u32,
+            0
+        );
+        assert_ne!(
+            fp.linearTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT as u32,
+            0
+        );
+        assert_ne!(
+            mod_props[0].drmFormatModifierTilingFeatures
+                & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT as u32,
+            0
+        );
+
+        let mut fp_r8 = VkFormatProperties {
+            linearTilingFeatures: VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT as u32,
+            optimalTilingFeatures: VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT as u32,
+            bufferFeatures: 0,
+        };
+        unsafe {
+            promote_linear_color_attachment(true, VK_FORMAT_R8_UNORM, &mut fp_r8, ptr::null_mut());
+        }
+        assert_eq!(
+            fp_r8.linearTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT as u32,
+            0
+        );
     }
 
     #[test]
