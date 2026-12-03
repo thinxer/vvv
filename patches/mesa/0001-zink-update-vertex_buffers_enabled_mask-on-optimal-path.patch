@@ -1,0 +1,97 @@
+Subject: [PATCH] zink: update vertex_buffers_enabled_mask on the optimal VBO path
+
+When both VK_EXT_vertex_input_dynamic_state and VK_EXT_extended_dynamic_state
+are supported, zink selects zink_set_vertex_buffers_optimal() (`optimal = true`).
+Previously, zink_set_vertex_buffers_internal() only updated
+`ctx->gfx_pipeline_state.vertex_buffers_enabled_mask` inside `if (!optimal)`,
+leaving the mask permanently 0 on the optimal path.
+
+Two callers rely on `vertex_buffers_enabled_mask` regardless of whether
+dynamic vertex input state is used:
+
+1. `zink_update_descriptor_refs()` iterates over enabled VBO slots on batch
+   rollover to call `zink_batch_resource_usage_set(ctx->bs, res, ...)`. With
+   `vertex_buffers_enabled_mask == 0`, `util_last_bit(0)` returned 0 and the
+   loop only marked slot 0 (`i < 0 + 1`), skipping all VBO slots >= 1.
+   If a client (e.g. Firefox WebRender at HiDPI scale 2.0) subsequently
+   deleted or orphaned a slot >= 1 VBO while it was still bound in the new
+   batch, `resource_release()` saw completion against the previous batch,
+   skipped `zink_batch_reference_resource()`, and called `vkDestroyBuffer()`
+   before the command buffer referencing it via `vkCmdBindVertexBuffers2()`
+   was even submitted. On Virtio-GPU Venus (where `vkCmdBindVertexBuffers2`
+   is batched until `vkEndCommandBuffer` while `vkDestroyBuffer` executes
+   immediately on the ring), this deterministically triggers a fatal Venus
+   CS error (`read_handle_lookup` miss for the destroyed `VkBuffer`) and
+   crashes Firefox on startup.
+
+2. `zink_rebind_all_buffers()` sets
+   `ctx->vertex_buffers_dirty = ctx->gfx_pipeline_state.vertex_buffers_enabled_mask > 0`,
+   which also evaluated to false on the optimal path.
+
+Fix this by:
+- Always updating `ctx->gfx_pipeline_state.vertex_buffers_enabled_mask` in
+  `zink_set_vertex_buffers_internal()` (and clearing removed bits in
+  `zink_bind_vertex_elements_state()`). When `VK_EXT_vertex_input_dynamic_state`
+  is active, `vertex_buffers_enabled_mask` is excluded from pipeline hashing
+  and comparison (`hash_gfx_input_dynamic` / `DYNAMIC_STATE >=
+  ZINK_PIPELINE_DYNAMIC_VERTEX_INPUT`), so maintaining it has no pipeline
+  caching impact.
+- Using `u_foreach_bit()` in `zink_update_descriptor_refs()`, which also
+  avoids an out-of-bounds read at `ctx->vertex_buffers[32]` if bit 31 is set
+  (`util_last_bit(1u << 31) + 1 == 33 > PIPE_MAX_ATTRIBS`).
+
+Context / Reproduction (vvv project):
+- Observed on Debian 13 (trixie-backports Mesa 26.1.6-1~bpo13+1) + GNOME 48.7
+  over Virtio-GPU Venus (NVIDIA GB10 host) with Firefox ESR at display
+  scale 2.0 (`about:blank` and WebGL).
+- Confirmed identical code present in upstream Mesa 26.2.7.
+- Confirmed masking `VK_EXT_vertex_input_dynamic_state` (forcing `optimal = false`)
+  eliminates the `vkCmdBindVertexBuffers2` CS error completely.
+
+---
+ src/gallium/drivers/zink/zink_context.c | 11 ++++++-----
+ 1 file changed, 6 insertions(+), 5 deletions(-)
+
+diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/zink_context.c
+--- a/src/gallium/drivers/zink/zink_context.c
++++ b/src/gallium/drivers/zink/zink_context.c
+@@ -1463,6 +1463,7 @@ zink_bind_vertex_elements_state(struct pipe_context *pctx,
+    for (unsigned i = ctx->element_state ? ctx->element_state->hw_state.num_bindings : 0; i < old_num_bindings; i++) {
+       update_existing_vbo(ctx, i);
+       ctx->vertex_buffers[i].buffer.resource = NULL;
++      ctx->gfx_pipeline_state.vertex_buffers_enabled_mask &= ~BITFIELD_BIT(i);
+    }
+    if (cso) {
+       if (state->element_state != &ctx->element_state->hw_state) {
+@@ -1553,15 +1554,16 @@ zink_set_vertex_buffers_internal(struct pipe_context *pctx,
+       }
+    }
+ 
++   const uint32_t prev_enabled_buffers = ctx->gfx_pipeline_state.vertex_buffers_enabled_mask;
++   ctx->gfx_pipeline_state.vertex_buffers_enabled_mask = enabled_buffers;
+    if (!optimal) {
+       const bool have_input_state = zink_screen(pctx->screen)->info.have_EXT_vertex_input_dynamic_state;
+       const bool need_state_change = !zink_screen(pctx->screen)->info.have_EXT_extended_dynamic_state &&
+                                      !have_input_state;
+       if (need_state_change)
+          ctx->vertex_state_changed = true;
+-      else if (!have_input_state && ctx->gfx_pipeline_state.vertex_buffers_enabled_mask != enabled_buffers)
++      else if (!have_input_state && prev_enabled_buffers != enabled_buffers)
+          ctx->vertex_state_changed = true;
+-      ctx->gfx_pipeline_state.vertex_buffers_enabled_mask = enabled_buffers;
+ #ifndef NDEBUG
+       u_foreach_bit(b, enabled_buffers)
+          assert(ctx->vertex_buffers[b].buffer.resource);
+@@ -4031,9 +4033,7 @@ zink_update_descriptor_refs(struct zink_context *ctx, bool compute)
+    } else {
+       for (unsigned i = 0; i < ZINK_GFX_SHADER_COUNT; i++)
+          update_resource_refs_for_stage(ctx, i);
+-      unsigned vertex_buffers_enabled_mask = ctx->gfx_pipeline_state.vertex_buffers_enabled_mask;
+-      unsigned last_vbo = util_last_bit(vertex_buffers_enabled_mask);
+-      for (unsigned i = 0; i < last_vbo + 1; i++) {
++      u_foreach_bit(i, ctx->gfx_pipeline_state.vertex_buffers_enabled_mask) {
+          struct zink_resource *res = zink_resource(ctx->vertex_buffers[i].buffer.resource);
+          if (res) {
+             zink_batch_resource_usage_set(ctx->bs, res, false, true);
+-- 
+2.47.0
