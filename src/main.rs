@@ -22,7 +22,7 @@ unsafe extern "C" {
 
 const USAGE: &str =
     "vvv serve --protocol rdp|apple|both --session NAME [--dev-login] [--shm] [--avg-bitrate BPS] [--max-fps HZ] [-- RECEIVER_OPTIONS...]
-vvv guest --session NAME [--shm] [--no-net | --tcp-ports SPEC | --udp-ports SPEC] [--kernel PATH --disk PATH [--initrd PATH] | --example kde]
+vvv guest --session NAME [--shm] [--no-net | --tcp-ports SPEC | --udp-ports SPEC] [--kernel PATH --disk PATH [--initrd PATH] | --example kde|debian]
 vvv set-password --session NAME -- --user USER [--password-file PATH]
 vvv stop --session NAME [--guest | --receiver | --all] [--timeout SECS]";
 
@@ -173,18 +173,34 @@ fn main() -> Result<(), Box<dyn Error>> {
                     initrd,
                 }
                 .command(&root, &state)?,
-                (profile @ (None | Some("kde")), None, None, None)
-                    if profile.is_some() || state.join("kde.img").is_file() =>
-                {
+                (Some(profile @ ("kde" | "debian")), None, None, None) => {
                     let mut cmd = Command::new(root.join("guest/start-session.sh"));
                     cmd.arg(&state)
+                        .env("VVV_EXAMPLE", profile)
+                        .env_remove("VVV_GUEST_DISK")
+                        .env_remove("VVV_GUEST_KERNEL");
+                    cmd
+                }
+                (None, None, None, None) if state.join("kde.img").is_file() => {
+                    let mut cmd = Command::new(root.join("guest/start-session.sh"));
+                    cmd.arg(&state)
+                        .env("VVV_EXAMPLE", "kde")
+                        .env_remove("VVV_GUEST_DISK")
+                        .env_remove("VVV_GUEST_KERNEL");
+                    cmd
+                }
+                (None, None, None, None) if state.join("debian.img").is_file() => {
+                    let mut cmd = Command::new(root.join("guest/start-session.sh"));
+                    cmd.arg(&state)
+                        .env("VVV_EXAMPLE", "debian")
                         .env_remove("VVV_GUEST_DISK")
                         .env_remove("VVV_GUEST_KERNEL");
                     cmd
                 }
                 _ => {
                     return Err(
-                        "supply --kernel and --disk (optional --initrd), or --example kde".into(),
+                        "supply --kernel and --disk (optional --initrd), or --example kde|debian"
+                            .into(),
                     );
                 }
             };

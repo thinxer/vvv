@@ -207,7 +207,16 @@ if [[ -n ${VVV_GUEST_DISK:-} || -n ${VVV_GUEST_KERNEL:-} ]]; then
     export CROSVM_KERNEL="${VVV_GUEST_KERNEL:?a guest kernel is required}"
     export CROSVM_INITRD="${VVV_GUEST_INITRD:-}"
 else
-    source examples/kde/prepare.sh
+    example="${VVV_EXAMPLE:-kde}"
+    case "$example" in
+        kde|debian)
+            source "examples/$example/prepare.sh"
+            ;;
+        *)
+            echo "Unsupported VVV_EXAMPLE=$example (expected kde or debian)" >&2
+            exit 1
+            ;;
+    esac
 fi
 export CROSVM_VHOST_GPU_SOCK="$state/gpu.sock" CROSVM_MOUSE_SOCK="$state/mouse.sock" CROSVM_KEYBOARD_SOCK="$state/keyboard.sock"
 if [[ "$net_enabled" -eq 1 ]]; then

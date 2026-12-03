@@ -1,0 +1,133 @@
+#!/usr/bin/python3
+"""Apply the mode and scale encoded in the vvv monitor's EDID to GNOME/Mutter."""
+import os
+from pathlib import Path
+import select
+import subprocess
+import sys
+import time
+import dbus
+
+
+def desired_mode_and_scale(connector):
+    edid = (connector / "edid").read_bytes()
+    if len(edid) < 256 or edid[128] != 0x70:
+        return None
+    width = 1 + int.from_bytes(edid[140:142], "little")
+    height = 1 + int.from_bytes(edid[148:150], "little")
+    mm = edid[66] + ((edid[68] >> 4) << 8)
+    if not mm and edid[21]:
+        mm = edid[21] * 10
+    if not mm:
+        scale = 1.0
+    else:
+        scale = width * 25.4 / (mm + 0.5) / 96.0
+        scale = max(1.0, min(4.0, round(scale * 8) / 8))
+    return width, height, scale
+
+
+def reconcile():
+    connectors = list(Path("/sys/class/drm").glob("card*-Virtual-*"))
+    active = [c for c in connectors if (c / "status").read_text().strip() == "connected"]
+    if len(active) != 1:
+        return False
+    connector = active[0]
+    parsed = desired_mode_and_scale(connector)
+    if parsed is None:
+        return False
+    target_w, target_h, target_scale = parsed
+    name = connector.name.split("-", 1)[1]
+
+    bus = dbus.SessionBus()
+    proxy = bus.get_object("org.gnome.Mutter.DisplayConfig", "/org/gnome/Mutter/DisplayConfig")
+    iface = dbus.Interface(proxy, "org.gnome.Mutter.DisplayConfig")
+    serial, monitors, logical_monitors, _props = iface.GetCurrentState()
+
+    mon = None
+    for m in monitors:
+        if str(m[0][0]) == name:
+            mon = m
+            break
+    if mon is None:
+        return False
+
+    modes = mon[1]
+    # Find matching mode: prefer exact (w, h) that is preferred or highest refresh.
+    candidates = [m for m in modes if int(m[1]) == target_w and int(m[2]) == target_h]
+    if not candidates:
+        # Mutter may not have finished re-probing DRM modes yet.
+        return False
+    candidates.sort(key=lambda m: (bool(m[6].get("is-preferred", False)), float(m[3])), reverse=True)
+    best_mode = candidates[0]
+    best_mode_id = str(best_mode[0])
+    supported_scales = [float(s) for s in best_mode[5]]
+    if supported_scales:
+        chosen_scale = min(supported_scales, key=lambda s: abs(s - target_scale))
+    else:
+        chosen_scale = float(round(target_scale))
+
+    current_mode_id = None
+    for m in modes:
+        if bool(m[6].get("is-current", False)):
+            current_mode_id = str(m[0])
+            break
+
+    current_scale = None
+    current_transform = 0
+    for lm in logical_monitors:
+        for attached in lm[5]:
+            if str(attached[0]) == name:
+                current_scale = float(lm[2])
+                current_transform = int(lm[3])
+                break
+
+    if current_mode_id == best_mode_id and current_scale is not None and abs(current_scale - chosen_scale) < 0.01:
+        return True
+
+    logical_cfg = dbus.Array([
+        dbus.Struct((
+            dbus.Int32(0),
+            dbus.Int32(0),
+            dbus.Double(chosen_scale),
+            dbus.UInt32(current_transform),
+            dbus.Boolean(True),
+            dbus.Array([
+                dbus.Struct((
+                    dbus.String(name),
+                    dbus.String(best_mode_id),
+                    dbus.Dictionary({}, signature="sv"),
+                ), signature=None)
+            ], signature="(ssa{sv})"),
+        ), signature=None)
+    ], signature="(iiduba(ssa{sv}))")
+
+    # method=1 (temporary) applies immediately without persisting stale monitors.xml.
+    iface.ApplyMonitorsConfig(
+        dbus.UInt32(serial),
+        dbus.UInt32(1),
+        logical_cfg,
+        dbus.Dictionary({}, signature="sv"),
+    )
+    return False  # Confirm Mutter applied the change.
+
+
+def main():
+    with subprocess.Popen(
+        ["udevadm", "monitor", "--udev", "--subsystem-match=drm"],
+        stdout=subprocess.PIPE,
+    ) as monitor:
+        while monitor.poll() is None:
+            try:
+                settled = reconcile()
+            except Exception as error:
+                print(error, file=sys.stderr, flush=True)
+                settled = False
+            ready, _, _ = select.select([monitor.stdout], [], [], None if settled else 0.5)
+            if ready:
+                if not os.read(monitor.stdout.fileno(), 65536):
+                    break
+                time.sleep(0.1)
+
+
+if __name__ == "__main__":
+    main()

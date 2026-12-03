@@ -1,0 +1,37 @@
+#!/bin/busybox sh
+/bin/busybox mount -t proc proc /proc
+/bin/busybox mount -t sysfs sysfs /sys
+/bin/busybox mount -t devtmpfs devtmpfs /dev
+/bin/busybox modprobe virtio_pci
+/bin/busybox modprobe virtio_blk
+/bin/busybox modprobe crc32c
+/bin/busybox modprobe ext4
+/bin/busybox modprobe virtio_gpu
+/bin/busybox modprobe virtio_input
+/bin/busybox modprobe evdev
+/bin/busybox modprobe virtio_net
+/bin/busybox modprobe af_packet
+/bin/busybox modprobe fuse
+/bin/busybox modprobe overlay
+/bin/busybox mkdir -p /newroot
+/bin/busybox mount -t ext4 -o rw /dev/vda /newroot || exec /bin/busybox sh
+if [ -f /vvv-output-scale ]; then
+    /bin/busybox mkdir -p /newroot/usr/local/bin /newroot/etc/xdg/autostart
+    /bin/busybox cp /vvv-output-scale /newroot/usr/local/bin/vvv-output-scale
+    /bin/busybox chmod 755 /newroot/usr/local/bin/vvv-output-scale
+    /bin/busybox cp /vvv-output-scale.desktop /newroot/etc/xdg/autostart/vvv-output-scale.desktop
+fi
+if [ -f /vvv-powerkey.conf ]; then
+    /bin/busybox mkdir -p /newroot/etc/systemd/logind.conf.d
+    /bin/busybox cp /vvv-powerkey.conf /newroot/etc/systemd/logind.conf.d/vvv-powerkey.conf
+    /bin/busybox chmod 644 /newroot/etc/systemd/logind.conf.d/vvv-powerkey.conf
+fi
+if [ -f /50-vvv-powerkey.rules ] && [ -d /newroot/etc/polkit-1/rules.d ]; then
+    /bin/busybox cp /50-vvv-powerkey.rules /newroot/etc/polkit-1/rules.d/50-vvv-powerkey.rules
+    /bin/busybox chmod 644 /newroot/etc/polkit-1/rules.d/50-vvv-powerkey.rules
+fi
+if [ -x /newroot/usr/lib/systemd/systemd-resolved ] && [ ! -L /newroot/etc/resolv.conf ]; then
+    /bin/busybox ln -sf /run/systemd/resolve/stub-resolv.conf /newroot/etc/resolv.conf
+fi
+/bin/busybox sync
+exec /bin/busybox switch_root /newroot /sbin/init
