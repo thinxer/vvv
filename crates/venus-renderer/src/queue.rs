@@ -37,7 +37,7 @@ pub struct VenusQueue {
     pub family: u32,
     pub index: u32,
     pub ring_idx: AtomicU32,
-    pub vk_mutex: Mutex<()>,
+    pub vk_mutex: Arc<Mutex<()>>,
     sync_state: Mutex<SyncThreadState>,
     sync_cond: Condvar,
     sync_thread: Mutex<Option<JoinHandle<()>>>,
@@ -55,6 +55,7 @@ impl VenusQueue {
         family: u32,
         index: u32,
         handle: VkQueue,
+        vk_mutex: Arc<Mutex<()>>,
         fences: Arc<FenceChannel>,
     ) -> Result<Arc<Self>, VkResult> {
         let q = Arc::new(Self {
@@ -66,7 +67,7 @@ impl VenusQueue {
             family,
             index,
             ring_idx: AtomicU32::new(0),
-            vk_mutex: Mutex::new(()),
+            vk_mutex,
             sync_state: Mutex::new(SyncThreadState {
                 join: false,
                 pending: VecDeque::new(),
@@ -136,6 +137,34 @@ impl VenusQueue {
         };
         if ret == VK_SUCCESS {
             unsafe { wait_fn(self.dev.handle, 1, &fence, VK_TRUE, 100_000_000) };
+        }
+        self.dev.free_sync_fence(fence);
+    }
+
+    /// Wait until all previously submitted work on this queue has completed on the host GPU.
+    /// Used during per-context `VenusDevice::destroy` instead of global `vkDeviceWaitIdle`.
+    pub fn wait_idle_blocking(&self) {
+        let Some(submit_fn) = self.dev.proc_table.QueueSubmit else {
+            return;
+        };
+        let Some(wait_fn) = self.dev.proc_table.WaitForFences else {
+            return;
+        };
+        let Some(fence) = self.dev.alloc_sync_fence() else {
+            return;
+        };
+        let ret = {
+            let _vk_guard = self.vk_mutex.lock().unwrap();
+            unsafe { submit_fn(self.handle, 0, ptr::null(), fence) }
+        };
+        if ret == VK_SUCCESS {
+            for _ in 0..5 {
+                let wait_ret =
+                    unsafe { wait_fn(self.dev.handle, 1, &fence, VK_TRUE, 3_000_000_000) };
+                if wait_ret != VK_TIMEOUT {
+                    break;
+                }
+            }
         }
         self.dev.free_sync_fence(fence);
     }

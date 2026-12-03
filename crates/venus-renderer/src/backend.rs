@@ -8,6 +8,7 @@ use std::sync::Arc;
 use venus_backend::{BlobFdType, CreateBlobArgs, RetiredFence, VenusBackend, VirglBox};
 
 use crate::context::VenusContext;
+use crate::device_pool::HostDevicePool;
 use crate::generated::info::{
     vn_info_extension_mask_init, vkr_extension_get_spec_version, VN_VK_XML_VERSION,
     VN_WIRE_FORMAT_VERSION,
@@ -41,6 +42,7 @@ const VIRGL_RENDERER_CONTEXT_FLAG_CAPSET_ID_MASK: u32 = 0xff;
 
 pub struct RustVenusBackend {
     vulkan: Arc<VulkanLibrary>,
+    pool: Arc<HostDevicePool>,
     fences: Arc<FenceChannel>,
     contexts: HashMap<u32, Arc<VenusContext>>,
     resources: HashMap<u32, GlobalResource>,
@@ -56,6 +58,7 @@ impl RustVenusBackend {
         let fences = FenceChannel::new().map_err(|err| -err.raw_os_error().unwrap_or(libc::EINVAL))?;
         Ok(Self {
             vulkan,
+            pool: Arc::new(HostDevicePool::new()),
             fences,
             contexts: HashMap::new(),
             resources: HashMap::new(),
@@ -66,6 +69,7 @@ impl RustVenusBackend {
     pub(crate) fn with_vulkan_in_memory(vulkan: Arc<VulkanLibrary>) -> Self {
         Self {
             vulkan,
+            pool: Arc::new(HostDevicePool::new()),
             fences: FenceChannel::in_memory(),
             contexts: HashMap::new(),
             resources: HashMap::new(),
@@ -137,7 +141,13 @@ impl VenusBackend for RustVenusBackend {
         {
             return Err(-libc::EINVAL);
         }
-        let ctx = VenusContext::new(ctx_id, name, self.vulkan.clone(), self.fences.clone());
+        let ctx = VenusContext::with_pool(
+            ctx_id,
+            name,
+            self.vulkan.clone(),
+            self.pool.clone(),
+            self.fences.clone(),
+        );
         self.contexts.insert(ctx_id, ctx);
         Ok(())
     }

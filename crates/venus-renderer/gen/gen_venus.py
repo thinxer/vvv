@@ -1974,6 +1974,49 @@ class VenusGen:
             '',
         ]
 
+        # Emit VkDeviceCreateInfo::pNext feature canonicalization helper before handle helpers
+        # so prune_wire_structs retains it unconditionally in the file header.
+        dev_ci_ty = self.reg.type_table.get('VkDeviceCreateInfo')
+        lines.append('pub fn vn_device_create_info_pnext_payload_len(stype: VkStructureType) -> Option<usize> {')
+        lines.append('    match stype {')
+        if dev_ci_ty is not None:
+            next_types, _ = self.get_chain(dev_ci_ty)
+            for nt in next_types:
+                if nt.name == 'VkPhysicalDeviceFeatures2':
+                    lines.append(
+                        f'        {nt.s_type} => Some(core::mem::size_of::<VkPhysicalDeviceFeatures>()),'
+                    )
+                    continue
+                if nt.name in ('VkDevicePrivateDataCreateInfo', 'VkDeviceGroupDeviceCreateInfo'):
+                    continue
+                vars_rest = nt.variables[2:]
+                if not vars_rest:
+                    continue
+                ok = True
+                total_bytes = 0
+                for v in vars_rest:
+                    if v.ty.is_pointer():
+                        ok = False
+                        break
+                    if v.ty.base.name not in ('VkBool32', 'uint32_t', 'int32_t'):
+                        ok = False
+                        break
+                    if v.ty.decor and v.ty.decor.dim:
+                        try:
+                            dim_val = int(v.ty.decor.dim)
+                        except ValueError:
+                            ok = False
+                            break
+                        total_bytes += 4 * dim_val
+                    else:
+                        total_bytes += 4
+                if ok:
+                    lines.append(f'        {nt.s_type} => Some({total_bytes}),')
+        lines.append('        _ => None,')
+        lines.append('    }')
+        lines.append('}')
+        lines.append('')
+
         # Emit handle replace helpers
         for h in self.supported_types[VkType.HANDLE]:
             ot = h.attrs['c_objtype']

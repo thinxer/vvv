@@ -8,6 +8,7 @@ use venus_backend::{BlobFdType, RetiredFence, VIRGL_RENDERER_FENCE_FLAG_MERGEABL
 
 use crate::cs::{CsDecoder, CsEncoder, HandleLookup};
 use crate::device;
+use crate::device_pool::HostDevicePool;
 use crate::generated::passthrough::{self, PassthroughHost};
 use crate::generated::vk_sys::*;
 use crate::generated::wire_commands::*;
@@ -32,6 +33,7 @@ struct WaitRingState {
 pub struct VenusContext {
     pub ctx_id: u32,
     pub vulkan: Arc<VulkanLibrary>,
+    pub pool: Arc<HostDevicePool>,
     pub fences: Arc<FenceChannel>,
     pub fatal: Arc<AtomicBool>,
     pub instance: Mutex<Option<Arc<VenusInstance>>>,
@@ -49,16 +51,28 @@ unsafe impl Send for VenusContext {}
 unsafe impl Sync for VenusContext {}
 
 impl VenusContext {
+    #[cfg(test)]
     pub fn new(
+        ctx_id: u32,
+        name: &[u8],
+        vulkan: Arc<VulkanLibrary>,
+        fences: Arc<FenceChannel>,
+    ) -> Arc<Self> {
+        Self::with_pool(ctx_id, name, vulkan, Arc::new(HostDevicePool::new()), fences)
+    }
+
+    pub fn with_pool(
         ctx_id: u32,
         _name: &[u8],
         vulkan: Arc<VulkanLibrary>,
+        pool: Arc<HostDevicePool>,
         fences: Arc<FenceChannel>,
     ) -> Arc<Self> {
         let fatal = Arc::new(AtomicBool::new(false));
         Arc::new(Self {
             ctx_id,
             vulkan,
+            pool,
             fences,
             fatal: fatal.clone(),
             instance: Mutex::new(None),
@@ -455,6 +469,7 @@ impl VenusDispatch for ContextDispatcher {
     fn dispatch_vkCreateInstance(&mut self, args: &mut Cmd_vkCreateInstance) {
         if instance::dispatch_create_instance(
             &self.ctx.vulkan,
+            &self.ctx.pool,
             &self.ctx.objects,
             &self.ctx.sync_queues,
             &self.ctx.instance,
@@ -601,6 +616,7 @@ impl VenusDispatch for ContextDispatcher {
     fn dispatch_vkCreateDevice(&mut self, args: &mut Cmd_vkCreateDevice) {
         if device::dispatch_create_device(
             self.ctx.ctx_id,
+            &self.ctx.pool,
             &self.ctx.objects,
             &self.ctx.sync_queues,
             &self.ctx.fences,
@@ -613,6 +629,26 @@ impl VenusDispatch for ContextDispatcher {
     }
     fn dispatch_vkDestroyDevice(&mut self, args: &mut Cmd_vkDestroyDevice) {
         device::dispatch_destroy_device(&self.ctx.objects, &self.ctx.sync_queues, args);
+    }
+    fn dispatch_vkCreateGraphicsPipelines(&mut self, args: &mut Cmd_vkCreateGraphicsPipelines) {
+        if device::dispatch_create_graphics_pipelines(&self.ctx.objects, args).is_err() {
+            self.ctx.set_fatal();
+        }
+    }
+    fn dispatch_vkCreateComputePipelines(&mut self, args: &mut Cmd_vkCreateComputePipelines) {
+        if device::dispatch_create_compute_pipelines(&self.ctx.objects, args).is_err() {
+            self.ctx.set_fatal();
+        }
+    }
+    fn dispatch_vkDestroyPipeline(&mut self, args: &mut Cmd_vkDestroyPipeline) {
+        if device::dispatch_destroy_pipeline(&self.ctx.objects, args).is_err() {
+            self.ctx.set_fatal();
+        }
+    }
+    fn dispatch_vkCmdBindPipeline(&mut self, args: &mut Cmd_vkCmdBindPipeline) {
+        if device::dispatch_cmd_bind_pipeline(&self.ctx.objects, args).is_err() {
+            self.ctx.set_fatal();
+        }
     }
     fn dispatch_vkGetDeviceQueue2(&mut self, args: &mut Cmd_vkGetDeviceQueue2) {
         if queue::dispatch_get_device_queue2(&self.ctx.objects, &self.ctx.sync_queues, args).is_err()
@@ -945,7 +981,6 @@ impl VenusDispatch for ContextDispatcher {
         dispatch_vkCmdBindDescriptorSets2 => pass_vkCmdBindDescriptorSets2(Cmd_vkCmdBindDescriptorSets2);
         dispatch_vkCmdBindIndexBuffer => pass_vkCmdBindIndexBuffer(Cmd_vkCmdBindIndexBuffer);
         dispatch_vkCmdBindIndexBuffer2 => pass_vkCmdBindIndexBuffer2(Cmd_vkCmdBindIndexBuffer2);
-        dispatch_vkCmdBindPipeline => pass_vkCmdBindPipeline(Cmd_vkCmdBindPipeline);
         dispatch_vkCmdBindResourceHeapEXT => pass_vkCmdBindResourceHeapEXT(Cmd_vkCmdBindResourceHeapEXT);
         dispatch_vkCmdBindSamplerHeapEXT => pass_vkCmdBindSamplerHeapEXT(Cmd_vkCmdBindSamplerHeapEXT);
         dispatch_vkCmdBindTransformFeedbackBuffersEXT => pass_vkCmdBindTransformFeedbackBuffersEXT(Cmd_vkCmdBindTransformFeedbackBuffersEXT);
@@ -1080,13 +1115,11 @@ impl VenusDispatch for ContextDispatcher {
         dispatch_vkCreateAccelerationStructureKHR => pass_vkCreateAccelerationStructureKHR(Cmd_vkCreateAccelerationStructureKHR);
         dispatch_vkCreateBuffer => pass_vkCreateBuffer(Cmd_vkCreateBuffer);
         dispatch_vkCreateBufferView => pass_vkCreateBufferView(Cmd_vkCreateBufferView);
-        dispatch_vkCreateComputePipelines => pass_vkCreateComputePipelines(Cmd_vkCreateComputePipelines);
         dispatch_vkCreateDescriptorSetLayout => pass_vkCreateDescriptorSetLayout(Cmd_vkCreateDescriptorSetLayout);
         dispatch_vkCreateDescriptorUpdateTemplate => pass_vkCreateDescriptorUpdateTemplate(Cmd_vkCreateDescriptorUpdateTemplate);
         dispatch_vkCreateEvent => pass_vkCreateEvent(Cmd_vkCreateEvent);
         dispatch_vkCreateFence => pass_vkCreateFence(Cmd_vkCreateFence);
         dispatch_vkCreateFramebuffer => pass_vkCreateFramebuffer(Cmd_vkCreateFramebuffer);
-        dispatch_vkCreateGraphicsPipelines => pass_vkCreateGraphicsPipelines(Cmd_vkCreateGraphicsPipelines);
         dispatch_vkCreatePipelineCache => pass_vkCreatePipelineCache(Cmd_vkCreatePipelineCache);
         dispatch_vkCreatePipelineLayout => pass_vkCreatePipelineLayout(Cmd_vkCreatePipelineLayout);
         dispatch_vkCreateQueryPool => pass_vkCreateQueryPool(Cmd_vkCreateQueryPool);
@@ -1104,7 +1137,6 @@ impl VenusDispatch for ContextDispatcher {
         dispatch_vkDestroyEvent => pass_vkDestroyEvent(Cmd_vkDestroyEvent);
         dispatch_vkDestroyFence => pass_vkDestroyFence(Cmd_vkDestroyFence);
         dispatch_vkDestroyFramebuffer => pass_vkDestroyFramebuffer(Cmd_vkDestroyFramebuffer);
-        dispatch_vkDestroyPipeline => pass_vkDestroyPipeline(Cmd_vkDestroyPipeline);
         dispatch_vkDestroyPipelineCache => pass_vkDestroyPipelineCache(Cmd_vkDestroyPipelineCache);
         dispatch_vkDestroyPipelineLayout => pass_vkDestroyPipelineLayout(Cmd_vkDestroyPipelineLayout);
         dispatch_vkDestroyQueryPool => pass_vkDestroyQueryPool(Cmd_vkDestroyQueryPool);
@@ -1733,6 +1765,7 @@ mod tests {
         };
         assert!(instance::dispatch_create_instance(
             &ctx_vanilla.vulkan,
+            &ctx_vanilla.pool,
             &ctx_vanilla.objects,
             &ctx_vanilla.sync_queues,
             &ctx_vanilla.instance,
@@ -1757,6 +1790,7 @@ mod tests {
         };
         assert!(instance::dispatch_create_instance(
             &ctx_video.vulkan,
+            &ctx_video.pool,
             &ctx_video.objects,
             &ctx_video.sync_queues,
             &ctx_video.instance,
@@ -1781,6 +1815,7 @@ mod tests {
         };
         assert!(instance::dispatch_create_instance(
             &ctx_bad.vulkan,
+            &ctx_bad.pool,
             &ctx_bad.objects,
             &ctx_bad.sync_queues,
             &ctx_bad.instance,

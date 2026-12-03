@@ -4,6 +4,7 @@ mod backend;
 mod context;
 pub mod cs;
 mod device;
+mod device_pool;
 pub mod generated;
 mod instance;
 mod memory;

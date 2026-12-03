@@ -8,6 +8,7 @@ use std::ptr;
 use std::sync::{Arc, Mutex};
 
 use crate::cs::TempSlab;
+use crate::device_pool::{HostDevicePool, SharedHostDevice};
 use crate::generated::info::ExtensionTable;
 use crate::generated::vk_sys::*;
 use crate::generated::wire_commands::*;
@@ -74,6 +75,7 @@ impl VenusCommandPool {
 
 pub struct VenusDevice {
     pub id: u64,
+    pub shared: Arc<SharedHostDevice>,
     pub handle: VkDevice,
     pub physical_device: Arc<VenusPhysicalDevice>,
     pub proc_table: DeviceProcTable,
@@ -163,6 +165,13 @@ impl VenusDevice {
         }
     }
 
+    pub fn wait_all_queues_blocking(&self) {
+        let queues: Vec<Arc<VenusQueue>> = self.queues.lock().unwrap().clone();
+        for q in queues {
+            q.wait_idle_blocking();
+        }
+    }
+
     pub fn destroy_child_object(&self, obj_type: VkObjectType, handle: u64, payload: ObjectPayload, objects: &ObjectTable) {
         let vk = &self.proc_table;
         let d = self.handle;
@@ -186,7 +195,13 @@ impl VenusDevice {
                 VK_OBJECT_TYPE_PIPELINE_CACHE => if let Some(f) = vk.DestroyPipelineCache { f(d, handle, ptr::null()); },
                 VK_OBJECT_TYPE_PIPELINE_LAYOUT => if let Some(f) = vk.DestroyPipelineLayout { f(d, handle, ptr::null()); },
                 VK_OBJECT_TYPE_RENDER_PASS => if let Some(f) = vk.DestroyRenderPass { f(d, handle, ptr::null()); },
-                VK_OBJECT_TYPE_PIPELINE => if let Some(f) = vk.DestroyPipeline { f(d, handle, ptr::null()); },
+                VK_OBJECT_TYPE_PIPELINE => {
+                    if handle != 0
+                        && let Some(f) = vk.DestroyPipeline
+                    {
+                        f(d, handle, ptr::null());
+                    }
+                }
                 VK_OBJECT_TYPE_DESCRIPTOR_SET_LAYOUT => if let Some(f) = vk.DestroyDescriptorSetLayout { f(d, handle, ptr::null()); },
                 VK_OBJECT_TYPE_SAMPLER => if let Some(f) = vk.DestroySampler { f(d, handle, ptr::null()); },
                 VK_OBJECT_TYPE_DESCRIPTOR_POOL => {
@@ -227,9 +242,7 @@ impl VenusDevice {
         objects: &ObjectTable,
         sync_queues: &Mutex<[Option<Arc<VenusQueue>>; 64]>,
     ) {
-        if let Some(wait_idle) = self.proc_table.DeviceWaitIdle {
-            unsafe { wait_idle(self.handle) };
-        }
+        self.wait_all_queues_blocking();
         let leaked_ids: Vec<u64> = self.objects.lock().unwrap().drain().collect();
         let mut deferred_sessions = Vec::new();
         for id in leaked_ids {
@@ -254,15 +267,13 @@ impl VenusDevice {
                 unsafe { destroy_fence(self.handle, f, ptr::null()) };
             }
         }
-        if let Some(destroy_dev) = self.proc_table.DestroyDevice {
-            unsafe { destroy_dev(self.handle, ptr::null()) };
-        }
         let _ = objects.remove_typed(VK_OBJECT_TYPE_DEVICE, self.id);
     }
 }
 
 pub fn dispatch_create_device(
     ctx_id: u32,
+    pool: &HostDevicePool,
     objects: &ObjectTable,
     sync_queues: &Mutex<[Option<Arc<VenusQueue>>; 64]>,
     fences: &Arc<FenceChannel>,
@@ -331,25 +342,41 @@ pub fn dispatch_create_device(
     ci_mut.enabledExtensionCount = ext_ptrs.len() as u32;
     ci_mut.ppEnabledExtensionNames = ext_ptrs.as_ptr();
 
-    let Some(create_fn) = pd.proc_table.CreateDevice else {
+    if pd.proc_table.CreateDevice.is_none() {
+        ci_mut.enabledExtensionCount = orig_ext_count;
+        ci_mut.ppEnabledExtensionNames = orig_ext_names;
         return Err(());
-    };
+    }
     unsafe { vn_replace_vkCreateDevice_args_handle(args, objects) };
-    let mut host_handle: VkDevice = ptr::null_mut();
-    args.ret = unsafe { create_fn(args.physicalDevice, args.pCreateInfo, ptr::null(), &mut host_handle) };
+    let shared = match pool.get_or_create_device(&pd, ci_mut, &ext_ptrs, &queue_create_infos) {
+        Ok(s) => {
+            args.ret = VK_SUCCESS;
+            s
+        }
+        Err(ret) => {
+            ci_mut.enabledExtensionCount = orig_ext_count;
+            ci_mut.ppEnabledExtensionNames = orig_ext_names;
+            args.ret = ret;
+            return Ok(());
+        }
+    };
     ci_mut.enabledExtensionCount = orig_ext_count;
     ci_mut.ppEnabledExtensionNames = orig_ext_names;
-    if args.ret != VK_SUCCESS {
-        return Ok(());
-    }
 
     let ext_table = ExtensionTable::from_cstrs(&ext_ptrs);
     let proc_table = unsafe {
-        init_device_proc_table(host_handle, pd.proc_table.GetDeviceProcAddr, pd.api_version, &ext_table)
+        init_device_proc_table(
+            shared.handle,
+            pd.proc_table.GetDeviceProcAddr,
+            pd.api_version,
+            &ext_table,
+        )
     };
+    let host_handle = shared.handle;
 
     let dev = Arc::new(VenusDevice {
         id: guest_id,
+        shared,
         handle: host_handle,
         physical_device: pd.clone(),
         proc_table,
@@ -359,31 +386,22 @@ pub fn dispatch_create_device(
         video_obj_slabs: Mutex::new(HashMap::new()),
     });
 
-    // Create queues (not inserted into ObjectTable until guest vkGetDeviceQueue2).
+    // Bind per-context queues to shared host queues (not inserted into ObjectTable until vkGetDeviceQueue2).
     for qci in &queue_create_infos {
         for j in 0..qci.queueCount {
-            let mut q_handle: VkQueue = ptr::null_mut();
-            if qci.flags != 0 {
-                let info2 = VkDeviceQueueInfo2 {
-                    sType: VK_STRUCTURE_TYPE_DEVICE_QUEUE_INFO_2,
-                    pNext: ptr::null(),
-                    flags: qci.flags,
-                    queueFamilyIndex: qci.queueFamilyIndex,
-                    queueIndex: j,
-                };
-                if let Some(f) = dev.proc_table.GetDeviceQueue2 {
-                    unsafe { f(dev.handle, &info2, &mut q_handle) };
-                }
-            } else if let Some(f) = dev.proc_table.GetDeviceQueue {
-                unsafe { f(dev.handle, qci.queueFamilyIndex, j, &mut q_handle) };
-            }
+            let Some(shared_q) = dev.shared.lookup_queue(qci.flags, qci.queueFamilyIndex, j) else {
+                dev.destroy(objects, sync_queues);
+                args.ret = VK_ERROR_INITIALIZATION_FAILED;
+                return Ok(());
+            };
             match VenusQueue::create(
                 ctx_id,
                 dev.clone(),
                 qci.flags,
                 qci.queueFamilyIndex,
                 j,
-                q_handle,
+                shared_q.handle,
+                shared_q.vk_mutex.clone(),
                 fences.clone(),
             ) {
                 Ok(q) => dev.queues.lock().unwrap().push(q),
@@ -1644,9 +1662,197 @@ pub fn dispatch_write_resource_descriptor_mesa(
     Ok(())
 }
 
+fn reserve_pipeline_ids(
+    objects: &ObjectTable,
+    count: usize,
+    p_pipelines: *const VkPipeline,
+) -> Option<Vec<u64>> {
+    if count > 0 && p_pipelines.is_null() {
+        return None;
+    }
+    let mut guest_ids = Vec::with_capacity(count);
+    let mut seen = HashSet::with_capacity(count);
+    for i in 0..count {
+        let gid = unsafe { *p_pipelines.add(i) };
+        if !seen.insert(gid) || !objects.reserve_check(gid) {
+            return None;
+        }
+        guest_ids.push(gid);
+    }
+    Some(guest_ids)
+}
+
+fn finish_create_pipelines(
+    objects: &ObjectTable,
+    dev: &VenusDevice,
+    guest_ids: &[u64],
+    ret: VkResult,
+    host_handles: &[u64],
+    p_pipelines: *mut VkPipeline,
+) -> Result<(), ()> {
+    let failed = ret < VK_SUCCESS;
+    for (i, &gid) in guest_ids.iter().enumerate() {
+        let host_handle = if failed {
+            if host_handles[i] != 0
+                && let Some(destroy_fn) = dev.proc_table.DestroyPipeline
+            {
+                unsafe { destroy_fn(dev.handle, host_handles[i], ptr::null()) };
+            }
+            0
+        } else {
+            host_handles[i]
+        };
+        if host_handle == 0 {
+            unsafe { *p_pipelines.add(i) = 0 };
+        }
+        // Register VK_NULL_HANDLE tombstones for failed pipelines so later
+        // async vkCmdBindPipeline / vkDestroyPipeline never marks the ring fatal.
+        if !objects.insert(
+            gid,
+            VK_OBJECT_TYPE_PIPELINE,
+            host_handle,
+            ObjectPayload::Simple { dev_id: dev.id },
+        ) {
+            if host_handle != 0
+                && let Some(destroy_fn) = dev.proc_table.DestroyPipeline
+            {
+                unsafe { destroy_fn(dev.handle, host_handle, ptr::null()) };
+            }
+            return Err(());
+        }
+        dev.track_object(gid);
+    }
+    Ok(())
+}
+
+pub fn dispatch_create_graphics_pipelines(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkCreateGraphicsPipelines,
+) -> Result<(), ()> {
+    let dev_id = args.device as usize as u64;
+    let Some(dev) = objects.get_device(dev_id) else {
+        return Err(());
+    };
+    let Some(create_fn) = dev.proc_table.CreateGraphicsPipelines else {
+        return Err(());
+    };
+    let count = args.createInfoCount as usize;
+    let Some(guest_ids) = reserve_pipeline_ids(objects, count, args.pPipelines) else {
+        return Err(());
+    };
+    unsafe { vn_replace_vkCreateGraphicsPipelines_args_handle(args, objects) };
+    let mut host_handles = vec![0u64; count];
+    args.ret = unsafe {
+        create_fn(
+            args.device,
+            args.pipelineCache,
+            args.createInfoCount,
+            args.pCreateInfos,
+            ptr::null(),
+            host_handles.as_mut_ptr(),
+        )
+    };
+    finish_create_pipelines(objects, &dev, &guest_ids, args.ret, &host_handles, args.pPipelines)
+}
+
+pub fn dispatch_create_compute_pipelines(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkCreateComputePipelines,
+) -> Result<(), ()> {
+    let dev_id = args.device as usize as u64;
+    let Some(dev) = objects.get_device(dev_id) else {
+        return Err(());
+    };
+    let Some(create_fn) = dev.proc_table.CreateComputePipelines else {
+        return Err(());
+    };
+    let count = args.createInfoCount as usize;
+    let Some(guest_ids) = reserve_pipeline_ids(objects, count, args.pPipelines) else {
+        return Err(());
+    };
+    unsafe { vn_replace_vkCreateComputePipelines_args_handle(args, objects) };
+    let mut host_handles = vec![0u64; count];
+    args.ret = unsafe {
+        create_fn(
+            args.device,
+            args.pipelineCache,
+            args.createInfoCount,
+            args.pCreateInfos,
+            ptr::null(),
+            host_handles.as_mut_ptr(),
+        )
+    };
+    finish_create_pipelines(objects, &dev, &guest_ids, args.ret, &host_handles, args.pPipelines)
+}
+
+pub fn dispatch_destroy_pipeline(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkDestroyPipeline,
+) -> Result<(), ()> {
+    let dev_id = args.device as usize as u64;
+    let Some(dev) = objects.get_device(dev_id) else {
+        return Err(());
+    };
+    let Some(destroy_fn) = dev.proc_table.DestroyPipeline else {
+        return Err(());
+    };
+    let obj_id = args.pipeline;
+    if obj_id == 0 {
+        return Ok(());
+    }
+    let Some(entry) = objects.get_entry(obj_id) else {
+        return Ok(());
+    };
+    if entry.obj_type != VK_OBJECT_TYPE_PIPELINE {
+        return Ok(());
+    }
+    if entry.handle != 0 {
+        unsafe {
+            vn_replace_vkDestroyPipeline_args_handle(args, objects);
+            destroy_fn(args.device, args.pipeline, ptr::null());
+        }
+    }
+    dev.untrack_object(obj_id);
+    let _ = objects.remove_typed(VK_OBJECT_TYPE_PIPELINE, obj_id);
+    Ok(())
+}
+
+pub fn dispatch_cmd_bind_pipeline(
+    objects: &ObjectTable,
+    args: &mut Cmd_vkCmdBindPipeline,
+) -> Result<(), ()> {
+    let cb_id = args.commandBuffer as usize as u64;
+    let Some((dev_id, _)) = objects.get_command_buffer_info(cb_id) else {
+        return Err(());
+    };
+    let Some(dev) = objects.get_device(dev_id) else {
+        return Err(());
+    };
+    let Some(bind_fn) = dev.proc_table.CmdBindPipeline else {
+        return Err(());
+    };
+    if args.pipeline != 0 {
+        let Some(entry) = objects.get_entry(args.pipeline) else {
+            return Err(());
+        };
+        if entry.obj_type != VK_OBJECT_TYPE_PIPELINE {
+            return Err(());
+        }
+        if entry.handle == 0 {
+            return Ok(());
+        }
+    }
+    unsafe {
+        vn_replace_vkCmdBindPipeline_args_handle(args, objects);
+        bind_fn(args.commandBuffer, args.pipelineBindPoint, args.pipeline);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::device_pool::SharedHostInstance;
     use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 
     const MOCK_FENCE_HANDLE: VkFence = 0x1234_5678;
@@ -1689,8 +1895,10 @@ mod tests {
 
     #[test]
     fn alloc_sync_fence_is_non_exportable_and_reuses_pool() {
+        let shared_inst = SharedHostInstance::empty_for_test();
         let pd = Arc::new(VenusPhysicalDevice {
             id: 1,
+            shared_inst: shared_inst.clone(),
             handle: ptr::null_mut(),
             proc_table: PhysicalDeviceProcTable::default(),
             properties: VkPhysicalDeviceProperties::default(),
@@ -1713,8 +1921,10 @@ mod tests {
         let mut proc_table = DeviceProcTable::default();
         proc_table.CreateFence = Some(mock_create_fence);
         proc_table.ResetFences = Some(mock_reset_fences);
+        let shared = SharedHostDevice::empty_for_test(proc_table, shared_inst);
         let dev = VenusDevice {
             id: 2,
+            shared,
             handle: ptr::null_mut(),
             physical_device: pd,
             proc_table,

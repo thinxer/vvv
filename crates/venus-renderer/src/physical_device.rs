@@ -6,6 +6,7 @@ use std::ptr;
 use std::sync::{Arc, Mutex};
 
 use crate::device::VenusDevice;
+use crate::device_pool::SharedHostInstance;
 use crate::generated::info::{is_vvv_video_extension, vkr_extension_get_spec_version};
 use crate::generated::vk_sys::*;
 use crate::generated::wire_commands::*;
@@ -17,6 +18,7 @@ use crate::queue::VenusQueue;
 
 pub struct VenusPhysicalDevice {
     pub id: u64,
+    pub shared_inst: Arc<SharedHostInstance>,
     pub handle: VkPhysicalDevice,
     pub proc_table: PhysicalDeviceProcTable,
     pub properties: VkPhysicalDeviceProperties,
@@ -218,6 +220,7 @@ impl VenusPhysicalDevice {
 
         Self {
             id,
+            shared_inst: inst.shared.clone(),
             handle,
             proc_table: vk,
             properties,
@@ -294,7 +297,7 @@ pub fn dispatch_enumerate_physical_devices(
         return Ok(());
     }
 
-    let handles = inst.phys_handles.lock().unwrap();
+    let handles = inst.shared.phys_handles.lock().unwrap();
     let total = handles.len() as u32;
     let count_ref = unsafe { &mut *args.pPhysicalDeviceCount };
     if args.pPhysicalDevices.is_null() {

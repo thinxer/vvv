@@ -1,9 +1,9 @@
 //! Vulkan instance lifecycle and global/instance queries.
 
 use core::ffi::{c_char, CStr};
-use std::ptr;
 use std::sync::{Arc, Mutex};
 
+use crate::device_pool::{HostDevicePool, SharedHostInstance};
 use crate::generated::info::vkr_extension_get_spec_version;
 use crate::generated::vk_sys::*;
 use crate::generated::wire_commands::*;
@@ -29,12 +29,12 @@ pub fn api_version_cap_minor(version: u32, cap: u32) -> u32 {
 
 pub struct VenusInstance {
     pub id: u64,
+    pub shared: Arc<SharedHostInstance>,
     pub handle: VkInstance,
     pub api_version: u32,
     pub video_decode_enabled: bool,
     pub gipa: PFN_vkGetInstanceProcAddr,
     pub proc_table: InstanceProcTable,
-    pub phys_handles: Mutex<Vec<VkPhysicalDevice>>,
     pub phys_devs: Mutex<Vec<Option<Arc<VenusPhysicalDevice>>>>,
 }
 
@@ -43,32 +43,20 @@ unsafe impl Sync for VenusInstance {}
 
 impl VenusInstance {
     pub fn enumerate_physical_devices(&self) -> VkResult {
-        let mut handles_g = self.phys_handles.lock().unwrap();
-        if !handles_g.is_empty() {
-            return VK_SUCCESS;
-        }
-        let Some(enum_pd) = self.proc_table.EnumeratePhysicalDevices else {
-            return VK_ERROR_INITIALIZATION_FAILED;
-        };
-        let mut count = 0u32;
-        let ret = unsafe { enum_pd(self.handle, &mut count, ptr::null_mut()) };
+        let ret = self.shared.enumerate_physical_devices();
         if ret != VK_SUCCESS {
             return ret;
         }
-        let mut handles = vec![ptr::null_mut(); count as usize];
-        let ret = unsafe { enum_pd(self.handle, &mut count, handles.as_mut_ptr()) };
-        if ret != VK_SUCCESS {
-            return ret;
-        }
-        handles.truncate(count as usize);
-        *handles_g = handles;
+        let count = self.shared.phys_handles.lock().unwrap().len();
         let mut pds_g = self.phys_devs.lock().unwrap();
-        *pds_g = vec![None; count as usize];
+        if pds_g.is_empty() {
+            *pds_g = vec![None; count];
+        }
         VK_SUCCESS
     }
 
     pub fn lookup_physical_device_id(&self, handle: VkPhysicalDevice) -> Option<u64> {
-        let handles_g = self.phys_handles.lock().unwrap();
+        let handles_g = self.shared.phys_handles.lock().unwrap();
         let pds_g = self.phys_devs.lock().unwrap();
         for (i, &h) in handles_g.iter().enumerate() {
             if h == handle {
@@ -89,10 +77,6 @@ impl VenusInstance {
         };
         for pd in pds {
             pd.destroy(objects, sync_queues);
-        }
-        self.phys_handles.lock().unwrap().clear();
-        if let Some(destroy_fn) = self.proc_table.DestroyInstance {
-            unsafe { destroy_fn(self.handle, ptr::null()) };
         }
         let _ = objects.remove_typed(VK_OBJECT_TYPE_INSTANCE, self.id);
     }
@@ -153,6 +137,7 @@ pub fn dispatch_enumerate_instance_extension_properties(
 
 pub fn dispatch_create_instance(
     vulkan: &VulkanLibrary,
+    pool: &HostDevicePool,
     objects: &ObjectTable,
     sync_queues: &Mutex<[Option<Arc<VenusQueue>>; 64]>,
     slot: &Mutex<Option<Arc<VenusInstance>>>,
@@ -188,33 +173,11 @@ pub fn dispatch_create_instance(
         }
     }
 
-    let mut host_inst_ver = 0u32;
-    let Some(enum_ver) = vulkan.global_procs.EnumerateInstanceVersion else {
-        args.ret = VK_ERROR_INITIALIZATION_FAILED;
-        return Ok(());
-    };
-    args.ret = unsafe { enum_ver(&mut host_inst_ver) };
-    if args.ret != VK_SUCCESS {
-        return Ok(());
-    }
-    if host_inst_ver < VK_API_VERSION_1_1 {
-        args.ret = VK_ERROR_INITIALIZATION_FAILED;
-        return Ok(());
-    }
-
-    let mut app_info = VkApplicationInfo {
-        sType: VK_STRUCTURE_TYPE_APPLICATION_INFO,
-        pNext: ptr::null(),
-        pApplicationName: ptr::null(),
-        applicationVersion: 0,
-        pEngineName: ptr::null(),
-        engineVersion: 0,
-        apiVersion: VK_API_VERSION_1_1,
-    };
+    let mut requested_api_version = VK_API_VERSION_1_1;
     if !orig_ci.pApplicationInfo.is_null() {
-        app_info = unsafe { *orig_ci.pApplicationInfo };
-        if app_info.apiVersion < VK_API_VERSION_1_1 {
-            app_info.apiVersion = VK_API_VERSION_1_1;
+        let app_info = unsafe { *orig_ci.pApplicationInfo };
+        if app_info.apiVersion >= VK_API_VERSION_1_1 {
+            requested_api_version = app_info.apiVersion;
         }
     }
 
@@ -223,41 +186,32 @@ pub fn dispatch_create_instance(
         return Err(());
     }
 
-    let ci = VkInstanceCreateInfo {
-        pApplicationInfo: &app_info,
-        enabledLayerCount: 0,
-        ppEnabledLayerNames: ptr::null(),
-        enabledExtensionCount: 0,
-        ppEnabledExtensionNames: ptr::null(),
-        ..*orig_ci
+    let shared = match pool.get_or_create_instance(vulkan, orig_ci, requested_api_version) {
+        Ok(s) => {
+            args.ret = VK_SUCCESS;
+            s
+        }
+        Err(ret) => {
+            args.ret = ret;
+            return Ok(());
+        }
     };
 
-    let Some(create_fn) = vulkan.global_procs.CreateInstance else {
-        args.ret = VK_ERROR_INITIALIZATION_FAILED;
-        return Ok(());
-    };
-    let mut host_handle: VkInstance = ptr::null_mut();
-    args.ret = unsafe { create_fn(&ci, ptr::null(), &mut host_handle) };
-    if args.ret != VK_SUCCESS {
-        return Ok(());
-    }
-
-    let proc_table = unsafe { init_instance_proc_table(host_handle, vulkan.get_instance_proc_addr) };
     let inst = Arc::new(VenusInstance {
         id: guest_id,
-        handle: host_handle,
-        api_version: app_info.apiVersion,
+        handle: shared.handle,
+        api_version: requested_api_version,
         video_decode_enabled,
-        gipa: vulkan.get_instance_proc_addr,
-        proc_table,
-        phys_handles: Mutex::new(Vec::new()),
+        gipa: shared.gipa,
+        proc_table: shared.proc_table,
+        shared,
         phys_devs: Mutex::new(Vec::new()),
     });
 
     if !objects.insert(
         guest_id,
         VK_OBJECT_TYPE_INSTANCE,
-        host_handle as usize as u64,
+        inst.handle as usize as u64,
         ObjectPayload::Instance(inst.clone()),
     ) {
         inst.destroy(objects, sync_queues);
