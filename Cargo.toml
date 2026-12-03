@@ -7,7 +7,7 @@ publish = false
 
 [workspace]
 resolver = "3"
-members = ["crates/desktop", "crates/apple", "crates/combined", "crates/apple-screen-sharing", "crates/nvenc", "crates/nvenc-driver", "crates/session", "crates/rdp-server", "crates/ironrdp", "crates/cuda-scanout", "crates/bridge-proto", "crates/bridge", "crates/venus-backend", "crates/vhost-gpu", "crates/venus-renderer"]
+members = ["crates/desktop", "crates/apple", "crates/combined", "crates/apple-screen-sharing", "crates/nvenc", "crates/nvenc-driver", "crates/session", "crates/rdp-server", "crates/ironrdp", "crates/cuda-scanout", "crates/bridge-proto", "crates/bridge", "crates/venus-backend", "crates/vhost-gpu", "crates/venus-renderer", "crates/xnu-presenter"]
 exclude = [".cache", ".local", "crosvm"]
 
 [workspace.dependencies]

@@ -1,0 +1,431 @@
+diff --git a/fki-ko/Makefile b/fki-ko/Makefile
+index 4edb8f3..d000eb2 100644
+--- a/fki-ko/Makefile
++++ b/fki-ko/Makefile
+@@ -1,4 +1,4 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+ obj-m += fki.o
+-fki-y := fki_common.o fki_hostcall.o fki_chan.o
++fki-y := fki_common.o fki_hostcall.o fki_chan.o fki_fb.o
+ fki-$(CONFIG_ARM64) += fki_arm64.o
+diff --git a/fki-ko/fki.h b/fki-ko/fki.h
+index 6d99b7c..a317de1 100644
+--- a/fki-ko/fki.h
++++ b/fki-ko/fki.h
+@@ -14,12 +14,28 @@
+ 
+ #ifndef __KERNEL__
+ #include <stdint.h>
++#include <sys/ioctl.h>
+ typedef uint64_t fki_u64;
++typedef uint32_t fki_u32;
+ #else
++#include <linux/ioctl.h>
+ #include <linux/types.h>
+ typedef u64 fki_u64;
++typedef u32 fki_u32;
+ #endif
+ 
++/* Active boot framebuffer metadata exported by /dev/xnu-fb (`FKI_FB_GET_INFO`). */
++struct fki_fb_info {
++	fki_u64 phys_addr;
++	fki_u32 width;
++	fki_u32 height;
++	fki_u32 stride;
++	fki_u32 bpp;
++	fki_u32 active;
++	fki_u32 reserved;
++};
++#define FKI_FB_GET_INFO _IOR('X', 1, struct fki_fb_info)
++
+ /* Host capability bits returned by fki_caps(). */
+ #define FKI_CAP_EL0         (1UL << 0)	/* hosted kernel runs at EL0 */
+ #define FKI_CAP_HIGH_WINDOW (1UL << 1)	/* host manages TTBR1 high window */
+@@ -264,6 +280,10 @@ unsigned int fki_chan_state(unsigned int chan, unsigned long *in, unsigned long
+  */
+ #define FKI_EVENT_CHAN(n) (1U << (n))
+ unsigned int fki_events(void);
++void fki_fb_publish(fki_u64 phys, unsigned int width, unsigned int height,
++		    unsigned int stride, unsigned int bpp);
++void fki_fb_unpublish(void);
++long fki_input_read(void *buf, unsigned long len);
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/fki-ko/fki_common.c b/fki-ko/fki_common.c
+index 6bd8cdf..f049585 100644
+--- a/fki-ko/fki_common.c
++++ b/fki-ko/fki_common.c
+@@ -565,6 +565,9 @@ static int __init fki_init(void)
+ 	err = fki_hostcall_init();
+ 	if (err)
+ 		pr_warn("fki: no /dev/xnu-hostcall (%d)\n", err);
++	err = fki_fb_init();
++	if (err)
++		pr_warn("fki: no /dev/xnu-fb or /dev/xnu-input (%d)\n", err);
+ 	dev = alloc_etherdev(0);
+ 	if (!dev)
+ 		return 0;	/* no link; the rest of fki still works */
+@@ -585,6 +588,7 @@ static int __init fki_init(void)
+ 
+ static void __exit fki_exit(void)
+ {
++	fki_fb_exit();
+ 	fki_hostcall_exit();
+ 	fki_chan_exit();
+ 	if (fki_netdev) {
+diff --git a/fki-ko/fki_fb.c b/fki-ko/fki_fb.c
+new file mode 100644
+index 0000000..dc1ce1a
+--- /dev/null
++++ b/fki-ko/fki_fb.c
+@@ -0,0 +1,227 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Framebuffer mmap (/dev/xnu-fb) and live input ring (/dev/xnu-input) for
++ * external guest presenters, keeping Linux kernel APIs inside GPL fki.ko.
++ */
++#include "fki.h"
++#include "fki_internal.h"
++#include <linux/errno.h>
++#include <linux/fs.h>
++#include <linux/miscdevice.h>
++#include <linux/mm.h>
++#include <linux/module.h>
++#include <linux/spinlock.h>
++#include <linux/string.h>
++#include <linux/uaccess.h>
++
++static DEFINE_SPINLOCK(fb_lock);
++static struct fki_fb_info fb_state;
++
++#define XNU_INPUT_RING (16U * 1024U)
++#define XNU_INPUT_CHUNK 512U
++
++static DEFINE_SPINLOCK(in_lock);
++static u8 in_ring[XNU_INPUT_RING];
++static u32 in_head;
++static u32 in_tail;
++
++void fki_fb_publish(fki_u64 phys, unsigned int width, unsigned int height,
++		    unsigned int stride, unsigned int bpp)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&fb_lock, flags);
++	if (phys && PAGE_ALIGNED(phys) && width && height && stride && bpp) {
++		fb_state.phys_addr = phys;
++		fb_state.width = width;
++		fb_state.height = height;
++		fb_state.stride = stride;
++		fb_state.bpp = bpp;
++		fb_state.active = 1;
++		fb_state.reserved = 0;
++	} else {
++		memset(&fb_state, 0, sizeof(fb_state));
++	}
++	spin_unlock_irqrestore(&fb_lock, flags);
++}
++EXPORT_SYMBOL(fki_fb_publish);
++
++void fki_fb_unpublish(void)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&fb_lock, flags);
++	memset(&fb_state, 0, sizeof(fb_state));
++	spin_unlock_irqrestore(&fb_lock, flags);
++
++	spin_lock_irqsave(&in_lock, flags);
++	in_head = 0;
++	in_tail = 0;
++	spin_unlock_irqrestore(&in_lock, flags);
++}
++EXPORT_SYMBOL(fki_fb_unpublish);
++
++long fki_input_read(void *buf, unsigned long len)
++{
++	unsigned long flags;
++	u32 avail, n, off, first;
++
++	if (!buf || len < 8)
++		return 0;
++
++	spin_lock_irqsave(&in_lock, flags);
++	avail = in_head - in_tail;
++	n = min_t(unsigned long, avail, len) & ~7UL;
++	if (n) {
++		off = in_tail & (XNU_INPUT_RING - 1);
++		first = min(n, XNU_INPUT_RING - off);
++		memcpy(buf, in_ring + off, first);
++		if (n > first)
++			memcpy((u8 *)buf + first, in_ring, n - first);
++		in_tail += n;
++	}
++	spin_unlock_irqrestore(&in_lock, flags);
++	return (long)n;
++}
++EXPORT_SYMBOL(fki_input_read);
++
++static long fb_dev_ioctl(struct file *f, unsigned int cmd, unsigned long arg)
++{
++	struct fki_fb_info info;
++	unsigned long flags;
++
++	(void)f;
++	if (cmd != FKI_FB_GET_INFO)
++		return -ENOTTY;
++
++	spin_lock_irqsave(&fb_lock, flags);
++	info = fb_state;
++	spin_unlock_irqrestore(&fb_lock, flags);
++
++	if (copy_to_user((void __user *)arg, &info, sizeof(info)))
++		return -EFAULT;
++	return 0;
++}
++
++static int fb_dev_mmap(struct file *f, struct vm_area_struct *vma)
++{
++	struct fki_fb_info info;
++	unsigned long flags, fb_bytes, fb_pages, req_pages;
++
++	(void)f;
++	if (vma->vm_flags & VM_WRITE)
++		return -EACCES;
++
++	spin_lock_irqsave(&fb_lock, flags);
++	info = fb_state;
++	spin_unlock_irqrestore(&fb_lock, flags);
++
++	if (!info.active || !info.phys_addr || !PAGE_ALIGNED(info.phys_addr) ||
++	    !info.stride || !info.height)
++		return -ENODEV;
++
++	fb_bytes = PAGE_ALIGN((unsigned long)info.stride * (unsigned long)info.height);
++	fb_pages = fb_bytes >> PAGE_SHIFT;
++	req_pages = vma_pages(vma);
++	if (!req_pages || vma->vm_pgoff >= fb_pages || req_pages > fb_pages - vma->vm_pgoff)
++		return -EINVAL;
++
++	vm_flags_set(vma, VM_IO | VM_DONTEXPAND | VM_DONTDUMP);
++	vm_flags_clear(vma, VM_MAYWRITE);
++	return remap_pfn_range(vma, vma->vm_start,
++			       (info.phys_addr >> PAGE_SHIFT) + vma->vm_pgoff,
++			       vma->vm_end - vma->vm_start, vma->vm_page_prot);
++}
++
++static const struct file_operations fb_fops = {
++	.owner = THIS_MODULE,
++	.unlocked_ioctl = fb_dev_ioctl,
++	.mmap = fb_dev_mmap,
++	.llseek = noop_llseek,
++};
++
++static struct miscdevice fb_dev = {
++	.minor = MISC_DYNAMIC_MINOR,
++	.name = "xnu-fb",
++	.fops = &fb_fops,
++	.mode = 0600,
++};
++
++static ssize_t input_dev_write(struct file *f, const char __user *ubuf, size_t count, loff_t *off)
++{
++	u8 tmp[XNU_INPUT_CHUNK];
++	size_t done = 0;
++
++	(void)f;
++	(void)off;
++	if (!count)
++		return 0;
++	if (count & 7)
++		return -EINVAL;
++
++	while (done < count) {
++		u32 chunk = min_t(size_t, count - done, sizeof(tmp));
++		unsigned long flags;
++		u32 free_bytes, idx, first;
++
++		if (copy_from_user(tmp, ubuf + done, chunk))
++			return done ? (ssize_t)done : -EFAULT;
++
++		spin_lock_irqsave(&in_lock, flags);
++		free_bytes = XNU_INPUT_RING - (in_head - in_tail);
++		if (chunk > free_bytes)
++			in_tail += chunk - free_bytes;
++		idx = in_head & (XNU_INPUT_RING - 1);
++		first = min(chunk, XNU_INPUT_RING - idx);
++		memcpy(in_ring + idx, tmp, first);
++		if (chunk > first)
++			memcpy(in_ring, tmp + first, chunk - first);
++		in_head += chunk;
++		spin_unlock_irqrestore(&in_lock, flags);
++
++		done += chunk;
++	}
++	return (ssize_t)done;
++}
++
++static const struct file_operations input_fops = {
++	.owner = THIS_MODULE,
++	.write = input_dev_write,
++	.llseek = noop_llseek,
++};
++
++static struct miscdevice input_dev = {
++	.minor = MISC_DYNAMIC_MINOR,
++	.name = "xnu-input",
++	.fops = &input_fops,
++	.mode = 0600,
++};
++
++int fki_fb_init(void)
++{
++	int err;
++
++	err = misc_register(&fb_dev);
++	if (err) {
++		fb_dev.this_device = NULL;
++		return err;
++	}
++	err = misc_register(&input_dev);
++	if (err) {
++		input_dev.this_device = NULL;
++		misc_deregister(&fb_dev);
++		fb_dev.this_device = NULL;
++		return err;
++	}
++	return 0;
++}
++
++void fki_fb_exit(void)
++{
++	if (input_dev.this_device)
++		misc_deregister(&input_dev);
++	input_dev.this_device = NULL;
++	if (fb_dev.this_device)
++		misc_deregister(&fb_dev);
++	fb_dev.this_device = NULL;
++}
+diff --git a/fki-ko/fki_internal.h b/fki-ko/fki_internal.h
+index 3fd4c6b..150a5cb 100644
+--- a/fki-ko/fki_internal.h
++++ b/fki-ko/fki_internal.h
+@@ -19,6 +19,8 @@ int fki_foreign_held(unsigned long pa);
+ int fki_cpu_map(int cpu);
+ int fki_hostcall_init(void);
+ void fki_hostcall_exit(void);
++int fki_fb_init(void);
++void fki_fb_exit(void);
+ int fki_chan_init(void);
+ void fki_chan_exit(void);
+ /* Raise host events (fki.h: FKI_EVENT_*), from any Linux context. */
+diff --git a/scripts/xnulinux-boot.sh b/scripts/xnulinux-boot.sh
+index fccdf45..f17b937 100755
+--- a/scripts/xnulinux-boot.sh
++++ b/scripts/xnulinux-boot.sh
+@@ -66,7 +66,7 @@ MAC_CONF=${MAC_CONF:-/var/tmp/mac.conf}	# the disk's UUIDs: mk-macvm-disk.sh's,
+ [ -f "$MAC_CONF" ] && . "$MAC_CONF"
+ # --disk is said for this start: it is the disk whatever a configuration file or the environment has for DISK
+ DISK=${DISK_ARG:-${DISK:-/var/tmp/mac.img}}; RAM_MB=${RAM_MB:-7900}; GPU=${GPU:-auto}; CPUS=${CPUS:-1}
+-INPUT_IN=${INPUT_IN:-/var/tmp/xnu-input}; FB_DUMP=${FB_DUMP:-/var/tmp/xnu-fb.raw}
++INPUT_IN=${INPUT_IN-/var/tmp/xnu-input}; FB_DUMP=${FB_DUMP-/var/tmp/xnu-fb.raw}
+ KEYSTORE=${KEYSTORE:-/var/tmp/xnu-keystore.bin}; TRUSTCACHE=${TRUSTCACHE-xnu/trustcache-mac.bin}; IMAGE=${IMAGE:-xnu/kc.bin}
+ BOOTARGS=${BOOTARGS:-amfi_get_out_of_my_way=1 lp-sip0=2050 bt-transport-override=10}
+ : "${ROOT_UUID:?no ROOT_UUID (/var/tmp/mac.conf from mk-macvm-disk.sh)}" "${BOOT_UUID:?no BOOT_UUID}"
+@@ -119,7 +119,8 @@ bash scripts/vm-net-up.sh
+ 
+ # the hosted system's files on the host: the input queue, the framebuffer xnu.ko writes, the keystore (its console's
+ # input is no file: what is written to /dev/xnu-chan0, fki's channel 0, while it runs)
+-: > "$INPUT_IN"; : > "$FB_DUMP"
++[ -z "$INPUT_IN" ] || : > "$INPUT_IN"
++[ -z "$FB_DUMP" ] || : > "$FB_DUMP"
+ rm -f "$KEYSTORE"; truncate -s 1M "$KEYSTORE"	# fresh each boot, as the disk was made (persisting it: production.md)
+ # XNU's DRAM is one physically contiguous block (GBs, from CMA): free the page cache and compact first. Right after the VM
+ # boots the allocation can still fail with the area free (a page in the way not yet migratable): wait and try again,
+@@ -235,7 +236,7 @@ for try in 1 2 3 4 5 6 7 8 9; do
+   sudo dmesg -C
+   sudo setsid nohup insmod xnu-ko/xnu.ko mode=3 cpus="$CPUS" ram_mb="$RAM_MB" image="$IMAGE" \
+     ${TRUSTCACHE:+trustcache="$TRUSTCACHE"} disk="$DISK" root_uuid="$ROOT_UUID" boot_uuid="$BOOT_UUID" preboot_uuid="$BOOT_UUID" \
+-    input_in="$INPUT_IN" fb_dump="$FB_DUMP" keystore="$KEYSTORE" bootargs="\"$BOOTARGS\"" "${NAMES[@]}" ${VM16K:-} ${XNU_ARGS:-} \
++    ${INPUT_IN:+input_in="$INPUT_IN"} ${FB_DUMP:+fb_dump="$FB_DUMP"} keystore="$KEYSTORE" bootargs="\"$BOOTARGS\"" "${NAMES[@]}" ${VM16K:-} ${XNU_ARGS:-} \
+     > /var/tmp/xnu-insmod.log 2>&1 < /dev/null &
+   sleep 5
+   if sudo dmesg | grep -aE "fki: carve-out .* (overlaps|is not all RAM)" >/dev/null; then	# a configuration error: no retry
+@@ -265,7 +266,7 @@ if ! pgrep -f "insmod xnu-ko/xnu.ko" >/dev/null && [ ! -d /sys/module/xnu ]; the
+   fi
+   # --wait has said why as well, and goes on to keep the run's log and to end with 3, as for any run that ended
+ else
+-  echo "booting: console scripts/xnu-console.sh, screen tools/hosted/fb2png.py $FB_DUMP"
++  echo "booting: console scripts/xnu-console.sh${FB_DUMP:+, screen tools/hosted/fb2png.py $FB_DUMP}"
+   [ $WAIT = 1 ] || exit 0
+ fi
+ 
+diff --git a/xnu-ko/xnu_main.c b/xnu-ko/xnu_main.c
+index cf64b22..c4d277b 100644
+--- a/xnu-ko/xnu_main.c
++++ b/xnu-ko/xnu_main.c
+@@ -1010,16 +1010,18 @@ static long xnu_hook_body(unsigned long call, unsigned long a1, unsigned long a2
+ 		if (q) q->result = xnu_chan(q);
+ 		return 0;
+ 	}
+-	if (call == LINUX64_CALL_INPUT_READ) {		/* input events: whole 8-byte records of input_in, into q->buf */
++	if (call == LINUX64_CALL_INPUT_READ) {		/* input events: whole 8-byte records of input_in or /dev/xnu-input */
+ 		struct linux64_buf_req *q = (struct linux64_buf_req *)a1;
+ 		if (!q) return 0;
+ 		q->result = 0;
+-		if (!in_file)		/* no input_in (or it did not open): no event will come, and XnuInput stops asking */
+-			q->result = -19;
+-		else if (q->len >= 8) {
+-			long n = fki_file_rw(in_file, 0, q->buf, (unsigned long)(q->len & ~7ULL), in_off);
+-			if (n > 0) { n &= ~7L; in_off += n; }
+-			q->result = n;
++		if (in_file) {
++			if (q->len >= 8) {
++				long n = fki_file_rw(in_file, 0, q->buf, (unsigned long)(q->len & ~7ULL), in_off);
++				if (n > 0) { n &= ~7L; in_off += n; }
++				q->result = n;
++			}
++		} else if (q->len >= 8) {
++			q->result = fki_input_read(q->buf, (unsigned long)(q->len & ~7ULL));
+ 		}
+ 		return 0;
+ 	}
+@@ -2312,8 +2314,11 @@ static int enter_arm_init(struct boot_args_v2 *ba)
+ 			monitor_cpu = host_cpu;
+ 		if (xnu_dbg && monitor_cpu >= 0)
+ 			monitor = fki_thread_start(monitor_fn, 0, monitor_cpu, "xnu-monitor");
+-		if (fb_off && fb_dump && fb_dump_ms > 0 && img.region.va)
++		if (fb_off && fb_dump && fb_dump[0] && fb_dump_ms > 0 && img.region.va)
+ 			fb_thread = fki_thread_start(fb_fn, 0, monitor_cpu >= 0 ? monitor_cpu : host_cpu, "xnu-fb");
++		if (fb_off && FB_SIZE && mode == 3 && !el0_mode)
++			fki_fb_publish(img.region.pa + fb_off, (unsigned int)fb_width,
++				       (unsigned int)fb_height, (unsigned int)fb_width * 4, 32);
+ 	}
+ 	{
+ 		u64_t a_kf = macho_sym(&img, "_linux64_kernel_fault");
+@@ -2402,6 +2407,7 @@ static int enter_arm_init(struct boot_args_v2 *ba)
+ 	monitor = 0;
+ 	fki_thread_stop(fb_thread);
+ 	fb_thread = 0;
++	fki_fb_unpublish();
+ 	logkv(r ? "xnu: run ended by stage hook, r =" : "xnu: arm_init returned (unexpected), r =", (u64_t)r);
+ 	return 0;
+ }
+@@ -2525,6 +2531,7 @@ static int run_m2b_el0(void)
+ 
+ static void xnu_cleanup(void)
+ {
++	fki_fb_unpublish();
+ 	for (int i = 0; i < LINUX64_CPU_SLOTS; i++) {
+ 		if (cpu_hot[i].utcb) {
+ 			fki_utcb_destroy(cpu_hot[i].utcb);
+@@ -2611,7 +2618,7 @@ static int __init xnu_init(void)
+ 		ks_file = fki_file_open(keystore, 1, &sz);
+ 		if (!ks_file) logs("xnu: cannot open the keystore file");
+ 	}
+-	if (input_in) {
++	if (input_in && input_in[0]) {
+ 		fki_u64 sz = 0;
+ 		in_file = fki_file_open(input_in, 0, &sz);
+ 		in_off = sz & ~7ULL;	/* only what is written after the load */

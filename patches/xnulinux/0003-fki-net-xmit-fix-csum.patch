@@ -1,0 +1,110 @@
+diff --git a/fki-ko/fki_common.c b/fki-ko/fki_common.c
+index f049585..1bc0f77 100644
+--- a/fki-ko/fki_common.c
++++ b/fki-ko/fki_common.c
+@@ -30,6 +30,13 @@
+ #include <linux/slab.h>
+ #include <linux/smp.h>
+ #include <linux/timekeeping.h>
++#include <linux/ip.h>
++#include <linux/ipv6.h>
++#include <linux/tcp.h>
++#include <linux/udp.h>
++#include <net/checksum.h>
++#include <net/ip.h>
++#include <net/ip6_checksum.h>
+ 
+ int fki_version(void)
+ {
+@@ -322,6 +329,83 @@ EXPORT_SYMBOL(fki_realtime);
+ static struct net_device *fki_netdev;
+ static struct sk_buff_head fki_net_rxq;	/* Linux -> foreign */
+ 
++static void fki_net_fix_l4_csum(struct sk_buff *skb)
++{
++	const struct ethhdr *eth;
++	unsigned int nh_off = ETH_HLEN;
++
++	if (skb->ip_summed != CHECKSUM_UNNECESSARY)
++		return;
++	if (skb_ensure_writable(skb, skb->len))
++		return;
++	if (skb->len < ETH_HLEN)
++		return;
++
++	eth = (const struct ethhdr *)skb->data;
++	if (eth->h_proto == htons(ETH_P_IP)) {
++		const struct iphdr *iph;
++		unsigned int ihl, ip_tot, l4_off, l4_len;
++
++		if (skb->len < nh_off + sizeof(*iph))
++			return;
++		iph = (const struct iphdr *)(skb->data + nh_off);
++		ihl = iph->ihl * 4;
++		ip_tot = ntohs(iph->tot_len);
++		if (ihl < sizeof(*iph) || ip_tot < ihl || skb->len < nh_off + ip_tot)
++			return;
++		if (iph->frag_off & htons(IP_MF | IP_OFFSET))
++			return;
++		l4_off = nh_off + ihl;
++		l4_len = ip_tot - ihl;
++		if (iph->protocol == IPPROTO_TCP && l4_len >= sizeof(struct tcphdr)) {
++			struct tcphdr *th = (struct tcphdr *)(skb->data + l4_off);
++			__wsum csum;
++
++			th->check = 0;
++			csum = csum_partial(th, l4_len, 0);
++			th->check = csum_tcpudp_magic(iph->saddr, iph->daddr, l4_len, IPPROTO_TCP, csum);
++		} else if (iph->protocol == IPPROTO_UDP && l4_len >= sizeof(struct udphdr)) {
++			struct udphdr *uh = (struct udphdr *)(skb->data + l4_off);
++			__wsum csum;
++
++			uh->check = 0;
++			csum = csum_partial(uh, l4_len, 0);
++			uh->check = csum_tcpudp_magic(iph->saddr, iph->daddr, l4_len, IPPROTO_UDP, csum);
++			if (!uh->check)
++				uh->check = CSUM_MANGLED_0;
++		}
++	} else if (eth->h_proto == htons(ETH_P_IPV6)) {
++		const struct ipv6hdr *ip6h;
++		unsigned int payload_len, l4_off;
++
++		if (skb->len < nh_off + sizeof(*ip6h))
++			return;
++		ip6h = (const struct ipv6hdr *)(skb->data + nh_off);
++		payload_len = ntohs(ip6h->payload_len);
++		l4_off = nh_off + sizeof(*ip6h);
++		if (skb->len < l4_off + payload_len)
++			return;
++		if (ip6h->nexthdr == IPPROTO_TCP && payload_len >= sizeof(struct tcphdr)) {
++			struct tcphdr *th = (struct tcphdr *)(skb->data + l4_off);
++			__wsum csum;
++
++			th->check = 0;
++			csum = csum_partial(th, payload_len, 0);
++			th->check = csum_ipv6_magic(&ip6h->saddr, &ip6h->daddr, payload_len, IPPROTO_TCP, csum);
++		} else if (ip6h->nexthdr == IPPROTO_UDP && payload_len >= sizeof(struct udphdr)) {
++			struct udphdr *uh = (struct udphdr *)(skb->data + l4_off);
++			__wsum csum;
++
++			uh->check = 0;
++			csum = csum_partial(uh, payload_len, 0);
++			uh->check = csum_ipv6_magic(&ip6h->saddr, &ip6h->daddr, payload_len, IPPROTO_UDP, csum);
++			if (!uh->check)
++				uh->check = CSUM_MANGLED_0;
++		}
++	}
++	skb->ip_summed = CHECKSUM_NONE;
++}
++
+ static netdev_tx_t fki_net_xmit(struct sk_buff *skb, struct net_device *dev)
+ {
+ 	int first = fki_cpu_map(0);	/* the foreign kernel's first CPU: Linux's CPU 0, or the first of cpu_list */
+@@ -332,6 +416,7 @@ static netdev_tx_t fki_net_xmit(struct sk_buff *skb, struct net_device *dev)
+ 		dev_kfree_skb_any(skb);
+ 		return NETDEV_TX_OK;
+ 	}
++	fki_net_fix_l4_csum(skb);
+ 	dev->stats.tx_packets++;
+ 	dev->stats.tx_bytes += skb->len;
+ 	skb_queue_tail(&fki_net_rxq, skb);
