@@ -1,0 +1,1089 @@
+From: Jianfei Wang <dev@jfwang.me>
+Date: Thu, 3 Dec 2026 14:36:00 +0800
+Subject: [PATCH] venus: add Vulkan Video decode (H.264/H.265/AV1) opt-in via VK_VVV_venus_video_decode
+
+Implements guest Mesa Venus Vulkan Video decode support (gated behind the
+private VK_VVV_venus_video_decode instance extension so unpatched renderers
+remain unaffected), including:
+- Video session, session parameters, decode command buffer, buffer/image
+  video profile pNext chaining, and queue family capability hooks.
+- Disabling Venus query feedback on VK_QUERY_TYPE_RESULT_STATUS_ONLY_KHR
+  pools (since vkCmdCopyQueryPoolResults is invalid on video decode queues).
+
+Note: src/virtio/venus-protocol/vn_protocol_driver_video{,_structs}.h are
+generated at build time by crates/venus-renderer/gen/gen_venus.py
+--emit-mesa-video-dir rather than stored in this patch.
+
+diff --git a/src/virtio/venus-protocol/vn_protocol_driver_buffer.h b/src/virtio/venus-protocol/vn_protocol_driver_buffer.h
+--- a/src/virtio/venus-protocol/vn_protocol_driver_buffer.h
++++ b/src/virtio/venus-protocol/vn_protocol_driver_buffer.h
+@@ -208,6 +208,14 @@
+             size += vn_sizeof_VkBufferCreateInfo_pnext(((const VkBufferDeviceAddressCreateInfoEXT *)pnext)->pNext);
+             size += vn_sizeof_VkBufferDeviceAddressCreateInfoEXT_self((const VkBufferDeviceAddressCreateInfoEXT *)pnext);
+             return size;
++        case VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(24 /* VK_KHR_video_queue */))
++                break;
++            size += vn_sizeof_simple_pointer(pnext);
++            size += vn_sizeof_VkStructureType(&pnext->sType);
++            size += vn_sizeof_VkBufferCreateInfo_pnext(((const VkVideoProfileListInfoKHR *)pnext)->pNext);
++            size += vn_sizeof_VkVideoProfileListInfoKHR_self((const VkVideoProfileListInfoKHR *)pnext);
++            return size;
+         default:
+             /* ignore unknown/unsupported struct */
+             break;
+@@ -284,6 +292,14 @@
+             vn_encode_VkBufferCreateInfo_pnext(enc, ((const VkBufferDeviceAddressCreateInfoEXT *)pnext)->pNext);
+             vn_encode_VkBufferDeviceAddressCreateInfoEXT_self(enc, (const VkBufferDeviceAddressCreateInfoEXT *)pnext);
+             return;
++        case VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(24 /* VK_KHR_video_queue */))
++                break;
++            vn_encode_simple_pointer(enc, pnext);
++            vn_encode_VkStructureType(enc, &pnext->sType);
++            vn_encode_VkBufferCreateInfo_pnext(enc, ((const VkVideoProfileListInfoKHR *)pnext)->pNext);
++            vn_encode_VkVideoProfileListInfoKHR_self(enc, (const VkVideoProfileListInfoKHR *)pnext);
++            return;
+         default:
+             /* ignore unknown/unsupported struct */
+             break;
+diff --git a/src/virtio/venus-protocol/vn_protocol_driver_defines.h b/src/virtio/venus-protocol/vn_protocol_driver_defines.h
+--- a/src/virtio/venus-protocol/vn_protocol_driver_defines.h
++++ b/src/virtio/venus-protocol/vn_protocol_driver_defines.h
+@@ -476,6 +476,19 @@
+     VK_COMMAND_TYPE_vkGetPhysicalDeviceDescriptorSizeEXT_EXT = 343,
+     VK_COMMAND_TYPE_vkRegisterCustomBorderColorEXT_EXT = 344,
+     VK_COMMAND_TYPE_vkUnregisterCustomBorderColorEXT_EXT = 345,
++    VK_COMMAND_TYPE_vkGetPhysicalDeviceVideoCapabilitiesKHR_EXT = 10000,
++    VK_COMMAND_TYPE_vkGetPhysicalDeviceVideoFormatPropertiesKHR_EXT = 10001,
++    VK_COMMAND_TYPE_vkCreateVideoSessionKHR_EXT = 10002,
++    VK_COMMAND_TYPE_vkDestroyVideoSessionKHR_EXT = 10003,
++    VK_COMMAND_TYPE_vkGetVideoSessionMemoryRequirementsKHR_EXT = 10004,
++    VK_COMMAND_TYPE_vkBindVideoSessionMemoryKHR_EXT = 10005,
++    VK_COMMAND_TYPE_vkCreateVideoSessionParametersKHR_EXT = 10006,
++    VK_COMMAND_TYPE_vkUpdateVideoSessionParametersKHR_EXT = 10007,
++    VK_COMMAND_TYPE_vkDestroyVideoSessionParametersKHR_EXT = 10008,
++    VK_COMMAND_TYPE_vkCmdBeginVideoCodingKHR_EXT = 10009,
++    VK_COMMAND_TYPE_vkCmdEndVideoCodingKHR_EXT = 10010,
++    VK_COMMAND_TYPE_vkCmdControlVideoCodingKHR_EXT = 10011,
++    VK_COMMAND_TYPE_vkCmdDecodeVideoKHR_EXT = 10012,
+ } VkCommandTypeEXT;
+ 
+ typedef enum VkCommandFlagBitsEXT {
+diff --git a/src/virtio/venus-protocol/vn_protocol_driver_device.h b/src/virtio/venus-protocol/vn_protocol_driver_device.h
+--- a/src/virtio/venus-protocol/vn_protocol_driver_device.h
++++ b/src/virtio/venus-protocol/vn_protocol_driver_device.h
+@@ -18802,6 +18802,14 @@
+             size += vn_sizeof_VkPhysicalDeviceFeatures2_pnext(((const VkPhysicalDeviceDescriptorHeapFeaturesEXT *)pnext)->pNext);
+             size += vn_sizeof_VkPhysicalDeviceDescriptorHeapFeaturesEXT_self((const VkPhysicalDeviceDescriptorHeapFeaturesEXT *)pnext);
+             return size;
++        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_MAINTENANCE_1_FEATURES_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(516 /* VK_KHR_video_maintenance1 */))
++                break;
++            size += vn_sizeof_simple_pointer(pnext);
++            size += vn_sizeof_VkStructureType(&pnext->sType);
++            size += vn_sizeof_VkPhysicalDeviceFeatures2_pnext(((const VkPhysicalDeviceVideoMaintenance1FeaturesKHR *)pnext)->pNext);
++            size += vn_sizeof_VkPhysicalDeviceVideoMaintenance1FeaturesKHR_self((const VkPhysicalDeviceVideoMaintenance1FeaturesKHR *)pnext);
++            return size;
+         default:
+             /* ignore unknown/unsupported struct */
+             break;
+@@ -19733,6 +19741,14 @@
+             vn_encode_VkStructureType(enc, &pnext->sType);
+             vn_encode_VkPhysicalDeviceFeatures2_pnext(enc, ((const VkPhysicalDeviceDescriptorHeapFeaturesEXT *)pnext)->pNext);
+             vn_encode_VkPhysicalDeviceDescriptorHeapFeaturesEXT_self(enc, (const VkPhysicalDeviceDescriptorHeapFeaturesEXT *)pnext);
++            return;
++        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_MAINTENANCE_1_FEATURES_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(516 /* VK_KHR_video_maintenance1 */))
++                break;
++            vn_encode_simple_pointer(enc, pnext);
++            vn_encode_VkStructureType(enc, &pnext->sType);
++            vn_encode_VkPhysicalDeviceFeatures2_pnext(enc, ((const VkPhysicalDeviceVideoMaintenance1FeaturesKHR *)pnext)->pNext);
++            vn_encode_VkPhysicalDeviceVideoMaintenance1FeaturesKHR_self(enc, (const VkPhysicalDeviceVideoMaintenance1FeaturesKHR *)pnext);
+             return;
+         default:
+             /* ignore unknown/unsupported struct */
+@@ -20247,6 +20263,10 @@
+         vn_decode_VkPhysicalDeviceFeatures2_pnext(dec, ((VkPhysicalDeviceDescriptorHeapFeaturesEXT *)pnext)->pNext);
+         vn_decode_VkPhysicalDeviceDescriptorHeapFeaturesEXT_self(dec, (VkPhysicalDeviceDescriptorHeapFeaturesEXT *)pnext);
+         break;
++    case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_MAINTENANCE_1_FEATURES_KHR:
++        vn_decode_VkPhysicalDeviceFeatures2_pnext(dec, ((VkPhysicalDeviceVideoMaintenance1FeaturesKHR *)pnext)->pNext);
++        vn_decode_VkPhysicalDeviceVideoMaintenance1FeaturesKHR_self(dec, (VkPhysicalDeviceVideoMaintenance1FeaturesKHR *)pnext);
++        break;
+     default:
+         assert(false);
+         break;
+@@ -21173,6 +21193,14 @@
+             size += vn_sizeof_VkStructureType(&pnext->sType);
+             size += vn_sizeof_VkPhysicalDeviceFeatures2_pnext_partial(((const VkPhysicalDeviceDescriptorHeapFeaturesEXT *)pnext)->pNext);
+             size += vn_sizeof_VkPhysicalDeviceDescriptorHeapFeaturesEXT_self_partial((const VkPhysicalDeviceDescriptorHeapFeaturesEXT *)pnext);
++            return size;
++        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_MAINTENANCE_1_FEATURES_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(516 /* VK_KHR_video_maintenance1 */))
++                break;
++            size += vn_sizeof_simple_pointer(pnext);
++            size += vn_sizeof_VkStructureType(&pnext->sType);
++            size += vn_sizeof_VkPhysicalDeviceFeatures2_pnext_partial(((const VkPhysicalDeviceVideoMaintenance1FeaturesKHR *)pnext)->pNext);
++            size += vn_sizeof_VkPhysicalDeviceVideoMaintenance1FeaturesKHR_self_partial((const VkPhysicalDeviceVideoMaintenance1FeaturesKHR *)pnext);
+             return size;
+         default:
+             /* ignore unknown/unsupported struct */
+@@ -22105,6 +22133,14 @@
+             vn_encode_VkStructureType(enc, &pnext->sType);
+             vn_encode_VkPhysicalDeviceFeatures2_pnext_partial(enc, ((const VkPhysicalDeviceDescriptorHeapFeaturesEXT *)pnext)->pNext);
+             vn_encode_VkPhysicalDeviceDescriptorHeapFeaturesEXT_self_partial(enc, (const VkPhysicalDeviceDescriptorHeapFeaturesEXT *)pnext);
++            return;
++        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_MAINTENANCE_1_FEATURES_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(516 /* VK_KHR_video_maintenance1 */))
++                break;
++            vn_encode_simple_pointer(enc, pnext);
++            vn_encode_VkStructureType(enc, &pnext->sType);
++            vn_encode_VkPhysicalDeviceFeatures2_pnext_partial(enc, ((const VkPhysicalDeviceVideoMaintenance1FeaturesKHR *)pnext)->pNext);
++            vn_encode_VkPhysicalDeviceVideoMaintenance1FeaturesKHR_self_partial(enc, (const VkPhysicalDeviceVideoMaintenance1FeaturesKHR *)pnext);
+             return;
+         default:
+             /* ignore unknown/unsupported struct */
+@@ -23122,6 +23158,14 @@
+             size += vn_sizeof_VkStructureType(&pnext->sType);
+             size += vn_sizeof_VkDeviceCreateInfo_pnext(((const VkPhysicalDeviceDescriptorHeapFeaturesEXT *)pnext)->pNext);
+             size += vn_sizeof_VkPhysicalDeviceDescriptorHeapFeaturesEXT_self((const VkPhysicalDeviceDescriptorHeapFeaturesEXT *)pnext);
++            return size;
++        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_MAINTENANCE_1_FEATURES_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(516 /* VK_KHR_video_maintenance1 */))
++                break;
++            size += vn_sizeof_simple_pointer(pnext);
++            size += vn_sizeof_VkStructureType(&pnext->sType);
++            size += vn_sizeof_VkDeviceCreateInfo_pnext(((const VkPhysicalDeviceVideoMaintenance1FeaturesKHR *)pnext)->pNext);
++            size += vn_sizeof_VkPhysicalDeviceVideoMaintenance1FeaturesKHR_self((const VkPhysicalDeviceVideoMaintenance1FeaturesKHR *)pnext);
+             return size;
+         default:
+             /* ignore unknown/unsupported struct */
+@@ -24107,6 +24151,14 @@
+             vn_encode_VkStructureType(enc, &pnext->sType);
+             vn_encode_VkDeviceCreateInfo_pnext(enc, ((const VkPhysicalDeviceDescriptorHeapFeaturesEXT *)pnext)->pNext);
+             vn_encode_VkPhysicalDeviceDescriptorHeapFeaturesEXT_self(enc, (const VkPhysicalDeviceDescriptorHeapFeaturesEXT *)pnext);
++            return;
++        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_MAINTENANCE_1_FEATURES_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(516 /* VK_KHR_video_maintenance1 */))
++                break;
++            vn_encode_simple_pointer(enc, pnext);
++            vn_encode_VkStructureType(enc, &pnext->sType);
++            vn_encode_VkDeviceCreateInfo_pnext(enc, ((const VkPhysicalDeviceVideoMaintenance1FeaturesKHR *)pnext)->pNext);
++            vn_encode_VkPhysicalDeviceVideoMaintenance1FeaturesKHR_self(enc, (const VkPhysicalDeviceVideoMaintenance1FeaturesKHR *)pnext);
+             return;
+         default:
+             /* ignore unknown/unsupported struct */
+@@ -33815,6 +33867,14 @@
+             size += vn_sizeof_VkPhysicalDeviceImageFormatInfo2_pnext(((const VkPhysicalDeviceImageViewImageFormatInfoEXT *)pnext)->pNext);
+             size += vn_sizeof_VkPhysicalDeviceImageViewImageFormatInfoEXT_self((const VkPhysicalDeviceImageViewImageFormatInfoEXT *)pnext);
+             return size;
++        case VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(24 /* VK_KHR_video_queue */))
++                break;
++            size += vn_sizeof_simple_pointer(pnext);
++            size += vn_sizeof_VkStructureType(&pnext->sType);
++            size += vn_sizeof_VkPhysicalDeviceImageFormatInfo2_pnext(((const VkVideoProfileListInfoKHR *)pnext)->pNext);
++            size += vn_sizeof_VkVideoProfileListInfoKHR_self((const VkVideoProfileListInfoKHR *)pnext);
++            return size;
+         default:
+             /* ignore unknown/unsupported struct */
+             break;
+@@ -33890,6 +33950,14 @@
+             vn_encode_VkStructureType(enc, &pnext->sType);
+             vn_encode_VkPhysicalDeviceImageFormatInfo2_pnext(enc, ((const VkPhysicalDeviceImageViewImageFormatInfoEXT *)pnext)->pNext);
+             vn_encode_VkPhysicalDeviceImageViewImageFormatInfoEXT_self(enc, (const VkPhysicalDeviceImageViewImageFormatInfoEXT *)pnext);
++            return;
++        case VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(24 /* VK_KHR_video_queue */))
++                break;
++            vn_encode_simple_pointer(enc, pnext);
++            vn_encode_VkStructureType(enc, &pnext->sType);
++            vn_encode_VkPhysicalDeviceImageFormatInfo2_pnext(enc, ((const VkVideoProfileListInfoKHR *)pnext)->pNext);
++            vn_encode_VkVideoProfileListInfoKHR_self(enc, (const VkVideoProfileListInfoKHR *)pnext);
+             return;
+         default:
+             /* ignore unknown/unsupported struct */
+@@ -34790,6 +34858,22 @@
+             size += vn_sizeof_VkQueueFamilyProperties2_pnext(((const VkQueueFamilyGlobalPriorityProperties *)pnext)->pNext);
+             size += vn_sizeof_VkQueueFamilyGlobalPriorityProperties_self((const VkQueueFamilyGlobalPriorityProperties *)pnext);
+             return size;
++        case VK_STRUCTURE_TYPE_QUEUE_FAMILY_VIDEO_PROPERTIES_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(24 /* VK_KHR_video_queue */))
++                break;
++            size += vn_sizeof_simple_pointer(pnext);
++            size += vn_sizeof_VkStructureType(&pnext->sType);
++            size += vn_sizeof_VkQueueFamilyProperties2_pnext(((const VkQueueFamilyVideoPropertiesKHR *)pnext)->pNext);
++            size += vn_sizeof_VkQueueFamilyVideoPropertiesKHR_self((const VkQueueFamilyVideoPropertiesKHR *)pnext);
++            return size;
++        case VK_STRUCTURE_TYPE_QUEUE_FAMILY_QUERY_RESULT_STATUS_PROPERTIES_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(24 /* VK_KHR_video_queue */))
++                break;
++            size += vn_sizeof_simple_pointer(pnext);
++            size += vn_sizeof_VkStructureType(&pnext->sType);
++            size += vn_sizeof_VkQueueFamilyProperties2_pnext(((const VkQueueFamilyQueryResultStatusPropertiesKHR *)pnext)->pNext);
++            size += vn_sizeof_VkQueueFamilyQueryResultStatusPropertiesKHR_self((const VkQueueFamilyQueryResultStatusPropertiesKHR *)pnext);
++            return size;
+         default:
+             /* ignore unknown/unsupported struct */
+             break;
+@@ -34844,6 +34928,14 @@
+         vn_decode_VkQueueFamilyProperties2_pnext(dec, ((VkQueueFamilyGlobalPriorityProperties *)pnext)->pNext);
+         vn_decode_VkQueueFamilyGlobalPriorityProperties_self(dec, (VkQueueFamilyGlobalPriorityProperties *)pnext);
+         break;
++    case VK_STRUCTURE_TYPE_QUEUE_FAMILY_VIDEO_PROPERTIES_KHR:
++        vn_decode_VkQueueFamilyProperties2_pnext(dec, ((VkQueueFamilyVideoPropertiesKHR *)pnext)->pNext);
++        vn_decode_VkQueueFamilyVideoPropertiesKHR_self(dec, (VkQueueFamilyVideoPropertiesKHR *)pnext);
++        break;
++    case VK_STRUCTURE_TYPE_QUEUE_FAMILY_QUERY_RESULT_STATUS_PROPERTIES_KHR:
++        vn_decode_VkQueueFamilyProperties2_pnext(dec, ((VkQueueFamilyQueryResultStatusPropertiesKHR *)pnext)->pNext);
++        vn_decode_VkQueueFamilyQueryResultStatusPropertiesKHR_self(dec, (VkQueueFamilyQueryResultStatusPropertiesKHR *)pnext);
++        break;
+     default:
+         assert(false);
+         break;
+@@ -34884,6 +34976,22 @@
+             size += vn_sizeof_VkStructureType(&pnext->sType);
+             size += vn_sizeof_VkQueueFamilyProperties2_pnext_partial(((const VkQueueFamilyGlobalPriorityProperties *)pnext)->pNext);
+             size += vn_sizeof_VkQueueFamilyGlobalPriorityProperties_self_partial((const VkQueueFamilyGlobalPriorityProperties *)pnext);
++            return size;
++        case VK_STRUCTURE_TYPE_QUEUE_FAMILY_VIDEO_PROPERTIES_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(24 /* VK_KHR_video_queue */))
++                break;
++            size += vn_sizeof_simple_pointer(pnext);
++            size += vn_sizeof_VkStructureType(&pnext->sType);
++            size += vn_sizeof_VkQueueFamilyProperties2_pnext_partial(((const VkQueueFamilyVideoPropertiesKHR *)pnext)->pNext);
++            size += vn_sizeof_VkQueueFamilyVideoPropertiesKHR_self_partial((const VkQueueFamilyVideoPropertiesKHR *)pnext);
++            return size;
++        case VK_STRUCTURE_TYPE_QUEUE_FAMILY_QUERY_RESULT_STATUS_PROPERTIES_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(24 /* VK_KHR_video_queue */))
++                break;
++            size += vn_sizeof_simple_pointer(pnext);
++            size += vn_sizeof_VkStructureType(&pnext->sType);
++            size += vn_sizeof_VkQueueFamilyProperties2_pnext_partial(((const VkQueueFamilyQueryResultStatusPropertiesKHR *)pnext)->pNext);
++            size += vn_sizeof_VkQueueFamilyQueryResultStatusPropertiesKHR_self_partial((const VkQueueFamilyQueryResultStatusPropertiesKHR *)pnext);
+             return size;
+         default:
+             /* ignore unknown/unsupported struct */
+@@ -34930,6 +35038,22 @@
+             vn_encode_VkStructureType(enc, &pnext->sType);
+             vn_encode_VkQueueFamilyProperties2_pnext_partial(enc, ((const VkQueueFamilyGlobalPriorityProperties *)pnext)->pNext);
+             vn_encode_VkQueueFamilyGlobalPriorityProperties_self_partial(enc, (const VkQueueFamilyGlobalPriorityProperties *)pnext);
++            return;
++        case VK_STRUCTURE_TYPE_QUEUE_FAMILY_VIDEO_PROPERTIES_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(24 /* VK_KHR_video_queue */))
++                break;
++            vn_encode_simple_pointer(enc, pnext);
++            vn_encode_VkStructureType(enc, &pnext->sType);
++            vn_encode_VkQueueFamilyProperties2_pnext_partial(enc, ((const VkQueueFamilyVideoPropertiesKHR *)pnext)->pNext);
++            vn_encode_VkQueueFamilyVideoPropertiesKHR_self_partial(enc, (const VkQueueFamilyVideoPropertiesKHR *)pnext);
++            return;
++        case VK_STRUCTURE_TYPE_QUEUE_FAMILY_QUERY_RESULT_STATUS_PROPERTIES_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(24 /* VK_KHR_video_queue */))
++                break;
++            vn_encode_simple_pointer(enc, pnext);
++            vn_encode_VkStructureType(enc, &pnext->sType);
++            vn_encode_VkQueueFamilyProperties2_pnext_partial(enc, ((const VkQueueFamilyQueryResultStatusPropertiesKHR *)pnext)->pNext);
++            vn_encode_VkQueueFamilyQueryResultStatusPropertiesKHR_self_partial(enc, (const VkQueueFamilyQueryResultStatusPropertiesKHR *)pnext);
+             return;
+         default:
+             /* ignore unknown/unsupported struct */
+diff --git a/src/virtio/venus-protocol/vn_protocol_driver_image.h b/src/virtio/venus-protocol/vn_protocol_driver_image.h
+--- a/src/virtio/venus-protocol/vn_protocol_driver_image.h
++++ b/src/virtio/venus-protocol/vn_protocol_driver_image.h
+@@ -408,6 +408,14 @@
+             size += vn_sizeof_VkImageCreateInfo_pnext(((const VkOpaqueCaptureDataCreateInfoEXT *)pnext)->pNext);
+             size += vn_sizeof_VkOpaqueCaptureDataCreateInfoEXT_self((const VkOpaqueCaptureDataCreateInfoEXT *)pnext);
+             return size;
++        case VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(24 /* VK_KHR_video_queue */))
++                break;
++            size += vn_sizeof_simple_pointer(pnext);
++            size += vn_sizeof_VkStructureType(&pnext->sType);
++            size += vn_sizeof_VkImageCreateInfo_pnext(((const VkVideoProfileListInfoKHR *)pnext)->pNext);
++            size += vn_sizeof_VkVideoProfileListInfoKHR_self((const VkVideoProfileListInfoKHR *)pnext);
++            return size;
+         default:
+             /* ignore unknown/unsupported struct */
+             break;
+@@ -505,6 +513,14 @@
+             vn_encode_VkImageCreateInfo_pnext(enc, ((const VkOpaqueCaptureDataCreateInfoEXT *)pnext)->pNext);
+             vn_encode_VkOpaqueCaptureDataCreateInfoEXT_self(enc, (const VkOpaqueCaptureDataCreateInfoEXT *)pnext);
+             return;
++        case VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(24 /* VK_KHR_video_queue */))
++                break;
++            vn_encode_simple_pointer(enc, pnext);
++            vn_encode_VkStructureType(enc, &pnext->sType);
++            vn_encode_VkImageCreateInfo_pnext(enc, ((const VkVideoProfileListInfoKHR *)pnext)->pNext);
++            vn_encode_VkVideoProfileListInfoKHR_self(enc, (const VkVideoProfileListInfoKHR *)pnext);
++            return;
+         default:
+             /* ignore unknown/unsupported struct */
+             break;
+diff --git a/src/virtio/venus-protocol/vn_protocol_driver_info.h b/src/virtio/venus-protocol/vn_protocol_driver_info.h
+--- a/src/virtio/venus-protocol/vn_protocol_driver_info.h
++++ b/src/virtio/venus-protocol/vn_protocol_driver_info.h
+@@ -19,8 +19,8 @@
+ };
+ 
+ /* sorted by extension names for bsearch */
+-static const uint32_t _vn_info_extension_count = 187;
+-static const struct vn_info_extension _vn_info_extensions[187] = {
++static const uint32_t _vn_info_extension_count = 193;
++static const struct vn_info_extension _vn_info_extensions[193] = {
+    { "VK_ARM_rasterization_order_attachment_access", 343, 1 },
+    { "VK_EXT_4444_formats", 341, 1 },
+    { "VK_EXT_attachment_feedback_loop_dynamic_state", 525, 1 },
+@@ -202,6 +202,12 @@
+    { "VK_KHR_uniform_buffer_standard_layout", 254, 1 },
+    { "VK_KHR_variable_pointers", 121, 1 },
+    { "VK_KHR_vertex_attribute_divisor", 526, 1 },
++   { "VK_KHR_video_decode_av1", 513, 1 },
++   { "VK_KHR_video_decode_h264", 41, 9 },
++   { "VK_KHR_video_decode_h265", 188, 8 },
++   { "VK_KHR_video_decode_queue", 25, 8 },
++   { "VK_KHR_video_maintenance1", 516, 1 },
++   { "VK_KHR_video_queue", 24, 8 },
+    { "VK_KHR_vulkan_memory_model", 212, 3 },
+    { "VK_KHR_workgroup_memory_explicit_layout", 337, 1 },
+    { "VK_KHR_zero_initialize_workgroup_memory", 326, 1 },
+diff --git a/src/virtio/venus-protocol/vn_protocol_driver_query_pool.h b/src/virtio/venus-protocol/vn_protocol_driver_query_pool.h
+--- a/src/virtio/venus-protocol/vn_protocol_driver_query_pool.h
++++ b/src/virtio/venus-protocol/vn_protocol_driver_query_pool.h
+@@ -16,7 +16,57 @@
+ static inline size_t
+ vn_sizeof_VkQueryPoolCreateInfo_pnext(const void *val)
+ {
+-    /* no known/supported struct */
++    const VkBaseInStructure *pnext = val;
++    size_t size = 0;
++
++    while (pnext) {
++        switch ((int32_t)pnext->sType) {
++        case VK_STRUCTURE_TYPE_VIDEO_PROFILE_INFO_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(24))
++                break;
++            size += vn_sizeof_simple_pointer(pnext);
++            size += vn_sizeof_VkStructureType(&pnext->sType);
++            size += vn_sizeof_VkQueryPoolCreateInfo_pnext(((const VkVideoProfileInfoKHR *)pnext)->pNext);
++            size += vn_sizeof_VkVideoProfileInfoKHR_self((const VkVideoProfileInfoKHR *)pnext);
++            return size;
++        case VK_STRUCTURE_TYPE_VIDEO_DECODE_USAGE_INFO_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(25))
++                break;
++            size += vn_sizeof_simple_pointer(pnext);
++            size += vn_sizeof_VkStructureType(&pnext->sType);
++            size += vn_sizeof_VkQueryPoolCreateInfo_pnext(((const VkVideoDecodeUsageInfoKHR *)pnext)->pNext);
++            size += vn_sizeof_VkVideoDecodeUsageInfoKHR_self((const VkVideoDecodeUsageInfoKHR *)pnext);
++            return size;
++        case VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PROFILE_INFO_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(41))
++                break;
++            size += vn_sizeof_simple_pointer(pnext);
++            size += vn_sizeof_VkStructureType(&pnext->sType);
++            size += vn_sizeof_VkQueryPoolCreateInfo_pnext(((const VkVideoDecodeH264ProfileInfoKHR *)pnext)->pNext);
++            size += vn_sizeof_VkVideoDecodeH264ProfileInfoKHR_self((const VkVideoDecodeH264ProfileInfoKHR *)pnext);
++            return size;
++        case VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_PROFILE_INFO_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(188))
++                break;
++            size += vn_sizeof_simple_pointer(pnext);
++            size += vn_sizeof_VkStructureType(&pnext->sType);
++            size += vn_sizeof_VkQueryPoolCreateInfo_pnext(((const VkVideoDecodeH265ProfileInfoKHR *)pnext)->pNext);
++            size += vn_sizeof_VkVideoDecodeH265ProfileInfoKHR_self((const VkVideoDecodeH265ProfileInfoKHR *)pnext);
++            return size;
++        case VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_PROFILE_INFO_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(513))
++                break;
++            size += vn_sizeof_simple_pointer(pnext);
++            size += vn_sizeof_VkStructureType(&pnext->sType);
++            size += vn_sizeof_VkQueryPoolCreateInfo_pnext(((const VkVideoDecodeAV1ProfileInfoKHR *)pnext)->pNext);
++            size += vn_sizeof_VkVideoDecodeAV1ProfileInfoKHR_self((const VkVideoDecodeAV1ProfileInfoKHR *)pnext);
++            return size;
++        default:
++            break;
++        }
++        pnext = pnext->pNext;
++    }
++
+     return vn_sizeof_simple_pointer(NULL);
+ }
+ 
+@@ -47,7 +97,56 @@
+ static inline void
+ vn_encode_VkQueryPoolCreateInfo_pnext(struct vn_cs_encoder *enc, const void *val)
+ {
+-    /* no known/supported struct */
++    const VkBaseInStructure *pnext = val;
++
++    while (pnext) {
++        switch ((int32_t)pnext->sType) {
++        case VK_STRUCTURE_TYPE_VIDEO_PROFILE_INFO_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(24))
++                break;
++            vn_encode_simple_pointer(enc, pnext);
++            vn_encode_VkStructureType(enc, &pnext->sType);
++            vn_encode_VkQueryPoolCreateInfo_pnext(enc, ((const VkVideoProfileInfoKHR *)pnext)->pNext);
++            vn_encode_VkVideoProfileInfoKHR_self(enc, (const VkVideoProfileInfoKHR *)pnext);
++            return;
++        case VK_STRUCTURE_TYPE_VIDEO_DECODE_USAGE_INFO_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(25))
++                break;
++            vn_encode_simple_pointer(enc, pnext);
++            vn_encode_VkStructureType(enc, &pnext->sType);
++            vn_encode_VkQueryPoolCreateInfo_pnext(enc, ((const VkVideoDecodeUsageInfoKHR *)pnext)->pNext);
++            vn_encode_VkVideoDecodeUsageInfoKHR_self(enc, (const VkVideoDecodeUsageInfoKHR *)pnext);
++            return;
++        case VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PROFILE_INFO_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(41))
++                break;
++            vn_encode_simple_pointer(enc, pnext);
++            vn_encode_VkStructureType(enc, &pnext->sType);
++            vn_encode_VkQueryPoolCreateInfo_pnext(enc, ((const VkVideoDecodeH264ProfileInfoKHR *)pnext)->pNext);
++            vn_encode_VkVideoDecodeH264ProfileInfoKHR_self(enc, (const VkVideoDecodeH264ProfileInfoKHR *)pnext);
++            return;
++        case VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_PROFILE_INFO_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(188))
++                break;
++            vn_encode_simple_pointer(enc, pnext);
++            vn_encode_VkStructureType(enc, &pnext->sType);
++            vn_encode_VkQueryPoolCreateInfo_pnext(enc, ((const VkVideoDecodeH265ProfileInfoKHR *)pnext)->pNext);
++            vn_encode_VkVideoDecodeH265ProfileInfoKHR_self(enc, (const VkVideoDecodeH265ProfileInfoKHR *)pnext);
++            return;
++        case VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_PROFILE_INFO_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(513))
++                break;
++            vn_encode_simple_pointer(enc, pnext);
++            vn_encode_VkStructureType(enc, &pnext->sType);
++            vn_encode_VkQueryPoolCreateInfo_pnext(enc, ((const VkVideoDecodeAV1ProfileInfoKHR *)pnext)->pNext);
++            vn_encode_VkVideoDecodeAV1ProfileInfoKHR_self(enc, (const VkVideoDecodeAV1ProfileInfoKHR *)pnext);
++            return;
++        default:
++            break;
++        }
++        pnext = pnext->pNext;
++    }
++
+     vn_encode_simple_pointer(enc, NULL);
+ }
+ 
+diff --git a/src/virtio/venus-protocol/vn_protocol_driver_structs.h b/src/virtio/venus-protocol/vn_protocol_driver_structs.h
+--- a/src/virtio/venus-protocol/vn_protocol_driver_structs.h
++++ b/src/virtio/venus-protocol/vn_protocol_driver_structs.h
+@@ -3659,4 +3659,6 @@
+     vn_encode_VkImageCopy2_self(enc, val);
+ }
+ 
++#include "vn_protocol_driver_video_structs.h"
++
+ #endif /* VN_PROTOCOL_DRIVER_STRUCTS_H */
+diff --git a/src/virtio/vulkan/meson.build b/src/virtio/vulkan/meson.build
+--- a/src/virtio/vulkan/meson.build
++++ b/src/virtio/vulkan/meson.build
+@@ -90,6 +90,7 @@
+   'vn_renderer_internal.c',
+   'vn_renderer_util.c',
+   'vn_sync.c',
++  'vn_video.c',
+ )
+ 
+ vn_incs = [
+diff --git a/src/virtio/vulkan/vn_buffer.c b/src/virtio/vulkan/vn_buffer.c
+--- a/src/virtio/vulkan/vn_buffer.c
++++ b/src/virtio/vulkan/vn_buffer.c
+@@ -333,6 +333,7 @@
+    VkBufferOpaqueCaptureAddressCreateInfo capture;
+    VkBufferDeviceAddressCreateInfoEXT address;
+    VkBufferUsageFlags2CreateInfo usage2;
++   VkVideoProfileListInfoKHR video_profile_list;
+ };
+ 
+ static const VkBufferCreateInfo *
+@@ -363,6 +364,11 @@
+       case VK_STRUCTURE_TYPE_BUFFER_USAGE_FLAGS_2_CREATE_INFO:
+          memcpy(&local_info->usage2, src, sizeof(local_info->usage2));
+          next = &local_info->usage2;
++         break;
++      case VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR:
++         memcpy(&local_info->video_profile_list, src,
++                sizeof(local_info->video_profile_list));
++         next = &local_info->video_profile_list;
+          break;
+       default:
+          break;
+diff --git a/src/virtio/vulkan/vn_command_buffer.c b/src/virtio/vulkan/vn_command_buffer.c
+--- a/src/virtio/vulkan/vn_command_buffer.c
++++ b/src/virtio/vulkan/vn_command_buffer.c
+@@ -12,6 +12,7 @@
+ 
+ #include "venus-protocol/vn_protocol_driver_command_buffer.h"
+ #include "venus-protocol/vn_protocol_driver_command_pool.h"
++#include "venus-protocol/vn_protocol_driver_video.h"
+ #include "vk_synchronization.h"
+ 
+ #include "vn_descriptor_set.h"
+@@ -1762,7 +1763,7 @@
+    struct vn_device *dev = vn_device_from_vk(cmd->base.vk.pool->base.device);
+    struct vn_query_pool *query_pool = vn_query_pool_from_handle(pool_handle);
+ 
+-   if (unlikely(VN_PERF(NO_QUERY_FEEDBACK)))
++   if (unlikely(VN_PERF(NO_QUERY_FEEDBACK) || query_pool->no_feedback))
+       return;
+ 
+    if (unlikely(!query_pool->fb_buf)) {
+@@ -2848,3 +2849,33 @@
+ {
+    VN_CMD_ENQUEUE(vkCmdPushDataEXT, commandBuffer, pPushDataInfo);
+ }
++
++VKAPI_ATTR void VKAPI_CALL
++vn_CmdBeginVideoCodingKHR(VkCommandBuffer commandBuffer,
++                          const VkVideoBeginCodingInfoKHR *pBeginInfo)
++{
++   VN_CMD_ENQUEUE(vkCmdBeginVideoCodingKHR, commandBuffer, pBeginInfo);
++}
++
++VKAPI_ATTR void VKAPI_CALL
++vn_CmdEndVideoCodingKHR(VkCommandBuffer commandBuffer,
++                        const VkVideoEndCodingInfoKHR *pEndCodingInfo)
++{
++   VN_CMD_ENQUEUE(vkCmdEndVideoCodingKHR, commandBuffer, pEndCodingInfo);
++}
++
++VKAPI_ATTR void VKAPI_CALL
++vn_CmdControlVideoCodingKHR(
++   VkCommandBuffer commandBuffer,
++   const VkVideoCodingControlInfoKHR *pCodingControlInfo)
++{
++   VN_CMD_ENQUEUE(vkCmdControlVideoCodingKHR, commandBuffer,
++                  pCodingControlInfo);
++}
++
++VKAPI_ATTR void VKAPI_CALL
++vn_CmdDecodeVideoKHR(VkCommandBuffer commandBuffer,
++                     const VkVideoDecodeInfoKHR *pDecodeInfo)
++{
++   VN_CMD_ENQUEUE(vkCmdDecodeVideoKHR, commandBuffer, pDecodeInfo);
++}
+diff --git a/src/virtio/vulkan/vn_image.c b/src/virtio/vulkan/vn_image.c
+--- a/src/virtio/vulkan/vn_image.c
++++ b/src/virtio/vulkan/vn_image.c
+@@ -477,6 +477,7 @@
+    VkImageStencilUsageCreateInfo stencil;
+    VkImageDrmFormatModifierListCreateInfoEXT modifier_list;
+    VkImageDrmFormatModifierExplicitCreateInfoEXT modifier_explicit;
++   VkVideoProfileListInfoKHR video_profile_list;
+ };
+ 
+ static const VkImageCreateInfo *
+@@ -514,6 +515,11 @@
+          memcpy(&local_info->modifier_explicit, src,
+                 sizeof(local_info->modifier_explicit));
+          next = &local_info->modifier_explicit;
++         break;
++      case VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR:
++         memcpy(&local_info->video_profile_list, src,
++                sizeof(local_info->video_profile_list));
++         next = &local_info->video_profile_list;
+          break;
+       default:
+          break;
+diff --git a/src/virtio/vulkan/vn_instance.c b/src/virtio/vulkan/vn_instance.c
+--- a/src/virtio/vulkan/vn_instance.c
++++ b/src/virtio/vulkan/vn_instance.c
+@@ -325,9 +325,40 @@
+    if (result != VK_SUCCESS)
+       goto out_ring_fini;
+ 
++   /* Probe host renderer for VVV private Vulkan Video decode opt-in. */
++   static const char *const vvv_video_ext_name = "VK_VVV_venus_video_decode";
++   uint32_t inst_ext_count = 0;
++   if (vn_call_vkEnumerateInstanceExtensionProperties(
++          instance->ring.ring, NULL, &inst_ext_count, NULL) == VK_SUCCESS &&
++       inst_ext_count > 0 && inst_ext_count <= 64) {
++      VkExtensionProperties *inst_exts = vk_zalloc(
++         alloc, sizeof(*inst_exts) * inst_ext_count, VN_DEFAULT_ALIGN,
++         VK_SYSTEM_ALLOCATION_SCOPE_COMMAND);
++      if (inst_exts) {
++         if (vn_call_vkEnumerateInstanceExtensionProperties(
++                instance->ring.ring, NULL, &inst_ext_count, inst_exts) >=
++             VK_SUCCESS) {
++            for (uint32_t i = 0; i < inst_ext_count; i++) {
++               if (strcmp(inst_exts[i].extensionName, vvv_video_ext_name) ==
++                      0 &&
++                   inst_exts[i].specVersion == 1) {
++                  instance->vvv_video_decode = true;
++                  break;
++               }
++            }
++         }
++         vk_free(alloc, inst_exts);
++      }
++   }
++
+    VkInstanceCreateInfo local_create_info = *pCreateInfo;
+-   local_create_info.ppEnabledExtensionNames = NULL;
+-   local_create_info.enabledExtensionCount = 0;
++   if (instance->vvv_video_decode) {
++      local_create_info.ppEnabledExtensionNames = &vvv_video_ext_name;
++      local_create_info.enabledExtensionCount = 1;
++   } else {
++      local_create_info.ppEnabledExtensionNames = NULL;
++      local_create_info.enabledExtensionCount = 0;
++   }
+    pCreateInfo = &local_create_info;
+ 
+    VkApplicationInfo local_app_info;
+diff --git a/src/virtio/vulkan/vn_instance.h b/src/virtio/vulkan/vn_instance.h
+--- a/src/virtio/vulkan/vn_instance.h
++++ b/src/virtio/vulkan/vn_instance.h
+@@ -62,6 +62,7 @@
+     */
+    uint32_t renderer_api_version;
+    uint32_t renderer_version;
++   bool vvv_video_decode;
+ 
+    struct {
+       mtx_t mutex;
+diff --git a/src/virtio/vulkan/vn_physical_device.c b/src/virtio/vulkan/vn_physical_device.c
+--- a/src/virtio/vulkan/vn_physical_device.c
++++ b/src/virtio/vulkan/vn_physical_device.c
+@@ -202,6 +202,7 @@
+       VkPhysicalDeviceShaderSubgroupUniformControlFlowFeaturesKHR
+          shader_subgroup_uniform_control_flow;
+       VkPhysicalDeviceShaderUntypedPointersFeaturesKHR shader_untyped_pointers;
++      VkPhysicalDeviceVideoMaintenance1FeaturesKHR video_maintenance_1;
+       VkPhysicalDeviceWorkgroupMemoryExplicitLayoutFeaturesKHR
+          workgroup_memory_explicit_layout;
+ 
+@@ -372,6 +373,7 @@
+    VN_ADD_PNEXT_EXT(feats2, SHADER_SUBGROUP_UNIFORM_CONTROL_FLOW_FEATURES_KHR, local_feats.shader_subgroup_uniform_control_flow, exts->KHR_shader_subgroup_uniform_control_flow);
+    VN_ADD_PNEXT_EXT(feats2, SHADER_QUAD_CONTROL_FEATURES_KHR, local_feats.shader_quad_control, exts->KHR_shader_quad_control);
+    VN_ADD_PNEXT_EXT(feats2, SHADER_UNTYPED_POINTERS_FEATURES_KHR, local_feats.shader_untyped_pointers, exts->KHR_shader_untyped_pointers);
++   VN_ADD_PNEXT_EXT(feats2, VIDEO_MAINTENANCE_1_FEATURES_KHR, local_feats.video_maintenance_1, exts->KHR_video_maintenance1);
+    VN_ADD_PNEXT_EXT(feats2, WORKGROUP_MEMORY_EXPLICIT_LAYOUT_FEATURES_KHR, local_feats.workgroup_memory_explicit_layout, exts->KHR_workgroup_memory_explicit_layout);
+ 
+    /* EXT */
+@@ -914,24 +916,46 @@
+ 
+    const bool can_query_prio =
+       physical_dev->base.vk.supported_features.globalPriorityQuery;
++   const bool can_query_video =
++      physical_dev->base.vk.supported_extensions.KHR_video_queue;
+    VkQueueFamilyProperties2 *props;
+    VkQueueFamilyGlobalPriorityProperties *prio_props = NULL;
++   VkQueueFamilyVideoPropertiesKHR *video_props = NULL;
++   VkQueueFamilyQueryResultStatusPropertiesKHR *status_props = NULL;
+ 
+    VK_MULTIALLOC(ma);
+    vk_multialloc_add(&ma, &props, __typeof__(*props), count);
+    if (can_query_prio)
+       vk_multialloc_add(&ma, &prio_props, __typeof__(*prio_props), count);
++   if (can_query_video) {
++      vk_multialloc_add(&ma, &video_props, __typeof__(*video_props), count);
++      vk_multialloc_add(&ma, &status_props, __typeof__(*status_props), count);
++   }
+ 
+    if (!vk_multialloc_zalloc(&ma, alloc, VK_SYSTEM_ALLOCATION_SCOPE_INSTANCE))
+       return VK_ERROR_OUT_OF_HOST_MEMORY;
+ 
+    for (uint32_t i = 0; i < count; i++) {
+       props[i].sType = VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2;
++      void *tail = NULL;
++      if (can_query_video) {
++         status_props[i].sType =
++            VK_STRUCTURE_TYPE_QUEUE_FAMILY_QUERY_RESULT_STATUS_PROPERTIES_KHR;
++         status_props[i].pNext = tail;
++         tail = &status_props[i];
++
++         video_props[i].sType =
++            VK_STRUCTURE_TYPE_QUEUE_FAMILY_VIDEO_PROPERTIES_KHR;
++         video_props[i].pNext = tail;
++         tail = &video_props[i];
++      }
+       if (can_query_prio) {
+          prio_props[i].sType =
+             VK_STRUCTURE_TYPE_QUEUE_FAMILY_GLOBAL_PRIORITY_PROPERTIES;
+-         props[i].pNext = &prio_props[i];
+-      }
++         prio_props[i].pNext = tail;
++         tail = &prio_props[i];
++      }
++      props[i].pNext = tail;
+    }
+    vn_call_vkGetPhysicalDeviceQueueFamilyProperties2(
+       ring, vn_physical_device_to_handle(physical_dev), &count, props);
+@@ -964,6 +988,8 @@
+ 
+    physical_dev->queue_family_properties = props;
+    physical_dev->global_priority_properties = prio_props;
++   physical_dev->video_properties = video_props;
++   physical_dev->query_result_status_properties = status_props;
+    physical_dev->queue_family_count = count;
+ 
+    return VK_SUCCESS;
+@@ -1303,6 +1329,12 @@
+       .KHR_shader_relaxed_extended_instruction = true,
+       .KHR_shader_subgroup_uniform_control_flow = true,
+       .KHR_shader_untyped_pointers = true,
++      .KHR_video_decode_av1 = physical_dev->instance->vvv_video_decode,
++      .KHR_video_decode_h264 = physical_dev->instance->vvv_video_decode,
++      .KHR_video_decode_h265 = physical_dev->instance->vvv_video_decode,
++      .KHR_video_decode_queue = physical_dev->instance->vvv_video_decode,
++      .KHR_video_maintenance1 = physical_dev->instance->vvv_video_decode,
++      .KHR_video_queue = physical_dev->instance->vvv_video_decode,
+       .KHR_workgroup_memory_explicit_layout = true,
+ 
+       /* EXT */
+@@ -2084,6 +2116,29 @@
+                prio_props->pNext = pnext;
+             }
+          }
++
++         if (physical_dev->video_properties) {
++            VkQueueFamilyVideoPropertiesKHR *video_props =
++               vk_find_struct(props->pNext,
++                              QUEUE_FAMILY_VIDEO_PROPERTIES_KHR);
++            if (video_props) {
++               void *pnext = video_props->pNext;
++               *video_props = physical_dev->video_properties[i];
++               video_props->pNext = pnext;
++            }
++         }
++
++         if (physical_dev->query_result_status_properties) {
++            VkQueueFamilyQueryResultStatusPropertiesKHR *status_props =
++               vk_find_struct(props->pNext,
++                              QUEUE_FAMILY_QUERY_RESULT_STATUS_PROPERTIES_KHR);
++            if (status_props) {
++               void *pnext = status_props->pNext;
++               *status_props =
++                  physical_dev->query_result_status_properties[i];
++               status_props->pNext = pnext;
++            }
++         }
+       }
+    }
+ }
+@@ -2127,7 +2182,7 @@
+                               VkFormatProperties3 *props3)
+ {
+    // YCbCr formats only support a subset of format feature flags
+-   static const VkFormatFeatureFlags allowed_ycbcr_feats =
++   static const VkFormatFeatureFlags2 allowed_ycbcr_feats =
+       VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+       VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT |
+       VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_CUBIC_BIT_EXT |
+@@ -2140,7 +2195,9 @@
+       VK_FORMAT_FEATURE_SAMPLED_IMAGE_YCBCR_CONVERSION_CHROMA_RECONSTRUCTION_EXPLICIT_BIT |
+       VK_FORMAT_FEATURE_SAMPLED_IMAGE_YCBCR_CONVERSION_CHROMA_RECONSTRUCTION_EXPLICIT_FORCEABLE_BIT |
+       VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_MINMAX_BIT |
+-      VK_FORMAT_FEATURE_DISJOINT_BIT;
++      VK_FORMAT_FEATURE_DISJOINT_BIT |
++      VK_FORMAT_FEATURE_2_VIDEO_DECODE_OUTPUT_BIT_KHR |
++      VK_FORMAT_FEATURE_2_VIDEO_DECODE_DPB_BIT_KHR;
+ 
+    /* TODO drop rgba10x6 after supporting VK_EXT_rgba10x6_formats */
+    switch (format) {
+@@ -2227,6 +2284,7 @@
+    VkImageStencilUsageCreateInfo stencil_usage;
+    VkPhysicalDeviceImageDrmFormatModifierInfoEXT modifier;
+    VkPhysicalDeviceImageViewImageFormatInfoEXT filter_cubic;
++   VkVideoProfileListInfoKHR video_profile_list;
+ };
+ 
+ static const VkPhysicalDeviceImageFormatInfo2 *
+@@ -2263,6 +2321,11 @@
+          memcpy(&local_info->filter_cubic, src,
+                 sizeof(local_info->filter_cubic));
+          pnext = &local_info->filter_cubic;
++         break;
++      case VK_STRUCTURE_TYPE_VIDEO_PROFILE_LIST_INFO_KHR:
++         memcpy(&local_info->video_profile_list, src,
++                sizeof(local_info->video_profile_list));
++         pnext = &local_info->video_profile_list;
+          break;
+       default:
+          break;
+diff --git a/src/virtio/vulkan/vn_physical_device.h b/src/virtio/vulkan/vn_physical_device.h
+--- a/src/virtio/vulkan/vn_physical_device.h
++++ b/src/virtio/vulkan/vn_physical_device.h
+@@ -103,6 +103,8 @@
+ 
+    VkQueueFamilyProperties2 *queue_family_properties;
+    VkQueueFamilyGlobalPriorityProperties *global_priority_properties;
++   VkQueueFamilyVideoPropertiesKHR *video_properties;
++   VkQueueFamilyQueryResultStatusPropertiesKHR *query_result_status_properties;
+    uint32_t queue_family_count;
+    bool sparse_binding_disabled;
+    /* Track the queue family index to emulate a second queue. -1 means no
+@@ -151,6 +153,9 @@
+    assert(queue_family_index < physical_dev->queue_family_count);
+    const struct VkQueueFamilyProperties2 *props =
+       &physical_dev->queue_family_properties[queue_family_index];
++   if (props->queueFamilyProperties.queueFlags &
++       (VK_QUEUE_VIDEO_DECODE_BIT_KHR | VK_QUEUE_VIDEO_ENCODE_BIT_KHR))
++      return false;
+    const VkQueueFlags transfer_flags =
+       VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT;
+    return props->queueFamilyProperties.queueFlags & transfer_flags;
+diff --git a/src/virtio/vulkan/vn_query_pool.c b/src/virtio/vulkan/vn_query_pool.c
+--- a/src/virtio/vulkan/vn_query_pool.c
++++ b/src/virtio/vulkan/vn_query_pool.c
+@@ -113,6 +113,11 @@
+        *
+        */
+       pool->result_array_size = 1;
++      break;
++   case VK_QUERY_TYPE_RESULT_STATUS_ONLY_KHR:
++      pool->result_array_size = 1;
++      /* Video queues do not support vkCmdCopyQueryPoolResults for query feedback. */
++      pool->no_feedback = true;
+       break;
+    default:
+       UNREACHABLE("bad query type");
+diff --git a/src/virtio/vulkan/vn_query_pool.h b/src/virtio/vulkan/vn_query_pool.h
+--- a/src/virtio/vulkan/vn_query_pool.h
++++ b/src/virtio/vulkan/vn_query_pool.h
+@@ -27,6 +27,7 @@
+    struct vn_feedback_buffer *fb_buf;
+    uint32_t result_array_size;
+    bool saturate_on_overflow;
++   bool no_feedback;
+ };
+ VK_DEFINE_NONDISP_HANDLE_CASTS(vn_query_pool,
+                                base.vk,
+diff --git a/src/virtio/vulkan/vn_video.c b/src/virtio/vulkan/vn_video.c
+new file mode 100644
+--- /dev/null
++++ b/src/virtio/vulkan/vn_video.c
+@@ -0,0 +1,196 @@
++/*
++ * Copyright 2026 VVV Contributors
++ * SPDX-License-Identifier: MIT
++ */
++
++#include "vn_video.h"
++
++#include "venus-protocol/vn_protocol_driver_video.h"
++
++#include "vn_device.h"
++#include "vn_instance.h"
++#include "vn_physical_device.h"
++
++VKAPI_ATTR VkResult VKAPI_CALL
++vn_GetPhysicalDeviceVideoCapabilitiesKHR(
++   VkPhysicalDevice physicalDevice,
++   const VkVideoProfileInfoKHR *pVideoProfile,
++   VkVideoCapabilitiesKHR *pCapabilities)
++{
++   struct vn_physical_device *physical_dev =
++      vn_physical_device_from_handle(physicalDevice);
++
++   VkResult result = vn_call_vkGetPhysicalDeviceVideoCapabilitiesKHR(
++      physical_dev->instance->ring.ring, physicalDevice, pVideoProfile,
++      pCapabilities);
++   return vn_result(physical_dev->instance, result);
++}
++
++VKAPI_ATTR VkResult VKAPI_CALL
++vn_GetPhysicalDeviceVideoFormatPropertiesKHR(
++   VkPhysicalDevice physicalDevice,
++   const VkPhysicalDeviceVideoFormatInfoKHR *pVideoFormatInfo,
++   uint32_t *pVideoFormatPropertyCount,
++   VkVideoFormatPropertiesKHR *pVideoFormatProperties)
++{
++   struct vn_physical_device *physical_dev =
++      vn_physical_device_from_handle(physicalDevice);
++
++   VkResult result = vn_call_vkGetPhysicalDeviceVideoFormatPropertiesKHR(
++      physical_dev->instance->ring.ring, physicalDevice, pVideoFormatInfo,
++      pVideoFormatPropertyCount, pVideoFormatProperties);
++   return vn_result(physical_dev->instance, result);
++}
++
++VKAPI_ATTR VkResult VKAPI_CALL
++vn_CreateVideoSessionKHR(VkDevice device,
++                         const VkVideoSessionCreateInfoKHR *pCreateInfo,
++                         const VkAllocationCallbacks *pAllocator,
++                         VkVideoSessionKHR *pVideoSession)
++{
++   struct vn_device *dev = vn_device_from_handle(device);
++   const VkAllocationCallbacks *alloc =
++      pAllocator ? pAllocator : &dev->base.vk.alloc;
++
++   struct vn_video_session *session =
++      vk_zalloc(alloc, sizeof(*session), VN_DEFAULT_ALIGN,
++                VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
++   if (!session)
++      return vn_error(dev->instance, VK_ERROR_OUT_OF_HOST_MEMORY);
++
++   vn_object_base_init(&session->base, VK_OBJECT_TYPE_VIDEO_SESSION_KHR,
++                       &dev->base);
++
++   VkVideoSessionKHR session_handle = vn_video_session_to_handle(session);
++   VkResult result = vn_call_vkCreateVideoSessionKHR(
++      dev->primary_ring, device, pCreateInfo, NULL, &session_handle);
++   if (result != VK_SUCCESS) {
++      vn_object_base_fini(&session->base);
++      vk_free(alloc, session);
++      return vn_error(dev->instance, result);
++   }
++
++   *pVideoSession = session_handle;
++   return VK_SUCCESS;
++}
++
++VKAPI_ATTR void VKAPI_CALL
++vn_DestroyVideoSessionKHR(VkDevice device,
++                          VkVideoSessionKHR videoSession,
++                          const VkAllocationCallbacks *pAllocator)
++{
++   struct vn_device *dev = vn_device_from_handle(device);
++   struct vn_video_session *session =
++      vn_video_session_from_handle(videoSession);
++   const VkAllocationCallbacks *alloc =
++      pAllocator ? pAllocator : &dev->base.vk.alloc;
++
++   if (!session)
++      return;
++
++   vn_async_vkDestroyVideoSessionKHR(dev->primary_ring, device, videoSession,
++                                     NULL);
++
++   vn_object_base_fini(&session->base);
++   vk_free(alloc, session);
++}
++
++VKAPI_ATTR VkResult VKAPI_CALL
++vn_GetVideoSessionMemoryRequirementsKHR(
++   VkDevice device,
++   VkVideoSessionKHR videoSession,
++   uint32_t *pMemoryRequirementsCount,
++   VkVideoSessionMemoryRequirementsKHR *pMemoryRequirements)
++{
++   struct vn_device *dev = vn_device_from_handle(device);
++
++   VkResult result = vn_call_vkGetVideoSessionMemoryRequirementsKHR(
++      dev->primary_ring, device, videoSession, pMemoryRequirementsCount,
++      pMemoryRequirements);
++   return vn_result(dev->instance, result);
++}
++
++VKAPI_ATTR VkResult VKAPI_CALL
++vn_BindVideoSessionMemoryKHR(
++   VkDevice device,
++   VkVideoSessionKHR videoSession,
++   uint32_t bindSessionMemoryInfoCount,
++   const VkBindVideoSessionMemoryInfoKHR *pBindSessionMemoryInfos)
++{
++   struct vn_device *dev = vn_device_from_handle(device);
++
++   VkResult result = vn_call_vkBindVideoSessionMemoryKHR(
++      dev->primary_ring, device, videoSession, bindSessionMemoryInfoCount,
++      pBindSessionMemoryInfos);
++   return vn_result(dev->instance, result);
++}
++
++VKAPI_ATTR VkResult VKAPI_CALL
++vn_CreateVideoSessionParametersKHR(
++   VkDevice device,
++   const VkVideoSessionParametersCreateInfoKHR *pCreateInfo,
++   const VkAllocationCallbacks *pAllocator,
++   VkVideoSessionParametersKHR *pVideoSessionParameters)
++{
++   struct vn_device *dev = vn_device_from_handle(device);
++   const VkAllocationCallbacks *alloc =
++      pAllocator ? pAllocator : &dev->base.vk.alloc;
++
++   struct vn_video_session_parameters *params =
++      vk_zalloc(alloc, sizeof(*params), VN_DEFAULT_ALIGN,
++                VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
++   if (!params)
++      return vn_error(dev->instance, VK_ERROR_OUT_OF_HOST_MEMORY);
++
++   vn_object_base_init(&params->base,
++                       VK_OBJECT_TYPE_VIDEO_SESSION_PARAMETERS_KHR,
++                       &dev->base);
++
++   VkVideoSessionParametersKHR params_handle =
++      vn_video_session_parameters_to_handle(params);
++   VkResult result = vn_call_vkCreateVideoSessionParametersKHR(
++      dev->primary_ring, device, pCreateInfo, NULL, &params_handle);
++   if (result != VK_SUCCESS) {
++      vn_object_base_fini(&params->base);
++      vk_free(alloc, params);
++      return vn_error(dev->instance, result);
++   }
++
++   *pVideoSessionParameters = params_handle;
++   return VK_SUCCESS;
++}
++
++VKAPI_ATTR VkResult VKAPI_CALL
++vn_UpdateVideoSessionParametersKHR(
++   VkDevice device,
++   VkVideoSessionParametersKHR videoSessionParameters,
++   const VkVideoSessionParametersUpdateInfoKHR *pUpdateInfo)
++{
++   struct vn_device *dev = vn_device_from_handle(device);
++
++   VkResult result = vn_call_vkUpdateVideoSessionParametersKHR(
++      dev->primary_ring, device, videoSessionParameters, pUpdateInfo);
++   return vn_result(dev->instance, result);
++}
++
++VKAPI_ATTR void VKAPI_CALL
++vn_DestroyVideoSessionParametersKHR(
++   VkDevice device,
++   VkVideoSessionParametersKHR videoSessionParameters,
++   const VkAllocationCallbacks *pAllocator)
++{
++   struct vn_device *dev = vn_device_from_handle(device);
++   struct vn_video_session_parameters *params =
++      vn_video_session_parameters_from_handle(videoSessionParameters);
++   const VkAllocationCallbacks *alloc =
++      pAllocator ? pAllocator : &dev->base.vk.alloc;
++
++   if (!params)
++      return;
++
++   vn_async_vkDestroyVideoSessionParametersKHR(dev->primary_ring, device,
++                                               videoSessionParameters, NULL);
++
++   vn_object_base_fini(&params->base);
++   vk_free(alloc, params);
++}
+diff --git a/src/virtio/vulkan/vn_video.h b/src/virtio/vulkan/vn_video.h
+new file mode 100644
+--- /dev/null
++++ b/src/virtio/vulkan/vn_video.h
+@@ -0,0 +1,27 @@
++/*
++ * Copyright 2026 VVV Contributors
++ * SPDX-License-Identifier: MIT
++ */
++
++#ifndef VN_VIDEO_H
++#define VN_VIDEO_H
++
++#include "vn_common.h"
++
++struct vn_video_session {
++   struct vn_object_base base;
++};
++VK_DEFINE_NONDISP_HANDLE_CASTS(vn_video_session,
++                               base.vk,
++                               VkVideoSessionKHR,
++                               VK_OBJECT_TYPE_VIDEO_SESSION_KHR)
++
++struct vn_video_session_parameters {
++   struct vn_object_base base;
++};
++VK_DEFINE_NONDISP_HANDLE_CASTS(vn_video_session_parameters,
++                               base.vk,
++                               VkVideoSessionParametersKHR,
++                               VK_OBJECT_TYPE_VIDEO_SESSION_PARAMETERS_KHR)
++
++#endif /* VN_VIDEO_H */

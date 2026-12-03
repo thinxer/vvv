@@ -538,6 +538,24 @@ pub fn dispatch_create_image(objects: &ObjectTable, args: &mut Cmd_vkCreateImage
     };
     let _redirect_guard = nv_optimal_redirect.map(|_| unsafe { OptimalRedirectGuard::apply(ci) });
 
+    let stripped_yuv_orig_usage = if nv_optimal_redirect.is_none()
+        && ci.imageType == VK_IMAGE_TYPE_2D
+        && unsafe { nvidia_quirks::image_create_info_is_linear_mod_only(ci) }
+    {
+        nvidia_quirks::strip_speculative_linear_yuv_color_usage(
+            dev.physical_device.nv_optimal_linear_redirect(),
+            ci.format,
+            ci.usage,
+        )
+        .map(|stripped| {
+            let orig = ci.usage;
+            ci.usage = stripped;
+            orig
+        })
+    } else {
+        None
+    };
+
     let shifted_plane0_layout = if nv_optimal_redirect.is_none() && dev.physical_device.is_nvidia {
         unsafe { nvidia_quirks::find_explicit_linear_plane0_layout_mut(ci) }
     } else {
@@ -556,6 +574,9 @@ pub fn dispatch_create_image(objects: &ObjectTable, args: &mut Cmd_vkCreateImage
         if let Some(layout_ptr) = shifted_plane0_layout {
             unsafe { (*layout_ptr).offset = shifted_plane0_offset };
         }
+        if let Some(orig) = stripped_yuv_orig_usage {
+            ci.usage = orig;
+        }
         return Err(());
     };
     unsafe { vn_replace_vkCreateImage_args_handle(args, objects) };
@@ -564,6 +585,9 @@ pub fn dispatch_create_image(objects: &ObjectTable, args: &mut Cmd_vkCreateImage
 
     if let Some(layout_ptr) = shifted_plane0_layout {
         unsafe { (*layout_ptr).offset = shifted_plane0_offset };
+    }
+    if let Some(orig) = stripped_yuv_orig_usage {
+        ci.usage = orig;
     }
     drop(_redirect_guard);
     if args.ret != VK_SUCCESS {
@@ -1269,6 +1293,7 @@ pub fn dispatch_get_device_image_memory_requirements(
         return Err(());
     };
     let mut is_redirected = false;
+    let mut stripped_yuv_orig_usage: Option<(*mut VkImageCreateInfo, VkImageUsageFlags)> = None;
     let _redirect_guard = if !args.pInfo.is_null() && unsafe { !(*args.pInfo).pCreateInfo.is_null() } {
         let ci = unsafe { &mut *((*args.pInfo).pCreateInfo as *mut VkImageCreateInfo) };
         if unsafe {
@@ -1281,6 +1306,19 @@ pub fn dispatch_get_device_image_memory_requirements(
             is_redirected = true;
             Some(unsafe { OptimalRedirectGuard::apply(ci) })
         } else {
+            if ci.imageType == VK_IMAGE_TYPE_2D
+                && unsafe { nvidia_quirks::image_create_info_is_linear_mod_only(ci) }
+            {
+                if let Some(stripped) = nvidia_quirks::strip_speculative_linear_yuv_color_usage(
+                    dev.physical_device.nv_optimal_linear_redirect(),
+                    ci.format,
+                    ci.usage,
+                ) {
+                    let orig = ci.usage;
+                    ci.usage = stripped;
+                    stripped_yuv_orig_usage = Some((ci as *mut VkImageCreateInfo, orig));
+                }
+            }
             None
         }
     } else {
@@ -1301,6 +1339,9 @@ pub fn dispatch_get_device_image_memory_requirements(
                 (*ded).requiresDedicatedAllocation = VK_TRUE;
             }
         }
+    }
+    if let Some((ci_ptr, orig)) = stripped_yuv_orig_usage {
+        unsafe { (*ci_ptr).usage = orig };
     }
     drop(_redirect_guard);
     Ok(())

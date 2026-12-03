@@ -70,6 +70,50 @@ pub fn linear_redirect_format_bpp(format: VkFormat) -> Option<u32> {
     }
 }
 
+/// Single- or two-channel formats used by Mesa Zink to import individual planes of
+/// linear YUV video DMA-BUFs (NV12 = `R8` + `R8G8`, P010 = `R16` + `R16G16`).
+///
+/// Zink's `get_image_usage_for_feats()` requires `VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT`
+/// on `DRM_FORMAT_MOD_LINEAR` even for `PIPE_BIND_SAMPLER_VIEW` imports and speculatively
+/// adds `VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT` to `vkCreateImage`. Because these images
+/// must remain genuinely linear (explicit pitch/offset into an NV12/P010 buffer) and are
+/// only sampled by the compositor, we advertise `COLOR_ATTACHMENT_BIT` on linear / mod 0
+/// and strip speculative attachment usage bits when calling the NVIDIA host driver.
+#[inline]
+pub fn is_linear_yuv_plane_format(format: VkFormat) -> bool {
+    matches!(
+        format,
+        VK_FORMAT_R8_UNORM
+            | VK_FORMAT_R8G8_UNORM
+            | VK_FORMAT_R16_UNORM
+            | VK_FORMAT_R16G16_UNORM
+    )
+}
+
+const LINEAR_YUV_SPECULATIVE_ATTACHMENT_USAGE: VkImageUsageFlags =
+    (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+        | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT
+        | VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT) as u32;
+
+/// Strip Zink's speculative `COLOR_ATTACHMENT` usage bits on linear / `DRM_FORMAT_MOD_LINEAR`
+/// YUV plane imports (`R8`, `R8G8`, `R16`, `R16G16`) so NVIDIA accepts the real linear image
+/// without `VK_NV_linear_color_attachment`.
+#[inline]
+pub fn strip_speculative_linear_yuv_color_usage(
+    enabled: bool,
+    format: VkFormat,
+    usage: VkImageUsageFlags,
+) -> Option<VkImageUsageFlags> {
+    if !enabled
+        || !is_linear_yuv_plane_format(format)
+        || (usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT as u32) == 0
+    {
+        return None;
+    }
+    let stripped = usage & !LINEAR_YUV_SPECULATIVE_ATTACHMENT_USAGE;
+    (stripped != 0).then_some(stripped)
+}
+
 /// Metadata retained for a guest `LINEAR` / `mod 0` `COLOR_ATTACHMENT` 2D image
 /// that was redirected to a canonical host `VK_IMAGE_TILING_OPTIMAL` image.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,15 +154,18 @@ impl NvOptimalRedirectMeta {
 }
 
 /// Advertise `COLOR_ATTACHMENT` (and `COLOR_ATTACHMENT_BLEND` when optimal supports it)
-/// on linear / `DRM_FORMAT_MOD_LINEAR` (`0`) tiling for redirectable scanout formats on
-/// NVIDIA hosts without enabling `VK_NV_linear_color_attachment`.
+/// on linear / `DRM_FORMAT_MOD_LINEAR` (`0`) tiling for redirectable scanout formats and
+/// linear YUV plane formats (`R8`, `R8G8`, `R16`, `R16G16`) on NVIDIA hosts without
+/// enabling `VK_NV_linear_color_attachment`.
 pub unsafe fn promote_linear_color_attachment(
     enabled: bool,
     format: VkFormat,
     fp: &mut VkFormatProperties,
     pnext: *mut c_void,
 ) {
-    if !enabled || linear_redirect_format_bpp(format).is_none() {
+    if !enabled
+        || (linear_redirect_format_bpp(format).is_none() && !is_linear_yuv_plane_format(format))
+    {
         return;
     }
     if (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT as u32) == 0
@@ -409,7 +456,7 @@ mod tests {
     }
 
     #[test]
-    fn promote_linear_color_attachment_updates_mod0_and_skips_r8() {
+    fn promote_linear_color_attachment_updates_mod0_and_yuv_planes() {
         let mut mod_props = [
             VkDrmFormatModifierPropertiesEXT {
                 drmFormatModifier: 0,
@@ -456,6 +503,8 @@ mod tests {
             0
         );
 
+        // NV12/P010 YUV plane formats are promoted on mod 0 so Zink accepts DMA-BUF import,
+        // while depth formats stay untouched.
         let mut fp_r8 = VkFormatProperties {
             linearTilingFeatures: VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT as u32,
             optimalTilingFeatures: VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT as u32,
@@ -464,9 +513,57 @@ mod tests {
         unsafe {
             promote_linear_color_attachment(true, VK_FORMAT_R8_UNORM, &mut fp_r8, ptr::null_mut());
         }
-        assert_eq!(
+        assert_ne!(
             fp_r8.linearTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT as u32,
             0
+        );
+
+        let mut fp_depth = VkFormatProperties {
+            linearTilingFeatures: VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT as u32,
+            optimalTilingFeatures: VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT as u32,
+            bufferFeatures: 0,
+        };
+        unsafe {
+            promote_linear_color_attachment(
+                true,
+                VK_FORMAT_D24_UNORM_S8_UINT,
+                &mut fp_depth,
+                ptr::null_mut(),
+            );
+        }
+        assert_eq!(
+            fp_depth.linearTilingFeatures & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT as u32,
+            0
+        );
+
+        assert_eq!(
+            strip_speculative_linear_yuv_color_usage(
+                true,
+                VK_FORMAT_R8_UNORM,
+                (VK_IMAGE_USAGE_SAMPLED_BIT
+                    | VK_IMAGE_USAGE_TRANSFER_SRC_BIT
+                    | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+                    | VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT) as u32,
+            ),
+            Some((VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT) as u32)
+        );
+        // Pure color-attachment usage with no remaining bits is not stripped to 0.
+        assert_eq!(
+            strip_speculative_linear_yuv_color_usage(
+                true,
+                VK_FORMAT_R8G8_UNORM,
+                VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT as u32,
+            ),
+            None
+        );
+        // Non-YUV formats are unaffected.
+        assert_eq!(
+            strip_speculative_linear_yuv_color_usage(
+                true,
+                VK_FORMAT_B8G8R8A8_UNORM,
+                (VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) as u32,
+            ),
+            None
         );
     }
 

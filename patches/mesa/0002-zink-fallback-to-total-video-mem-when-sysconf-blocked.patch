@@ -1,0 +1,32 @@
+From: Jianfei Wang <dev@jfwang.me>
+Date: Thu, 3 Dec 2026 14:12:00 +0800
+Subject: [PATCH] zink: fall back to total_video_mem if os_get_total_physical_memory fails
+
+Inside seccomp-sandboxed processes such as Firefox's RDD video decoder
+process, glibc's sysconf(_SC_PHYS_PAGES) calls sysinfo() which may be
+blocked, causing os_get_total_physical_memory() to fail and Zink screen
+creation to abort (falling back to llvmpipe, which cannot import
+virtio-gpu Vulkan DMA-BUFs).
+
+Fall back to the Vulkan heap-derived screen->total_video_mem when it is
+non-zero so Zink initializes cleanly inside the RDD sandbox.
+
+--- a/src/gallium/drivers/zink/zink_screen.c
++++ b/src/gallium/drivers/zink/zink_screen.c
+@@ -3671,9 +3671,13 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
+    screen->total_video_mem = get_video_mem(screen);
+    screen->clamp_video_mem = screen->total_video_mem * 0.8;
+    if (!os_get_total_physical_memory(&screen->total_mem)) {
+-      if (!screen->driver_name_is_inferred)
+-         mesa_loge("ZINK: failed to get total physical memory");
+-      goto fail;
++      if (screen->total_video_mem > 0) {
++         screen->total_mem = screen->total_video_mem;
++      } else {
++         if (!screen->driver_name_is_inferred)
++            mesa_loge("ZINK: failed to get total physical memory");
++         goto fail;
++      }
+    }
+ 
+    if (screen->info.have_EXT_sample_locations) {

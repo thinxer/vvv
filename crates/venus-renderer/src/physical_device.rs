@@ -579,6 +579,19 @@ pub fn dispatch_get_physical_device_image_format_properties(
     } else {
         args.tiling
     };
+    let query_usage = if !redirect
+        && args.r#type == VK_IMAGE_TYPE_2D
+        && args.tiling == VK_IMAGE_TILING_LINEAR
+    {
+        nvidia_quirks::strip_speculative_linear_yuv_color_usage(
+            pd.nv_optimal_linear_redirect(),
+            args.format,
+            args.usage,
+        )
+        .unwrap_or(args.usage)
+    } else {
+        args.usage
+    };
     unsafe {
         vn_replace_vkGetPhysicalDeviceImageFormatProperties_args_handle(args, objects);
         args.ret = f(
@@ -586,7 +599,7 @@ pub fn dispatch_get_physical_device_image_format_properties(
             args.format,
             args.r#type,
             query_tiling,
-            args.usage,
+            query_usage,
             args.flags,
             args.pImageFormatProperties,
         );
@@ -617,11 +630,31 @@ pub fn dispatch_get_physical_device_image_format_properties2(
             && nvidia_quirks::linear_redirect_format_bpp((*args.pImageFormatInfo).format).is_some()
             && nvidia_quirks::image_format_info_is_linear_mod(&*args.pImageFormatInfo);
         if !redirect {
-            args.ret = f(
-                args.physicalDevice,
-                args.pImageFormatInfo,
-                args.pImageFormatProperties,
-            );
+            let stripped_usage = if !args.pImageFormatInfo.is_null()
+                && (*args.pImageFormatInfo).r#type == VK_IMAGE_TYPE_2D
+                && nvidia_quirks::image_format_info_is_linear_mod(&*args.pImageFormatInfo)
+            {
+                nvidia_quirks::strip_speculative_linear_yuv_color_usage(
+                    pd.nv_optimal_linear_redirect(),
+                    (*args.pImageFormatInfo).format,
+                    (*args.pImageFormatInfo).usage,
+                )
+            } else {
+                None
+            };
+            if let Some(usage) = stripped_usage {
+                let info = &mut *(args.pImageFormatInfo as *mut VkPhysicalDeviceImageFormatInfo2);
+                let orig_usage = info.usage;
+                info.usage = usage;
+                args.ret = f(args.physicalDevice, info, args.pImageFormatProperties);
+                info.usage = orig_usage;
+            } else {
+                args.ret = f(
+                    args.physicalDevice,
+                    args.pImageFormatInfo,
+                    args.pImageFormatProperties,
+                );
+            }
             return Ok(());
         }
 
