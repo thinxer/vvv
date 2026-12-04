@@ -1,5 +1,6 @@
 //! Framebuffer adapter connecting `DmabufBuffer` screens to standard RFB and NVENC High Performance video.
 use apple_screen_sharing::{
+    audio::AudioHub,
     rfb::Config,
     server::{ExternalScreen, HpServer},
     source::{self, FrameSource},
@@ -18,6 +19,21 @@ pub fn configure_video_modes(
     bitrate: std::num::NonZeroU32,
     chroma: Chroma,
     hdr: bool,
+) -> anyhow::Result<()> {
+    configure_video_modes_with_audio(cfg, output, listen, media_port, bitrate, chroma, hdr, None)
+}
+
+/// Attach standard framebuffer reads, High Performance video, and an optional live [`AudioHub`].
+#[allow(clippy::too_many_arguments)]
+pub fn configure_video_modes_with_audio(
+    cfg: &mut Config,
+    output: Arc<dyn ExternalScreen<DmabufBuffer>>,
+    listen: SocketAddr,
+    media_port: u16,
+    bitrate: std::num::NonZeroU32,
+    chroma: Chroma,
+    hdr: bool,
+    audio: Option<AudioHub>,
 ) -> anyhow::Result<()> {
     let encoder = EncoderConfig {
         chroma,
@@ -53,6 +69,9 @@ pub fn configure_video_modes(
         Some(u64::from(bitrate.get())),
         true,
     );
+    if let Some(hub) = audio {
+        hp = hp.with_audio_hub(hub);
+    }
     if let Some(cfg) = hdr_encoder {
         hp = hp.with_hdr_encoder(Arc::new(cfg));
     }

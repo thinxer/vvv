@@ -1,4 +1,5 @@
 //! Frame, cursor and display contracts shared by desktop producers and viewers.
+pub mod audio;
 mod cursor;
 mod display;
 mod frame;
@@ -8,6 +9,7 @@ pub mod wheel;
 pub const DEFAULT_AVG_BITRATE: std::num::NonZeroU32 =
     std::num::NonZeroU32::new(8_000_000).unwrap();
 
+pub use audio::{AUDIO_CHANNELS, AUDIO_SAMPLE_RATE, AudioHub, AudioSubscriber};
 pub use cursor::ObserverCursor;
 pub use display::{
     DEFAULT_REFRESH_HZ, DisplayLayout, MAX_REFRESH_HZ, MIN_REFRESH_HZ, clamp_refresh_hz,

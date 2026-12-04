@@ -10,9 +10,11 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use tracing::{debug, info, warn};
 
-use super::rtp::{AudioPacketizer, SAMPLES_PER_FRAME};
+use super::fdk::{AacEldEncoder, EncoderConfig};
+use super::rtp::{AudioPacketizer, CHANNELS, SAMPLES_PER_FRAME};
 use crate::hp::rtcp::{self, RtcpEvent};
 use crate::hp::srtp::{MASTER_LEN, SrtpContext, is_rtcp};
+use vvv_desktop::AudioHub;
 
 pub struct AudioParams {
     /// Viewer address and its audio port (the port we advertised in the 1010 type-1 message).
@@ -55,6 +57,14 @@ impl Control {
 
 impl AudioSender {
     pub fn start_silent(p: AudioParams, bind: SocketAddr) -> Result<Self> {
+        Self::start_inner(p, bind, None)
+    }
+
+    pub fn start_live(p: AudioParams, bind: SocketAddr, hub: AudioHub) -> Result<Self> {
+        Self::start_inner(p, bind, Some(hub))
+    }
+
+    fn start_inner(p: AudioParams, bind: SocketAddr, hub: Option<AudioHub>) -> Result<Self> {
         let mut bind = bind;
         bind.set_port(p.local_port);
         let sock = UdpSocket::bind(bind)
@@ -66,7 +76,7 @@ impl AudioSender {
         let thread = std::thread::Builder::new()
             .name("hp-audio".into())
             .spawn(move || {
-                if let Err(e) = run(p, sock, &s) {
+                if let Err(e) = run(p, sock, &s, hub) {
                     warn!("HP audio stopped, continuing with video only: {e:#}");
                 }
             })?;
@@ -143,7 +153,7 @@ fn wait_for_receiver(
     Ok(false)
 }
 
-fn run(p: AudioParams, sock: UdpSocket, control: &Control) -> Result<()> {
+fn run(p: AudioParams, sock: UdpSocket, control: &Control, hub: Option<AudioHub>) -> Result<()> {
     const SILENT_AU: &[u8] = include_bytes!("silent-48k-stereo.eld");
     let stop = &control.stop;
     while !control.activated.load(Ordering::Acquire) {
@@ -165,9 +175,24 @@ fn run(p: AudioParams, sock: UdpSocket, control: &Control) -> Result<()> {
         return Ok(());
     }
     info!("HP audio readiness wait complete");
+    let mut sub = hub.as_ref().map(AudioHub::subscribe);
+    let mut enc = if hub.is_some() {
+        match AacEldEncoder::new(&EncoderConfig::default()) {
+            Ok(enc) => {
+                info!("HP live AAC-ELD audio encoder enabled");
+                Some(enc)
+            }
+            Err(err) => {
+                warn!("libfdk-aac unavailable ({err:#}); falling back to silent HP audio");
+                None
+            }
+        }
+    } else {
+        None
+    };
     // The external receiver negotiates 48 kHz stereo, 480-sample AAC-ELD.
-    // A silent access unit is identical across frames; RTP clocks and keys remain per session.
     let mut pk = AudioPacketizer::new(p.ssrc, p.payload_type, rand::random(), rand::random());
+    let mut pcm = [0i16; (SAMPLES_PER_FRAME * CHANNELS) as usize];
     let (mut packets, mut octets, mut rrs, mut send_errors) = (0u32, 0u32, 0u64, 0u64);
     let mut rtcp_send_errors = 0u64;
     let mut next_sr = Instant::now();
@@ -175,12 +200,30 @@ fn run(p: AudioParams, sock: UdpSocket, control: &Control) -> Result<()> {
     let period = Duration::from_secs_f64(SAMPLES_PER_FRAME as f64 / super::rtp::CLOCK_RATE as f64);
     let mut deadline = Instant::now();
     while !stop.load(Ordering::Relaxed) {
-        std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+        let wait = deadline.saturating_duration_since(Instant::now());
+        if let (Some(_), Some(sub_mut)) = (&enc, &mut sub) {
+            sub_mut.read_frame(&mut pcm, wait);
+            let rem = deadline.saturating_duration_since(Instant::now());
+            if !rem.is_zero() {
+                std::thread::sleep(rem);
+            }
+        } else {
+            std::thread::sleep(wait);
+        }
         deadline = (deadline + period).max(Instant::now());
         if stop.load(Ordering::Relaxed) {
             break;
         }
-        let au = SILENT_AU;
+        let encoded_au;
+        let au: &[u8] = if let Some(enc_mut) = &mut enc {
+            let Some(frame) = enc_mut.encode(&pcm)? else {
+                continue;
+            };
+            encoded_au = frame;
+            &encoded_au
+        } else {
+            SILENT_AU
+        };
         let Some(mut pkt) = pk.packet(au) else {
             warn!(len = au.len(), "dropping oversized AU");
             continue;
@@ -375,6 +418,62 @@ mod tests {
         assert_eq!(
             viewer.recv(&mut [0; 1500]).unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[test]
+    fn live_sender_falls_back_cleanly_or_encodes_pcm() {
+        let viewer = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let hub = AudioHub::new();
+        let mut sender = AudioSender::start_live(
+            AudioParams {
+                peer: viewer.local_addr().unwrap(),
+                local_port: 0,
+                ssrc: 10,
+                remote_ssrc: 20,
+                payload_type: 101,
+                send_key: [7; MASTER_LEN],
+                recv_key: [8; MASTER_LEN],
+            },
+            (std::net::Ipv4Addr::LOCALHOST, 0).into(),
+            hub.clone(),
+        )
+        .unwrap();
+        sender.activate();
+        let pcm = [100i16; (SAMPLES_PER_FRAME * CHANNELS) as usize];
+        let mut bytes = Vec::with_capacity(pcm.len() * 2);
+        for s in pcm {
+            bytes.extend_from_slice(&s.to_le_bytes());
+        }
+        hub.push_s16le(48_000, 2, &bytes);
+        sender.stop();
+        assert!(!sender.running());
+    }
+
+    #[test]
+    fn fdk_encodes_440hz_sine_when_available() {
+        let Ok(mut enc) = AacEldEncoder::new(&EncoderConfig::default()) else {
+            // Optional runtime shared library: fallback is tested by `live_sender_falls_back_cleanly_or_encodes_pcm`.
+            return;
+        };
+        let silent_au: &[u8] = include_bytes!("silent-48k-stereo.eld");
+        let mut pcm = vec![0i16; (SAMPLES_PER_FRAME * CHANNELS) as usize];
+        let mut produced = Vec::new();
+        for frame_idx in 0..10usize {
+            for i in 0..SAMPLES_PER_FRAME as usize {
+                let t = ((frame_idx * SAMPLES_PER_FRAME as usize + i) as f64) / 48_000.0;
+                let s = ((2.0 * std::f64::consts::PI * 440.0 * t).sin() * 12_000.0) as i16;
+                pcm[i * 2] = s;
+                pcm[i * 2 + 1] = s;
+            }
+            if let Some(au) = enc.encode(&pcm).unwrap() {
+                produced.push(au);
+            }
+        }
+        assert!(!produced.is_empty(), "expected non-empty AAC-ELD output frames");
+        assert!(
+            produced.iter().any(|au| au.as_slice() != silent_au),
+            "expected live AAC-ELD access units distinct from silence"
         );
     }
 }

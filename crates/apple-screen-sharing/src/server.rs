@@ -52,6 +52,7 @@ pub struct HpServer<B: FrameBuffer> {
     hdr_encoder: Option<Arc<dyn EncoderFactory<B>>>,
     bitrate_cap: Option<u64>,
     audio: bool,
+    audio_hub: Option<vvv_desktop::AudioHub>,
     media: Mutex<Option<Media>>,
 }
 
@@ -90,7 +91,13 @@ impl<B: FrameBuffer> HpServer<B> {
         self
     }
 
-    /// Start HP media on the supplied display. Enabling audio sends the silent AAC-ELD track.
+    pub fn with_audio_hub(mut self, hub: vvv_desktop::AudioHub) -> Self {
+        self.audio_hub = Some(hub);
+        self
+    }
+
+    /// Start HP media on the supplied display. Enabling audio sends live AAC-ELD when an
+    /// `AudioHub` and `libfdk-aac` are present, or falls back to the silent AAC-ELD track.
     pub fn new(
         external: Arc<dyn ExternalScreen<B>>,
         media_bind: SocketAddr,
@@ -107,6 +114,7 @@ impl<B: FrameBuffer> HpServer<B> {
             hdr_encoder: None,
             bitrate_cap,
             audio,
+            audio_hub: None,
             media: Mutex::new(None),
         }
     }
@@ -287,7 +295,11 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
                 send_key: a_send,
                 recv_key: a_recv,
             };
-            let sender = crate::audio::sender::AudioSender::start_silent(params, bind);
+            let sender = if let Some(hub) = &self.audio_hub {
+                crate::audio::sender::AudioSender::start_live(params, bind, hub.clone())
+            } else {
+                crate::audio::sender::AudioSender::start_silent(params, bind)
+            };
             match sender {
                 Ok(sender) => {
                     info!(ssrc = format_args!("{:#x}", a.ssrc), "HP audio prepared");
