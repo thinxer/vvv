@@ -234,9 +234,41 @@ impl VenusBackend for Box<dyn VenusBackend + Send> {
     }
 }
 
+pub const PIPE_FENCE_RECORD_SIZE: usize = 24;
+
+pub fn encode_pipe_fence(worker_gen: u64, fence: RetiredFence) -> [u8; PIPE_FENCE_RECORD_SIZE] {
+    let mut buf = [0u8; PIPE_FENCE_RECORD_SIZE];
+    buf[0..8].copy_from_slice(&worker_gen.to_le_bytes());
+    buf[8..12].copy_from_slice(&fence.ctx_id.to_le_bytes());
+    buf[12..16].copy_from_slice(&fence.ring_idx.to_le_bytes());
+    buf[16..24].copy_from_slice(&fence.fence_id.to_le_bytes());
+    buf
+}
+
+pub fn decode_pipe_fence(buf: &[u8; PIPE_FENCE_RECORD_SIZE]) -> (u64, RetiredFence) {
+    let worker_gen = u64::from_le_bytes(buf[0..8].try_into().unwrap());
+    let ctx_id = u32::from_le_bytes(buf[8..12].try_into().unwrap());
+    let ring_idx = u32::from_le_bytes(buf[12..16].try_into().unwrap());
+    let fence_id = u64::from_le_bytes(buf[16..24].try_into().unwrap());
+    (
+        worker_gen,
+        RetiredFence {
+            ctx_id,
+            ring_idx,
+            fence_id,
+        },
+    )
+}
+
+enum FenceSink {
+    EventFd(OwnedFd),
+    PipeWriter { fd: OwnedFd, worker_gen: u64 },
+    InMemory,
+}
+
 /// Async fence retirement notifier shared by `venus-renderer` and `vhost-gpu`.
 pub struct FenceChannel {
-    event_fd: Option<OwnedFd>,
+    sink: FenceSink,
     retired: Mutex<Vec<RetiredFence>>,
 }
 
@@ -247,34 +279,72 @@ impl FenceChannel {
             return Err(io::Error::last_os_error());
         }
         Ok(Arc::new(Self {
-            event_fd: Some(unsafe { OwnedFd::from_raw_fd(fd) }),
+            sink: FenceSink::EventFd(unsafe { OwnedFd::from_raw_fd(fd) }),
             retired: Mutex::new(Vec::new()),
         }))
     }
 
+    pub fn with_pipe_writer(fd: OwnedFd, worker_gen: u64) -> Arc<Self> {
+        Arc::new(Self {
+            sink: FenceSink::PipeWriter { fd, worker_gen },
+            retired: Mutex::new(Vec::new()),
+        })
+    }
+
     pub fn in_memory() -> Arc<Self> {
         Arc::new(Self {
-            event_fd: None,
+            sink: FenceSink::InMemory,
             retired: Mutex::new(Vec::new()),
         })
     }
 
     pub fn event_fd(&self) -> Option<&OwnedFd> {
-        self.event_fd.as_ref()
+        match &self.sink {
+            FenceSink::EventFd(fd) => Some(fd),
+            _ => None,
+        }
     }
 
     pub fn push(&self, fence: RetiredFence) {
-        self.retired.lock().unwrap().push(fence);
-        if let Some(fd) = &self.event_fd {
-            let one: u64 = 1;
-            unsafe {
-                libc::write(fd.as_raw_fd(), (&one as *const u64).cast(), 8);
+        match &self.sink {
+            FenceSink::PipeWriter { fd, worker_gen } => {
+                let buf = encode_pipe_fence(*worker_gen, fence);
+                let mut off = 0usize;
+                while off < buf.len() {
+                    let n = unsafe {
+                        libc::write(
+                            fd.as_raw_fd(),
+                            buf[off..].as_ptr().cast(),
+                            buf.len() - off,
+                        )
+                    };
+                    if n > 0 {
+                        off += n as usize;
+                    } else if n < 0 {
+                        if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                            continue;
+                        }
+                        break;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            FenceSink::EventFd(fd) => {
+                self.retired.lock().unwrap().push(fence);
+                let one: u64 = 1;
+                unsafe {
+                    libc::write(fd.as_raw_fd(), (&one as *const u64).cast(), 8);
+                }
+            }
+            FenceSink::InMemory => {
+                self.retired.lock().unwrap().push(fence);
             }
         }
     }
 
     pub fn drain(&self) -> Vec<RetiredFence> {
-        if let Some(fd) = &self.event_fd {
+        if let FenceSink::EventFd(fd) = &self.sink {
             let mut val = 0u64;
             loop {
                 let n = unsafe { libc::read(fd.as_raw_fd(), (&mut val as *mut u64).cast(), 8) };

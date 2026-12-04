@@ -10,6 +10,108 @@ use std::io;
 use std::mem::size_of;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::ptr;
+use std::sync::OnceLock;
+use std::time::Instant;
+
+fn stall_threshold_ms() -> u64 {
+    static THRESHOLD: OnceLock<u64> = OnceLock::new();
+    *THRESHOLD.get_or_init(|| {
+        std::env::var("VVV_TRACE_STALL_MS")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0)
+    })
+}
+
+fn monotonic_secs() -> f64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    ts.tv_sec as f64 + (ts.tv_nsec as f64) * 1e-9
+}
+
+fn ctrl_cmd_name(type_: u32) -> &'static str {
+    match type_ {
+        VIRTIO_GPU_CMD_GET_DISPLAY_INFO => "GET_DISPLAY_INFO",
+        VIRTIO_GPU_CMD_RESOURCE_CREATE_2D => "RESOURCE_CREATE_2D",
+        VIRTIO_GPU_CMD_RESOURCE_UNREF => "RESOURCE_UNREF",
+        VIRTIO_GPU_CMD_SET_SCANOUT => "SET_SCANOUT",
+        VIRTIO_GPU_CMD_RESOURCE_FLUSH => "RESOURCE_FLUSH",
+        VIRTIO_GPU_CMD_TRANSFER_TO_HOST_2D => "TRANSFER_TO_HOST_2D",
+        VIRTIO_GPU_CMD_RESOURCE_ATTACH_BACKING => "RESOURCE_ATTACH_BACKING",
+        VIRTIO_GPU_CMD_RESOURCE_DETACH_BACKING => "RESOURCE_DETACH_BACKING",
+        VIRTIO_GPU_CMD_GET_CAPSET_INFO => "GET_CAPSET_INFO",
+        VIRTIO_GPU_CMD_GET_CAPSET => "GET_CAPSET",
+        VIRTIO_GPU_CMD_GET_EDID => "GET_EDID",
+        VIRTIO_GPU_CMD_RESOURCE_ASSIGN_UUID => "RESOURCE_ASSIGN_UUID",
+        VIRTIO_GPU_CMD_RESOURCE_CREATE_BLOB => "RESOURCE_CREATE_BLOB",
+        VIRTIO_GPU_CMD_SET_SCANOUT_BLOB => "SET_SCANOUT_BLOB",
+        VIRTIO_GPU_CMD_CTX_CREATE => "CTX_CREATE",
+        VIRTIO_GPU_CMD_CTX_DESTROY => "CTX_DESTROY",
+        VIRTIO_GPU_CMD_CTX_ATTACH_RESOURCE => "CTX_ATTACH_RESOURCE",
+        VIRTIO_GPU_CMD_CTX_DETACH_RESOURCE => "CTX_DETACH_RESOURCE",
+        VIRTIO_GPU_CMD_RESOURCE_CREATE_3D => "RESOURCE_CREATE_3D",
+        VIRTIO_GPU_CMD_TRANSFER_TO_HOST_3D => "TRANSFER_TO_HOST_3D",
+        VIRTIO_GPU_CMD_TRANSFER_FROM_HOST_3D => "TRANSFER_FROM_HOST_3D",
+        VIRTIO_GPU_CMD_SUBMIT_3D => "SUBMIT_3D",
+        VIRTIO_GPU_CMD_RESOURCE_MAP_BLOB => "RESOURCE_MAP_BLOB",
+        VIRTIO_GPU_CMD_RESOURCE_UNMAP_BLOB => "RESOURCE_UNMAP_BLOB",
+        VIRTIO_GPU_CMD_UPDATE_CURSOR => "UPDATE_CURSOR",
+        VIRTIO_GPU_CMD_MOVE_CURSOR => "MOVE_CURSOR",
+        _ => "UNKNOWN",
+    }
+}
+
+fn traced_shmem_map(
+    req: &dyn BackendReq,
+    res_id: u32,
+    shm_offset: u64,
+    len: u64,
+    fd: BorrowedFd<'_>,
+) -> io::Result<()> {
+    let thresh = stall_threshold_ms();
+    let t0 = (thresh > 0).then(Instant::now);
+    let res = req.shmem_map(VIRTIO_GPU_SHM_ID_HOST_VISIBLE, shm_offset, len, fd, true);
+    if let Some(t0) = t0 {
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1e3;
+        if elapsed_ms >= thresh as f64 {
+            eprintln!(
+                "vvv-stall: [{:.3}s] shmem_map res={} size={} elapsed={:.1}ms",
+                monotonic_secs(),
+                res_id,
+                len,
+                elapsed_ms,
+            );
+        }
+    }
+    res
+}
+
+fn traced_shmem_unmap(
+    req: &dyn BackendReq,
+    res_id: u32,
+    shm_offset: u64,
+    len: u64,
+) -> io::Result<()> {
+    let thresh = stall_threshold_ms();
+    let t0 = (thresh > 0).then(Instant::now);
+    let res = req.shmem_unmap(VIRTIO_GPU_SHM_ID_HOST_VISIBLE, shm_offset, len);
+    if let Some(t0) = t0 {
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1e3;
+        if elapsed_ms >= thresh as f64 {
+            eprintln!(
+                "vvv-stall: [{:.3}s] shmem_unmap res={} size={} elapsed={:.1}ms",
+                monotonic_secs(),
+                res_id,
+                len,
+                elapsed_ms,
+            );
+        }
+    }
+    res
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DmabufInfo {
@@ -269,6 +371,23 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
         self.backend.reset();
     }
 
+    fn sync_blob_traced(&mut self, res_id: u32) {
+        let thresh = stall_threshold_ms();
+        let t0 = (thresh > 0).then(Instant::now);
+        self.backend.sync_blob(res_id);
+        if let Some(t0) = t0 {
+            let elapsed_ms = t0.elapsed().as_secs_f64() * 1e3;
+            if elapsed_ms >= thresh as f64 {
+                eprintln!(
+                    "vvv-stall: [{:.3}s] sync_blob res={} elapsed={:.1}ms",
+                    monotonic_secs(),
+                    res_id,
+                    elapsed_ms,
+                );
+            }
+        }
+    }
+
     pub fn process_ctrlq(
         &mut self,
         mem: &GuestMemory,
@@ -276,8 +395,12 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
         backend_req: Option<&dyn BackendReq>,
         sink: &mut impl DisplaySink,
     ) -> io::Result<()> {
+        let thresh = stall_threshold_ms();
+        let t0 = (thresh > 0).then(Instant::now);
+        let mut chains = 0usize;
         let mut completed_any = false;
         while let Some(chain) = ctrlq.pop_avail(mem)? {
+            chains += 1;
             if self.handle_ctrl_chain(chain, mem, ctrlq, backend_req, sink) {
                 completed_any = true;
             }
@@ -287,6 +410,17 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
         }
         if completed_any {
             ctrlq.signal_used();
+        }
+        if let Some(t0) = t0 {
+            let elapsed_ms = t0.elapsed().as_secs_f64() * 1e3;
+            if elapsed_ms >= thresh as f64 {
+                eprintln!(
+                    "vvv-stall: [{:.3}s] process_ctrlq chains={} elapsed={:.1}ms",
+                    monotonic_secs(),
+                    chains,
+                    elapsed_ms,
+                );
+            }
         }
         Ok(())
     }
@@ -390,7 +524,22 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
             } else {
                 None
             };
+            let thresh = stall_threshold_ms();
+            let t0 = (thresh > 0).then(Instant::now);
             let reply = self.dispatch_ctrl(&hdr_bytes, &hdr, &mut reader, mem, backend_req, sink);
+            if let Some(t0) = t0 {
+                let elapsed_ms = t0.elapsed().as_secs_f64() * 1e3;
+                if elapsed_ms >= thresh as f64 {
+                    eprintln!(
+                        "vvv-stall: [{:.3}s] ctrlq cmd={}({:#x}) ctx={} elapsed={:.1}ms",
+                        monotonic_secs(),
+                        ctrl_cmd_name(hdr.type_),
+                        hdr.type_,
+                        hdr.ctx_id,
+                        elapsed_ms,
+                    );
+                }
+            }
             (hdr, reply, destroyed_ctx)
         };
 
@@ -411,8 +560,10 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
                 .completed_fences
                 .get(&key)
                 .is_some_and(|&max_id| hdr.fence_id <= max_id);
-            if !already_done
-                && self
+            if !already_done {
+                let thresh = stall_threshold_ms();
+                let t0 = (thresh > 0).then(Instant::now);
+                let fence_ok = self
                     .backend
                     .create_context_fence(
                         hdr.ctx_id,
@@ -420,16 +571,29 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
                         u32::from(hdr.ring_idx),
                         hdr.fence_id,
                     )
-                    .is_ok()
-            {
-                self.pending_fences.push(PendingFence {
-                    ctx_id: hdr.ctx_id,
-                    ring_idx: u32::from(hdr.ring_idx),
-                    fence_id: hdr.fence_id,
-                    head,
-                    written,
-                });
-                return false;
+                    .is_ok();
+                if let Some(t0) = t0 {
+                    let elapsed_ms = t0.elapsed().as_secs_f64() * 1e3;
+                    if elapsed_ms >= thresh as f64 {
+                        eprintln!(
+                            "vvv-stall: [{:.3}s] create_context_fence ctx={} ring={} elapsed={:.1}ms",
+                            monotonic_secs(),
+                            hdr.ctx_id,
+                            hdr.ring_idx,
+                            elapsed_ms,
+                        );
+                    }
+                }
+                if fence_ok {
+                    self.pending_fences.push(PendingFence {
+                        ctx_id: hdr.ctx_id,
+                        ring_idx: u32::from(hdr.ring_idx),
+                        fence_id: hdr.fence_id,
+                        head,
+                        written,
+                    });
+                    return false;
+                }
             }
         }
 
@@ -729,7 +893,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
             if let Some(off) = blob.shmem_offset
                 && let Some(req) = backend_req
             {
-                let _ = req.shmem_unmap(VIRTIO_GPU_SHM_ID_HOST_VISIBLE, off, blob.size);
+                let _ = traced_shmem_unmap(req, res_id, off, blob.size);
             }
             if let Some((buf_id, _)) = blob.imported {
                 sink.destroy_dmabuf(buf_id);
@@ -1008,13 +1172,13 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
                 Ok(())
             }
             Action::PresentExisting { buf_id } => {
-                self.backend.sync_blob(res_id);
+                self.sync_blob_traced(res_id);
                 sink.frame_dmabuf(0, buf_id)
                     .map_err(|_| VIRTIO_GPU_RESP_ERR_UNSPEC)
             }
             Action::ImportAndPresent { info } => match self.export_or_import_blob(res_id, info, sink)? {
                 Ok(buf_id) => {
-                    self.backend.sync_blob(res_id);
+                    self.sync_blob_traced(res_id);
                     sink.frame_dmabuf(0, buf_id)
                         .map_err(|_| VIRTIO_GPU_RESP_ERR_UNSPEC)
                 }
@@ -1123,13 +1287,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
             );
             return GpuReply::Err(VIRTIO_GPU_RESP_ERR_UNSPEC);
         }
-        if let Err(err) = req.shmem_map(
-            VIRTIO_GPU_SHM_ID_HOST_VISIBLE,
-            cmd.offset,
-            size,
-            fd.as_fd(),
-            true,
-        ) {
+        if let Err(err) = traced_shmem_map(req, cmd.resource_id, cmd.offset, size, fd.as_fd()) {
             eprintln!("vhost-gpu: SHMEM_MAP failed for resource {}: {err}", cmd.resource_id);
             return GpuReply::Err(VIRTIO_GPU_RESP_ERR_UNSPEC);
         }
@@ -1154,10 +1312,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
         let Some(req) = backend_req else {
             return GpuReply::Err(VIRTIO_GPU_RESP_ERR_UNSPEC);
         };
-        if req
-            .shmem_unmap(VIRTIO_GPU_SHM_ID_HOST_VISIBLE, off, size)
-            .is_err()
-        {
+        if traced_shmem_unmap(req, res_id, off, size).is_err() {
             return GpuReply::Err(VIRTIO_GPU_RESP_ERR_UNSPEC);
         }
         GpuReply::NoData
@@ -1293,14 +1448,14 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
                 Ok(())
             }
             CursorAction::DmabufExisting(buf_id) => {
-                self.backend.sync_blob(res_id);
+                self.sync_blob_traced(res_id);
                 sink.cursor_dmabuf(buf_id, x, y)
                     .map_err(|_| VIRTIO_GPU_RESP_ERR_UNSPEC)
             }
             CursorAction::DmabufImport => {
                 match self.export_or_import_blob(res_id, cursor_info, sink)? {
                     Ok(buf_id) => {
-                        self.backend.sync_blob(res_id);
+                        self.sync_blob_traced(res_id);
                         sink.cursor_dmabuf(buf_id, x, y)
                             .map_err(|_| VIRTIO_GPU_RESP_ERR_UNSPEC)
                     }

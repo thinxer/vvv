@@ -32,6 +32,7 @@ struct WaitRingState {
 
 pub struct VenusContext {
     pub ctx_id: u32,
+    pub name: String,
     pub vulkan: Arc<VulkanLibrary>,
     pub pool: Arc<HostDevicePool>,
     pub fences: Arc<FenceChannel>,
@@ -63,14 +64,24 @@ impl VenusContext {
 
     pub fn with_pool(
         ctx_id: u32,
-        _name: &[u8],
+        name: &[u8],
         vulkan: Arc<VulkanLibrary>,
         pool: Arc<HostDevicePool>,
         fences: Arc<FenceChannel>,
     ) -> Arc<Self> {
         let fatal = Arc::new(AtomicBool::new(false));
+        let ctx_name = String::from_utf8_lossy(name).trim_end_matches('\0').to_owned();
+        if crate::stall_threshold_ms() > 0 {
+            eprintln!(
+                "vvv-stall: [{:.3}s] ctx_create ctx={} name={:?}",
+                crate::monotonic_secs(),
+                ctx_id,
+                ctx_name,
+            );
+        }
         Arc::new(Self {
             ctx_id,
+            name: ctx_name,
             vulkan,
             pool,
             fences,
@@ -167,6 +178,13 @@ impl VenusContext {
     }
 
     pub fn wait_ring_seqno(&self, ring: &VenusRing, seqno: u32) -> bool {
+        let thresh = crate::stall_threshold_ms();
+        let trace = (thresh > 0).then(|| {
+            (
+                std::time::Instant::now(),
+                ring.active_cmd.load(Ordering::Relaxed),
+            )
+        });
         let (mtx, cv) = &self.wait_ring;
         let mut g = mtx.lock().unwrap();
         g.id = ring.id;
@@ -175,10 +193,59 @@ impl VenusContext {
             g = cv.wait(g).unwrap();
         }
         g.id = 0;
+        if let Some((t0, start_cmd)) = trace {
+            let elapsed_ms = t0.elapsed().as_secs_f64() * 1e3;
+            if elapsed_ms >= thresh as f64 {
+                let end_cmd = ring.active_cmd.load(Ordering::Relaxed);
+                let cmd_name = |c: i32| {
+                    if c < 0 {
+                        "idle"
+                    } else {
+                        vn_dispatch_command_name(c)
+                    }
+                };
+                eprintln!(
+                    "vvv-stall: [{:.3}s] wait_ring_seqno ctx={}({}) ring={} seqno={} active_cmd={}->{} elapsed={:.1}ms",
+                    crate::monotonic_secs(),
+                    self.ctx_id,
+                    self.name,
+                    ring.id,
+                    seqno,
+                    cmd_name(start_cmd),
+                    cmd_name(end_cmd),
+                    elapsed_ms,
+                );
+            }
+        }
         !self.get_fatal()
     }
 
     pub fn submit_cmd(self: &Arc<Self>, cmd_words: &[u32]) -> Result<(), i32> {
+        let thresh = crate::stall_threshold_ms();
+        let t0 = (thresh > 0).then(std::time::Instant::now);
+        let res = self.submit_cmd_inner(cmd_words);
+        if let Some(t0) = t0 {
+            let elapsed_ms = t0.elapsed().as_secs_f64() * 1e3;
+            if elapsed_ms >= thresh as f64 {
+                let first_cmd = cmd_words
+                    .first()
+                    .map(|&w| vn_dispatch_command_name(w as i32))
+                    .unwrap_or("empty");
+                eprintln!(
+                    "vvv-stall: [{:.3}s] submit_cmd ctx={}({}) first={} ndw={} elapsed={:.1}ms",
+                    crate::monotonic_secs(),
+                    self.ctx_id,
+                    self.name,
+                    first_cmd,
+                    cmd_words.len(),
+                    elapsed_ms,
+                );
+            }
+        }
+        res
+    }
+
+    fn submit_cmd_inner(self: &Arc<Self>, cmd_words: &[u32]) -> Result<(), i32> {
         if self.get_fatal() {
             return Err(-libc::EINVAL);
         }
@@ -231,6 +298,43 @@ impl VenusContext {
     }
 
     pub fn create_resource(
+        &self,
+        res_id: u32,
+        blob_id: u64,
+        blob_size: u64,
+        blob_flags: u32,
+    ) -> Result<
+        (
+            BlobFdType,
+            std::os::fd::OwnedFd,
+            u32,
+            Option<u64>,
+            Option<std::sync::Weak<device::VenusDevice>>,
+        ),
+        i32,
+    > {
+        let thresh = crate::stall_threshold_ms();
+        let t0 = (thresh > 0).then(std::time::Instant::now);
+        let res = self.create_resource_inner(res_id, blob_id, blob_size, blob_flags);
+        if let Some(t0) = t0 {
+            let elapsed_ms = t0.elapsed().as_secs_f64() * 1e3;
+            if elapsed_ms >= thresh as f64 {
+                eprintln!(
+                    "vvv-stall: [{:.3}s] create_resource ctx={}({}) res={} blob_id={} size={} elapsed={:.1}ms",
+                    crate::monotonic_secs(),
+                    self.ctx_id,
+                    self.name,
+                    res_id,
+                    blob_id,
+                    blob_size,
+                    elapsed_ms,
+                );
+            }
+        }
+        res
+    }
+
+    fn create_resource_inner(
         &self,
         res_id: u32,
         blob_id: u64,
@@ -337,23 +441,51 @@ impl VenusContext {
     }
 
     pub fn destroy(&self) {
+        let thresh = crate::stall_threshold_ms();
+        let t_total = (thresh > 0).then(std::time::Instant::now);
+
+        let t_rings = (thresh > 0).then(std::time::Instant::now);
         let rings: Vec<Arc<VenusRing>> = self.rings.lock().unwrap().drain(..).collect();
+        let ring_count = rings.len();
         for ring in rings {
             ring.stop();
         }
+        let rings_ms = t_rings.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1e3);
+
+        let t_mon = (thresh > 0).then(std::time::Instant::now);
         if let Some(rm) = self.ring_monitor.lock().unwrap().take() {
             rm.stop();
         }
+        let mon_ms = t_mon.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1e3);
+
+        let t_inst = (thresh > 0).then(std::time::Instant::now);
         let inst = self.instance.lock().unwrap().take();
         if let Some(inst) = inst {
             inst.destroy(&self.objects, &self.sync_queues);
         }
+        let inst_ms = t_inst.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1e3);
+
         for slot in self.sync_queues.lock().unwrap().iter_mut() {
             *slot = None;
         }
         let _ = self.encoder.check_stream(0);
         self.resources.write().unwrap().clear();
         self.objects.clear();
+
+        if let Some(t_total) = t_total {
+            let total_ms = t_total.elapsed().as_secs_f64() * 1e3;
+            eprintln!(
+                "vvv-stall: [{:.3}s] ctx_destroy ctx={}({}) rings={} total={:.1}ms (rings={:.1}ms mon={:.1}ms inst={:.1}ms)",
+                crate::monotonic_secs(),
+                self.ctx_id,
+                self.name,
+                ring_count,
+                total_ms,
+                rings_ms,
+                mon_ms,
+                inst_ms,
+            );
+        }
     }
 }
 

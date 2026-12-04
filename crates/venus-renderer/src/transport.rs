@@ -81,13 +81,42 @@ pub fn dispatch_execute_command_streams_mesa(
         }
         unsafe { dec.set_stream(mem.as_mut_ptr().add(stream.offset), stream.size) };
 
+        let thresh = crate::stall_threshold_ms();
         while dec.has_command() {
-            unsafe { vn_dispatch_command(disp, dec, enc) };
+            if thresh > 0 {
+                let cmd_type = dec.peek_cmd_type().unwrap_or(-1);
+                if let Some(ref ring) = disp.ring {
+                    ring.active_cmd.store(cmd_type, Ordering::Relaxed);
+                }
+                let t0 = std::time::Instant::now();
+                unsafe { vn_dispatch_command(disp, dec, enc) };
+                let elapsed_ms = t0.elapsed().as_secs_f64() * 1e3;
+                if elapsed_ms >= thresh as f64 {
+                    let ring_id = disp.ring.as_ref().map_or(0, |r| r.id);
+                    eprintln!(
+                        "vvv-stall: [{:.3}s] ring-inner ctx={}({}) ring={} cmd={} elapsed={:.1}ms",
+                        crate::monotonic_secs(),
+                        disp.ctx.ctx_id,
+                        disp.ctx.name,
+                        ring_id,
+                        vn_dispatch_command_name(cmd_type),
+                        elapsed_ms,
+                    );
+                }
+            } else {
+                unsafe { vn_dispatch_command(disp, dec, enc) };
+            }
             if disp.ctx.get_fatal() {
                 break;
             }
         }
         if let Some(ref ring) = disp.ring {
+            if thresh > 0 {
+                ring.active_cmd.store(
+                    VK_COMMAND_TYPE_vkExecuteCommandStreamsMESA_EXT,
+                    Ordering::Relaxed,
+                );
+            }
             ring.decoder_res_id.store(0, Ordering::Release);
         }
         if disp.ctx.get_fatal() {
@@ -180,9 +209,24 @@ pub fn dispatch_destroy_ring_mesa(disp: &ContextDispatcher, args: &Cmd_vkDestroy
         disp.ctx.set_fatal();
         return;
     };
+    let thresh = crate::stall_threshold_ms();
+    let t0 = (thresh > 0).then(std::time::Instant::now);
     if !ring.stop() {
         disp.ctx.set_fatal();
         return;
+    }
+    if let Some(t0) = t0 {
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1e3;
+        if elapsed_ms >= thresh as f64 {
+            eprintln!(
+                "vvv-stall: [{:.3}s] destroy_ring ctx={}({}) ring={} elapsed={:.1}ms",
+                crate::monotonic_secs(),
+                disp.ctx.ctx_id,
+                disp.ctx.name,
+                args.ring,
+                elapsed_ms,
+            );
+        }
     }
     disp.ctx.remove_ring(args.ring);
 }

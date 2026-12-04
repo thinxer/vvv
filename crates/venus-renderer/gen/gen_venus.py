@@ -2207,10 +2207,10 @@ class VenusGen:
                     lines.append(f'            vn_decode_{nt.name}_self{sfx}_temp(dec, lookup, p);')
                     lines.append('            p as *mut c_void')
                     lines.append('        }')
-                lines.append('        _ => { dec.set_fatal(); core::ptr::null_mut() }')
+                lines.append(f'        _ => {{ dec.fail_pnext("{ty.name}", stype); core::ptr::null_mut() }}')
                 lines.append('    }')
             else:
-                lines.append('    if dec.read_simple_pointer() { dec.set_fatal(); }')
+                lines.append(f'    if dec.read_simple_pointer() {{ dec.fail_pnext("{ty.name}", 0); }}')
                 lines.append('    core::ptr::null_mut()')
             lines.append('    }')
             lines.append('}')
@@ -2226,7 +2226,7 @@ class VenusGen:
             lines.append(f'pub unsafe fn vn_decode_{ty.name}{sfx}_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut {ty.name}) {{')
             lines.append('    unsafe {')
             lines.append('    let stype = dec.read_i32();')
-            lines.append(f'    if stype != {ty.s_type} {{ dec.set_fatal(); }}')
+            lines.append(f'    if stype != {ty.s_type} {{ dec.fail_stype({ty.s_type}, stype); }}')
             lines.append('    (*val).sType = stype;')
             lines.append(f'    (*val).pNext = vn_decode_{ty.name}_pnext{sfx}_temp(dec, lookup) as _;')
             lines.append(f'    vn_decode_{ty.name}_self{sfx}_temp(dec, lookup, val);')
@@ -2414,7 +2414,9 @@ class VenusGen:
             if cmd.variables and cmd.variables[0].ty.base.dispatchable:
                 p0 = rs_ident(cmd.variables[0].name)
                 lines.append(f'            if args.{p0}.is_null() {{')
-                lines.append('                dec.set_fatal();')
+                lines.append('                dec.fail_reason("null dispatchable handle");')
+                lines.append('                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));')
+                lines.append('                dec.reset_temp_pool();')
                 lines.append('                return;')
                 lines.append('            }')
 
@@ -2433,9 +2435,15 @@ class VenusGen:
                 lines.append(f'                    unsafe {{ vn_encode_{cmd.name}_reply(g, &args); }}')
                 lines.append('                }')
                 lines.append('            }')
-                if cmd.can_device_lost:
-                    lines.append('            else if (cmd_flags & VK_COMMAND_GENERATE_REPLY_BIT_EXT) == 0 && args.ret == VK_ERROR_DEVICE_LOST {')
-                    lines.append('                dec.set_fatal();')
+                if cmd.ret and cmd.ret.ty.base.name == 'VkResult':
+                    lines.append('            else if (cmd_flags & VK_COMMAND_GENERATE_REPLY_BIT_EXT) == 0 {')
+                    lines.append('                if !dec.get_fatal() && args.ret < 0 {')
+                    lines.append('                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);')
+                    lines.append('                }')
+                    if cmd.can_device_lost:
+                        lines.append('                if args.ret == VK_ERROR_DEVICE_LOST {')
+                        lines.append('                    dec.set_fatal();')
+                        lines.append('                }')
                     lines.append('            }')
                 lines.append('            drop(enc_guard);')
             else:
@@ -2446,9 +2454,15 @@ class VenusGen:
                 lines.append('                    }')
                 lines.append('                }')
                 lines.append('            }')
-                if cmd.can_device_lost:
-                    lines.append('            else if args.ret == VK_ERROR_DEVICE_LOST {')
-                    lines.append('                dec.set_fatal();')
+                if cmd.ret and cmd.ret.ty.base.name == 'VkResult':
+                    lines.append('            else {')
+                    lines.append('                if !dec.get_fatal() && args.ret < 0 {')
+                    lines.append('                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);')
+                    lines.append('                }')
+                    if cmd.can_device_lost:
+                        lines.append('                if args.ret == VK_ERROR_DEVICE_LOST {')
+                        lines.append('                    dec.set_fatal();')
+                        lines.append('                }')
                     lines.append('            }')
             lines.append('            dec.reset_temp_pool();')
             lines.append('        }')

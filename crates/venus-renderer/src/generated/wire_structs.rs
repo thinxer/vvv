@@ -305,7 +305,7 @@ pub unsafe fn vn_replace_VkDevicePrivateDataCreateInfo_handle_self(val: *mut VkD
 }
 pub unsafe fn vn_decode_VkPrivateDataSlotCreateInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkPrivateDataSlotCreateInfo", 0); }
     core::ptr::null_mut()
     }
 }
@@ -317,7 +317,7 @@ pub unsafe fn vn_decode_VkPrivateDataSlotCreateInfo_self_temp(dec: &mut CsDecode
 pub unsafe fn vn_decode_VkPrivateDataSlotCreateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPrivateDataSlotCreateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_PRIVATE_DATA_SLOT_CREATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_PRIVATE_DATA_SLOT_CREATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_PRIVATE_DATA_SLOT_CREATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkPrivateDataSlotCreateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkPrivateDataSlotCreateInfo_self_temp(dec, lookup, val);
@@ -2490,7 +2490,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             vn_decode_VkPhysicalDeviceShaderConstantDataFeaturesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkPhysicalDeviceFeatures2", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -2502,7 +2502,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_self_partial_temp(dec: &mut Cs
 pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPhysicalDeviceFeatures2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 { dec.fail_stype(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
     vn_decode_VkPhysicalDeviceFeatures2_self_partial_temp(dec, lookup, val);
@@ -3439,7 +3439,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             vn_decode_VkPhysicalDeviceDescriptorHeapPropertiesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkPhysicalDeviceProperties2", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -3451,7 +3451,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_self_temp(dec: &mut CsDecode
 pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPhysicalDeviceProperties2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 { dec.fail_stype(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
     vn_decode_VkPhysicalDeviceProperties2_self_temp(dec, lookup, val);
@@ -3910,7 +3910,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             vn_decode_VkPhysicalDeviceDescriptorHeapPropertiesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkPhysicalDeviceProperties2", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -3922,7 +3922,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_self_partial_temp(dec: &mut 
 pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPhysicalDeviceProperties2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 { dec.fail_stype(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
     vn_decode_VkPhysicalDeviceProperties2_self_partial_temp(dec, lookup, val);
@@ -4022,7 +4022,7 @@ pub unsafe fn vn_decode_VkFormatProperties2_pnext_partial_temp(dec: &mut CsDecod
             vn_decode_VkDrmFormatModifierPropertiesList2EXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkFormatProperties2", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -4034,7 +4034,7 @@ pub unsafe fn vn_decode_VkFormatProperties2_self_partial_temp(dec: &mut CsDecode
 pub unsafe fn vn_decode_VkFormatProperties2_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkFormatProperties2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2 { dec.fail_stype(VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkFormatProperties2_pnext_partial_temp(dec, lookup) as _;
     vn_decode_VkFormatProperties2_self_partial_temp(dec, lookup, val);
@@ -4134,7 +4134,7 @@ pub unsafe fn vn_decode_VkImageFormatProperties2_pnext_partial_temp(dec: &mut Cs
             vn_decode_VkFilterCubicImageViewImageFormatPropertiesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkImageFormatProperties2", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -4146,7 +4146,7 @@ pub unsafe fn vn_decode_VkImageFormatProperties2_self_partial_temp(dec: &mut CsD
 pub unsafe fn vn_decode_VkImageFormatProperties2_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkImageFormatProperties2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2 { dec.fail_stype(VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkImageFormatProperties2_pnext_partial_temp(dec, lookup) as _;
     vn_decode_VkImageFormatProperties2_self_partial_temp(dec, lookup, val);
@@ -4205,7 +4205,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceImageFormatInfo2_pnext_temp(dec: &mut Cs
             vn_decode_VkVideoProfileListInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkPhysicalDeviceImageFormatInfo2", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -4221,7 +4221,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceImageFormatInfo2_self_temp(dec: &mut CsD
 pub unsafe fn vn_decode_VkPhysicalDeviceImageFormatInfo2_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPhysicalDeviceImageFormatInfo2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2 { dec.fail_stype(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkPhysicalDeviceImageFormatInfo2_pnext_temp(dec, lookup) as _;
     vn_decode_VkPhysicalDeviceImageFormatInfo2_self_temp(dec, lookup, val);
@@ -4360,7 +4360,7 @@ pub unsafe fn vn_decode_VkQueueFamilyProperties2_pnext_partial_temp(dec: &mut Cs
             vn_decode_VkQueueFamilyQueryResultStatusPropertiesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkQueueFamilyProperties2", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -4372,7 +4372,7 @@ pub unsafe fn vn_decode_VkQueueFamilyProperties2_self_partial_temp(dec: &mut CsD
 pub unsafe fn vn_decode_VkQueueFamilyProperties2_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkQueueFamilyProperties2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2 { dec.fail_stype(VK_STRUCTURE_TYPE_QUEUE_FAMILY_PROPERTIES_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkQueueFamilyProperties2_pnext_partial_temp(dec, lookup) as _;
     vn_decode_VkQueueFamilyProperties2_self_partial_temp(dec, lookup, val);
@@ -4424,7 +4424,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceMemoryProperties2_pnext_partial_temp(dec
             vn_decode_VkPhysicalDeviceMemoryBudgetPropertiesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkPhysicalDeviceMemoryProperties2", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -4436,7 +4436,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceMemoryProperties2_self_partial_temp(dec:
 pub unsafe fn vn_decode_VkPhysicalDeviceMemoryProperties2_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPhysicalDeviceMemoryProperties2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2 { dec.fail_stype(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkPhysicalDeviceMemoryProperties2_pnext_partial_temp(dec, lookup) as _;
     vn_decode_VkPhysicalDeviceMemoryProperties2_self_partial_temp(dec, lookup, val);
@@ -4459,7 +4459,7 @@ pub unsafe fn vn_encode_VkSparseImageFormatProperties2(enc: &mut CsEncoderGuard<
 }
 pub unsafe fn vn_decode_VkSparseImageFormatProperties2_pnext_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkSparseImageFormatProperties2", 0); }
     core::ptr::null_mut()
     }
 }
@@ -4471,7 +4471,7 @@ pub unsafe fn vn_decode_VkSparseImageFormatProperties2_self_partial_temp(dec: &m
 pub unsafe fn vn_decode_VkSparseImageFormatProperties2_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkSparseImageFormatProperties2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_SPARSE_IMAGE_FORMAT_PROPERTIES_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_SPARSE_IMAGE_FORMAT_PROPERTIES_2 { dec.fail_stype(VK_STRUCTURE_TYPE_SPARSE_IMAGE_FORMAT_PROPERTIES_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkSparseImageFormatProperties2_pnext_partial_temp(dec, lookup) as _;
     vn_decode_VkSparseImageFormatProperties2_self_partial_temp(dec, lookup, val);
@@ -4479,7 +4479,7 @@ pub unsafe fn vn_decode_VkSparseImageFormatProperties2_partial_temp(dec: &mut Cs
 }
 pub unsafe fn vn_decode_VkPhysicalDeviceSparseImageFormatInfo2_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkPhysicalDeviceSparseImageFormatInfo2", 0); }
     core::ptr::null_mut()
     }
 }
@@ -4495,7 +4495,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceSparseImageFormatInfo2_self_temp(dec: &m
 pub unsafe fn vn_decode_VkPhysicalDeviceSparseImageFormatInfo2_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPhysicalDeviceSparseImageFormatInfo2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SPARSE_IMAGE_FORMAT_INFO_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SPARSE_IMAGE_FORMAT_INFO_2 { dec.fail_stype(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SPARSE_IMAGE_FORMAT_INFO_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkPhysicalDeviceSparseImageFormatInfo2_pnext_temp(dec, lookup) as _;
     vn_decode_VkPhysicalDeviceSparseImageFormatInfo2_self_temp(dec, lookup, val);
@@ -4653,7 +4653,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceExternalBufferInfo_pnext_temp(dec: &mut 
             vn_decode_VkBufferUsageFlags2CreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkPhysicalDeviceExternalBufferInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -4667,7 +4667,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceExternalBufferInfo_self_temp(dec: &mut C
 pub unsafe fn vn_decode_VkPhysicalDeviceExternalBufferInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPhysicalDeviceExternalBufferInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkPhysicalDeviceExternalBufferInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkPhysicalDeviceExternalBufferInfo_self_temp(dec, lookup, val);
@@ -4708,7 +4708,7 @@ pub unsafe fn vn_encode_VkExternalBufferProperties(enc: &mut CsEncoderGuard<'_>,
 }
 pub unsafe fn vn_decode_VkExternalBufferProperties_pnext_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkExternalBufferProperties", 0); }
     core::ptr::null_mut()
     }
 }
@@ -4720,7 +4720,7 @@ pub unsafe fn vn_decode_VkExternalBufferProperties_self_partial_temp(dec: &mut C
 pub unsafe fn vn_decode_VkExternalBufferProperties_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkExternalBufferProperties) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES { dec.fail_stype(VK_STRUCTURE_TYPE_EXTERNAL_BUFFER_PROPERTIES, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkExternalBufferProperties_pnext_partial_temp(dec, lookup) as _;
     vn_decode_VkExternalBufferProperties_self_partial_temp(dec, lookup, val);
@@ -4799,7 +4799,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceExternalSemaphoreInfo_pnext_temp(dec: &m
             vn_decode_VkSemaphoreTypeCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkPhysicalDeviceExternalSemaphoreInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -4811,7 +4811,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceExternalSemaphoreInfo_self_temp(dec: &mu
 pub unsafe fn vn_decode_VkPhysicalDeviceExternalSemaphoreInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPhysicalDeviceExternalSemaphoreInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkPhysicalDeviceExternalSemaphoreInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkPhysicalDeviceExternalSemaphoreInfo_self_temp(dec, lookup, val);
@@ -4854,7 +4854,7 @@ pub unsafe fn vn_encode_VkExternalSemaphoreProperties(enc: &mut CsEncoderGuard<'
 }
 pub unsafe fn vn_decode_VkExternalSemaphoreProperties_pnext_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkExternalSemaphoreProperties", 0); }
     core::ptr::null_mut()
     }
 }
@@ -4868,7 +4868,7 @@ pub unsafe fn vn_decode_VkExternalSemaphoreProperties_self_partial_temp(dec: &mu
 pub unsafe fn vn_decode_VkExternalSemaphoreProperties_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkExternalSemaphoreProperties) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES { dec.fail_stype(VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkExternalSemaphoreProperties_pnext_partial_temp(dec, lookup) as _;
     vn_decode_VkExternalSemaphoreProperties_self_partial_temp(dec, lookup, val);
@@ -4885,7 +4885,7 @@ pub unsafe fn vn_replace_VkExportSemaphoreCreateInfo_handle_self(val: *mut VkExp
 }
 pub unsafe fn vn_decode_VkPhysicalDeviceExternalFenceInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkPhysicalDeviceExternalFenceInfo", 0); }
     core::ptr::null_mut()
     }
 }
@@ -4897,7 +4897,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceExternalFenceInfo_self_temp(dec: &mut Cs
 pub unsafe fn vn_decode_VkPhysicalDeviceExternalFenceInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPhysicalDeviceExternalFenceInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_FENCE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_FENCE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_FENCE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkPhysicalDeviceExternalFenceInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkPhysicalDeviceExternalFenceInfo_self_temp(dec, lookup, val);
@@ -4939,7 +4939,7 @@ pub unsafe fn vn_encode_VkExternalFenceProperties(enc: &mut CsEncoderGuard<'_>, 
 }
 pub unsafe fn vn_decode_VkExternalFenceProperties_pnext_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkExternalFenceProperties", 0); }
     core::ptr::null_mut()
     }
 }
@@ -4953,7 +4953,7 @@ pub unsafe fn vn_decode_VkExternalFenceProperties_self_partial_temp(dec: &mut Cs
 pub unsafe fn vn_decode_VkExternalFenceProperties_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkExternalFenceProperties) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_EXTERNAL_FENCE_PROPERTIES { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_EXTERNAL_FENCE_PROPERTIES { dec.fail_stype(VK_STRUCTURE_TYPE_EXTERNAL_FENCE_PROPERTIES, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkExternalFenceProperties_pnext_partial_temp(dec, lookup) as _;
     vn_decode_VkExternalFenceProperties_self_partial_temp(dec, lookup, val);
@@ -5074,7 +5074,7 @@ pub unsafe fn vn_encode_VkPhysicalDeviceGroupProperties(enc: &mut CsEncoderGuard
 }
 pub unsafe fn vn_decode_VkPhysicalDeviceGroupProperties_pnext_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkPhysicalDeviceGroupProperties", 0); }
     core::ptr::null_mut()
     }
 }
@@ -5091,7 +5091,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceGroupProperties_self_partial_temp(dec: &
 pub unsafe fn vn_decode_VkPhysicalDeviceGroupProperties_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPhysicalDeviceGroupProperties) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GROUP_PROPERTIES { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GROUP_PROPERTIES { dec.fail_stype(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GROUP_PROPERTIES, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkPhysicalDeviceGroupProperties_pnext_partial_temp(dec, lookup) as _;
     vn_decode_VkPhysicalDeviceGroupProperties_self_partial_temp(dec, lookup, val);
@@ -5128,7 +5128,7 @@ pub unsafe fn vn_decode_VkBindBufferMemoryInfo_pnext_temp(dec: &mut CsDecoder, l
             vn_decode_VkBindMemoryStatus_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkBindBufferMemoryInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -5142,7 +5142,7 @@ pub unsafe fn vn_decode_VkBindBufferMemoryInfo_self_temp(dec: &mut CsDecoder, lo
 pub unsafe fn vn_decode_VkBindBufferMemoryInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkBindBufferMemoryInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_BIND_BUFFER_MEMORY_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_BIND_BUFFER_MEMORY_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_BIND_BUFFER_MEMORY_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkBindBufferMemoryInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkBindBufferMemoryInfo_self_temp(dec, lookup, val);
@@ -5217,7 +5217,7 @@ pub unsafe fn vn_decode_VkBindImageMemoryInfo_pnext_temp(dec: &mut CsDecoder, lo
             vn_decode_VkBindMemoryStatus_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkBindImageMemoryInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -5231,7 +5231,7 @@ pub unsafe fn vn_decode_VkBindImageMemoryInfo_self_temp(dec: &mut CsDecoder, loo
 pub unsafe fn vn_decode_VkBindImageMemoryInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkBindImageMemoryInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_BIND_IMAGE_MEMORY_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkBindImageMemoryInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkBindImageMemoryInfo_self_temp(dec, lookup, val);
@@ -5426,7 +5426,7 @@ pub unsafe fn vn_replace_VkDescriptorUpdateTemplateEntry_handle(val: *mut VkDesc
 
 pub unsafe fn vn_decode_VkDescriptorUpdateTemplateCreateInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkDescriptorUpdateTemplateCreateInfo", 0); }
     core::ptr::null_mut()
     }
 }
@@ -5456,7 +5456,7 @@ pub unsafe fn vn_decode_VkDescriptorUpdateTemplateCreateInfo_self_temp(dec: &mut
 pub unsafe fn vn_decode_VkDescriptorUpdateTemplateCreateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkDescriptorUpdateTemplateCreateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_DESCRIPTOR_UPDATE_TEMPLATE_CREATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_DESCRIPTOR_UPDATE_TEMPLATE_CREATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_DESCRIPTOR_UPDATE_TEMPLATE_CREATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkDescriptorUpdateTemplateCreateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkDescriptorUpdateTemplateCreateInfo_self_temp(dec, lookup, val);
@@ -5573,7 +5573,7 @@ pub unsafe fn vn_replace_VkPhysicalDeviceShaderSubgroupExtendedTypesFeatures_han
 }
 pub unsafe fn vn_decode_VkBufferMemoryRequirementsInfo2_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkBufferMemoryRequirementsInfo2", 0); }
     core::ptr::null_mut()
     }
 }
@@ -5585,7 +5585,7 @@ pub unsafe fn vn_decode_VkBufferMemoryRequirementsInfo2_self_temp(dec: &mut CsDe
 pub unsafe fn vn_decode_VkBufferMemoryRequirementsInfo2_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkBufferMemoryRequirementsInfo2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_BUFFER_MEMORY_REQUIREMENTS_INFO_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_BUFFER_MEMORY_REQUIREMENTS_INFO_2 { dec.fail_stype(VK_STRUCTURE_TYPE_BUFFER_MEMORY_REQUIREMENTS_INFO_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkBufferMemoryRequirementsInfo2_pnext_temp(dec, lookup) as _;
     vn_decode_VkBufferMemoryRequirementsInfo2_self_temp(dec, lookup, val);
@@ -5611,7 +5611,7 @@ pub unsafe fn vn_replace_VkBufferMemoryRequirementsInfo2_handle(val: *mut VkBuff
 
 pub unsafe fn vn_decode_VkDeviceBufferMemoryRequirements_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkDeviceBufferMemoryRequirements", 0); }
     core::ptr::null_mut()
     }
 }
@@ -5631,7 +5631,7 @@ pub unsafe fn vn_decode_VkDeviceBufferMemoryRequirements_self_temp(dec: &mut CsD
 pub unsafe fn vn_decode_VkDeviceBufferMemoryRequirements_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkDeviceBufferMemoryRequirements) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_DEVICE_BUFFER_MEMORY_REQUIREMENTS { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_DEVICE_BUFFER_MEMORY_REQUIREMENTS { dec.fail_stype(VK_STRUCTURE_TYPE_DEVICE_BUFFER_MEMORY_REQUIREMENTS, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkDeviceBufferMemoryRequirements_pnext_temp(dec, lookup) as _;
     vn_decode_VkDeviceBufferMemoryRequirements_self_temp(dec, lookup, val);
@@ -5668,7 +5668,7 @@ pub unsafe fn vn_decode_VkImageMemoryRequirementsInfo2_pnext_temp(dec: &mut CsDe
             vn_decode_VkImagePlaneMemoryRequirementsInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkImageMemoryRequirementsInfo2", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -5680,7 +5680,7 @@ pub unsafe fn vn_decode_VkImageMemoryRequirementsInfo2_self_temp(dec: &mut CsDec
 pub unsafe fn vn_decode_VkImageMemoryRequirementsInfo2_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkImageMemoryRequirementsInfo2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2 { dec.fail_stype(VK_STRUCTURE_TYPE_IMAGE_MEMORY_REQUIREMENTS_INFO_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkImageMemoryRequirementsInfo2_pnext_temp(dec, lookup) as _;
     vn_decode_VkImageMemoryRequirementsInfo2_self_temp(dec, lookup, val);
@@ -5707,7 +5707,7 @@ pub unsafe fn vn_replace_VkImageMemoryRequirementsInfo2_handle(val: *mut VkImage
 
 pub unsafe fn vn_decode_VkImageSparseMemoryRequirementsInfo2_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkImageSparseMemoryRequirementsInfo2", 0); }
     core::ptr::null_mut()
     }
 }
@@ -5719,7 +5719,7 @@ pub unsafe fn vn_decode_VkImageSparseMemoryRequirementsInfo2_self_temp(dec: &mut
 pub unsafe fn vn_decode_VkImageSparseMemoryRequirementsInfo2_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkImageSparseMemoryRequirementsInfo2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_IMAGE_SPARSE_MEMORY_REQUIREMENTS_INFO_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_IMAGE_SPARSE_MEMORY_REQUIREMENTS_INFO_2 { dec.fail_stype(VK_STRUCTURE_TYPE_IMAGE_SPARSE_MEMORY_REQUIREMENTS_INFO_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkImageSparseMemoryRequirementsInfo2_pnext_temp(dec, lookup) as _;
     vn_decode_VkImageSparseMemoryRequirementsInfo2_self_temp(dec, lookup, val);
@@ -5745,7 +5745,7 @@ pub unsafe fn vn_replace_VkImageSparseMemoryRequirementsInfo2_handle(val: *mut V
 
 pub unsafe fn vn_decode_VkDeviceImageMemoryRequirements_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkDeviceImageMemoryRequirements", 0); }
     core::ptr::null_mut()
     }
 }
@@ -5766,7 +5766,7 @@ pub unsafe fn vn_decode_VkDeviceImageMemoryRequirements_self_temp(dec: &mut CsDe
 pub unsafe fn vn_decode_VkDeviceImageMemoryRequirements_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkDeviceImageMemoryRequirements) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_DEVICE_IMAGE_MEMORY_REQUIREMENTS { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_DEVICE_IMAGE_MEMORY_REQUIREMENTS { dec.fail_stype(VK_STRUCTURE_TYPE_DEVICE_IMAGE_MEMORY_REQUIREMENTS, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkDeviceImageMemoryRequirements_pnext_temp(dec, lookup) as _;
     vn_decode_VkDeviceImageMemoryRequirements_self_temp(dec, lookup, val);
@@ -5836,7 +5836,7 @@ pub unsafe fn vn_decode_VkMemoryRequirements2_pnext_partial_temp(dec: &mut CsDec
             vn_decode_VkMemoryDedicatedRequirements_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkMemoryRequirements2", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -5848,7 +5848,7 @@ pub unsafe fn vn_decode_VkMemoryRequirements2_self_partial_temp(dec: &mut CsDeco
 pub unsafe fn vn_decode_VkMemoryRequirements2_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkMemoryRequirements2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2 { dec.fail_stype(VK_STRUCTURE_TYPE_MEMORY_REQUIREMENTS_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkMemoryRequirements2_pnext_partial_temp(dec, lookup) as _;
     vn_decode_VkMemoryRequirements2_self_partial_temp(dec, lookup, val);
@@ -5871,7 +5871,7 @@ pub unsafe fn vn_encode_VkSparseImageMemoryRequirements2(enc: &mut CsEncoderGuar
 }
 pub unsafe fn vn_decode_VkSparseImageMemoryRequirements2_pnext_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkSparseImageMemoryRequirements2", 0); }
     core::ptr::null_mut()
     }
 }
@@ -5883,7 +5883,7 @@ pub unsafe fn vn_decode_VkSparseImageMemoryRequirements2_self_partial_temp(dec: 
 pub unsafe fn vn_decode_VkSparseImageMemoryRequirements2_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkSparseImageMemoryRequirements2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_SPARSE_IMAGE_MEMORY_REQUIREMENTS_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_SPARSE_IMAGE_MEMORY_REQUIREMENTS_2 { dec.fail_stype(VK_STRUCTURE_TYPE_SPARSE_IMAGE_MEMORY_REQUIREMENTS_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkSparseImageMemoryRequirements2_pnext_partial_temp(dec, lookup) as _;
     vn_decode_VkSparseImageMemoryRequirements2_self_partial_temp(dec, lookup, val);
@@ -5958,7 +5958,7 @@ pub unsafe fn vn_replace_VkSamplerYcbcrConversionInfo_handle_self(val: *mut VkSa
 }
 pub unsafe fn vn_decode_VkSamplerYcbcrConversionCreateInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkSamplerYcbcrConversionCreateInfo", 0); }
     core::ptr::null_mut()
     }
 }
@@ -5977,7 +5977,7 @@ pub unsafe fn vn_decode_VkSamplerYcbcrConversionCreateInfo_self_temp(dec: &mut C
 pub unsafe fn vn_decode_VkSamplerYcbcrConversionCreateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkSamplerYcbcrConversionCreateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_SAMPLER_YCBCR_CONVERSION_CREATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_SAMPLER_YCBCR_CONVERSION_CREATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_SAMPLER_YCBCR_CONVERSION_CREATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkSamplerYcbcrConversionCreateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkSamplerYcbcrConversionCreateInfo_self_temp(dec, lookup, val);
@@ -6314,7 +6314,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceMaintenance6Properties_self_partial_temp
 }
 pub unsafe fn vn_decode_VkRenderingAreaInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkRenderingAreaInfo", 0); }
     core::ptr::null_mut()
     }
 }
@@ -6339,7 +6339,7 @@ pub unsafe fn vn_decode_VkRenderingAreaInfo_self_temp(dec: &mut CsDecoder, looku
 pub unsafe fn vn_decode_VkRenderingAreaInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkRenderingAreaInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_RENDERING_AREA_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_RENDERING_AREA_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_RENDERING_AREA_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkRenderingAreaInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkRenderingAreaInfo_self_temp(dec, lookup, val);
@@ -6408,7 +6408,7 @@ pub unsafe fn vn_decode_VkDescriptorSetLayoutSupport_pnext_partial_temp(dec: &mu
             vn_decode_VkDescriptorSetVariableDescriptorCountLayoutSupport_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkDescriptorSetLayoutSupport", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -6420,7 +6420,7 @@ pub unsafe fn vn_decode_VkDescriptorSetLayoutSupport_self_partial_temp(dec: &mut
 pub unsafe fn vn_decode_VkDescriptorSetLayoutSupport_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkDescriptorSetLayoutSupport) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_SUPPORT { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_SUPPORT { dec.fail_stype(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_SUPPORT, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkDescriptorSetLayoutSupport_pnext_partial_temp(dec, lookup) as _;
     vn_decode_VkDescriptorSetLayoutSupport_self_partial_temp(dec, lookup, val);
@@ -6592,7 +6592,7 @@ pub unsafe fn vn_decode_VkQueueFamilyGlobalPriorityProperties_self_partial_temp(
 }
 pub unsafe fn vn_decode_VkCalibratedTimestampInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkCalibratedTimestampInfoKHR", 0); }
     core::ptr::null_mut()
     }
 }
@@ -6604,7 +6604,7 @@ pub unsafe fn vn_decode_VkCalibratedTimestampInfoKHR_self_temp(dec: &mut CsDecod
 pub unsafe fn vn_decode_VkCalibratedTimestampInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkCalibratedTimestampInfoKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_CALIBRATED_TIMESTAMP_INFO_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkCalibratedTimestampInfoKHR_pnext_temp(dec, lookup) as _;
     vn_decode_VkCalibratedTimestampInfoKHR_self_temp(dec, lookup, val);
@@ -6847,7 +6847,7 @@ pub unsafe fn vn_decode_VkAttachmentDescription2_pnext_temp(dec: &mut CsDecoder,
             vn_decode_VkAttachmentDescriptionStencilLayout_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkAttachmentDescription2", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -6867,7 +6867,7 @@ pub unsafe fn vn_decode_VkAttachmentDescription2_self_temp(dec: &mut CsDecoder, 
 pub unsafe fn vn_decode_VkAttachmentDescription2_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkAttachmentDescription2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2 { dec.fail_stype(VK_STRUCTURE_TYPE_ATTACHMENT_DESCRIPTION_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkAttachmentDescription2_pnext_temp(dec, lookup) as _;
     vn_decode_VkAttachmentDescription2_self_temp(dec, lookup, val);
@@ -6904,7 +6904,7 @@ pub unsafe fn vn_decode_VkAttachmentReference2_pnext_temp(dec: &mut CsDecoder, l
             vn_decode_VkAttachmentReferenceStencilLayout_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkAttachmentReference2", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -6918,7 +6918,7 @@ pub unsafe fn vn_decode_VkAttachmentReference2_self_temp(dec: &mut CsDecoder, lo
 pub unsafe fn vn_decode_VkAttachmentReference2_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkAttachmentReference2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2 { dec.fail_stype(VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkAttachmentReference2_pnext_temp(dec, lookup) as _;
     vn_decode_VkAttachmentReference2_self_temp(dec, lookup, val);
@@ -6971,7 +6971,7 @@ pub unsafe fn vn_decode_VkSubpassDescription2_pnext_temp(dec: &mut CsDecoder, lo
             vn_decode_VkMultisampledRenderToSingleSampledInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkSubpassDescription2", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -7042,7 +7042,7 @@ pub unsafe fn vn_decode_VkSubpassDescription2_self_temp(dec: &mut CsDecoder, loo
 pub unsafe fn vn_decode_VkSubpassDescription2_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkSubpassDescription2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_2 { dec.fail_stype(VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkSubpassDescription2_pnext_temp(dec, lookup) as _;
     vn_decode_VkSubpassDescription2_self_temp(dec, lookup, val);
@@ -7105,7 +7105,7 @@ pub unsafe fn vn_decode_VkSubpassDependency2_pnext_temp(dec: &mut CsDecoder, loo
             vn_decode_VkMemoryBarrierAccessFlags3KHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkSubpassDependency2", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -7124,7 +7124,7 @@ pub unsafe fn vn_decode_VkSubpassDependency2_self_temp(dec: &mut CsDecoder, look
 pub unsafe fn vn_decode_VkSubpassDependency2_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkSubpassDependency2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_SUBPASS_DEPENDENCY_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_SUBPASS_DEPENDENCY_2 { dec.fail_stype(VK_STRUCTURE_TYPE_SUBPASS_DEPENDENCY_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkSubpassDependency2_pnext_temp(dec, lookup) as _;
     vn_decode_VkSubpassDependency2_self_temp(dec, lookup, val);
@@ -7151,7 +7151,7 @@ pub unsafe fn vn_replace_VkSubpassDependency2_handle(val: *mut VkSubpassDependen
 
 pub unsafe fn vn_decode_VkRenderPassCreateInfo2_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkRenderPassCreateInfo2", 0); }
     core::ptr::null_mut()
     }
 }
@@ -7213,7 +7213,7 @@ pub unsafe fn vn_decode_VkRenderPassCreateInfo2_self_temp(dec: &mut CsDecoder, l
 pub unsafe fn vn_decode_VkRenderPassCreateInfo2_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkRenderPassCreateInfo2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO_2 { dec.fail_stype(VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkRenderPassCreateInfo2_pnext_temp(dec, lookup) as _;
     vn_decode_VkRenderPassCreateInfo2_self_temp(dec, lookup, val);
@@ -7253,7 +7253,7 @@ pub unsafe fn vn_replace_VkRenderPassCreateInfo2_handle(val: *mut VkRenderPassCr
 
 pub unsafe fn vn_decode_VkSubpassBeginInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkSubpassBeginInfo", 0); }
     core::ptr::null_mut()
     }
 }
@@ -7265,7 +7265,7 @@ pub unsafe fn vn_decode_VkSubpassBeginInfo_self_temp(dec: &mut CsDecoder, lookup
 pub unsafe fn vn_decode_VkSubpassBeginInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkSubpassBeginInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_SUBPASS_BEGIN_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_SUBPASS_BEGIN_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_SUBPASS_BEGIN_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkSubpassBeginInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkSubpassBeginInfo_self_temp(dec, lookup, val);
@@ -7290,7 +7290,7 @@ pub unsafe fn vn_replace_VkSubpassBeginInfo_handle(val: *mut VkSubpassBeginInfo,
 
 pub unsafe fn vn_decode_VkSubpassEndInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkSubpassEndInfo", 0); }
     core::ptr::null_mut()
     }
 }
@@ -7301,7 +7301,7 @@ pub unsafe fn vn_decode_VkSubpassEndInfo_self_temp(dec: &mut CsDecoder, lookup: 
 pub unsafe fn vn_decode_VkSubpassEndInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkSubpassEndInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_SUBPASS_END_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_SUBPASS_END_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_SUBPASS_END_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkSubpassEndInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkSubpassEndInfo_self_temp(dec, lookup, val);
@@ -7400,7 +7400,7 @@ pub unsafe fn vn_replace_VkTimelineSemaphoreSubmitInfo_handle_self(val: *mut VkT
 }
 pub unsafe fn vn_decode_VkSemaphoreWaitInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkSemaphoreWaitInfo", 0); }
     core::ptr::null_mut()
     }
 }
@@ -7435,7 +7435,7 @@ pub unsafe fn vn_decode_VkSemaphoreWaitInfo_self_temp(dec: &mut CsDecoder, looku
 pub unsafe fn vn_decode_VkSemaphoreWaitInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkSemaphoreWaitInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkSemaphoreWaitInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkSemaphoreWaitInfo_self_temp(dec, lookup, val);
@@ -7465,7 +7465,7 @@ pub unsafe fn vn_replace_VkSemaphoreWaitInfo_handle(val: *mut VkSemaphoreWaitInf
 
 pub unsafe fn vn_decode_VkSemaphoreSignalInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkSemaphoreSignalInfo", 0); }
     core::ptr::null_mut()
     }
 }
@@ -7478,7 +7478,7 @@ pub unsafe fn vn_decode_VkSemaphoreSignalInfo_self_temp(dec: &mut CsDecoder, loo
 pub unsafe fn vn_decode_VkSemaphoreSignalInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkSemaphoreSignalInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkSemaphoreSignalInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkSemaphoreSignalInfo_self_temp(dec, lookup, val);
@@ -7849,7 +7849,7 @@ pub unsafe fn vn_replace_VkPhysicalDeviceBufferDeviceAddressFeaturesEXT_handle_s
 }
 pub unsafe fn vn_decode_VkBufferDeviceAddressInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkBufferDeviceAddressInfo", 0); }
     core::ptr::null_mut()
     }
 }
@@ -7861,7 +7861,7 @@ pub unsafe fn vn_decode_VkBufferDeviceAddressInfo_self_temp(dec: &mut CsDecoder,
 pub unsafe fn vn_decode_VkBufferDeviceAddressInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkBufferDeviceAddressInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkBufferDeviceAddressInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkBufferDeviceAddressInfo_self_temp(dec, lookup, val);
@@ -7941,7 +7941,7 @@ pub unsafe fn vn_replace_VkFramebufferAttachmentsCreateInfo_handle_self(val: *mu
 }
 pub unsafe fn vn_decode_VkFramebufferAttachmentImageInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkFramebufferAttachmentImageInfo", 0); }
     core::ptr::null_mut()
     }
 }
@@ -7968,7 +7968,7 @@ pub unsafe fn vn_decode_VkFramebufferAttachmentImageInfo_self_temp(dec: &mut CsD
 pub unsafe fn vn_decode_VkFramebufferAttachmentImageInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkFramebufferAttachmentImageInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_FRAMEBUFFER_ATTACHMENT_IMAGE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_FRAMEBUFFER_ATTACHMENT_IMAGE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_FRAMEBUFFER_ATTACHMENT_IMAGE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkFramebufferAttachmentImageInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkFramebufferAttachmentImageInfo_self_temp(dec, lookup, val);
@@ -8249,7 +8249,7 @@ pub unsafe fn vn_replace_VkMemoryOpaqueCaptureAddressAllocateInfo_handle_self(va
 }
 pub unsafe fn vn_decode_VkDeviceMemoryOpaqueCaptureAddressInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkDeviceMemoryOpaqueCaptureAddressInfo", 0); }
     core::ptr::null_mut()
     }
 }
@@ -8261,7 +8261,7 @@ pub unsafe fn vn_decode_VkDeviceMemoryOpaqueCaptureAddressInfo_self_temp(dec: &m
 pub unsafe fn vn_decode_VkDeviceMemoryOpaqueCaptureAddressInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkDeviceMemoryOpaqueCaptureAddressInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_DEVICE_MEMORY_OPAQUE_CAPTURE_ADDRESS_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_DEVICE_MEMORY_OPAQUE_CAPTURE_ADDRESS_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_DEVICE_MEMORY_OPAQUE_CAPTURE_ADDRESS_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkDeviceMemoryOpaqueCaptureAddressInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkDeviceMemoryOpaqueCaptureAddressInfo_self_temp(dec, lookup, val);
@@ -8390,7 +8390,7 @@ pub unsafe fn vn_encode_VkPhysicalDeviceToolProperties(enc: &mut CsEncoderGuard<
 }
 pub unsafe fn vn_decode_VkPhysicalDeviceToolProperties_pnext_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkPhysicalDeviceToolProperties", 0); }
     core::ptr::null_mut()
     }
 }
@@ -8406,7 +8406,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceToolProperties_self_partial_temp(dec: &m
 pub unsafe fn vn_decode_VkPhysicalDeviceToolProperties_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPhysicalDeviceToolProperties) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TOOL_PROPERTIES { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TOOL_PROPERTIES { dec.fail_stype(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TOOL_PROPERTIES, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkPhysicalDeviceToolProperties_pnext_partial_temp(dec, lookup) as _;
     vn_decode_VkPhysicalDeviceToolProperties_self_partial_temp(dec, lookup, val);
@@ -8495,7 +8495,7 @@ pub unsafe fn vn_replace_VkPhysicalDeviceImageRobustnessFeatures_handle_self(val
 }
 pub unsafe fn vn_decode_VkBufferCopy2_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkBufferCopy2", 0); }
     core::ptr::null_mut()
     }
 }
@@ -8509,7 +8509,7 @@ pub unsafe fn vn_decode_VkBufferCopy2_self_temp(dec: &mut CsDecoder, lookup: &dy
 pub unsafe fn vn_decode_VkBufferCopy2_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkBufferCopy2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_BUFFER_COPY_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_BUFFER_COPY_2 { dec.fail_stype(VK_STRUCTURE_TYPE_BUFFER_COPY_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkBufferCopy2_pnext_temp(dec, lookup) as _;
     vn_decode_VkBufferCopy2_self_temp(dec, lookup, val);
@@ -8534,7 +8534,7 @@ pub unsafe fn vn_replace_VkBufferCopy2_handle(val: *mut VkBufferCopy2, lookup: &
 
 pub unsafe fn vn_decode_VkImageCopy2_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkImageCopy2", 0); }
     core::ptr::null_mut()
     }
 }
@@ -8550,7 +8550,7 @@ pub unsafe fn vn_decode_VkImageCopy2_self_temp(dec: &mut CsDecoder, lookup: &dyn
 pub unsafe fn vn_decode_VkImageCopy2_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkImageCopy2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_IMAGE_COPY_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_IMAGE_COPY_2 { dec.fail_stype(VK_STRUCTURE_TYPE_IMAGE_COPY_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkImageCopy2_pnext_temp(dec, lookup) as _;
     vn_decode_VkImageCopy2_self_temp(dec, lookup, val);
@@ -8580,7 +8580,7 @@ pub unsafe fn vn_replace_VkImageCopy2_handle(val: *mut VkImageCopy2, lookup: &dy
 
 pub unsafe fn vn_decode_VkImageBlit2_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkImageBlit2", 0); }
     core::ptr::null_mut()
     }
 }
@@ -8601,7 +8601,7 @@ pub unsafe fn vn_decode_VkImageBlit2_self_temp(dec: &mut CsDecoder, lookup: &dyn
 pub unsafe fn vn_decode_VkImageBlit2_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkImageBlit2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_IMAGE_BLIT_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_IMAGE_BLIT_2 { dec.fail_stype(VK_STRUCTURE_TYPE_IMAGE_BLIT_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkImageBlit2_pnext_temp(dec, lookup) as _;
     vn_decode_VkImageBlit2_self_temp(dec, lookup, val);
@@ -8630,7 +8630,7 @@ pub unsafe fn vn_replace_VkImageBlit2_handle(val: *mut VkImageBlit2, lookup: &dy
 
 pub unsafe fn vn_decode_VkBufferImageCopy2_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkBufferImageCopy2", 0); }
     core::ptr::null_mut()
     }
 }
@@ -8647,7 +8647,7 @@ pub unsafe fn vn_decode_VkBufferImageCopy2_self_temp(dec: &mut CsDecoder, lookup
 pub unsafe fn vn_decode_VkBufferImageCopy2_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkBufferImageCopy2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_BUFFER_IMAGE_COPY_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_BUFFER_IMAGE_COPY_2 { dec.fail_stype(VK_STRUCTURE_TYPE_BUFFER_IMAGE_COPY_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkBufferImageCopy2_pnext_temp(dec, lookup) as _;
     vn_decode_VkBufferImageCopy2_self_temp(dec, lookup, val);
@@ -8675,7 +8675,7 @@ pub unsafe fn vn_replace_VkBufferImageCopy2_handle(val: *mut VkBufferImageCopy2,
 
 pub unsafe fn vn_decode_VkImageResolve2_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkImageResolve2", 0); }
     core::ptr::null_mut()
     }
 }
@@ -8691,7 +8691,7 @@ pub unsafe fn vn_decode_VkImageResolve2_self_temp(dec: &mut CsDecoder, lookup: &
 pub unsafe fn vn_decode_VkImageResolve2_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkImageResolve2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_IMAGE_RESOLVE_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_IMAGE_RESOLVE_2 { dec.fail_stype(VK_STRUCTURE_TYPE_IMAGE_RESOLVE_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkImageResolve2_pnext_temp(dec, lookup) as _;
     vn_decode_VkImageResolve2_self_temp(dec, lookup, val);
@@ -8721,7 +8721,7 @@ pub unsafe fn vn_replace_VkImageResolve2_handle(val: *mut VkImageResolve2, looku
 
 pub unsafe fn vn_decode_VkCopyBufferInfo2_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkCopyBufferInfo2", 0); }
     core::ptr::null_mut()
     }
 }
@@ -8747,7 +8747,7 @@ pub unsafe fn vn_decode_VkCopyBufferInfo2_self_temp(dec: &mut CsDecoder, lookup:
 pub unsafe fn vn_decode_VkCopyBufferInfo2_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkCopyBufferInfo2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_COPY_BUFFER_INFO_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_COPY_BUFFER_INFO_2 { dec.fail_stype(VK_STRUCTURE_TYPE_COPY_BUFFER_INFO_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkCopyBufferInfo2_pnext_temp(dec, lookup) as _;
     vn_decode_VkCopyBufferInfo2_self_temp(dec, lookup, val);
@@ -8779,7 +8779,7 @@ pub unsafe fn vn_replace_VkCopyBufferInfo2_handle(val: *mut VkCopyBufferInfo2, l
 
 pub unsafe fn vn_decode_VkCopyImageInfo2_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkCopyImageInfo2", 0); }
     core::ptr::null_mut()
     }
 }
@@ -8807,7 +8807,7 @@ pub unsafe fn vn_decode_VkCopyImageInfo2_self_temp(dec: &mut CsDecoder, lookup: 
 pub unsafe fn vn_decode_VkCopyImageInfo2_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkCopyImageInfo2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_COPY_IMAGE_INFO_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_COPY_IMAGE_INFO_2 { dec.fail_stype(VK_STRUCTURE_TYPE_COPY_IMAGE_INFO_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkCopyImageInfo2_pnext_temp(dec, lookup) as _;
     vn_decode_VkCopyImageInfo2_self_temp(dec, lookup, val);
@@ -8839,7 +8839,7 @@ pub unsafe fn vn_replace_VkCopyImageInfo2_handle(val: *mut VkCopyImageInfo2, loo
 
 pub unsafe fn vn_decode_VkBlitImageInfo2_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkBlitImageInfo2", 0); }
     core::ptr::null_mut()
     }
 }
@@ -8868,7 +8868,7 @@ pub unsafe fn vn_decode_VkBlitImageInfo2_self_temp(dec: &mut CsDecoder, lookup: 
 pub unsafe fn vn_decode_VkBlitImageInfo2_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkBlitImageInfo2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_BLIT_IMAGE_INFO_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_BLIT_IMAGE_INFO_2 { dec.fail_stype(VK_STRUCTURE_TYPE_BLIT_IMAGE_INFO_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkBlitImageInfo2_pnext_temp(dec, lookup) as _;
     vn_decode_VkBlitImageInfo2_self_temp(dec, lookup, val);
@@ -8900,7 +8900,7 @@ pub unsafe fn vn_replace_VkBlitImageInfo2_handle(val: *mut VkBlitImageInfo2, loo
 
 pub unsafe fn vn_decode_VkCopyBufferToImageInfo2_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkCopyBufferToImageInfo2", 0); }
     core::ptr::null_mut()
     }
 }
@@ -8927,7 +8927,7 @@ pub unsafe fn vn_decode_VkCopyBufferToImageInfo2_self_temp(dec: &mut CsDecoder, 
 pub unsafe fn vn_decode_VkCopyBufferToImageInfo2_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkCopyBufferToImageInfo2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_COPY_BUFFER_TO_IMAGE_INFO_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_COPY_BUFFER_TO_IMAGE_INFO_2 { dec.fail_stype(VK_STRUCTURE_TYPE_COPY_BUFFER_TO_IMAGE_INFO_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkCopyBufferToImageInfo2_pnext_temp(dec, lookup) as _;
     vn_decode_VkCopyBufferToImageInfo2_self_temp(dec, lookup, val);
@@ -8959,7 +8959,7 @@ pub unsafe fn vn_replace_VkCopyBufferToImageInfo2_handle(val: *mut VkCopyBufferT
 
 pub unsafe fn vn_decode_VkCopyImageToBufferInfo2_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkCopyImageToBufferInfo2", 0); }
     core::ptr::null_mut()
     }
 }
@@ -8986,7 +8986,7 @@ pub unsafe fn vn_decode_VkCopyImageToBufferInfo2_self_temp(dec: &mut CsDecoder, 
 pub unsafe fn vn_decode_VkCopyImageToBufferInfo2_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkCopyImageToBufferInfo2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_COPY_IMAGE_TO_BUFFER_INFO_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_COPY_IMAGE_TO_BUFFER_INFO_2 { dec.fail_stype(VK_STRUCTURE_TYPE_COPY_IMAGE_TO_BUFFER_INFO_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkCopyImageToBufferInfo2_pnext_temp(dec, lookup) as _;
     vn_decode_VkCopyImageToBufferInfo2_self_temp(dec, lookup, val);
@@ -9029,7 +9029,7 @@ pub unsafe fn vn_decode_VkResolveImageInfo2_pnext_temp(dec: &mut CsDecoder, look
             vn_decode_VkResolveImageModeInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkResolveImageInfo2", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -9057,7 +9057,7 @@ pub unsafe fn vn_decode_VkResolveImageInfo2_self_temp(dec: &mut CsDecoder, looku
 pub unsafe fn vn_decode_VkResolveImageInfo2_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkResolveImageInfo2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_RESOLVE_IMAGE_INFO_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_RESOLVE_IMAGE_INFO_2 { dec.fail_stype(VK_STRUCTURE_TYPE_RESOLVE_IMAGE_INFO_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkResolveImageInfo2_pnext_temp(dec, lookup) as _;
     vn_decode_VkResolveImageInfo2_self_temp(dec, lookup, val);
@@ -9174,7 +9174,7 @@ pub unsafe fn vn_replace_VkMutableDescriptorTypeCreateInfoEXT_handle_self(val: *
 }
 pub unsafe fn vn_decode_VkMemoryBarrier2_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkMemoryBarrier2", 0); }
     core::ptr::null_mut()
     }
 }
@@ -9189,7 +9189,7 @@ pub unsafe fn vn_decode_VkMemoryBarrier2_self_temp(dec: &mut CsDecoder, lookup: 
 pub unsafe fn vn_decode_VkMemoryBarrier2_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkMemoryBarrier2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_MEMORY_BARRIER_2 { dec.fail_stype(VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkMemoryBarrier2_pnext_temp(dec, lookup) as _;
     vn_decode_VkMemoryBarrier2_self_temp(dec, lookup, val);
@@ -9241,7 +9241,7 @@ pub unsafe fn vn_decode_VkImageMemoryBarrier2_pnext_temp(dec: &mut CsDecoder, lo
             vn_decode_VkExternalMemoryAcquireUnmodifiedEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkImageMemoryBarrier2", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -9262,7 +9262,7 @@ pub unsafe fn vn_decode_VkImageMemoryBarrier2_self_temp(dec: &mut CsDecoder, loo
 pub unsafe fn vn_decode_VkImageMemoryBarrier2_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkImageMemoryBarrier2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2 { dec.fail_stype(VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkImageMemoryBarrier2_pnext_temp(dec, lookup) as _;
     vn_decode_VkImageMemoryBarrier2_self_temp(dec, lookup, val);
@@ -9311,7 +9311,7 @@ pub unsafe fn vn_decode_VkBufferMemoryBarrier2_pnext_temp(dec: &mut CsDecoder, l
             vn_decode_VkExternalMemoryAcquireUnmodifiedEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkBufferMemoryBarrier2", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -9331,7 +9331,7 @@ pub unsafe fn vn_decode_VkBufferMemoryBarrier2_self_temp(dec: &mut CsDecoder, lo
 pub unsafe fn vn_decode_VkBufferMemoryBarrier2_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkBufferMemoryBarrier2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2 { dec.fail_stype(VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkBufferMemoryBarrier2_pnext_temp(dec, lookup) as _;
     vn_decode_VkBufferMemoryBarrier2_self_temp(dec, lookup, val);
@@ -9359,7 +9359,7 @@ pub unsafe fn vn_replace_VkBufferMemoryBarrier2_handle(val: *mut VkBufferMemoryB
 
 pub unsafe fn vn_decode_VkDependencyInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkDependencyInfo", 0); }
     core::ptr::null_mut()
     }
 }
@@ -9410,7 +9410,7 @@ pub unsafe fn vn_decode_VkDependencyInfo_self_temp(dec: &mut CsDecoder, lookup: 
 pub unsafe fn vn_decode_VkDependencyInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkDependencyInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_DEPENDENCY_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_DEPENDENCY_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_DEPENDENCY_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkDependencyInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkDependencyInfo_self_temp(dec, lookup, val);
@@ -9450,7 +9450,7 @@ pub unsafe fn vn_replace_VkDependencyInfo_handle(val: *mut VkDependencyInfo, loo
 
 pub unsafe fn vn_decode_VkSemaphoreSubmitInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkSemaphoreSubmitInfo", 0); }
     core::ptr::null_mut()
     }
 }
@@ -9465,7 +9465,7 @@ pub unsafe fn vn_decode_VkSemaphoreSubmitInfo_self_temp(dec: &mut CsDecoder, loo
 pub unsafe fn vn_decode_VkSemaphoreSubmitInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkSemaphoreSubmitInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkSemaphoreSubmitInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkSemaphoreSubmitInfo_self_temp(dec, lookup, val);
@@ -9491,7 +9491,7 @@ pub unsafe fn vn_replace_VkSemaphoreSubmitInfo_handle(val: *mut VkSemaphoreSubmi
 
 pub unsafe fn vn_decode_VkCommandBufferSubmitInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkCommandBufferSubmitInfo", 0); }
     core::ptr::null_mut()
     }
 }
@@ -9504,7 +9504,7 @@ pub unsafe fn vn_decode_VkCommandBufferSubmitInfo_self_temp(dec: &mut CsDecoder,
 pub unsafe fn vn_decode_VkCommandBufferSubmitInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkCommandBufferSubmitInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkCommandBufferSubmitInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkCommandBufferSubmitInfo_self_temp(dec, lookup, val);
@@ -9530,7 +9530,7 @@ pub unsafe fn vn_replace_VkCommandBufferSubmitInfo_handle(val: *mut VkCommandBuf
 
 pub unsafe fn vn_decode_VkSubmitInfo2_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkSubmitInfo2", 0); }
     core::ptr::null_mut()
     }
 }
@@ -9581,7 +9581,7 @@ pub unsafe fn vn_decode_VkSubmitInfo2_self_temp(dec: &mut CsDecoder, lookup: &dy
 pub unsafe fn vn_decode_VkSubmitInfo2_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkSubmitInfo2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_SUBMIT_INFO_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_SUBMIT_INFO_2 { dec.fail_stype(VK_STRUCTURE_TYPE_SUBMIT_INFO_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkSubmitInfo2_pnext_temp(dec, lookup) as _;
     vn_decode_VkSubmitInfo2_self_temp(dec, lookup, val);
@@ -9737,7 +9737,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceHostImageCopyProperties_self_partial_tem
 }
 pub unsafe fn vn_decode_VkCopyImageToImageInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkCopyImageToImageInfo", 0); }
     core::ptr::null_mut()
     }
 }
@@ -9766,7 +9766,7 @@ pub unsafe fn vn_decode_VkCopyImageToImageInfo_self_temp(dec: &mut CsDecoder, lo
 pub unsafe fn vn_decode_VkCopyImageToImageInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkCopyImageToImageInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_COPY_IMAGE_TO_IMAGE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_COPY_IMAGE_TO_IMAGE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_COPY_IMAGE_TO_IMAGE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkCopyImageToImageInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkCopyImageToImageInfo_self_temp(dec, lookup, val);
@@ -9798,7 +9798,7 @@ pub unsafe fn vn_replace_VkCopyImageToImageInfo_handle(val: *mut VkCopyImageToIm
 
 pub unsafe fn vn_decode_VkHostImageLayoutTransitionInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkHostImageLayoutTransitionInfo", 0); }
     core::ptr::null_mut()
     }
 }
@@ -9813,7 +9813,7 @@ pub unsafe fn vn_decode_VkHostImageLayoutTransitionInfo_self_temp(dec: &mut CsDe
 pub unsafe fn vn_decode_VkHostImageLayoutTransitionInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkHostImageLayoutTransitionInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_HOST_IMAGE_LAYOUT_TRANSITION_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_HOST_IMAGE_LAYOUT_TRANSITION_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_HOST_IMAGE_LAYOUT_TRANSITION_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkHostImageLayoutTransitionInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkHostImageLayoutTransitionInfo_self_temp(dec, lookup, val);
@@ -10065,7 +10065,7 @@ pub unsafe fn vn_decode_VkRenderingInfo_pnext_temp(dec: &mut CsDecoder, lookup: 
             vn_decode_VkRenderingFragmentShadingRateAttachmentInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkRenderingInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -10109,7 +10109,7 @@ pub unsafe fn vn_decode_VkRenderingInfo_self_temp(dec: &mut CsDecoder, lookup: &
 pub unsafe fn vn_decode_VkRenderingInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkRenderingInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_RENDERING_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_RENDERING_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_RENDERING_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkRenderingInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkRenderingInfo_self_temp(dec, lookup, val);
@@ -10145,7 +10145,7 @@ pub unsafe fn vn_replace_VkRenderingInfo_handle(val: *mut VkRenderingInfo, looku
 
 pub unsafe fn vn_decode_VkRenderingEndInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkRenderingEndInfoKHR", 0); }
     core::ptr::null_mut()
     }
 }
@@ -10156,7 +10156,7 @@ pub unsafe fn vn_decode_VkRenderingEndInfoKHR_self_temp(dec: &mut CsDecoder, loo
 pub unsafe fn vn_decode_VkRenderingEndInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkRenderingEndInfoKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_RENDERING_END_INFO_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_RENDERING_END_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_RENDERING_END_INFO_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkRenderingEndInfoKHR_pnext_temp(dec, lookup) as _;
     vn_decode_VkRenderingEndInfoKHR_self_temp(dec, lookup, val);
@@ -10200,7 +10200,7 @@ pub unsafe fn vn_decode_VkRenderingAttachmentInfo_pnext_temp(dec: &mut CsDecoder
             vn_decode_VkRenderingAttachmentFlagsInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkRenderingAttachmentInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -10219,7 +10219,7 @@ pub unsafe fn vn_decode_VkRenderingAttachmentInfo_self_temp(dec: &mut CsDecoder,
 pub unsafe fn vn_decode_VkRenderingAttachmentInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkRenderingAttachmentInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkRenderingAttachmentInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkRenderingAttachmentInfo_self_temp(dec, lookup, val);
@@ -10316,7 +10316,7 @@ pub unsafe fn vn_replace_VkPhysicalDeviceRasterizationOrderAttachmentAccessFeatu
 }
 pub unsafe fn vn_decode_VkImageSubresource2_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkImageSubresource2", 0); }
     core::ptr::null_mut()
     }
 }
@@ -10328,7 +10328,7 @@ pub unsafe fn vn_decode_VkImageSubresource2_self_temp(dec: &mut CsDecoder, looku
 pub unsafe fn vn_decode_VkImageSubresource2_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkImageSubresource2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_IMAGE_SUBRESOURCE_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_IMAGE_SUBRESOURCE_2 { dec.fail_stype(VK_STRUCTURE_TYPE_IMAGE_SUBRESOURCE_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkImageSubresource2_pnext_temp(dec, lookup) as _;
     vn_decode_VkImageSubresource2_self_temp(dec, lookup, val);
@@ -10398,7 +10398,7 @@ pub unsafe fn vn_decode_VkSubresourceLayout2_pnext_partial_temp(dec: &mut CsDeco
             vn_decode_VkSubresourceHostMemcpySize_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkSubresourceLayout2", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -10410,7 +10410,7 @@ pub unsafe fn vn_decode_VkSubresourceLayout2_self_partial_temp(dec: &mut CsDecod
 pub unsafe fn vn_decode_VkSubresourceLayout2_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkSubresourceLayout2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_SUBRESOURCE_LAYOUT_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_SUBRESOURCE_LAYOUT_2 { dec.fail_stype(VK_STRUCTURE_TYPE_SUBRESOURCE_LAYOUT_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkSubresourceLayout2_pnext_partial_temp(dec, lookup) as _;
     vn_decode_VkSubresourceLayout2_self_partial_temp(dec, lookup, val);
@@ -10492,7 +10492,7 @@ pub unsafe fn vn_replace_VkPhysicalDeviceDepthClampZeroOneFeaturesKHR_handle_sel
 }
 pub unsafe fn vn_decode_VkDeviceImageSubresourceInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkDeviceImageSubresourceInfo", 0); }
     core::ptr::null_mut()
     }
 }
@@ -10521,7 +10521,7 @@ pub unsafe fn vn_decode_VkDeviceImageSubresourceInfo_self_temp(dec: &mut CsDecod
 pub unsafe fn vn_decode_VkDeviceImageSubresourceInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkDeviceImageSubresourceInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_DEVICE_IMAGE_SUBRESOURCE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_DEVICE_IMAGE_SUBRESOURCE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_DEVICE_IMAGE_SUBRESOURCE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkDeviceImageSubresourceInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkDeviceImageSubresourceInfo_self_temp(dec, lookup, val);
@@ -10548,7 +10548,7 @@ pub unsafe fn vn_replace_VkDeviceImageSubresourceInfo_handle(val: *mut VkDeviceI
 
 pub unsafe fn vn_decode_VkMemoryUnmapInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkMemoryUnmapInfo", 0); }
     core::ptr::null_mut()
     }
 }
@@ -10561,7 +10561,7 @@ pub unsafe fn vn_decode_VkMemoryUnmapInfo_self_temp(dec: &mut CsDecoder, lookup:
 pub unsafe fn vn_decode_VkMemoryUnmapInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkMemoryUnmapInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkMemoryUnmapInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkMemoryUnmapInfo_self_temp(dec, lookup, val);
@@ -10615,7 +10615,7 @@ pub unsafe fn vn_decode_VkBindDescriptorSetsInfo_pnext_temp(dec: &mut CsDecoder,
             vn_decode_VkPipelineLayoutCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkBindDescriptorSetsInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -10653,7 +10653,7 @@ pub unsafe fn vn_decode_VkBindDescriptorSetsInfo_self_temp(dec: &mut CsDecoder, 
 pub unsafe fn vn_decode_VkBindDescriptorSetsInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkBindDescriptorSetsInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_BIND_DESCRIPTOR_SETS_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_BIND_DESCRIPTOR_SETS_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_BIND_DESCRIPTOR_SETS_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkBindDescriptorSetsInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkBindDescriptorSetsInfo_self_temp(dec, lookup, val);
@@ -10696,7 +10696,7 @@ pub unsafe fn vn_decode_VkPushConstantsInfo_pnext_temp(dec: &mut CsDecoder, look
             vn_decode_VkPipelineLayoutCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkPushConstantsInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -10721,7 +10721,7 @@ pub unsafe fn vn_decode_VkPushConstantsInfo_self_temp(dec: &mut CsDecoder, looku
 pub unsafe fn vn_decode_VkPushConstantsInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPushConstantsInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_PUSH_CONSTANTS_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_PUSH_CONSTANTS_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_PUSH_CONSTANTS_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkPushConstantsInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkPushConstantsInfo_self_temp(dec, lookup, val);
@@ -10759,7 +10759,7 @@ pub unsafe fn vn_decode_VkPushDescriptorSetInfo_pnext_temp(dec: &mut CsDecoder, 
             vn_decode_VkPipelineLayoutCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkPushDescriptorSetInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -10786,7 +10786,7 @@ pub unsafe fn vn_decode_VkPushDescriptorSetInfo_self_temp(dec: &mut CsDecoder, l
 pub unsafe fn vn_decode_VkPushDescriptorSetInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPushDescriptorSetInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_PUSH_DESCRIPTOR_SET_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_PUSH_DESCRIPTOR_SET_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_PUSH_DESCRIPTOR_SET_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkPushDescriptorSetInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkPushDescriptorSetInfo_self_temp(dec, lookup, val);
@@ -10897,7 +10897,7 @@ pub unsafe fn vn_replace_VkPhysicalDeviceDynamicRenderingLocalReadFeatures_handl
 }
 pub unsafe fn vn_decode_VkRenderingAttachmentLocationInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkRenderingAttachmentLocationInfo", 0); }
     core::ptr::null_mut()
     }
 }
@@ -10919,7 +10919,7 @@ pub unsafe fn vn_decode_VkRenderingAttachmentLocationInfo_self_temp(dec: &mut Cs
 pub unsafe fn vn_decode_VkRenderingAttachmentLocationInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkRenderingAttachmentLocationInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_LOCATION_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_LOCATION_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_LOCATION_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkRenderingAttachmentLocationInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkRenderingAttachmentLocationInfo_self_temp(dec, lookup, val);
@@ -10944,7 +10944,7 @@ pub unsafe fn vn_replace_VkRenderingAttachmentLocationInfo_handle(val: *mut VkRe
 
 pub unsafe fn vn_decode_VkRenderingInputAttachmentIndexInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkRenderingInputAttachmentIndexInfo", 0); }
     core::ptr::null_mut()
     }
 }
@@ -10982,7 +10982,7 @@ pub unsafe fn vn_decode_VkRenderingInputAttachmentIndexInfo_self_temp(dec: &mut 
 pub unsafe fn vn_decode_VkRenderingInputAttachmentIndexInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkRenderingInputAttachmentIndexInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_RENDERING_INPUT_ATTACHMENT_INDEX_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_RENDERING_INPUT_ATTACHMENT_INDEX_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_RENDERING_INPUT_ATTACHMENT_INDEX_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkRenderingInputAttachmentIndexInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkRenderingInputAttachmentIndexInfo_self_temp(dec, lookup, val);
@@ -11658,7 +11658,7 @@ pub unsafe fn vn_encode_VkApplicationInfo(enc: &mut CsEncoderGuard<'_>, val: *co
 }
 pub unsafe fn vn_decode_VkApplicationInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkApplicationInfo", 0); }
     core::ptr::null_mut()
     }
 }
@@ -11684,7 +11684,7 @@ pub unsafe fn vn_decode_VkApplicationInfo_self_temp(dec: &mut CsDecoder, lookup:
 pub unsafe fn vn_decode_VkApplicationInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkApplicationInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_APPLICATION_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_APPLICATION_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_APPLICATION_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkApplicationInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkApplicationInfo_self_temp(dec, lookup, val);
@@ -11720,7 +11720,7 @@ pub unsafe fn vn_decode_VkDeviceQueueCreateInfo_pnext_temp(dec: &mut CsDecoder, 
             vn_decode_VkDeviceQueueGlobalPriorityCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkDeviceQueueCreateInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -11744,7 +11744,7 @@ pub unsafe fn vn_decode_VkDeviceQueueCreateInfo_self_temp(dec: &mut CsDecoder, l
 pub unsafe fn vn_decode_VkDeviceQueueCreateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkDeviceQueueCreateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkDeviceQueueCreateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkDeviceQueueCreateInfo_self_temp(dec, lookup, val);
@@ -12845,7 +12845,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             vn_decode_VkPhysicalDeviceShaderConstantDataFeaturesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkDeviceCreateInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -12904,7 +12904,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_self_temp(dec: &mut CsDecoder, lookup
 pub unsafe fn vn_decode_VkDeviceCreateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkDeviceCreateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkDeviceCreateInfo_self_temp(dec, lookup, val);
@@ -13295,7 +13295,7 @@ pub unsafe fn vn_encode_VkInstanceCreateInfo(enc: &mut CsEncoderGuard<'_>, val: 
 }
 pub unsafe fn vn_decode_VkInstanceCreateInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkInstanceCreateInfo", 0); }
     core::ptr::null_mut()
     }
 }
@@ -13341,7 +13341,7 @@ pub unsafe fn vn_decode_VkInstanceCreateInfo_self_temp(dec: &mut CsDecoder, look
 pub unsafe fn vn_decode_VkInstanceCreateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkInstanceCreateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkInstanceCreateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkInstanceCreateInfo_self_temp(dec, lookup, val);
@@ -13478,7 +13478,7 @@ pub unsafe fn vn_decode_VkMemoryAllocateInfo_pnext_temp(dec: &mut CsDecoder, loo
             vn_decode_VkImportMemoryResourceInfoMESA_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkMemoryAllocateInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -13491,7 +13491,7 @@ pub unsafe fn vn_decode_VkMemoryAllocateInfo_self_temp(dec: &mut CsDecoder, look
 pub unsafe fn vn_decode_VkMemoryAllocateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkMemoryAllocateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkMemoryAllocateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkMemoryAllocateInfo_self_temp(dec, lookup, val);
@@ -13567,7 +13567,7 @@ pub unsafe fn vn_decode_VkSparseImageMemoryRequirements_partial_temp(dec: &mut C
 }
 pub unsafe fn vn_decode_VkMappedMemoryRange_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkMappedMemoryRange", 0); }
     core::ptr::null_mut()
     }
 }
@@ -13581,7 +13581,7 @@ pub unsafe fn vn_decode_VkMappedMemoryRange_self_temp(dec: &mut CsDecoder, looku
 pub unsafe fn vn_decode_VkMappedMemoryRange_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkMappedMemoryRange) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE { dec.fail_stype(VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkMappedMemoryRange_pnext_temp(dec, lookup) as _;
     vn_decode_VkMappedMemoryRange_self_temp(dec, lookup, val);
@@ -13685,7 +13685,7 @@ pub unsafe fn vn_decode_VkWriteDescriptorSet_pnext_temp(dec: &mut CsDecoder, loo
             vn_decode_VkWriteDescriptorSetAccelerationStructureKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkWriteDescriptorSet", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -13737,7 +13737,7 @@ pub unsafe fn vn_decode_VkWriteDescriptorSet_self_temp(dec: &mut CsDecoder, look
 pub unsafe fn vn_decode_VkWriteDescriptorSet_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkWriteDescriptorSet) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET { dec.fail_stype(VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkWriteDescriptorSet_pnext_temp(dec, lookup) as _;
     vn_decode_VkWriteDescriptorSet_self_temp(dec, lookup, val);
@@ -13780,7 +13780,7 @@ pub unsafe fn vn_replace_VkWriteDescriptorSet_handle(val: *mut VkWriteDescriptor
 
 pub unsafe fn vn_decode_VkCopyDescriptorSet_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkCopyDescriptorSet", 0); }
     core::ptr::null_mut()
     }
 }
@@ -13798,7 +13798,7 @@ pub unsafe fn vn_decode_VkCopyDescriptorSet_self_temp(dec: &mut CsDecoder, looku
 pub unsafe fn vn_decode_VkCopyDescriptorSet_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkCopyDescriptorSet) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_COPY_DESCRIPTOR_SET { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_COPY_DESCRIPTOR_SET { dec.fail_stype(VK_STRUCTURE_TYPE_COPY_DESCRIPTOR_SET, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkCopyDescriptorSet_pnext_temp(dec, lookup) as _;
     vn_decode_VkCopyDescriptorSet_self_temp(dec, lookup, val);
@@ -13868,7 +13868,7 @@ pub unsafe fn vn_decode_VkBufferCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             vn_decode_VkVideoProfileListInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkBufferCreateInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -13894,7 +13894,7 @@ pub unsafe fn vn_decode_VkBufferCreateInfo_self_temp(dec: &mut CsDecoder, lookup
 pub unsafe fn vn_decode_VkBufferCreateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkBufferCreateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkBufferCreateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkBufferCreateInfo_self_temp(dec, lookup, val);
@@ -13935,7 +13935,7 @@ pub unsafe fn vn_decode_VkBufferViewCreateInfo_pnext_temp(dec: &mut CsDecoder, l
             vn_decode_VkBufferUsageFlags2CreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkBufferViewCreateInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -13951,7 +13951,7 @@ pub unsafe fn vn_decode_VkBufferViewCreateInfo_self_temp(dec: &mut CsDecoder, lo
 pub unsafe fn vn_decode_VkBufferViewCreateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkBufferViewCreateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkBufferViewCreateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkBufferViewCreateInfo_self_temp(dec, lookup, val);
@@ -14017,7 +14017,7 @@ pub unsafe fn vn_replace_VkImageSubresourceRange_handle(val: *mut VkImageSubreso
 
 pub unsafe fn vn_decode_VkMemoryBarrier_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkMemoryBarrier", 0); }
     core::ptr::null_mut()
     }
 }
@@ -14030,7 +14030,7 @@ pub unsafe fn vn_decode_VkMemoryBarrier_self_temp(dec: &mut CsDecoder, lookup: &
 pub unsafe fn vn_decode_VkMemoryBarrier_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkMemoryBarrier) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_MEMORY_BARRIER { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_MEMORY_BARRIER { dec.fail_stype(VK_STRUCTURE_TYPE_MEMORY_BARRIER, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkMemoryBarrier_pnext_temp(dec, lookup) as _;
     vn_decode_VkMemoryBarrier_self_temp(dec, lookup, val);
@@ -14066,7 +14066,7 @@ pub unsafe fn vn_decode_VkBufferMemoryBarrier_pnext_temp(dec: &mut CsDecoder, lo
             vn_decode_VkExternalMemoryAcquireUnmodifiedEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkBufferMemoryBarrier", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -14084,7 +14084,7 @@ pub unsafe fn vn_decode_VkBufferMemoryBarrier_self_temp(dec: &mut CsDecoder, loo
 pub unsafe fn vn_decode_VkBufferMemoryBarrier_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkBufferMemoryBarrier) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER { dec.fail_stype(VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkBufferMemoryBarrier_pnext_temp(dec, lookup) as _;
     vn_decode_VkBufferMemoryBarrier_self_temp(dec, lookup, val);
@@ -14130,7 +14130,7 @@ pub unsafe fn vn_decode_VkImageMemoryBarrier_pnext_temp(dec: &mut CsDecoder, loo
             vn_decode_VkExternalMemoryAcquireUnmodifiedEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkImageMemoryBarrier", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -14149,7 +14149,7 @@ pub unsafe fn vn_decode_VkImageMemoryBarrier_self_temp(dec: &mut CsDecoder, look
 pub unsafe fn vn_decode_VkImageMemoryBarrier_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkImageMemoryBarrier) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER { dec.fail_stype(VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkImageMemoryBarrier_pnext_temp(dec, lookup) as _;
     vn_decode_VkImageMemoryBarrier_self_temp(dec, lookup, val);
@@ -14237,7 +14237,7 @@ pub unsafe fn vn_decode_VkImageCreateInfo_pnext_temp(dec: &mut CsDecoder, lookup
             vn_decode_VkOpaqueCaptureDataCreateInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkImageCreateInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -14270,7 +14270,7 @@ pub unsafe fn vn_decode_VkImageCreateInfo_self_temp(dec: &mut CsDecoder, lookup:
 pub unsafe fn vn_decode_VkImageCreateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkImageCreateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkImageCreateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkImageCreateInfo_self_temp(dec, lookup, val);
@@ -14370,7 +14370,7 @@ pub unsafe fn vn_decode_VkImageViewCreateInfo_pnext_temp(dec: &mut CsDecoder, lo
             vn_decode_VkImageViewMinLodCreateInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkImageViewCreateInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -14387,7 +14387,7 @@ pub unsafe fn vn_decode_VkImageViewCreateInfo_self_temp(dec: &mut CsDecoder, loo
 pub unsafe fn vn_decode_VkImageViewCreateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkImageViewCreateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkImageViewCreateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkImageViewCreateInfo_self_temp(dec, lookup, val);
@@ -14571,7 +14571,7 @@ pub unsafe fn vn_decode_VkBindSparseInfo_pnext_temp(dec: &mut CsDecoder, lookup:
             vn_decode_VkTimelineSemaphoreSubmitInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkBindSparseInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -14647,7 +14647,7 @@ pub unsafe fn vn_decode_VkBindSparseInfo_self_temp(dec: &mut CsDecoder, lookup: 
 pub unsafe fn vn_decode_VkBindSparseInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkBindSparseInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_BIND_SPARSE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_BIND_SPARSE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_BIND_SPARSE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkBindSparseInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkBindSparseInfo_self_temp(dec, lookup, val);
@@ -14771,7 +14771,7 @@ pub unsafe fn vn_replace_VkStridedDeviceAddressRangeKHR_handle(val: *mut VkStrid
 
 pub unsafe fn vn_decode_VkCopyMemoryIndirectInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkCopyMemoryIndirectInfoKHR", 0); }
     core::ptr::null_mut()
     }
 }
@@ -14786,7 +14786,7 @@ pub unsafe fn vn_decode_VkCopyMemoryIndirectInfoKHR_self_temp(dec: &mut CsDecode
 pub unsafe fn vn_decode_VkCopyMemoryIndirectInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkCopyMemoryIndirectInfoKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_COPY_MEMORY_INDIRECT_INFO_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_COPY_MEMORY_INDIRECT_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_COPY_MEMORY_INDIRECT_INFO_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkCopyMemoryIndirectInfoKHR_pnext_temp(dec, lookup) as _;
     vn_decode_VkCopyMemoryIndirectInfoKHR_self_temp(dec, lookup, val);
@@ -14812,7 +14812,7 @@ pub unsafe fn vn_replace_VkCopyMemoryIndirectInfoKHR_handle(val: *mut VkCopyMemo
 
 pub unsafe fn vn_decode_VkCopyMemoryToImageIndirectInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkCopyMemoryToImageIndirectInfoKHR", 0); }
     core::ptr::null_mut()
     }
 }
@@ -14840,7 +14840,7 @@ pub unsafe fn vn_decode_VkCopyMemoryToImageIndirectInfoKHR_self_temp(dec: &mut C
 pub unsafe fn vn_decode_VkCopyMemoryToImageIndirectInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkCopyMemoryToImageIndirectInfoKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_COPY_MEMORY_TO_IMAGE_INDIRECT_INFO_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_COPY_MEMORY_TO_IMAGE_INDIRECT_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_COPY_MEMORY_TO_IMAGE_INDIRECT_INFO_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkCopyMemoryToImageIndirectInfoKHR_pnext_temp(dec, lookup) as _;
     vn_decode_VkCopyMemoryToImageIndirectInfoKHR_self_temp(dec, lookup, val);
@@ -14891,7 +14891,7 @@ pub unsafe fn vn_replace_VkImageResolve_handle(val: *mut VkImageResolve, lookup:
 
 pub unsafe fn vn_decode_VkShaderModuleCreateInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkShaderModuleCreateInfo", 0); }
     core::ptr::null_mut()
     }
 }
@@ -14914,7 +14914,7 @@ pub unsafe fn vn_decode_VkShaderModuleCreateInfo_self_temp(dec: &mut CsDecoder, 
 pub unsafe fn vn_decode_VkShaderModuleCreateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkShaderModuleCreateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkShaderModuleCreateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkShaderModuleCreateInfo_self_temp(dec, lookup, val);
@@ -14988,7 +14988,7 @@ pub unsafe fn vn_decode_VkDescriptorSetLayoutCreateInfo_pnext_temp(dec: &mut CsD
             vn_decode_VkMutableDescriptorTypeCreateInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkDescriptorSetLayoutCreateInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -15013,7 +15013,7 @@ pub unsafe fn vn_decode_VkDescriptorSetLayoutCreateInfo_self_temp(dec: &mut CsDe
 pub unsafe fn vn_decode_VkDescriptorSetLayoutCreateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkDescriptorSetLayoutCreateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkDescriptorSetLayoutCreateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkDescriptorSetLayoutCreateInfo_self_temp(dec, lookup, val);
@@ -15075,7 +15075,7 @@ pub unsafe fn vn_decode_VkDescriptorPoolCreateInfo_pnext_temp(dec: &mut CsDecode
             vn_decode_VkMutableDescriptorTypeCreateInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkDescriptorPoolCreateInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -15101,7 +15101,7 @@ pub unsafe fn vn_decode_VkDescriptorPoolCreateInfo_self_temp(dec: &mut CsDecoder
 pub unsafe fn vn_decode_VkDescriptorPoolCreateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkDescriptorPoolCreateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkDescriptorPoolCreateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkDescriptorPoolCreateInfo_self_temp(dec, lookup, val);
@@ -15144,7 +15144,7 @@ pub unsafe fn vn_decode_VkDescriptorSetAllocateInfo_pnext_temp(dec: &mut CsDecod
             vn_decode_VkDescriptorSetVariableDescriptorCountAllocateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkDescriptorSetAllocateInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -15169,7 +15169,7 @@ pub unsafe fn vn_decode_VkDescriptorSetAllocateInfo_self_temp(dec: &mut CsDecode
 pub unsafe fn vn_decode_VkDescriptorSetAllocateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkDescriptorSetAllocateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkDescriptorSetAllocateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkDescriptorSetAllocateInfo_self_temp(dec, lookup, val);
@@ -15286,7 +15286,7 @@ pub unsafe fn vn_decode_VkPipelineShaderStageCreateInfo_pnext_temp(dec: &mut CsD
             vn_decode_VkShaderDescriptorSetAndBindingMappingInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkPipelineShaderStageCreateInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -15314,7 +15314,7 @@ pub unsafe fn vn_decode_VkPipelineShaderStageCreateInfo_self_temp(dec: &mut CsDe
 pub unsafe fn vn_decode_VkPipelineShaderStageCreateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPipelineShaderStageCreateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkPipelineShaderStageCreateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkPipelineShaderStageCreateInfo_self_temp(dec, lookup, val);
@@ -15372,7 +15372,7 @@ pub unsafe fn vn_decode_VkComputePipelineCreateInfo_pnext_temp(dec: &mut CsDecod
             vn_decode_VkPipelineRobustnessCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkComputePipelineCreateInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -15388,7 +15388,7 @@ pub unsafe fn vn_decode_VkComputePipelineCreateInfo_self_temp(dec: &mut CsDecode
 pub unsafe fn vn_decode_VkComputePipelineCreateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkComputePipelineCreateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkComputePipelineCreateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkComputePipelineCreateInfo_self_temp(dec, lookup, val);
@@ -15455,7 +15455,7 @@ pub unsafe fn vn_decode_VkPipelineVertexInputStateCreateInfo_pnext_temp(dec: &mu
             vn_decode_VkPipelineVertexInputDivisorStateCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkPipelineVertexInputStateCreateInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -15493,7 +15493,7 @@ pub unsafe fn vn_decode_VkPipelineVertexInputStateCreateInfo_self_temp(dec: &mut
 pub unsafe fn vn_decode_VkPipelineVertexInputStateCreateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPipelineVertexInputStateCreateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkPipelineVertexInputStateCreateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkPipelineVertexInputStateCreateInfo_self_temp(dec, lookup, val);
@@ -15529,7 +15529,7 @@ pub unsafe fn vn_replace_VkPipelineVertexInputStateCreateInfo_handle(val: *mut V
 
 pub unsafe fn vn_decode_VkPipelineInputAssemblyStateCreateInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkPipelineInputAssemblyStateCreateInfo", 0); }
     core::ptr::null_mut()
     }
 }
@@ -15543,7 +15543,7 @@ pub unsafe fn vn_decode_VkPipelineInputAssemblyStateCreateInfo_self_temp(dec: &m
 pub unsafe fn vn_decode_VkPipelineInputAssemblyStateCreateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPipelineInputAssemblyStateCreateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkPipelineInputAssemblyStateCreateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkPipelineInputAssemblyStateCreateInfo_self_temp(dec, lookup, val);
@@ -15579,7 +15579,7 @@ pub unsafe fn vn_decode_VkPipelineTessellationStateCreateInfo_pnext_temp(dec: &m
             vn_decode_VkPipelineTessellationDomainOriginStateCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkPipelineTessellationStateCreateInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -15592,7 +15592,7 @@ pub unsafe fn vn_decode_VkPipelineTessellationStateCreateInfo_self_temp(dec: &mu
 pub unsafe fn vn_decode_VkPipelineTessellationStateCreateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPipelineTessellationStateCreateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_STATE_CREATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_STATE_CREATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_STATE_CREATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkPipelineTessellationStateCreateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkPipelineTessellationStateCreateInfo_self_temp(dec, lookup, val);
@@ -15637,7 +15637,7 @@ pub unsafe fn vn_decode_VkPipelineViewportStateCreateInfo_pnext_temp(dec: &mut C
             vn_decode_VkPipelineViewportDepthClampControlCreateInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkPipelineViewportStateCreateInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -15675,7 +15675,7 @@ pub unsafe fn vn_decode_VkPipelineViewportStateCreateInfo_self_temp(dec: &mut Cs
 pub unsafe fn vn_decode_VkPipelineViewportStateCreateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPipelineViewportStateCreateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkPipelineViewportStateCreateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkPipelineViewportStateCreateInfo_self_temp(dec, lookup, val);
@@ -15763,7 +15763,7 @@ pub unsafe fn vn_decode_VkPipelineRasterizationStateCreateInfo_pnext_temp(dec: &
             vn_decode_VkDepthBiasRepresentationInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkPipelineRasterizationStateCreateInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -15785,7 +15785,7 @@ pub unsafe fn vn_decode_VkPipelineRasterizationStateCreateInfo_self_temp(dec: &m
 pub unsafe fn vn_decode_VkPipelineRasterizationStateCreateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPipelineRasterizationStateCreateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkPipelineRasterizationStateCreateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkPipelineRasterizationStateCreateInfo_self_temp(dec, lookup, val);
@@ -15827,7 +15827,7 @@ pub unsafe fn vn_decode_VkPipelineMultisampleStateCreateInfo_pnext_temp(dec: &mu
             vn_decode_VkPipelineSampleLocationsStateCreateInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkPipelineMultisampleStateCreateInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -15854,7 +15854,7 @@ pub unsafe fn vn_decode_VkPipelineMultisampleStateCreateInfo_self_temp(dec: &mut
 pub unsafe fn vn_decode_VkPipelineMultisampleStateCreateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPipelineMultisampleStateCreateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkPipelineMultisampleStateCreateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkPipelineMultisampleStateCreateInfo_self_temp(dec, lookup, val);
@@ -15916,7 +15916,7 @@ pub unsafe fn vn_decode_VkPipelineColorBlendStateCreateInfo_pnext_temp(dec: &mut
             vn_decode_VkPipelineColorWriteCreateInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkPipelineColorBlendStateCreateInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -15945,7 +15945,7 @@ pub unsafe fn vn_decode_VkPipelineColorBlendStateCreateInfo_self_temp(dec: &mut 
 pub unsafe fn vn_decode_VkPipelineColorBlendStateCreateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPipelineColorBlendStateCreateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkPipelineColorBlendStateCreateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkPipelineColorBlendStateCreateInfo_self_temp(dec, lookup, val);
@@ -15977,7 +15977,7 @@ pub unsafe fn vn_replace_VkPipelineColorBlendStateCreateInfo_handle(val: *mut Vk
 
 pub unsafe fn vn_decode_VkPipelineDynamicStateCreateInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkPipelineDynamicStateCreateInfo", 0); }
     core::ptr::null_mut()
     }
 }
@@ -16000,7 +16000,7 @@ pub unsafe fn vn_decode_VkPipelineDynamicStateCreateInfo_self_temp(dec: &mut CsD
 pub unsafe fn vn_decode_VkPipelineDynamicStateCreateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPipelineDynamicStateCreateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkPipelineDynamicStateCreateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkPipelineDynamicStateCreateInfo_self_temp(dec, lookup, val);
@@ -16041,7 +16041,7 @@ pub unsafe fn vn_replace_VkStencilOpState_handle(val: *mut VkStencilOpState, loo
 
 pub unsafe fn vn_decode_VkPipelineDepthStencilStateCreateInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkPipelineDepthStencilStateCreateInfo", 0); }
     core::ptr::null_mut()
     }
 }
@@ -16062,7 +16062,7 @@ pub unsafe fn vn_decode_VkPipelineDepthStencilStateCreateInfo_self_temp(dec: &mu
 pub unsafe fn vn_decode_VkPipelineDepthStencilStateCreateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPipelineDepthStencilStateCreateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkPipelineDepthStencilStateCreateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkPipelineDepthStencilStateCreateInfo_self_temp(dec, lookup, val);
@@ -16164,7 +16164,7 @@ pub unsafe fn vn_decode_VkGraphicsPipelineCreateInfo_pnext_temp(dec: &mut CsDeco
             vn_decode_VkGraphicsPipelineLibraryCreateInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkGraphicsPipelineCreateInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -16266,7 +16266,7 @@ pub unsafe fn vn_decode_VkGraphicsPipelineCreateInfo_self_temp(dec: &mut CsDecod
 pub unsafe fn vn_decode_VkGraphicsPipelineCreateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkGraphicsPipelineCreateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkGraphicsPipelineCreateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkGraphicsPipelineCreateInfo_self_temp(dec, lookup, val);
@@ -16317,7 +16317,7 @@ pub unsafe fn vn_replace_VkGraphicsPipelineCreateInfo_handle(val: *mut VkGraphic
 
 pub unsafe fn vn_decode_VkPipelineCacheCreateInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkPipelineCacheCreateInfo", 0); }
     core::ptr::null_mut()
     }
 }
@@ -16340,7 +16340,7 @@ pub unsafe fn vn_decode_VkPipelineCacheCreateInfo_self_temp(dec: &mut CsDecoder,
 pub unsafe fn vn_decode_VkPipelineCacheCreateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPipelineCacheCreateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkPipelineCacheCreateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkPipelineCacheCreateInfo_self_temp(dec, lookup, val);
@@ -16377,7 +16377,7 @@ pub unsafe fn vn_replace_VkPushConstantRange_handle(val: *mut VkPushConstantRang
 
 pub unsafe fn vn_decode_VkPipelineLayoutCreateInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkPipelineLayoutCreateInfo", 0); }
     core::ptr::null_mut()
     }
 }
@@ -16415,7 +16415,7 @@ pub unsafe fn vn_decode_VkPipelineLayoutCreateInfo_self_temp(dec: &mut CsDecoder
 pub unsafe fn vn_decode_VkPipelineLayoutCreateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPipelineLayoutCreateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkPipelineLayoutCreateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkPipelineLayoutCreateInfo_self_temp(dec, lookup, val);
@@ -16493,7 +16493,7 @@ pub unsafe fn vn_decode_VkSamplerCreateInfo_pnext_temp(dec: &mut CsDecoder, look
             vn_decode_VkSamplerCustomBorderColorIndexCreateInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkSamplerCreateInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -16520,7 +16520,7 @@ pub unsafe fn vn_decode_VkSamplerCreateInfo_self_temp(dec: &mut CsDecoder, looku
 pub unsafe fn vn_decode_VkSamplerCreateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkSamplerCreateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkSamplerCreateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkSamplerCreateInfo_self_temp(dec, lookup, val);
@@ -16550,7 +16550,7 @@ pub unsafe fn vn_replace_VkSamplerCreateInfo_handle(val: *mut VkSamplerCreateInf
 
 pub unsafe fn vn_decode_VkCommandPoolCreateInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkCommandPoolCreateInfo", 0); }
     core::ptr::null_mut()
     }
 }
@@ -16563,7 +16563,7 @@ pub unsafe fn vn_decode_VkCommandPoolCreateInfo_self_temp(dec: &mut CsDecoder, l
 pub unsafe fn vn_decode_VkCommandPoolCreateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkCommandPoolCreateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkCommandPoolCreateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkCommandPoolCreateInfo_self_temp(dec, lookup, val);
@@ -16588,7 +16588,7 @@ pub unsafe fn vn_replace_VkCommandPoolCreateInfo_handle(val: *mut VkCommandPoolC
 
 pub unsafe fn vn_decode_VkCommandBufferAllocateInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkCommandBufferAllocateInfo", 0); }
     core::ptr::null_mut()
     }
 }
@@ -16602,7 +16602,7 @@ pub unsafe fn vn_decode_VkCommandBufferAllocateInfo_self_temp(dec: &mut CsDecode
 pub unsafe fn vn_decode_VkCommandBufferAllocateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkCommandBufferAllocateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkCommandBufferAllocateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkCommandBufferAllocateInfo_self_temp(dec, lookup, val);
@@ -16671,7 +16671,7 @@ pub unsafe fn vn_decode_VkCommandBufferInheritanceInfo_pnext_temp(dec: &mut CsDe
             vn_decode_VkCommandBufferInheritanceDescriptorHeapInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkCommandBufferInheritanceInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -16688,7 +16688,7 @@ pub unsafe fn vn_decode_VkCommandBufferInheritanceInfo_self_temp(dec: &mut CsDec
 pub unsafe fn vn_decode_VkCommandBufferInheritanceInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkCommandBufferInheritanceInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkCommandBufferInheritanceInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkCommandBufferInheritanceInfo_self_temp(dec, lookup, val);
@@ -16731,7 +16731,7 @@ pub unsafe fn vn_decode_VkCommandBufferBeginInfo_pnext_temp(dec: &mut CsDecoder,
             vn_decode_VkDeviceGroupCommandBufferBeginInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkCommandBufferBeginInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -16751,7 +16751,7 @@ pub unsafe fn vn_decode_VkCommandBufferBeginInfo_self_temp(dec: &mut CsDecoder, 
 pub unsafe fn vn_decode_VkCommandBufferBeginInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkCommandBufferBeginInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkCommandBufferBeginInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkCommandBufferBeginInfo_self_temp(dec, lookup, val);
@@ -16805,7 +16805,7 @@ pub unsafe fn vn_decode_VkRenderPassBeginInfo_pnext_temp(dec: &mut CsDecoder, lo
             vn_decode_VkRenderPassSampleLocationsBeginInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkRenderPassBeginInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -16832,7 +16832,7 @@ pub unsafe fn vn_decode_VkRenderPassBeginInfo_self_temp(dec: &mut CsDecoder, loo
 pub unsafe fn vn_decode_VkRenderPassBeginInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkRenderPassBeginInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkRenderPassBeginInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkRenderPassBeginInfo_self_temp(dec, lookup, val);
@@ -17040,7 +17040,7 @@ pub unsafe fn vn_decode_VkRenderPassCreateInfo_pnext_temp(dec: &mut CsDecoder, l
             vn_decode_VkRenderPassInputAttachmentAspectCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkRenderPassCreateInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -17091,7 +17091,7 @@ pub unsafe fn vn_decode_VkRenderPassCreateInfo_self_temp(dec: &mut CsDecoder, lo
 pub unsafe fn vn_decode_VkRenderPassCreateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkRenderPassCreateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkRenderPassCreateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkRenderPassCreateInfo_self_temp(dec, lookup, val);
@@ -17133,7 +17133,7 @@ pub unsafe fn vn_replace_VkRenderPassCreateInfo_handle(val: *mut VkRenderPassCre
 
 pub unsafe fn vn_decode_VkEventCreateInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkEventCreateInfo", 0); }
     core::ptr::null_mut()
     }
 }
@@ -17145,7 +17145,7 @@ pub unsafe fn vn_decode_VkEventCreateInfo_self_temp(dec: &mut CsDecoder, lookup:
 pub unsafe fn vn_decode_VkEventCreateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkEventCreateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_EVENT_CREATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_EVENT_CREATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_EVENT_CREATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkEventCreateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkEventCreateInfo_self_temp(dec, lookup, val);
@@ -17181,7 +17181,7 @@ pub unsafe fn vn_decode_VkFenceCreateInfo_pnext_temp(dec: &mut CsDecoder, lookup
             vn_decode_VkExportFenceCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkFenceCreateInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -17193,7 +17193,7 @@ pub unsafe fn vn_decode_VkFenceCreateInfo_self_temp(dec: &mut CsDecoder, lookup:
 pub unsafe fn vn_decode_VkFenceCreateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkFenceCreateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_FENCE_CREATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_FENCE_CREATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkFenceCreateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkFenceCreateInfo_self_temp(dec, lookup, val);
@@ -17238,7 +17238,7 @@ pub unsafe fn vn_decode_VkSemaphoreCreateInfo_pnext_temp(dec: &mut CsDecoder, lo
             vn_decode_VkSemaphoreTypeCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkSemaphoreCreateInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -17250,7 +17250,7 @@ pub unsafe fn vn_decode_VkSemaphoreCreateInfo_self_temp(dec: &mut CsDecoder, loo
 pub unsafe fn vn_decode_VkSemaphoreCreateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkSemaphoreCreateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkSemaphoreCreateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkSemaphoreCreateInfo_self_temp(dec, lookup, val);
@@ -17320,7 +17320,7 @@ pub unsafe fn vn_decode_VkQueryPoolCreateInfo_pnext_temp(dec: &mut CsDecoder, lo
             vn_decode_VkVideoDecodeAV1ProfileInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkQueryPoolCreateInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -17335,7 +17335,7 @@ pub unsafe fn vn_decode_VkQueryPoolCreateInfo_self_temp(dec: &mut CsDecoder, loo
 pub unsafe fn vn_decode_VkQueryPoolCreateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkQueryPoolCreateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkQueryPoolCreateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkQueryPoolCreateInfo_self_temp(dec, lookup, val);
@@ -17376,7 +17376,7 @@ pub unsafe fn vn_decode_VkFramebufferCreateInfo_pnext_temp(dec: &mut CsDecoder, 
             vn_decode_VkFramebufferAttachmentsCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkFramebufferCreateInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -17405,7 +17405,7 @@ pub unsafe fn vn_decode_VkFramebufferCreateInfo_self_temp(dec: &mut CsDecoder, l
 pub unsafe fn vn_decode_VkFramebufferCreateInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkFramebufferCreateInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkFramebufferCreateInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkFramebufferCreateInfo_self_temp(dec, lookup, val);
@@ -17487,7 +17487,7 @@ pub unsafe fn vn_decode_VkSubmitInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dy
             vn_decode_VkProtectedSubmitInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkSubmitInfo", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -17549,7 +17549,7 @@ pub unsafe fn vn_decode_VkSubmitInfo_self_temp(dec: &mut CsDecoder, lookup: &dyn
 pub unsafe fn vn_decode_VkSubmitInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkSubmitInfo) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_SUBMIT_INFO { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_SUBMIT_INFO { dec.fail_stype(VK_STRUCTURE_TYPE_SUBMIT_INFO, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkSubmitInfo_pnext_temp(dec, lookup) as _;
     vn_decode_VkSubmitInfo_self_temp(dec, lookup, val);
@@ -17653,7 +17653,7 @@ pub unsafe fn vn_replace_VkImageViewSlicedCreateInfoEXT_handle_self(val: *mut Vk
 }
 pub unsafe fn vn_decode_VkConditionalRenderingBeginInfoEXT_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkConditionalRenderingBeginInfoEXT", 0); }
     core::ptr::null_mut()
     }
 }
@@ -17667,7 +17667,7 @@ pub unsafe fn vn_decode_VkConditionalRenderingBeginInfoEXT_self_temp(dec: &mut C
 pub unsafe fn vn_decode_VkConditionalRenderingBeginInfoEXT_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkConditionalRenderingBeginInfoEXT) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_CONDITIONAL_RENDERING_BEGIN_INFO_EXT { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_CONDITIONAL_RENDERING_BEGIN_INFO_EXT { dec.fail_stype(VK_STRUCTURE_TYPE_CONDITIONAL_RENDERING_BEGIN_INFO_EXT, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkConditionalRenderingBeginInfoEXT_pnext_temp(dec, lookup) as _;
     vn_decode_VkConditionalRenderingBeginInfoEXT_self_temp(dec, lookup, val);
@@ -17747,7 +17747,7 @@ pub unsafe fn vn_decode_VkDeviceQueueInfo2_pnext_temp(dec: &mut CsDecoder, looku
             vn_decode_VkDeviceQueueTimelineInfoMESA_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkDeviceQueueInfo2", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -17761,7 +17761,7 @@ pub unsafe fn vn_decode_VkDeviceQueueInfo2_self_temp(dec: &mut CsDecoder, lookup
 pub unsafe fn vn_decode_VkDeviceQueueInfo2_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkDeviceQueueInfo2) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_DEVICE_QUEUE_INFO_2 { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_DEVICE_QUEUE_INFO_2 { dec.fail_stype(VK_STRUCTURE_TYPE_DEVICE_QUEUE_INFO_2, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkDeviceQueueInfo2_pnext_temp(dec, lookup) as _;
     vn_decode_VkDeviceQueueInfo2_self_temp(dec, lookup, val);
@@ -17798,7 +17798,7 @@ pub unsafe fn vn_replace_VkSampleLocationEXT_handle(val: *mut VkSampleLocationEX
 
 pub unsafe fn vn_decode_VkSampleLocationsInfoEXT_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkSampleLocationsInfoEXT", 0); }
     core::ptr::null_mut()
     }
 }
@@ -17824,7 +17824,7 @@ pub unsafe fn vn_decode_VkSampleLocationsInfoEXT_self_temp(dec: &mut CsDecoder, 
 pub unsafe fn vn_decode_VkSampleLocationsInfoEXT_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkSampleLocationsInfoEXT) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_SAMPLE_LOCATIONS_INFO_EXT { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_SAMPLE_LOCATIONS_INFO_EXT { dec.fail_stype(VK_STRUCTURE_TYPE_SAMPLE_LOCATIONS_INFO_EXT, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkSampleLocationsInfoEXT_pnext_temp(dec, lookup) as _;
     vn_decode_VkSampleLocationsInfoEXT_self_temp(dec, lookup, val);
@@ -17978,7 +17978,7 @@ pub unsafe fn vn_encode_VkMultisamplePropertiesEXT(enc: &mut CsEncoderGuard<'_>,
 }
 pub unsafe fn vn_decode_VkMultisamplePropertiesEXT_pnext_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkMultisamplePropertiesEXT", 0); }
     core::ptr::null_mut()
     }
 }
@@ -17990,7 +17990,7 @@ pub unsafe fn vn_decode_VkMultisamplePropertiesEXT_self_partial_temp(dec: &mut C
 pub unsafe fn vn_decode_VkMultisamplePropertiesEXT_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkMultisamplePropertiesEXT) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_MULTISAMPLE_PROPERTIES_EXT { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_MULTISAMPLE_PROPERTIES_EXT { dec.fail_stype(VK_STRUCTURE_TYPE_MULTISAMPLE_PROPERTIES_EXT, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkMultisamplePropertiesEXT_pnext_partial_temp(dec, lookup) as _;
     vn_decode_VkMultisamplePropertiesEXT_self_partial_temp(dec, lookup, val);
@@ -18737,7 +18737,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceMeshShaderPropertiesEXT_self_partial_tem
 }
 pub unsafe fn vn_decode_VkRayTracingShaderGroupCreateInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkRayTracingShaderGroupCreateInfoKHR", 0); }
     core::ptr::null_mut()
     }
 }
@@ -18755,7 +18755,7 @@ pub unsafe fn vn_decode_VkRayTracingShaderGroupCreateInfoKHR_self_temp(dec: &mut
 pub unsafe fn vn_decode_VkRayTracingShaderGroupCreateInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkRayTracingShaderGroupCreateInfoKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkRayTracingShaderGroupCreateInfoKHR_pnext_temp(dec, lookup) as _;
     vn_decode_VkRayTracingShaderGroupCreateInfoKHR_self_temp(dec, lookup, val);
@@ -18807,7 +18807,7 @@ pub unsafe fn vn_decode_VkRayTracingPipelineCreateInfoKHR_pnext_temp(dec: &mut C
             vn_decode_VkPipelineRobustnessCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkRayTracingPipelineCreateInfoKHR", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -18873,7 +18873,7 @@ pub unsafe fn vn_decode_VkRayTracingPipelineCreateInfoKHR_self_temp(dec: &mut Cs
 pub unsafe fn vn_decode_VkRayTracingPipelineCreateInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkRayTracingPipelineCreateInfoKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_CREATE_INFO_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_CREATE_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_CREATE_INFO_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkRayTracingPipelineCreateInfoKHR_pnext_temp(dec, lookup) as _;
     vn_decode_VkRayTracingPipelineCreateInfoKHR_self_temp(dec, lookup, val);
@@ -18916,7 +18916,7 @@ pub unsafe fn vn_replace_VkRayTracingPipelineCreateInfoKHR_handle(val: *mut VkRa
 
 pub unsafe fn vn_decode_VkPipelineLibraryCreateInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkPipelineLibraryCreateInfoKHR", 0); }
     core::ptr::null_mut()
     }
 }
@@ -18940,7 +18940,7 @@ pub unsafe fn vn_decode_VkPipelineLibraryCreateInfoKHR_self_temp(dec: &mut CsDec
 pub unsafe fn vn_decode_VkPipelineLibraryCreateInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPipelineLibraryCreateInfoKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkPipelineLibraryCreateInfoKHR_pnext_temp(dec, lookup) as _;
     vn_decode_VkPipelineLibraryCreateInfoKHR_self_temp(dec, lookup, val);
@@ -18970,7 +18970,7 @@ pub unsafe fn vn_replace_VkPipelineLibraryCreateInfoKHR_handle(val: *mut VkPipel
 
 pub unsafe fn vn_decode_VkRayTracingPipelineInterfaceCreateInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkRayTracingPipelineInterfaceCreateInfoKHR", 0); }
     core::ptr::null_mut()
     }
 }
@@ -18983,7 +18983,7 @@ pub unsafe fn vn_decode_VkRayTracingPipelineInterfaceCreateInfoKHR_self_temp(dec
 pub unsafe fn vn_decode_VkRayTracingPipelineInterfaceCreateInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkRayTracingPipelineInterfaceCreateInfoKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_INTERFACE_CREATE_INFO_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_INTERFACE_CREATE_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_INTERFACE_CREATE_INFO_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkRayTracingPipelineInterfaceCreateInfoKHR_pnext_temp(dec, lookup) as _;
     vn_decode_VkRayTracingPipelineInterfaceCreateInfoKHR_self_temp(dec, lookup, val);
@@ -19233,7 +19233,7 @@ pub unsafe fn vn_encode_VkDrmFormatModifierPropertiesListEXT(enc: &mut CsEncoder
 }
 pub unsafe fn vn_decode_VkDrmFormatModifierPropertiesListEXT_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkDrmFormatModifierPropertiesListEXT", 0); }
     core::ptr::null_mut()
     }
 }
@@ -19257,7 +19257,7 @@ pub unsafe fn vn_decode_VkDrmFormatModifierPropertiesListEXT_self_temp(dec: &mut
 pub unsafe fn vn_decode_VkDrmFormatModifierPropertiesListEXT_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkDrmFormatModifierPropertiesListEXT) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT { dec.fail_stype(VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkDrmFormatModifierPropertiesListEXT_pnext_temp(dec, lookup) as _;
     vn_decode_VkDrmFormatModifierPropertiesListEXT_self_temp(dec, lookup, val);
@@ -19385,7 +19385,7 @@ pub unsafe fn vn_encode_VkImageDrmFormatModifierPropertiesEXT(enc: &mut CsEncode
 }
 pub unsafe fn vn_decode_VkImageDrmFormatModifierPropertiesEXT_pnext_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkImageDrmFormatModifierPropertiesEXT", 0); }
     core::ptr::null_mut()
     }
 }
@@ -19397,7 +19397,7 @@ pub unsafe fn vn_decode_VkImageDrmFormatModifierPropertiesEXT_self_partial_temp(
 pub unsafe fn vn_decode_VkImageDrmFormatModifierPropertiesEXT_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkImageDrmFormatModifierPropertiesEXT) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT { dec.fail_stype(VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkImageDrmFormatModifierPropertiesEXT_pnext_partial_temp(dec, lookup) as _;
     vn_decode_VkImageDrmFormatModifierPropertiesEXT_self_partial_temp(dec, lookup, val);
@@ -20451,7 +20451,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceVulkan14Properties_self_partial_temp(dec
 }
 pub unsafe fn vn_decode_VkSamplerCustomBorderColorCreateInfoEXT_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkSamplerCustomBorderColorCreateInfoEXT", 0); }
     core::ptr::null_mut()
     }
 }
@@ -20464,7 +20464,7 @@ pub unsafe fn vn_decode_VkSamplerCustomBorderColorCreateInfoEXT_self_temp(dec: &
 pub unsafe fn vn_decode_VkSamplerCustomBorderColorCreateInfoEXT_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkSamplerCustomBorderColorCreateInfoEXT) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT { dec.fail_stype(VK_STRUCTURE_TYPE_SAMPLER_CUSTOM_BORDER_COLOR_CREATE_INFO_EXT, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkSamplerCustomBorderColorCreateInfoEXT_pnext_temp(dec, lookup) as _;
     vn_decode_VkSamplerCustomBorderColorCreateInfoEXT_self_temp(dec, lookup, val);
@@ -20559,7 +20559,7 @@ pub unsafe fn vn_replace_VkPhysicalDeviceBorderColorSwizzleFeaturesEXT_handle_se
 }
 pub unsafe fn vn_decode_VkAccelerationStructureGeometryTrianglesDataKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkAccelerationStructureGeometryTrianglesDataKHR", 0); }
     core::ptr::null_mut()
     }
 }
@@ -20577,7 +20577,7 @@ pub unsafe fn vn_decode_VkAccelerationStructureGeometryTrianglesDataKHR_self_tem
 pub unsafe fn vn_decode_VkAccelerationStructureGeometryTrianglesDataKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkAccelerationStructureGeometryTrianglesDataKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkAccelerationStructureGeometryTrianglesDataKHR_pnext_temp(dec, lookup) as _;
     vn_decode_VkAccelerationStructureGeometryTrianglesDataKHR_self_temp(dec, lookup, val);
@@ -20602,7 +20602,7 @@ pub unsafe fn vn_replace_VkAccelerationStructureGeometryTrianglesDataKHR_handle(
 
 pub unsafe fn vn_decode_VkAccelerationStructureGeometryAabbsDataKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkAccelerationStructureGeometryAabbsDataKHR", 0); }
     core::ptr::null_mut()
     }
 }
@@ -20615,7 +20615,7 @@ pub unsafe fn vn_decode_VkAccelerationStructureGeometryAabbsDataKHR_self_temp(de
 pub unsafe fn vn_decode_VkAccelerationStructureGeometryAabbsDataKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkAccelerationStructureGeometryAabbsDataKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_AABBS_DATA_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_AABBS_DATA_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_AABBS_DATA_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkAccelerationStructureGeometryAabbsDataKHR_pnext_temp(dec, lookup) as _;
     vn_decode_VkAccelerationStructureGeometryAabbsDataKHR_self_temp(dec, lookup, val);
@@ -20640,7 +20640,7 @@ pub unsafe fn vn_replace_VkAccelerationStructureGeometryAabbsDataKHR_handle(val:
 
 pub unsafe fn vn_decode_VkAccelerationStructureGeometryInstancesDataKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkAccelerationStructureGeometryInstancesDataKHR", 0); }
     core::ptr::null_mut()
     }
 }
@@ -20653,7 +20653,7 @@ pub unsafe fn vn_decode_VkAccelerationStructureGeometryInstancesDataKHR_self_tem
 pub unsafe fn vn_decode_VkAccelerationStructureGeometryInstancesDataKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkAccelerationStructureGeometryInstancesDataKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkAccelerationStructureGeometryInstancesDataKHR_pnext_temp(dec, lookup) as _;
     vn_decode_VkAccelerationStructureGeometryInstancesDataKHR_self_temp(dec, lookup, val);
@@ -20678,7 +20678,7 @@ pub unsafe fn vn_replace_VkAccelerationStructureGeometryInstancesDataKHR_handle(
 
 pub unsafe fn vn_decode_VkAccelerationStructureGeometryKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkAccelerationStructureGeometryKHR", 0); }
     core::ptr::null_mut()
     }
 }
@@ -20692,7 +20692,7 @@ pub unsafe fn vn_decode_VkAccelerationStructureGeometryKHR_self_temp(dec: &mut C
 pub unsafe fn vn_decode_VkAccelerationStructureGeometryKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkAccelerationStructureGeometryKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkAccelerationStructureGeometryKHR_pnext_temp(dec, lookup) as _;
     vn_decode_VkAccelerationStructureGeometryKHR_self_temp(dec, lookup, val);
@@ -20718,7 +20718,7 @@ pub unsafe fn vn_replace_VkAccelerationStructureGeometryKHR_handle(val: *mut VkA
 
 pub unsafe fn vn_decode_VkAccelerationStructureBuildGeometryInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkAccelerationStructureBuildGeometryInfoKHR", 0); }
     core::ptr::null_mut()
     }
 }
@@ -20766,7 +20766,7 @@ pub unsafe fn vn_decode_VkAccelerationStructureBuildGeometryInfoKHR_self_temp(de
 pub unsafe fn vn_decode_VkAccelerationStructureBuildGeometryInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkAccelerationStructureBuildGeometryInfoKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkAccelerationStructureBuildGeometryInfoKHR_pnext_temp(dec, lookup) as _;
     vn_decode_VkAccelerationStructureBuildGeometryInfoKHR_self_temp(dec, lookup, val);
@@ -20821,7 +20821,7 @@ pub unsafe fn vn_replace_VkAccelerationStructureBuildRangeInfoKHR_handle(val: *m
 
 pub unsafe fn vn_decode_VkAccelerationStructureCreateInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkAccelerationStructureCreateInfoKHR", 0); }
     core::ptr::null_mut()
     }
 }
@@ -20838,7 +20838,7 @@ pub unsafe fn vn_decode_VkAccelerationStructureCreateInfoKHR_self_temp(dec: &mut
 pub unsafe fn vn_decode_VkAccelerationStructureCreateInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkAccelerationStructureCreateInfoKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkAccelerationStructureCreateInfoKHR_pnext_temp(dec, lookup) as _;
     vn_decode_VkAccelerationStructureCreateInfoKHR_self_temp(dec, lookup, val);
@@ -20864,7 +20864,7 @@ pub unsafe fn vn_replace_VkAccelerationStructureCreateInfoKHR_handle(val: *mut V
 
 pub unsafe fn vn_decode_VkAccelerationStructureDeviceAddressInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkAccelerationStructureDeviceAddressInfoKHR", 0); }
     core::ptr::null_mut()
     }
 }
@@ -20876,7 +20876,7 @@ pub unsafe fn vn_decode_VkAccelerationStructureDeviceAddressInfoKHR_self_temp(de
 pub unsafe fn vn_decode_VkAccelerationStructureDeviceAddressInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkAccelerationStructureDeviceAddressInfoKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkAccelerationStructureDeviceAddressInfoKHR_pnext_temp(dec, lookup) as _;
     vn_decode_VkAccelerationStructureDeviceAddressInfoKHR_self_temp(dec, lookup, val);
@@ -20902,7 +20902,7 @@ pub unsafe fn vn_replace_VkAccelerationStructureDeviceAddressInfoKHR_handle(val:
 
 pub unsafe fn vn_decode_VkAccelerationStructureVersionInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkAccelerationStructureVersionInfoKHR", 0); }
     core::ptr::null_mut()
     }
 }
@@ -20923,7 +20923,7 @@ pub unsafe fn vn_decode_VkAccelerationStructureVersionInfoKHR_self_temp(dec: &mu
 pub unsafe fn vn_decode_VkAccelerationStructureVersionInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkAccelerationStructureVersionInfoKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_VERSION_INFO_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_VERSION_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_VERSION_INFO_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkAccelerationStructureVersionInfoKHR_pnext_temp(dec, lookup) as _;
     vn_decode_VkAccelerationStructureVersionInfoKHR_self_temp(dec, lookup, val);
@@ -20948,7 +20948,7 @@ pub unsafe fn vn_replace_VkAccelerationStructureVersionInfoKHR_handle(val: *mut 
 
 pub unsafe fn vn_decode_VkCopyAccelerationStructureInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkCopyAccelerationStructureInfoKHR", 0); }
     core::ptr::null_mut()
     }
 }
@@ -20962,7 +20962,7 @@ pub unsafe fn vn_decode_VkCopyAccelerationStructureInfoKHR_self_temp(dec: &mut C
 pub unsafe fn vn_decode_VkCopyAccelerationStructureInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkCopyAccelerationStructureInfoKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_COPY_ACCELERATION_STRUCTURE_INFO_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_COPY_ACCELERATION_STRUCTURE_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_COPY_ACCELERATION_STRUCTURE_INFO_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkCopyAccelerationStructureInfoKHR_pnext_temp(dec, lookup) as _;
     vn_decode_VkCopyAccelerationStructureInfoKHR_self_temp(dec, lookup, val);
@@ -20989,7 +20989,7 @@ pub unsafe fn vn_replace_VkCopyAccelerationStructureInfoKHR_handle(val: *mut VkC
 
 pub unsafe fn vn_decode_VkCopyAccelerationStructureToMemoryInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkCopyAccelerationStructureToMemoryInfoKHR", 0); }
     core::ptr::null_mut()
     }
 }
@@ -21003,7 +21003,7 @@ pub unsafe fn vn_decode_VkCopyAccelerationStructureToMemoryInfoKHR_self_temp(dec
 pub unsafe fn vn_decode_VkCopyAccelerationStructureToMemoryInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkCopyAccelerationStructureToMemoryInfoKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_COPY_ACCELERATION_STRUCTURE_TO_MEMORY_INFO_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_COPY_ACCELERATION_STRUCTURE_TO_MEMORY_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_COPY_ACCELERATION_STRUCTURE_TO_MEMORY_INFO_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkCopyAccelerationStructureToMemoryInfoKHR_pnext_temp(dec, lookup) as _;
     vn_decode_VkCopyAccelerationStructureToMemoryInfoKHR_self_temp(dec, lookup, val);
@@ -21029,7 +21029,7 @@ pub unsafe fn vn_replace_VkCopyAccelerationStructureToMemoryInfoKHR_handle(val: 
 
 pub unsafe fn vn_decode_VkCopyMemoryToAccelerationStructureInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkCopyMemoryToAccelerationStructureInfoKHR", 0); }
     core::ptr::null_mut()
     }
 }
@@ -21043,7 +21043,7 @@ pub unsafe fn vn_decode_VkCopyMemoryToAccelerationStructureInfoKHR_self_temp(dec
 pub unsafe fn vn_decode_VkCopyMemoryToAccelerationStructureInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkCopyMemoryToAccelerationStructureInfoKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_COPY_MEMORY_TO_ACCELERATION_STRUCTURE_INFO_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_COPY_MEMORY_TO_ACCELERATION_STRUCTURE_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_COPY_MEMORY_TO_ACCELERATION_STRUCTURE_INFO_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkCopyMemoryToAccelerationStructureInfoKHR_pnext_temp(dec, lookup) as _;
     vn_decode_VkCopyMemoryToAccelerationStructureInfoKHR_self_temp(dec, lookup, val);
@@ -21492,7 +21492,7 @@ pub unsafe fn vn_encode_VkPhysicalDeviceFragmentShadingRateKHR(enc: &mut CsEncod
 }
 pub unsafe fn vn_decode_VkPhysicalDeviceFragmentShadingRateKHR_pnext_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkPhysicalDeviceFragmentShadingRateKHR", 0); }
     core::ptr::null_mut()
     }
 }
@@ -21505,7 +21505,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFragmentShadingRateKHR_self_partial_temp
 pub unsafe fn vn_decode_VkPhysicalDeviceFragmentShadingRateKHR_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPhysicalDeviceFragmentShadingRateKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkPhysicalDeviceFragmentShadingRateKHR_pnext_partial_temp(dec, lookup) as _;
     vn_decode_VkPhysicalDeviceFragmentShadingRateKHR_self_partial_temp(dec, lookup, val);
@@ -21530,7 +21530,7 @@ pub unsafe fn vn_encode_VkAccelerationStructureBuildSizesInfoKHR(enc: &mut CsEnc
 }
 pub unsafe fn vn_decode_VkAccelerationStructureBuildSizesInfoKHR_pnext_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkAccelerationStructureBuildSizesInfoKHR", 0); }
     core::ptr::null_mut()
     }
 }
@@ -21544,7 +21544,7 @@ pub unsafe fn vn_decode_VkAccelerationStructureBuildSizesInfoKHR_self_partial_te
 pub unsafe fn vn_decode_VkAccelerationStructureBuildSizesInfoKHR_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkAccelerationStructureBuildSizesInfoKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkAccelerationStructureBuildSizesInfoKHR_pnext_partial_temp(dec, lookup) as _;
     vn_decode_VkAccelerationStructureBuildSizesInfoKHR_self_partial_temp(dec, lookup, val);
@@ -21779,7 +21779,7 @@ pub unsafe fn vn_replace_VkPhysicalDeviceShaderRelaxedExtendedInstructionFeature
 }
 pub unsafe fn vn_decode_VkVertexInputBindingDescription2EXT_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkVertexInputBindingDescription2EXT", 0); }
     core::ptr::null_mut()
     }
 }
@@ -21794,7 +21794,7 @@ pub unsafe fn vn_decode_VkVertexInputBindingDescription2EXT_self_temp(dec: &mut 
 pub unsafe fn vn_decode_VkVertexInputBindingDescription2EXT_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVertexInputBindingDescription2EXT) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_VERTEX_INPUT_BINDING_DESCRIPTION_2_EXT { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_VERTEX_INPUT_BINDING_DESCRIPTION_2_EXT { dec.fail_stype(VK_STRUCTURE_TYPE_VERTEX_INPUT_BINDING_DESCRIPTION_2_EXT, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkVertexInputBindingDescription2EXT_pnext_temp(dec, lookup) as _;
     vn_decode_VkVertexInputBindingDescription2EXT_self_temp(dec, lookup, val);
@@ -21819,7 +21819,7 @@ pub unsafe fn vn_replace_VkVertexInputBindingDescription2EXT_handle(val: *mut Vk
 
 pub unsafe fn vn_decode_VkVertexInputAttributeDescription2EXT_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkVertexInputAttributeDescription2EXT", 0); }
     core::ptr::null_mut()
     }
 }
@@ -21834,7 +21834,7 @@ pub unsafe fn vn_decode_VkVertexInputAttributeDescription2EXT_self_temp(dec: &mu
 pub unsafe fn vn_decode_VkVertexInputAttributeDescription2EXT_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVertexInputAttributeDescription2EXT) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_VERTEX_INPUT_ATTRIBUTE_DESCRIPTION_2_EXT { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_VERTEX_INPUT_ATTRIBUTE_DESCRIPTION_2_EXT { dec.fail_stype(VK_STRUCTURE_TYPE_VERTEX_INPUT_ATTRIBUTE_DESCRIPTION_2_EXT, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkVertexInputAttributeDescription2EXT_pnext_temp(dec, lookup) as _;
     vn_decode_VkVertexInputAttributeDescription2EXT_self_temp(dec, lookup, val);
@@ -22093,7 +22093,7 @@ pub unsafe fn vn_decode_VkVideoProfileInfoKHR_pnext_temp(dec: &mut CsDecoder, lo
             vn_decode_VkVideoDecodeAV1ProfileInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkVideoProfileInfoKHR", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -22108,7 +22108,7 @@ pub unsafe fn vn_decode_VkVideoProfileInfoKHR_self_temp(dec: &mut CsDecoder, loo
 pub unsafe fn vn_decode_VkVideoProfileInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoProfileInfoKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_VIDEO_PROFILE_INFO_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_VIDEO_PROFILE_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_VIDEO_PROFILE_INFO_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkVideoProfileInfoKHR_pnext_temp(dec, lookup) as _;
     vn_decode_VkVideoProfileInfoKHR_self_temp(dec, lookup, val);
@@ -22148,7 +22148,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceVideoFormatInfoKHR_pnext_temp(dec: &mut 
             vn_decode_VkVideoProfileListInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkPhysicalDeviceVideoFormatInfoKHR", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -22160,7 +22160,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceVideoFormatInfoKHR_self_temp(dec: &mut C
 pub unsafe fn vn_decode_VkPhysicalDeviceVideoFormatInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPhysicalDeviceVideoFormatInfoKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_FORMAT_INFO_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_FORMAT_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_FORMAT_INFO_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkPhysicalDeviceVideoFormatInfoKHR_pnext_temp(dec, lookup) as _;
     vn_decode_VkPhysicalDeviceVideoFormatInfoKHR_self_temp(dec, lookup, val);
@@ -22206,7 +22206,7 @@ pub unsafe fn vn_encode_VkVideoFormatPropertiesKHR(enc: &mut CsEncoderGuard<'_>,
 }
 pub unsafe fn vn_decode_VkVideoFormatPropertiesKHR_pnext_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkVideoFormatPropertiesKHR", 0); }
     core::ptr::null_mut()
     }
 }
@@ -22223,7 +22223,7 @@ pub unsafe fn vn_decode_VkVideoFormatPropertiesKHR_self_partial_temp(dec: &mut C
 pub unsafe fn vn_decode_VkVideoFormatPropertiesKHR_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoFormatPropertiesKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_VIDEO_FORMAT_PROPERTIES_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_VIDEO_FORMAT_PROPERTIES_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_VIDEO_FORMAT_PROPERTIES_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkVideoFormatPropertiesKHR_pnext_partial_temp(dec, lookup) as _;
     vn_decode_VkVideoFormatPropertiesKHR_self_partial_temp(dec, lookup, val);
@@ -22331,7 +22331,7 @@ pub unsafe fn vn_decode_VkVideoCapabilitiesKHR_pnext_partial_temp(dec: &mut CsDe
             vn_decode_VkVideoDecodeAV1CapabilitiesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkVideoCapabilitiesKHR", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -22351,7 +22351,7 @@ pub unsafe fn vn_decode_VkVideoCapabilitiesKHR_self_partial_temp(dec: &mut CsDec
 pub unsafe fn vn_decode_VkVideoCapabilitiesKHR_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoCapabilitiesKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_VIDEO_CAPABILITIES_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_VIDEO_CAPABILITIES_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_VIDEO_CAPABILITIES_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkVideoCapabilitiesKHR_pnext_partial_temp(dec, lookup) as _;
     vn_decode_VkVideoCapabilitiesKHR_self_partial_temp(dec, lookup, val);
@@ -22375,7 +22375,7 @@ pub unsafe fn vn_encode_VkVideoSessionMemoryRequirementsKHR(enc: &mut CsEncoderG
 }
 pub unsafe fn vn_decode_VkVideoSessionMemoryRequirementsKHR_pnext_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkVideoSessionMemoryRequirementsKHR", 0); }
     core::ptr::null_mut()
     }
 }
@@ -22388,7 +22388,7 @@ pub unsafe fn vn_decode_VkVideoSessionMemoryRequirementsKHR_self_partial_temp(de
 pub unsafe fn vn_decode_VkVideoSessionMemoryRequirementsKHR_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoSessionMemoryRequirementsKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_VIDEO_SESSION_MEMORY_REQUIREMENTS_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_VIDEO_SESSION_MEMORY_REQUIREMENTS_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_VIDEO_SESSION_MEMORY_REQUIREMENTS_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkVideoSessionMemoryRequirementsKHR_pnext_partial_temp(dec, lookup) as _;
     vn_decode_VkVideoSessionMemoryRequirementsKHR_self_partial_temp(dec, lookup, val);
@@ -22396,7 +22396,7 @@ pub unsafe fn vn_decode_VkVideoSessionMemoryRequirementsKHR_partial_temp(dec: &m
 }
 pub unsafe fn vn_decode_VkBindVideoSessionMemoryInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkBindVideoSessionMemoryInfoKHR", 0); }
     core::ptr::null_mut()
     }
 }
@@ -22411,7 +22411,7 @@ pub unsafe fn vn_decode_VkBindVideoSessionMemoryInfoKHR_self_temp(dec: &mut CsDe
 pub unsafe fn vn_decode_VkBindVideoSessionMemoryInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkBindVideoSessionMemoryInfoKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_BIND_VIDEO_SESSION_MEMORY_INFO_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_BIND_VIDEO_SESSION_MEMORY_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_BIND_VIDEO_SESSION_MEMORY_INFO_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkBindVideoSessionMemoryInfoKHR_pnext_temp(dec, lookup) as _;
     vn_decode_VkBindVideoSessionMemoryInfoKHR_self_temp(dec, lookup, val);
@@ -22455,7 +22455,7 @@ pub unsafe fn vn_encode_VkVideoPictureResourceInfoKHR(enc: &mut CsEncoderGuard<'
 }
 pub unsafe fn vn_decode_VkVideoPictureResourceInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkVideoPictureResourceInfoKHR", 0); }
     core::ptr::null_mut()
     }
 }
@@ -22470,7 +22470,7 @@ pub unsafe fn vn_decode_VkVideoPictureResourceInfoKHR_self_temp(dec: &mut CsDeco
 pub unsafe fn vn_decode_VkVideoPictureResourceInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoPictureResourceInfoKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_VIDEO_PICTURE_RESOURCE_INFO_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_VIDEO_PICTURE_RESOURCE_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_VIDEO_PICTURE_RESOURCE_INFO_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkVideoPictureResourceInfoKHR_pnext_temp(dec, lookup) as _;
     vn_decode_VkVideoPictureResourceInfoKHR_self_temp(dec, lookup, val);
@@ -22577,7 +22577,7 @@ pub unsafe fn vn_decode_VkVideoReferenceSlotInfoKHR_pnext_temp(dec: &mut CsDecod
             vn_decode_VkVideoDecodeAV1DpbSlotInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkVideoReferenceSlotInfoKHR", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -22597,7 +22597,7 @@ pub unsafe fn vn_decode_VkVideoReferenceSlotInfoKHR_self_temp(dec: &mut CsDecode
 pub unsafe fn vn_decode_VkVideoReferenceSlotInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoReferenceSlotInfoKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_VIDEO_REFERENCE_SLOT_INFO_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_VIDEO_REFERENCE_SLOT_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_VIDEO_REFERENCE_SLOT_INFO_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkVideoReferenceSlotInfoKHR_pnext_temp(dec, lookup) as _;
     vn_decode_VkVideoReferenceSlotInfoKHR_self_temp(dec, lookup, val);
@@ -22754,7 +22754,7 @@ pub unsafe fn vn_decode_VkVideoDecodeInfoKHR_pnext_temp(dec: &mut CsDecoder, loo
             vn_decode_VkVideoDecodeAV1PictureInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkVideoDecodeInfoKHR", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -22791,7 +22791,7 @@ pub unsafe fn vn_decode_VkVideoDecodeInfoKHR_self_temp(dec: &mut CsDecoder, look
 pub unsafe fn vn_decode_VkVideoDecodeInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoDecodeInfoKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_VIDEO_DECODE_INFO_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_VIDEO_DECODE_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_VIDEO_DECODE_INFO_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkVideoDecodeInfoKHR_pnext_temp(dec, lookup) as _;
     vn_decode_VkVideoDecodeInfoKHR_self_temp(dec, lookup, val);
@@ -23123,7 +23123,7 @@ pub unsafe fn vn_encode_VkVideoDecodeH264SessionParametersAddInfoKHR(enc: &mut C
 }
 pub unsafe fn vn_decode_VkVideoDecodeH264SessionParametersAddInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkVideoDecodeH264SessionParametersAddInfoKHR", 0); }
     core::ptr::null_mut()
     }
 }
@@ -23160,7 +23160,7 @@ pub unsafe fn vn_decode_VkVideoDecodeH264SessionParametersAddInfoKHR_self_temp(d
 pub unsafe fn vn_decode_VkVideoDecodeH264SessionParametersAddInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoDecodeH264SessionParametersAddInfoKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_SESSION_PARAMETERS_ADD_INFO_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_SESSION_PARAMETERS_ADD_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_SESSION_PARAMETERS_ADD_INFO_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkVideoDecodeH264SessionParametersAddInfoKHR_pnext_temp(dec, lookup) as _;
     vn_decode_VkVideoDecodeH264SessionParametersAddInfoKHR_self_temp(dec, lookup, val);
@@ -23773,7 +23773,7 @@ pub unsafe fn vn_encode_VkVideoDecodeH265SessionParametersAddInfoKHR(enc: &mut C
 }
 pub unsafe fn vn_decode_VkVideoDecodeH265SessionParametersAddInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkVideoDecodeH265SessionParametersAddInfoKHR", 0); }
     core::ptr::null_mut()
     }
 }
@@ -23823,7 +23823,7 @@ pub unsafe fn vn_decode_VkVideoDecodeH265SessionParametersAddInfoKHR_self_temp(d
 pub unsafe fn vn_decode_VkVideoDecodeH265SessionParametersAddInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoDecodeH265SessionParametersAddInfoKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_SESSION_PARAMETERS_ADD_INFO_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_SESSION_PARAMETERS_ADD_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_SESSION_PARAMETERS_ADD_INFO_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkVideoDecodeH265SessionParametersAddInfoKHR_pnext_temp(dec, lookup) as _;
     vn_decode_VkVideoDecodeH265SessionParametersAddInfoKHR_self_temp(dec, lookup, val);
@@ -24339,7 +24339,7 @@ pub unsafe fn vn_replace_VkVideoDecodeAV1DpbSlotInfoKHR_handle_self(val: *mut Vk
 }
 pub unsafe fn vn_decode_VkVideoSessionCreateInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkVideoSessionCreateInfoKHR", 0); }
     core::ptr::null_mut()
     }
 }
@@ -24375,7 +24375,7 @@ pub unsafe fn vn_decode_VkVideoSessionCreateInfoKHR_self_temp(dec: &mut CsDecode
 pub unsafe fn vn_decode_VkVideoSessionCreateInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoSessionCreateInfoKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_VIDEO_SESSION_CREATE_INFO_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_VIDEO_SESSION_CREATE_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_VIDEO_SESSION_CREATE_INFO_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkVideoSessionCreateInfoKHR_pnext_temp(dec, lookup) as _;
     vn_decode_VkVideoSessionCreateInfoKHR_self_temp(dec, lookup, val);
@@ -24481,7 +24481,7 @@ pub unsafe fn vn_decode_VkVideoSessionParametersCreateInfoKHR_pnext_temp(dec: &m
             vn_decode_VkVideoDecodeAV1SessionParametersCreateInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkVideoSessionParametersCreateInfoKHR", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -24495,7 +24495,7 @@ pub unsafe fn vn_decode_VkVideoSessionParametersCreateInfoKHR_self_temp(dec: &mu
 pub unsafe fn vn_decode_VkVideoSessionParametersCreateInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoSessionParametersCreateInfoKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_VIDEO_SESSION_PARAMETERS_CREATE_INFO_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_VIDEO_SESSION_PARAMETERS_CREATE_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_VIDEO_SESSION_PARAMETERS_CREATE_INFO_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkVideoSessionParametersCreateInfoKHR_pnext_temp(dec, lookup) as _;
     vn_decode_VkVideoSessionParametersCreateInfoKHR_self_temp(dec, lookup, val);
@@ -24544,7 +24544,7 @@ pub unsafe fn vn_decode_VkVideoSessionParametersUpdateInfoKHR_pnext_temp(dec: &m
             vn_decode_VkVideoDecodeH265SessionParametersAddInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkVideoSessionParametersUpdateInfoKHR", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -24556,7 +24556,7 @@ pub unsafe fn vn_decode_VkVideoSessionParametersUpdateInfoKHR_self_temp(dec: &mu
 pub unsafe fn vn_decode_VkVideoSessionParametersUpdateInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoSessionParametersUpdateInfoKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_VIDEO_SESSION_PARAMETERS_UPDATE_INFO_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_VIDEO_SESSION_PARAMETERS_UPDATE_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_VIDEO_SESSION_PARAMETERS_UPDATE_INFO_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkVideoSessionParametersUpdateInfoKHR_pnext_temp(dec, lookup) as _;
     vn_decode_VkVideoSessionParametersUpdateInfoKHR_self_temp(dec, lookup, val);
@@ -24583,7 +24583,7 @@ pub unsafe fn vn_replace_VkVideoSessionParametersUpdateInfoKHR_handle(val: *mut 
 
 pub unsafe fn vn_decode_VkVideoBeginCodingInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkVideoBeginCodingInfoKHR", 0); }
     core::ptr::null_mut()
     }
 }
@@ -24610,7 +24610,7 @@ pub unsafe fn vn_decode_VkVideoBeginCodingInfoKHR_self_temp(dec: &mut CsDecoder,
 pub unsafe fn vn_decode_VkVideoBeginCodingInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoBeginCodingInfoKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_VIDEO_BEGIN_CODING_INFO_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_VIDEO_BEGIN_CODING_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_VIDEO_BEGIN_CODING_INFO_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkVideoBeginCodingInfoKHR_pnext_temp(dec, lookup) as _;
     vn_decode_VkVideoBeginCodingInfoKHR_self_temp(dec, lookup, val);
@@ -24642,7 +24642,7 @@ pub unsafe fn vn_replace_VkVideoBeginCodingInfoKHR_handle(val: *mut VkVideoBegin
 
 pub unsafe fn vn_decode_VkVideoEndCodingInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkVideoEndCodingInfoKHR", 0); }
     core::ptr::null_mut()
     }
 }
@@ -24654,7 +24654,7 @@ pub unsafe fn vn_decode_VkVideoEndCodingInfoKHR_self_temp(dec: &mut CsDecoder, l
 pub unsafe fn vn_decode_VkVideoEndCodingInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEndCodingInfoKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_VIDEO_END_CODING_INFO_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_VIDEO_END_CODING_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_VIDEO_END_CODING_INFO_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkVideoEndCodingInfoKHR_pnext_temp(dec, lookup) as _;
     vn_decode_VkVideoEndCodingInfoKHR_self_temp(dec, lookup, val);
@@ -24679,7 +24679,7 @@ pub unsafe fn vn_replace_VkVideoEndCodingInfoKHR_handle(val: *mut VkVideoEndCodi
 
 pub unsafe fn vn_decode_VkVideoCodingControlInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkVideoCodingControlInfoKHR", 0); }
     core::ptr::null_mut()
     }
 }
@@ -24691,7 +24691,7 @@ pub unsafe fn vn_decode_VkVideoCodingControlInfoKHR_self_temp(dec: &mut CsDecode
 pub unsafe fn vn_decode_VkVideoCodingControlInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoCodingControlInfoKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_VIDEO_CODING_CONTROL_INFO_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_VIDEO_CODING_CONTROL_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_VIDEO_CODING_CONTROL_INFO_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkVideoCodingControlInfoKHR_pnext_temp(dec, lookup) as _;
     vn_decode_VkVideoCodingControlInfoKHR_self_temp(dec, lookup, val);
@@ -25121,7 +25121,7 @@ pub unsafe fn vn_decode_VkDepthBiasInfoEXT_pnext_temp(dec: &mut CsDecoder, looku
             vn_decode_VkDepthBiasRepresentationInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkDepthBiasInfoEXT", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -25135,7 +25135,7 @@ pub unsafe fn vn_decode_VkDepthBiasInfoEXT_self_temp(dec: &mut CsDecoder, lookup
 pub unsafe fn vn_decode_VkDepthBiasInfoEXT_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkDepthBiasInfoEXT) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_DEPTH_BIAS_INFO_EXT { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_DEPTH_BIAS_INFO_EXT { dec.fail_stype(VK_STRUCTURE_TYPE_DEPTH_BIAS_INFO_EXT, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkDepthBiasInfoEXT_pnext_temp(dec, lookup) as _;
     vn_decode_VkDepthBiasInfoEXT_self_temp(dec, lookup, val);
@@ -25328,7 +25328,7 @@ pub unsafe fn vn_encode_VkCooperativeMatrixPropertiesKHR(enc: &mut CsEncoderGuar
 }
 pub unsafe fn vn_decode_VkCooperativeMatrixPropertiesKHR_pnext_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkCooperativeMatrixPropertiesKHR", 0); }
     core::ptr::null_mut()
     }
 }
@@ -25348,7 +25348,7 @@ pub unsafe fn vn_decode_VkCooperativeMatrixPropertiesKHR_self_partial_temp(dec: 
 pub unsafe fn vn_decode_VkCooperativeMatrixPropertiesKHR_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkCooperativeMatrixPropertiesKHR) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_PROPERTIES_KHR { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_PROPERTIES_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_PROPERTIES_KHR, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkCooperativeMatrixPropertiesKHR_pnext_partial_temp(dec, lookup) as _;
     vn_decode_VkCooperativeMatrixPropertiesKHR_self_partial_temp(dec, lookup, val);
@@ -25510,7 +25510,7 @@ pub unsafe fn vn_replace_VkPhysicalDevicePrimitiveRestartIndexFeaturesEXT_handle
 }
 pub unsafe fn vn_decode_VkTensorViewCreateInfoARM_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkTensorViewCreateInfoARM", 0); }
     core::ptr::null_mut()
     }
 }
@@ -25524,7 +25524,7 @@ pub unsafe fn vn_decode_VkTensorViewCreateInfoARM_self_temp(dec: &mut CsDecoder,
 pub unsafe fn vn_decode_VkTensorViewCreateInfoARM_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkTensorViewCreateInfoARM) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_TENSOR_VIEW_CREATE_INFO_ARM { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_TENSOR_VIEW_CREATE_INFO_ARM { dec.fail_stype(VK_STRUCTURE_TYPE_TENSOR_VIEW_CREATE_INFO_ARM, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkTensorViewCreateInfoARM_pnext_temp(dec, lookup) as _;
     vn_decode_VkTensorViewCreateInfoARM_self_temp(dec, lookup, val);
@@ -25652,7 +25652,7 @@ pub unsafe fn vn_replace_VkHostAddressRangeConstEXT_handle(val: *mut VkHostAddre
 
 pub unsafe fn vn_decode_VkTexelBufferDescriptorInfoEXT_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkTexelBufferDescriptorInfoEXT", 0); }
     core::ptr::null_mut()
     }
 }
@@ -25665,7 +25665,7 @@ pub unsafe fn vn_decode_VkTexelBufferDescriptorInfoEXT_self_temp(dec: &mut CsDec
 pub unsafe fn vn_decode_VkTexelBufferDescriptorInfoEXT_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkTexelBufferDescriptorInfoEXT) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_TEXEL_BUFFER_DESCRIPTOR_INFO_EXT { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_TEXEL_BUFFER_DESCRIPTOR_INFO_EXT { dec.fail_stype(VK_STRUCTURE_TYPE_TEXEL_BUFFER_DESCRIPTOR_INFO_EXT, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkTexelBufferDescriptorInfoEXT_pnext_temp(dec, lookup) as _;
     vn_decode_VkTexelBufferDescriptorInfoEXT_self_temp(dec, lookup, val);
@@ -25691,7 +25691,7 @@ pub unsafe fn vn_replace_VkTexelBufferDescriptorInfoEXT_handle(val: *mut VkTexel
 
 pub unsafe fn vn_decode_VkImageDescriptorInfoEXT_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkImageDescriptorInfoEXT", 0); }
     core::ptr::null_mut()
     }
 }
@@ -25712,7 +25712,7 @@ pub unsafe fn vn_decode_VkImageDescriptorInfoEXT_self_temp(dec: &mut CsDecoder, 
 pub unsafe fn vn_decode_VkImageDescriptorInfoEXT_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkImageDescriptorInfoEXT) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_IMAGE_DESCRIPTOR_INFO_EXT { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_IMAGE_DESCRIPTOR_INFO_EXT { dec.fail_stype(VK_STRUCTURE_TYPE_IMAGE_DESCRIPTOR_INFO_EXT, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkImageDescriptorInfoEXT_pnext_temp(dec, lookup) as _;
     vn_decode_VkImageDescriptorInfoEXT_self_temp(dec, lookup, val);
@@ -25738,7 +25738,7 @@ pub unsafe fn vn_replace_VkImageDescriptorInfoEXT_handle(val: *mut VkImageDescri
 
 pub unsafe fn vn_decode_VkResourceDescriptorInfoEXT_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkResourceDescriptorInfoEXT", 0); }
     core::ptr::null_mut()
     }
 }
@@ -25751,7 +25751,7 @@ pub unsafe fn vn_decode_VkResourceDescriptorInfoEXT_self_temp(dec: &mut CsDecode
 pub unsafe fn vn_decode_VkResourceDescriptorInfoEXT_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkResourceDescriptorInfoEXT) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_RESOURCE_DESCRIPTOR_INFO_EXT { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_RESOURCE_DESCRIPTOR_INFO_EXT { dec.fail_stype(VK_STRUCTURE_TYPE_RESOURCE_DESCRIPTOR_INFO_EXT, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkResourceDescriptorInfoEXT_pnext_temp(dec, lookup) as _;
     vn_decode_VkResourceDescriptorInfoEXT_self_temp(dec, lookup, val);
@@ -25777,7 +25777,7 @@ pub unsafe fn vn_replace_VkResourceDescriptorInfoEXT_handle(val: *mut VkResource
 
 pub unsafe fn vn_decode_VkBindHeapInfoEXT_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkBindHeapInfoEXT", 0); }
     core::ptr::null_mut()
     }
 }
@@ -25791,7 +25791,7 @@ pub unsafe fn vn_decode_VkBindHeapInfoEXT_self_temp(dec: &mut CsDecoder, lookup:
 pub unsafe fn vn_decode_VkBindHeapInfoEXT_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkBindHeapInfoEXT) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_BIND_HEAP_INFO_EXT { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_BIND_HEAP_INFO_EXT { dec.fail_stype(VK_STRUCTURE_TYPE_BIND_HEAP_INFO_EXT, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkBindHeapInfoEXT_pnext_temp(dec, lookup) as _;
     vn_decode_VkBindHeapInfoEXT_self_temp(dec, lookup, val);
@@ -25817,7 +25817,7 @@ pub unsafe fn vn_replace_VkBindHeapInfoEXT_handle(val: *mut VkBindHeapInfoEXT, l
 
 pub unsafe fn vn_decode_VkPushDataInfoEXT_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkPushDataInfoEXT", 0); }
     core::ptr::null_mut()
     }
 }
@@ -25830,7 +25830,7 @@ pub unsafe fn vn_decode_VkPushDataInfoEXT_self_temp(dec: &mut CsDecoder, lookup:
 pub unsafe fn vn_decode_VkPushDataInfoEXT_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPushDataInfoEXT) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_PUSH_DATA_INFO_EXT { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_PUSH_DATA_INFO_EXT { dec.fail_stype(VK_STRUCTURE_TYPE_PUSH_DATA_INFO_EXT, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkPushDataInfoEXT_pnext_temp(dec, lookup) as _;
     vn_decode_VkPushDataInfoEXT_self_temp(dec, lookup, val);
@@ -26010,7 +26010,7 @@ pub unsafe fn vn_replace_VkDescriptorMappingSourceIndirectAddressEXT_handle(val:
 
 pub unsafe fn vn_decode_VkDescriptorSetAndBindingMappingEXT_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkDescriptorSetAndBindingMappingEXT", 0); }
     core::ptr::null_mut()
     }
 }
@@ -26027,7 +26027,7 @@ pub unsafe fn vn_decode_VkDescriptorSetAndBindingMappingEXT_self_temp(dec: &mut 
 pub unsafe fn vn_decode_VkDescriptorSetAndBindingMappingEXT_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkDescriptorSetAndBindingMappingEXT) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_DESCRIPTOR_SET_AND_BINDING_MAPPING_EXT { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_DESCRIPTOR_SET_AND_BINDING_MAPPING_EXT { dec.fail_stype(VK_STRUCTURE_TYPE_DESCRIPTOR_SET_AND_BINDING_MAPPING_EXT, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkDescriptorSetAndBindingMappingEXT_pnext_temp(dec, lookup) as _;
     vn_decode_VkDescriptorSetAndBindingMappingEXT_self_temp(dec, lookup, val);
@@ -26324,7 +26324,7 @@ pub unsafe fn vn_decode_VkRingCreateInfoMESA_pnext_temp(dec: &mut CsDecoder, loo
             vn_decode_VkRingPriorityInfoMESA_self_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkRingCreateInfoMESA", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -26347,7 +26347,7 @@ pub unsafe fn vn_decode_VkRingCreateInfoMESA_self_temp(dec: &mut CsDecoder, look
 pub unsafe fn vn_decode_VkRingCreateInfoMESA_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkRingCreateInfoMESA) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_RING_CREATE_INFO_MESA { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_RING_CREATE_INFO_MESA { dec.fail_stype(VK_STRUCTURE_TYPE_RING_CREATE_INFO_MESA, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkRingCreateInfoMESA_pnext_temp(dec, lookup) as _;
     vn_decode_VkRingCreateInfoMESA_self_temp(dec, lookup, val);
@@ -26436,7 +26436,7 @@ pub unsafe fn vn_decode_VkMemoryResourcePropertiesMESA_pnext_partial_temp(dec: &
             vn_decode_VkMemoryResourceAllocationSizePropertiesMESA_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
-        _ => { dec.set_fatal(); core::ptr::null_mut() }
+        _ => { dec.fail_pnext("VkMemoryResourcePropertiesMESA", stype); core::ptr::null_mut() }
     }
     }
 }
@@ -26448,7 +26448,7 @@ pub unsafe fn vn_decode_VkMemoryResourcePropertiesMESA_self_partial_temp(dec: &m
 pub unsafe fn vn_decode_VkMemoryResourcePropertiesMESA_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkMemoryResourcePropertiesMESA) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_MEMORY_RESOURCE_PROPERTIES_MESA { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_MEMORY_RESOURCE_PROPERTIES_MESA { dec.fail_stype(VK_STRUCTURE_TYPE_MEMORY_RESOURCE_PROPERTIES_MESA, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkMemoryResourcePropertiesMESA_pnext_partial_temp(dec, lookup) as _;
     vn_decode_VkMemoryResourcePropertiesMESA_self_partial_temp(dec, lookup, val);
@@ -26475,7 +26475,7 @@ pub unsafe fn vn_decode_VkMemoryResourceAllocationSizePropertiesMESA_self_partia
 }
 pub unsafe fn vn_decode_VkImportSemaphoreResourceInfoMESA_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkImportSemaphoreResourceInfoMESA", 0); }
     core::ptr::null_mut()
     }
 }
@@ -26488,7 +26488,7 @@ pub unsafe fn vn_decode_VkImportSemaphoreResourceInfoMESA_self_temp(dec: &mut Cs
 pub unsafe fn vn_decode_VkImportSemaphoreResourceInfoMESA_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkImportSemaphoreResourceInfoMESA) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_RESOURCE_INFO_MESA { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_RESOURCE_INFO_MESA { dec.fail_stype(VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_RESOURCE_INFO_MESA, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkImportSemaphoreResourceInfoMESA_pnext_temp(dec, lookup) as _;
     vn_decode_VkImportSemaphoreResourceInfoMESA_self_temp(dec, lookup, val);
@@ -26523,7 +26523,7 @@ pub unsafe fn vn_replace_VkDeviceQueueTimelineInfoMESA_handle_self(val: *mut VkD
 }
 pub unsafe fn vn_decode_VkCopyImageToMemoryInfoMESA_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkCopyImageToMemoryInfoMESA", 0); }
     core::ptr::null_mut()
     }
 }
@@ -26542,7 +26542,7 @@ pub unsafe fn vn_decode_VkCopyImageToMemoryInfoMESA_self_temp(dec: &mut CsDecode
 pub unsafe fn vn_decode_VkCopyImageToMemoryInfoMESA_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkCopyImageToMemoryInfoMESA) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_COPY_IMAGE_TO_MEMORY_INFO_MESA { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_COPY_IMAGE_TO_MEMORY_INFO_MESA { dec.fail_stype(VK_STRUCTURE_TYPE_COPY_IMAGE_TO_MEMORY_INFO_MESA, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkCopyImageToMemoryInfoMESA_pnext_temp(dec, lookup) as _;
     vn_decode_VkCopyImageToMemoryInfoMESA_self_temp(dec, lookup, val);
@@ -26571,7 +26571,7 @@ pub unsafe fn vn_replace_VkCopyImageToMemoryInfoMESA_handle(val: *mut VkCopyImag
 
 pub unsafe fn vn_decode_VkMemoryToImageCopyMESA_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkMemoryToImageCopyMESA", 0); }
     core::ptr::null_mut()
     }
 }
@@ -26598,7 +26598,7 @@ pub unsafe fn vn_decode_VkMemoryToImageCopyMESA_self_temp(dec: &mut CsDecoder, l
 pub unsafe fn vn_decode_VkMemoryToImageCopyMESA_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkMemoryToImageCopyMESA) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_MEMORY_TO_IMAGE_COPY_MESA { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_MEMORY_TO_IMAGE_COPY_MESA { dec.fail_stype(VK_STRUCTURE_TYPE_MEMORY_TO_IMAGE_COPY_MESA, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkMemoryToImageCopyMESA_pnext_temp(dec, lookup) as _;
     vn_decode_VkMemoryToImageCopyMESA_self_temp(dec, lookup, val);
@@ -26626,7 +26626,7 @@ pub unsafe fn vn_replace_VkMemoryToImageCopyMESA_handle(val: *mut VkMemoryToImag
 
 pub unsafe fn vn_decode_VkCopyMemoryToImageInfoMESA_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.set_fatal(); }
+    if dec.read_simple_pointer() { dec.fail_pnext("VkCopyMemoryToImageInfoMESA", 0); }
     core::ptr::null_mut()
     }
 }
@@ -26653,7 +26653,7 @@ pub unsafe fn vn_decode_VkCopyMemoryToImageInfoMESA_self_temp(dec: &mut CsDecode
 pub unsafe fn vn_decode_VkCopyMemoryToImageInfoMESA_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkCopyMemoryToImageInfoMESA) {
     unsafe {
     let stype = dec.read_i32();
-    if stype != VK_STRUCTURE_TYPE_COPY_MEMORY_TO_IMAGE_INFO_MESA { dec.set_fatal(); }
+    if stype != VK_STRUCTURE_TYPE_COPY_MEMORY_TO_IMAGE_INFO_MESA { dec.fail_stype(VK_STRUCTURE_TYPE_COPY_MEMORY_TO_IMAGE_INFO_MESA, stype); }
     (*val).sType = stype;
     (*val).pNext = vn_decode_VkCopyMemoryToImageInfoMESA_pnext_temp(dec, lookup) as _;
     vn_decode_VkCopyMemoryToImageInfoMESA_self_temp(dec, lookup, val);

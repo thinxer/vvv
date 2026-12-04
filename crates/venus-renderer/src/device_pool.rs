@@ -133,11 +133,25 @@ impl SharedHostDevice {
 impl Drop for SharedHostDevice {
     fn drop(&mut self) {
         if !self.handle.is_null() {
+            let thresh = crate::stall_threshold_ms();
+            let t_wait = (thresh > 0).then(std::time::Instant::now);
             if let Some(wait_idle) = self.proc_table.DeviceWaitIdle {
                 unsafe { wait_idle(self.handle) };
             }
+            let wait_idle_ms = t_wait.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1e3);
+            let t_destroy = (thresh > 0).then(std::time::Instant::now);
             if let Some(destroy_dev) = self.proc_table.DestroyDevice {
                 unsafe { destroy_dev(self.handle, ptr::null()) };
+            }
+            if let Some(t_destroy) = t_destroy {
+                let destroy_ms = t_destroy.elapsed().as_secs_f64() * 1e3;
+                eprintln!(
+                    "vvv-stall: [{:.3}s] pool_destroy_device queues={} wait_idle={:.1}ms destroy={:.1}ms",
+                    crate::monotonic_secs(),
+                    self.queues.len(),
+                    wait_idle_ms,
+                    destroy_ms,
+                );
             }
         }
     }
@@ -341,7 +355,10 @@ impl HostDevicePool {
             None
         };
 
+        let thresh = crate::stall_threshold_ms();
+        let t_lock = (thresh > 0).then(std::time::Instant::now);
         let mut guard = self.devices.lock().unwrap();
+        let lock_ms = t_lock.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1e3);
         if let Some((ref key, ref req_queues)) = shareable {
             let mut matched = None;
             guard.retain(|w| {
@@ -359,10 +376,18 @@ impl HostDevicePool {
                 true
             });
             if let Some(dev) = matched {
+                if thresh > 0 && lock_ms >= thresh as f64 {
+                    eprintln!(
+                        "vvv-stall: [{:.3}s] pool_create_device hit=true lock={:.1}ms",
+                        crate::monotonic_secs(),
+                        lock_ms,
+                    );
+                }
                 return Ok(dev);
             }
         }
 
+        let t_create = (thresh > 0).then(std::time::Instant::now);
         let mut host_handle: VkDevice = ptr::null_mut();
         let ret = unsafe { create_fn(pd.handle, ci, ptr::null(), &mut host_handle) };
         if ret != VK_SUCCESS {
@@ -420,6 +445,17 @@ impl HostDevicePool {
             key: shareable.map(|(k, _)| k),
             _shared_inst: pd.shared_inst.clone(),
         });
+        if let Some(t_create) = t_create {
+            let create_ms = t_create.elapsed().as_secs_f64() * 1e3;
+            eprintln!(
+                "vvv-stall: [{:.3}s] pool_create_device hit=false queues={} exts={} lock={:.1}ms create={:.1}ms",
+                crate::monotonic_secs(),
+                shared.queues.len(),
+                ext_ptrs.len(),
+                lock_ms,
+                create_ms,
+            );
+        }
         if shared.key.is_some() {
             guard.push(Arc::downgrade(&shared));
         }

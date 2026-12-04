@@ -17,6 +17,14 @@ extern "C" fn handle_power_button(_sig: libc::c_int) {
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--venus-worker")) {
+        unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+        venus_renderer::run_worker_from_inherited_fds(
+            venus_renderer::WORKER_CTRL_FD,
+            venus_renderer::WORKER_FENCE_FD,
+        )?;
+        return Ok(());
+    }
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
         // Preserve inherited SIG_IGN on SIGINT when backgrounded under start-session.sh

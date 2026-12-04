@@ -1,7 +1,7 @@
 //! Shared-memory Venus command ring worker thread and alive monitor thread.
 
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use crate::context::{ContextDispatcher, VenusContext};
 use crate::cs::{CsDecoder, CsEncoder};
 use crate::generated::vk_sys::*;
-use crate::generated::wire_commands::vn_dispatch_command;
+use crate::generated::wire_commands::{vn_dispatch_command, vn_dispatch_command_name};
 use crate::resources::MappedMemory;
 
 pub const VKR_RING_BUFFER_MAX_SIZE: usize = 16 * 1024 * 1024;
@@ -124,6 +124,7 @@ pub struct VenusRing {
     pub pending_notify: AtomicBool,
     pub idle_timeout_ns: u64,
     pub prio: Option<i32>,
+    pub active_cmd: AtomicI32,
     virtqueue_seqno: AtomicU64,
     wake_mutex: Mutex<()>,
     wake_cond: Condvar,
@@ -175,6 +176,7 @@ impl VenusRing {
             pending_notify: AtomicBool::new(false),
             idle_timeout_ns,
             prio,
+            active_cmd: AtomicI32::new(-1),
             virtqueue_seqno: AtomicU64::new(0),
             wake_mutex: Mutex::new(()),
             wake_cond: Condvar::new(),
@@ -381,8 +383,29 @@ pub fn step_ring_once(
         let mut commands = 0usize;
         let mut new_head = ring_head;
         let mut failed = false;
+        let thresh = crate::stall_threshold_ms();
         while dec.has_command() {
-            unsafe { vn_dispatch_command(&mut disp, dec, &ring.encoder) };
+            if thresh > 0 {
+                let cmd_type = dec.peek_cmd_type().unwrap_or(-1);
+                ring.active_cmd.store(cmd_type, Ordering::Relaxed);
+                let t0 = Instant::now();
+                unsafe { vn_dispatch_command(&mut disp, dec, &ring.encoder) };
+                ring.active_cmd.store(-1, Ordering::Relaxed);
+                let elapsed_ms = t0.elapsed().as_secs_f64() * 1e3;
+                if elapsed_ms >= thresh as f64 {
+                    eprintln!(
+                        "vvv-stall: [{:.3}s] ring ctx={}({}) ring={} cmd={} elapsed={:.1}ms",
+                        crate::monotonic_secs(),
+                        ctx.ctx_id,
+                        ctx.name,
+                        ring.id,
+                        vn_dispatch_command_name(cmd_type),
+                        elapsed_ms,
+                    );
+                }
+            } else {
+                unsafe { vn_dispatch_command(&mut disp, dec, &ring.encoder) };
+            }
             if dec.get_fatal() || ctx.get_fatal() {
                 dec.reset();
                 failed = true;

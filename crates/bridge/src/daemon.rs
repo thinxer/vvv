@@ -11,9 +11,10 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
-        Arc,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
+    time::Instant,
 };
 use vhost_gpu::{DisplaySink, DmabufInfo, VenusBackend, VhostGpuServer};
 use vhost_snd::VhostSndServer;
@@ -56,6 +57,16 @@ fn monotonic_ns() -> u64 {
     (ts.tv_sec as u64)
         .saturating_mul(1_000_000_000)
         .saturating_add(ts.tv_nsec as u64)
+}
+
+fn stall_threshold_ms() -> u64 {
+    static THRESHOLD: OnceLock<u64> = OnceLock::new();
+    *THRESHOLD.get_or_init(|| {
+        std::env::var("VVV_TRACE_STALL_MS")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0)
+    })
 }
 
 #[derive(Clone)]
@@ -891,13 +902,21 @@ fn accept_latest(listener: &UnixListener, slot: &mut Option<VirtioStream>) -> io
 fn open_venus_backend() -> Result<Box<dyn VenusBackend + Send>, Box<dyn Error>> {
     match std::env::var("VVV_VENUS_BACKEND") {
         Ok(val) if val == "virgl" => Ok(Box::new(vhost_gpu::VirglVenusBackend::new()?)),
-        Ok(val) if val != "rust" => Err(format!(
-            "unsupported VVV_VENUS_BACKEND={val:?} (expected \"rust\" or \"virgl\")"
-        )
-        .into()),
-        Ok(_) | Err(std::env::VarError::NotPresent) => Ok(Box::new(
+        Ok(val) if val == "rust-inproc" => Ok(Box::new(
             venus_renderer::RustVenusBackend::new()
                 .map_err(|rc| format!("RustVenusBackend init failed: {rc}"))?,
+        )),
+        Ok(val) if val == "rust" || val == "rust-mp" => Ok(Box::new(
+            venus_renderer::ProcessVenusBackend::new()
+                .map_err(|rc| format!("ProcessVenusBackend init failed: {rc}"))?,
+        )),
+        Ok(val) => Err(format!(
+            "unsupported VVV_VENUS_BACKEND={val:?} (expected \"rust\", \"rust-mp\", \"rust-inproc\", or \"virgl\")"
+        )
+        .into()),
+        Err(std::env::VarError::NotPresent) => Ok(Box::new(
+            venus_renderer::ProcessVenusBackend::new()
+                .map_err(|rc| format!("ProcessVenusBackend init failed: {rc}"))?,
         )),
         Err(err) => Err(format!("invalid VVV_VENUS_BACKEND: {err}").into()),
     }
@@ -951,6 +970,15 @@ pub fn run_with_power_button(
         tv_sec: 0,
         tv_nsec: 100_000_000,
     };
+
+    let stall_thresh = stall_threshold_ms();
+    if stall_thresh > 0 {
+        eprintln!(
+            "vvv-stall: [{:.3}s] tracing enabled threshold={}ms",
+            monotonic_ns() as f64 / 1e9,
+            stall_thresh,
+        );
+    }
 
     while !stop.load(Ordering::Acquire) && !vhost_gpu.guest_exited() {
         if power_button.swap(false, Ordering::AcqRel) {
@@ -1013,6 +1041,8 @@ pub fn run_with_power_button(
             }
         };
 
+        let iter_t0 = (stall_thresh > 0).then(Instant::now);
+
         let resizes = {
             let mut st = state.borrow_mut();
             accept_latest(&mouse_listener, &mut st.mouse_stream)?;
@@ -1039,8 +1069,31 @@ pub fn run_with_power_button(
             }
         }
 
+        let gpu_t0 = (stall_thresh > 0).then(Instant::now);
         vhost_gpu.poll_once(&mut sink)?;
+        if let Some(t0) = gpu_t0 {
+            let ms = t0.elapsed().as_secs_f64() * 1e3;
+            if ms >= stall_thresh as f64 {
+                eprintln!(
+                    "vvv-stall: [{:.3}s] bridge vhost_gpu.poll_once elapsed={:.1}ms",
+                    monotonic_ns() as f64 / 1e9,
+                    ms,
+                );
+            }
+        }
+
+        let snd_t0 = (stall_thresh > 0).then(Instant::now);
         vhost_snd.poll_once(&mut sink)?;
+        if let Some(t0) = snd_t0 {
+            let ms = t0.elapsed().as_secs_f64() * 1e3;
+            if ms >= stall_thresh as f64 {
+                eprintln!(
+                    "vvv-stall: [{:.3}s] bridge vhost_snd.poll_once elapsed={:.1}ms",
+                    monotonic_ns() as f64 / 1e9,
+                    ms,
+                );
+            }
+        }
 
         {
             let mut st = state.borrow_mut();
@@ -1057,7 +1110,28 @@ pub fn run_with_power_button(
                 }
             }
             if streamer_out || st.core.has_pending_output() {
+                let flush_t0 = (stall_thresh > 0).then(Instant::now);
                 st.flush_streamer();
+                if let Some(t0) = flush_t0 {
+                    let ms = t0.elapsed().as_secs_f64() * 1e3;
+                    if ms >= stall_thresh as f64 {
+                        eprintln!(
+                            "vvv-stall: [{:.3}s] bridge flush_streamer elapsed={:.1}ms",
+                            monotonic_ns() as f64 / 1e9,
+                            ms,
+                        );
+                    }
+                }
+            }
+        }
+        if let Some(t0) = iter_t0 {
+            let ms = t0.elapsed().as_secs_f64() * 1e3;
+            if ms >= stall_thresh as f64 {
+                eprintln!(
+                    "vvv-stall: [{:.3}s] bridge loop_iter elapsed={:.1}ms",
+                    monotonic_ns() as f64 / 1e9,
+                    ms,
+                );
             }
         }
     }

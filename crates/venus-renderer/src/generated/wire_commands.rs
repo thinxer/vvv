@@ -14935,13 +14935,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkDestroyInstance_EXT => {
             let mut args = Cmd_vkDestroyInstance::default();
             unsafe { vn_decode_vkDestroyInstance_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.instance.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -14960,7 +14967,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkEnumeratePhysicalDevices::default();
             unsafe { vn_decode_vkEnumeratePhysicalDevices_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.instance.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -14973,13 +14982,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkGetPhysicalDeviceProperties_EXT => {
             let mut args = Cmd_vkGetPhysicalDeviceProperties::default();
             unsafe { vn_decode_vkGetPhysicalDeviceProperties_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.physicalDevice.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -14998,7 +15014,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetPhysicalDeviceQueueFamilyProperties::default();
             unsafe { vn_decode_vkGetPhysicalDeviceQueueFamilyProperties_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.physicalDevice.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15017,7 +15035,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetPhysicalDeviceMemoryProperties::default();
             unsafe { vn_decode_vkGetPhysicalDeviceMemoryProperties_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.physicalDevice.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15036,7 +15056,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetPhysicalDeviceFeatures::default();
             unsafe { vn_decode_vkGetPhysicalDeviceFeatures_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.physicalDevice.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15055,7 +15077,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetPhysicalDeviceFormatProperties::default();
             unsafe { vn_decode_vkGetPhysicalDeviceFormatProperties_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.physicalDevice.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15074,7 +15098,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetPhysicalDeviceImageFormatProperties::default();
             unsafe { vn_decode_vkGetPhysicalDeviceImageFormatProperties_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.physicalDevice.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15087,13 +15113,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkCreateDevice_EXT => {
             let mut args = Cmd_vkCreateDevice::default();
             unsafe { vn_decode_vkCreateDevice_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.physicalDevice.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15106,8 +15139,13 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
-            else if args.ret == VK_ERROR_DEVICE_LOST {
-                dec.set_fatal();
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+                if args.ret == VK_ERROR_DEVICE_LOST {
+                    dec.set_fatal();
+                }
             }
             dec.reset_temp_pool();
         }
@@ -15115,7 +15153,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkDestroyDevice::default();
             unsafe { vn_decode_vkDestroyDevice_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15143,6 +15183,11 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkEnumerateInstanceLayerProperties_EXT => {
@@ -15156,6 +15201,11 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     if let Some(mut g) = enc.acquire() {
                         unsafe { vn_encode_vkEnumerateInstanceLayerProperties_reply(&mut g, &args); }
                     }
+                }
+            }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
                 }
             }
             dec.reset_temp_pool();
@@ -15173,13 +15223,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkEnumerateDeviceLayerProperties_EXT => {
             let mut args = Cmd_vkEnumerateDeviceLayerProperties::default();
             unsafe { vn_decode_vkEnumerateDeviceLayerProperties_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.physicalDevice.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15192,13 +15249,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkEnumerateDeviceExtensionProperties_EXT => {
             let mut args = Cmd_vkEnumerateDeviceExtensionProperties::default();
             unsafe { vn_decode_vkEnumerateDeviceExtensionProperties_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.physicalDevice.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15211,13 +15275,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkGetDeviceQueue_EXT => {
             let mut args = Cmd_vkGetDeviceQueue::default();
             unsafe { vn_decode_vkGetDeviceQueue_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15236,7 +15307,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkQueueSubmit::default();
             unsafe { vn_decode_vkQueueSubmit_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.queue.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15249,8 +15322,13 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
-            else if args.ret == VK_ERROR_DEVICE_LOST {
-                dec.set_fatal();
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+                if args.ret == VK_ERROR_DEVICE_LOST {
+                    dec.set_fatal();
+                }
             }
             dec.reset_temp_pool();
         }
@@ -15258,7 +15336,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkQueueWaitIdle::default();
             unsafe { vn_decode_vkQueueWaitIdle_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.queue.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15271,8 +15351,13 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
-            else if args.ret == VK_ERROR_DEVICE_LOST {
-                dec.set_fatal();
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+                if args.ret == VK_ERROR_DEVICE_LOST {
+                    dec.set_fatal();
+                }
             }
             dec.reset_temp_pool();
         }
@@ -15280,7 +15365,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkDeviceWaitIdle::default();
             unsafe { vn_decode_vkDeviceWaitIdle_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15293,8 +15380,13 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
-            else if args.ret == VK_ERROR_DEVICE_LOST {
-                dec.set_fatal();
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+                if args.ret == VK_ERROR_DEVICE_LOST {
+                    dec.set_fatal();
+                }
             }
             dec.reset_temp_pool();
         }
@@ -15302,7 +15394,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkAllocateMemory::default();
             unsafe { vn_decode_vkAllocateMemory_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15315,13 +15409,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkFreeMemory_EXT => {
             let mut args = Cmd_vkFreeMemory::default();
             unsafe { vn_decode_vkFreeMemory_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15340,7 +15441,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkUnmapMemory::default();
             unsafe { vn_decode_vkUnmapMemory_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15359,7 +15462,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkFlushMappedMemoryRanges::default();
             unsafe { vn_decode_vkFlushMappedMemoryRanges_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15372,13 +15477,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkInvalidateMappedMemoryRanges_EXT => {
             let mut args = Cmd_vkInvalidateMappedMemoryRanges::default();
             unsafe { vn_decode_vkInvalidateMappedMemoryRanges_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15391,13 +15503,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkGetDeviceMemoryCommitment_EXT => {
             let mut args = Cmd_vkGetDeviceMemoryCommitment::default();
             unsafe { vn_decode_vkGetDeviceMemoryCommitment_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15416,7 +15535,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetBufferMemoryRequirements::default();
             unsafe { vn_decode_vkGetBufferMemoryRequirements_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15435,7 +15556,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkBindBufferMemory::default();
             unsafe { vn_decode_vkBindBufferMemory_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15448,13 +15571,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkGetImageMemoryRequirements_EXT => {
             let mut args = Cmd_vkGetImageMemoryRequirements::default();
             unsafe { vn_decode_vkGetImageMemoryRequirements_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15473,7 +15603,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkBindImageMemory::default();
             unsafe { vn_decode_vkBindImageMemory_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15486,13 +15618,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkGetImageSparseMemoryRequirements_EXT => {
             let mut args = Cmd_vkGetImageSparseMemoryRequirements::default();
             unsafe { vn_decode_vkGetImageSparseMemoryRequirements_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15511,7 +15650,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetPhysicalDeviceSparseImageFormatProperties::default();
             unsafe { vn_decode_vkGetPhysicalDeviceSparseImageFormatProperties_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.physicalDevice.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15530,7 +15671,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkQueueBindSparse::default();
             unsafe { vn_decode_vkQueueBindSparse_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.queue.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15543,8 +15686,13 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
-            else if args.ret == VK_ERROR_DEVICE_LOST {
-                dec.set_fatal();
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+                if args.ret == VK_ERROR_DEVICE_LOST {
+                    dec.set_fatal();
+                }
             }
             dec.reset_temp_pool();
         }
@@ -15552,7 +15700,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCreateFence::default();
             unsafe { vn_decode_vkCreateFence_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15565,13 +15715,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkDestroyFence_EXT => {
             let mut args = Cmd_vkDestroyFence::default();
             unsafe { vn_decode_vkDestroyFence_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15590,7 +15747,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkResetFences::default();
             unsafe { vn_decode_vkResetFences_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15603,13 +15762,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkGetFenceStatus_EXT => {
             let mut args = Cmd_vkGetFenceStatus::default();
             unsafe { vn_decode_vkGetFenceStatus_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15622,8 +15788,13 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
-            else if args.ret == VK_ERROR_DEVICE_LOST {
-                dec.set_fatal();
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+                if args.ret == VK_ERROR_DEVICE_LOST {
+                    dec.set_fatal();
+                }
             }
             dec.reset_temp_pool();
         }
@@ -15631,7 +15802,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkWaitForFences::default();
             unsafe { vn_decode_vkWaitForFences_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15644,8 +15817,13 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
-            else if args.ret == VK_ERROR_DEVICE_LOST {
-                dec.set_fatal();
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+                if args.ret == VK_ERROR_DEVICE_LOST {
+                    dec.set_fatal();
+                }
             }
             dec.reset_temp_pool();
         }
@@ -15653,7 +15831,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCreateSemaphore::default();
             unsafe { vn_decode_vkCreateSemaphore_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15666,13 +15846,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkDestroySemaphore_EXT => {
             let mut args = Cmd_vkDestroySemaphore::default();
             unsafe { vn_decode_vkDestroySemaphore_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15691,7 +15878,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCreateEvent::default();
             unsafe { vn_decode_vkCreateEvent_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15704,13 +15893,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkDestroyEvent_EXT => {
             let mut args = Cmd_vkDestroyEvent::default();
             unsafe { vn_decode_vkDestroyEvent_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15729,7 +15925,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetEventStatus::default();
             unsafe { vn_decode_vkGetEventStatus_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15742,8 +15940,13 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
-            else if args.ret == VK_ERROR_DEVICE_LOST {
-                dec.set_fatal();
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+                if args.ret == VK_ERROR_DEVICE_LOST {
+                    dec.set_fatal();
+                }
             }
             dec.reset_temp_pool();
         }
@@ -15751,7 +15954,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkSetEvent::default();
             unsafe { vn_decode_vkSetEvent_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15764,13 +15969,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkResetEvent_EXT => {
             let mut args = Cmd_vkResetEvent::default();
             unsafe { vn_decode_vkResetEvent_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15783,13 +15995,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkCreateQueryPool_EXT => {
             let mut args = Cmd_vkCreateQueryPool::default();
             unsafe { vn_decode_vkCreateQueryPool_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15802,13 +16021,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkDestroyQueryPool_EXT => {
             let mut args = Cmd_vkDestroyQueryPool::default();
             unsafe { vn_decode_vkDestroyQueryPool_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15833,7 +16059,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             };
             unsafe { vn_decode_vkGetQueryPoolResults_args_temp(dec, ctx.handle_lookup(), &mut enc_guard, &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15844,8 +16072,13 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     unsafe { vn_encode_vkGetQueryPoolResults_reply(g, &args); }
                 }
             }
-            else if (cmd_flags & VK_COMMAND_GENERATE_REPLY_BIT_EXT) == 0 && args.ret == VK_ERROR_DEVICE_LOST {
-                dec.set_fatal();
+            else if (cmd_flags & VK_COMMAND_GENERATE_REPLY_BIT_EXT) == 0 {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+                if args.ret == VK_ERROR_DEVICE_LOST {
+                    dec.set_fatal();
+                }
             }
             drop(enc_guard);
             dec.reset_temp_pool();
@@ -15854,7 +16087,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkResetQueryPool::default();
             unsafe { vn_decode_vkResetQueryPool_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15873,7 +16108,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCreateBuffer::default();
             unsafe { vn_decode_vkCreateBuffer_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15886,13 +16123,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkDestroyBuffer_EXT => {
             let mut args = Cmd_vkDestroyBuffer::default();
             unsafe { vn_decode_vkDestroyBuffer_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15911,7 +16155,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCreateBufferView::default();
             unsafe { vn_decode_vkCreateBufferView_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15924,13 +16170,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkDestroyBufferView_EXT => {
             let mut args = Cmd_vkDestroyBufferView::default();
             unsafe { vn_decode_vkDestroyBufferView_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15949,7 +16202,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCreateImage::default();
             unsafe { vn_decode_vkCreateImage_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15962,13 +16217,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkDestroyImage_EXT => {
             let mut args = Cmd_vkDestroyImage::default();
             unsafe { vn_decode_vkDestroyImage_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -15987,7 +16249,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetImageSubresourceLayout::default();
             unsafe { vn_decode_vkGetImageSubresourceLayout_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16006,7 +16270,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCreateImageView::default();
             unsafe { vn_decode_vkCreateImageView_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16019,13 +16285,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkDestroyImageView_EXT => {
             let mut args = Cmd_vkDestroyImageView::default();
             unsafe { vn_decode_vkDestroyImageView_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16044,7 +16317,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCreateShaderModule::default();
             unsafe { vn_decode_vkCreateShaderModule_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16057,13 +16332,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkDestroyShaderModule_EXT => {
             let mut args = Cmd_vkDestroyShaderModule::default();
             unsafe { vn_decode_vkDestroyShaderModule_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16082,7 +16364,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCreatePipelineCache::default();
             unsafe { vn_decode_vkCreatePipelineCache_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16095,13 +16379,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkDestroyPipelineCache_EXT => {
             let mut args = Cmd_vkDestroyPipelineCache::default();
             unsafe { vn_decode_vkDestroyPipelineCache_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16126,7 +16417,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             };
             unsafe { vn_decode_vkGetPipelineCacheData_args_temp(dec, ctx.handle_lookup(), &mut enc_guard, &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16137,6 +16430,11 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     unsafe { vn_encode_vkGetPipelineCacheData_reply(g, &args); }
                 }
             }
+            else if (cmd_flags & VK_COMMAND_GENERATE_REPLY_BIT_EXT) == 0 {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             drop(enc_guard);
             dec.reset_temp_pool();
         }
@@ -16144,7 +16442,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkMergePipelineCaches::default();
             unsafe { vn_decode_vkMergePipelineCaches_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16157,13 +16457,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkCreateGraphicsPipelines_EXT => {
             let mut args = Cmd_vkCreateGraphicsPipelines::default();
             unsafe { vn_decode_vkCreateGraphicsPipelines_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16176,13 +16483,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkCreateComputePipelines_EXT => {
             let mut args = Cmd_vkCreateComputePipelines::default();
             unsafe { vn_decode_vkCreateComputePipelines_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16195,13 +16509,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkDestroyPipeline_EXT => {
             let mut args = Cmd_vkDestroyPipeline::default();
             unsafe { vn_decode_vkDestroyPipeline_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16220,7 +16541,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCreatePipelineLayout::default();
             unsafe { vn_decode_vkCreatePipelineLayout_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16233,13 +16556,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkDestroyPipelineLayout_EXT => {
             let mut args = Cmd_vkDestroyPipelineLayout::default();
             unsafe { vn_decode_vkDestroyPipelineLayout_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16258,7 +16588,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCreateSampler::default();
             unsafe { vn_decode_vkCreateSampler_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16271,13 +16603,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkDestroySampler_EXT => {
             let mut args = Cmd_vkDestroySampler::default();
             unsafe { vn_decode_vkDestroySampler_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16296,7 +16635,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCreateDescriptorSetLayout::default();
             unsafe { vn_decode_vkCreateDescriptorSetLayout_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16309,13 +16650,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkDestroyDescriptorSetLayout_EXT => {
             let mut args = Cmd_vkDestroyDescriptorSetLayout::default();
             unsafe { vn_decode_vkDestroyDescriptorSetLayout_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16334,7 +16682,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCreateDescriptorPool::default();
             unsafe { vn_decode_vkCreateDescriptorPool_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16347,13 +16697,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkDestroyDescriptorPool_EXT => {
             let mut args = Cmd_vkDestroyDescriptorPool::default();
             unsafe { vn_decode_vkDestroyDescriptorPool_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16372,7 +16729,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkResetDescriptorPool::default();
             unsafe { vn_decode_vkResetDescriptorPool_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16385,13 +16744,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkAllocateDescriptorSets_EXT => {
             let mut args = Cmd_vkAllocateDescriptorSets::default();
             unsafe { vn_decode_vkAllocateDescriptorSets_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16404,13 +16770,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkFreeDescriptorSets_EXT => {
             let mut args = Cmd_vkFreeDescriptorSets::default();
             unsafe { vn_decode_vkFreeDescriptorSets_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16423,13 +16796,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkUpdateDescriptorSets_EXT => {
             let mut args = Cmd_vkUpdateDescriptorSets::default();
             unsafe { vn_decode_vkUpdateDescriptorSets_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16448,7 +16828,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCreateFramebuffer::default();
             unsafe { vn_decode_vkCreateFramebuffer_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16461,13 +16843,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkDestroyFramebuffer_EXT => {
             let mut args = Cmd_vkDestroyFramebuffer::default();
             unsafe { vn_decode_vkDestroyFramebuffer_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16486,7 +16875,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCreateRenderPass::default();
             unsafe { vn_decode_vkCreateRenderPass_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16499,13 +16890,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkDestroyRenderPass_EXT => {
             let mut args = Cmd_vkDestroyRenderPass::default();
             unsafe { vn_decode_vkDestroyRenderPass_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16524,7 +16922,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetRenderAreaGranularity::default();
             unsafe { vn_decode_vkGetRenderAreaGranularity_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16543,7 +16943,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetRenderingAreaGranularity::default();
             unsafe { vn_decode_vkGetRenderingAreaGranularity_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16562,7 +16964,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCreateCommandPool::default();
             unsafe { vn_decode_vkCreateCommandPool_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16575,13 +16979,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkDestroyCommandPool_EXT => {
             let mut args = Cmd_vkDestroyCommandPool::default();
             unsafe { vn_decode_vkDestroyCommandPool_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16600,7 +17011,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkResetCommandPool::default();
             unsafe { vn_decode_vkResetCommandPool_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16613,13 +17026,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkAllocateCommandBuffers_EXT => {
             let mut args = Cmd_vkAllocateCommandBuffers::default();
             unsafe { vn_decode_vkAllocateCommandBuffers_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16632,13 +17052,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkFreeCommandBuffers_EXT => {
             let mut args = Cmd_vkFreeCommandBuffers::default();
             unsafe { vn_decode_vkFreeCommandBuffers_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16657,7 +17084,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkBeginCommandBuffer::default();
             unsafe { vn_decode_vkBeginCommandBuffer_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16670,13 +17099,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkEndCommandBuffer_EXT => {
             let mut args = Cmd_vkEndCommandBuffer::default();
             unsafe { vn_decode_vkEndCommandBuffer_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16689,13 +17125,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkResetCommandBuffer_EXT => {
             let mut args = Cmd_vkResetCommandBuffer::default();
             unsafe { vn_decode_vkResetCommandBuffer_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16708,13 +17151,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkCmdBindPipeline_EXT => {
             let mut args = Cmd_vkCmdBindPipeline::default();
             unsafe { vn_decode_vkCmdBindPipeline_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16733,7 +17183,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetPrimitiveRestartIndexEXT::default();
             unsafe { vn_decode_vkCmdSetPrimitiveRestartIndexEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16752,7 +17204,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetAttachmentFeedbackLoopEnableEXT::default();
             unsafe { vn_decode_vkCmdSetAttachmentFeedbackLoopEnableEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16771,7 +17225,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetViewport::default();
             unsafe { vn_decode_vkCmdSetViewport_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16790,7 +17246,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetScissor::default();
             unsafe { vn_decode_vkCmdSetScissor_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16809,7 +17267,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetLineWidth::default();
             unsafe { vn_decode_vkCmdSetLineWidth_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16828,7 +17288,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetDepthBias::default();
             unsafe { vn_decode_vkCmdSetDepthBias_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16847,7 +17309,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetBlendConstants::default();
             unsafe { vn_decode_vkCmdSetBlendConstants_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16866,7 +17330,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetDepthBounds::default();
             unsafe { vn_decode_vkCmdSetDepthBounds_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16885,7 +17351,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetStencilCompareMask::default();
             unsafe { vn_decode_vkCmdSetStencilCompareMask_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16904,7 +17372,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetStencilWriteMask::default();
             unsafe { vn_decode_vkCmdSetStencilWriteMask_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16923,7 +17393,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetStencilReference::default();
             unsafe { vn_decode_vkCmdSetStencilReference_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16942,7 +17414,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdBindDescriptorSets::default();
             unsafe { vn_decode_vkCmdBindDescriptorSets_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16961,7 +17435,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdBindIndexBuffer::default();
             unsafe { vn_decode_vkCmdBindIndexBuffer_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16980,7 +17456,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdBindVertexBuffers::default();
             unsafe { vn_decode_vkCmdBindVertexBuffers_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -16999,7 +17477,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdDraw::default();
             unsafe { vn_decode_vkCmdDraw_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17018,7 +17498,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdDrawIndexed::default();
             unsafe { vn_decode_vkCmdDrawIndexed_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17037,7 +17519,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdDrawMultiEXT::default();
             unsafe { vn_decode_vkCmdDrawMultiEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17056,7 +17540,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdDrawMultiIndexedEXT::default();
             unsafe { vn_decode_vkCmdDrawMultiIndexedEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17075,7 +17561,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdDrawIndirect::default();
             unsafe { vn_decode_vkCmdDrawIndirect_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17094,7 +17582,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdDrawIndexedIndirect::default();
             unsafe { vn_decode_vkCmdDrawIndexedIndirect_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17113,7 +17603,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdDispatch::default();
             unsafe { vn_decode_vkCmdDispatch_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17132,7 +17624,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdDispatchIndirect::default();
             unsafe { vn_decode_vkCmdDispatchIndirect_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17151,7 +17645,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdCopyBuffer::default();
             unsafe { vn_decode_vkCmdCopyBuffer_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17170,7 +17666,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdCopyImage::default();
             unsafe { vn_decode_vkCmdCopyImage_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17189,7 +17687,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdBlitImage::default();
             unsafe { vn_decode_vkCmdBlitImage_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17208,7 +17708,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdCopyBufferToImage::default();
             unsafe { vn_decode_vkCmdCopyBufferToImage_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17227,7 +17729,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdCopyImageToBuffer::default();
             unsafe { vn_decode_vkCmdCopyImageToBuffer_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17246,7 +17750,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdCopyMemoryIndirectKHR::default();
             unsafe { vn_decode_vkCmdCopyMemoryIndirectKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17265,7 +17771,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdCopyMemoryToImageIndirectKHR::default();
             unsafe { vn_decode_vkCmdCopyMemoryToImageIndirectKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17284,7 +17792,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdUpdateBuffer::default();
             unsafe { vn_decode_vkCmdUpdateBuffer_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17303,7 +17813,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdFillBuffer::default();
             unsafe { vn_decode_vkCmdFillBuffer_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17322,7 +17834,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdClearColorImage::default();
             unsafe { vn_decode_vkCmdClearColorImage_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17341,7 +17855,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdClearDepthStencilImage::default();
             unsafe { vn_decode_vkCmdClearDepthStencilImage_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17360,7 +17876,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdClearAttachments::default();
             unsafe { vn_decode_vkCmdClearAttachments_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17379,7 +17897,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdResolveImage::default();
             unsafe { vn_decode_vkCmdResolveImage_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17398,7 +17918,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetEvent::default();
             unsafe { vn_decode_vkCmdSetEvent_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17417,7 +17939,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdResetEvent::default();
             unsafe { vn_decode_vkCmdResetEvent_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17436,7 +17960,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdWaitEvents::default();
             unsafe { vn_decode_vkCmdWaitEvents_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17455,7 +17981,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdPipelineBarrier::default();
             unsafe { vn_decode_vkCmdPipelineBarrier_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17474,7 +18002,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdBeginQuery::default();
             unsafe { vn_decode_vkCmdBeginQuery_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17493,7 +18023,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdEndQuery::default();
             unsafe { vn_decode_vkCmdEndQuery_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17512,7 +18044,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdBeginConditionalRenderingEXT::default();
             unsafe { vn_decode_vkCmdBeginConditionalRenderingEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17531,7 +18065,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdEndConditionalRenderingEXT::default();
             unsafe { vn_decode_vkCmdEndConditionalRenderingEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17550,7 +18086,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdResetQueryPool::default();
             unsafe { vn_decode_vkCmdResetQueryPool_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17569,7 +18107,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdWriteTimestamp::default();
             unsafe { vn_decode_vkCmdWriteTimestamp_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17588,7 +18128,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdCopyQueryPoolResults::default();
             unsafe { vn_decode_vkCmdCopyQueryPoolResults_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17607,7 +18149,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdPushConstants::default();
             unsafe { vn_decode_vkCmdPushConstants_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17626,7 +18170,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdBeginRenderPass::default();
             unsafe { vn_decode_vkCmdBeginRenderPass_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17645,7 +18191,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdNextSubpass::default();
             unsafe { vn_decode_vkCmdNextSubpass_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17664,7 +18212,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdEndRenderPass::default();
             unsafe { vn_decode_vkCmdEndRenderPass_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17683,7 +18233,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdExecuteCommands::default();
             unsafe { vn_decode_vkCmdExecuteCommands_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17702,7 +18254,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetPhysicalDeviceFeatures2::default();
             unsafe { vn_decode_vkGetPhysicalDeviceFeatures2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.physicalDevice.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17721,7 +18275,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetPhysicalDeviceProperties2::default();
             unsafe { vn_decode_vkGetPhysicalDeviceProperties2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.physicalDevice.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17740,7 +18296,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetPhysicalDeviceFormatProperties2::default();
             unsafe { vn_decode_vkGetPhysicalDeviceFormatProperties2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.physicalDevice.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17759,7 +18317,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetPhysicalDeviceImageFormatProperties2::default();
             unsafe { vn_decode_vkGetPhysicalDeviceImageFormatProperties2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.physicalDevice.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17772,13 +18332,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkGetPhysicalDeviceQueueFamilyProperties2_EXT => {
             let mut args = Cmd_vkGetPhysicalDeviceQueueFamilyProperties2::default();
             unsafe { vn_decode_vkGetPhysicalDeviceQueueFamilyProperties2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.physicalDevice.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17797,7 +18364,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetPhysicalDeviceMemoryProperties2::default();
             unsafe { vn_decode_vkGetPhysicalDeviceMemoryProperties2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.physicalDevice.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17816,7 +18385,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetPhysicalDeviceSparseImageFormatProperties2::default();
             unsafe { vn_decode_vkGetPhysicalDeviceSparseImageFormatProperties2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.physicalDevice.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17835,7 +18406,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdPushDescriptorSet::default();
             unsafe { vn_decode_vkCmdPushDescriptorSet_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17854,7 +18427,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkTrimCommandPool::default();
             unsafe { vn_decode_vkTrimCommandPool_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17873,7 +18448,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetPhysicalDeviceExternalBufferProperties::default();
             unsafe { vn_decode_vkGetPhysicalDeviceExternalBufferProperties_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.physicalDevice.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17892,7 +18469,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetPhysicalDeviceExternalSemaphoreProperties::default();
             unsafe { vn_decode_vkGetPhysicalDeviceExternalSemaphoreProperties_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.physicalDevice.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17911,7 +18490,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetPhysicalDeviceExternalFenceProperties::default();
             unsafe { vn_decode_vkGetPhysicalDeviceExternalFenceProperties_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.physicalDevice.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17930,7 +18511,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkEnumeratePhysicalDeviceGroups::default();
             unsafe { vn_decode_vkEnumeratePhysicalDeviceGroups_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.instance.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17943,13 +18526,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkGetDeviceGroupPeerMemoryFeatures_EXT => {
             let mut args = Cmd_vkGetDeviceGroupPeerMemoryFeatures::default();
             unsafe { vn_decode_vkGetDeviceGroupPeerMemoryFeatures_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17968,7 +18558,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkBindBufferMemory2::default();
             unsafe { vn_decode_vkBindBufferMemory2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -17981,13 +18573,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkBindImageMemory2_EXT => {
             let mut args = Cmd_vkBindImageMemory2::default();
             unsafe { vn_decode_vkBindImageMemory2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18000,13 +18599,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkCmdSetDeviceMask_EXT => {
             let mut args = Cmd_vkCmdSetDeviceMask::default();
             unsafe { vn_decode_vkCmdSetDeviceMask_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18025,7 +18631,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdDispatchBase::default();
             unsafe { vn_decode_vkCmdDispatchBase_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18044,7 +18652,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCreateDescriptorUpdateTemplate::default();
             unsafe { vn_decode_vkCreateDescriptorUpdateTemplate_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18057,13 +18667,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkDestroyDescriptorUpdateTemplate_EXT => {
             let mut args = Cmd_vkDestroyDescriptorUpdateTemplate::default();
             unsafe { vn_decode_vkDestroyDescriptorUpdateTemplate_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18082,7 +18699,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetSampleLocationsEXT::default();
             unsafe { vn_decode_vkCmdSetSampleLocationsEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18101,7 +18720,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetPhysicalDeviceMultisamplePropertiesEXT::default();
             unsafe { vn_decode_vkGetPhysicalDeviceMultisamplePropertiesEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.physicalDevice.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18120,7 +18741,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetBufferMemoryRequirements2::default();
             unsafe { vn_decode_vkGetBufferMemoryRequirements2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18139,7 +18762,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetImageMemoryRequirements2::default();
             unsafe { vn_decode_vkGetImageMemoryRequirements2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18158,7 +18783,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetImageSparseMemoryRequirements2::default();
             unsafe { vn_decode_vkGetImageSparseMemoryRequirements2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18177,7 +18804,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetDeviceBufferMemoryRequirements::default();
             unsafe { vn_decode_vkGetDeviceBufferMemoryRequirements_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18196,7 +18825,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetDeviceImageMemoryRequirements::default();
             unsafe { vn_decode_vkGetDeviceImageMemoryRequirements_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18215,7 +18846,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetDeviceImageSparseMemoryRequirements::default();
             unsafe { vn_decode_vkGetDeviceImageSparseMemoryRequirements_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18234,7 +18867,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCreateSamplerYcbcrConversion::default();
             unsafe { vn_decode_vkCreateSamplerYcbcrConversion_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18247,13 +18882,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkDestroySamplerYcbcrConversion_EXT => {
             let mut args = Cmd_vkDestroySamplerYcbcrConversion::default();
             unsafe { vn_decode_vkDestroySamplerYcbcrConversion_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18272,7 +18914,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetDeviceQueue2::default();
             unsafe { vn_decode_vkGetDeviceQueue2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18291,7 +18935,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetDescriptorSetLayoutSupport::default();
             unsafe { vn_decode_vkGetDescriptorSetLayoutSupport_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18310,7 +18956,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetPhysicalDeviceCalibrateableTimeDomainsKHR::default();
             unsafe { vn_decode_vkGetPhysicalDeviceCalibrateableTimeDomainsKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.physicalDevice.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18323,13 +18971,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkGetCalibratedTimestampsKHR_EXT => {
             let mut args = Cmd_vkGetCalibratedTimestampsKHR::default();
             unsafe { vn_decode_vkGetCalibratedTimestampsKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18342,13 +18997,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkCreateRenderPass2_EXT => {
             let mut args = Cmd_vkCreateRenderPass2::default();
             unsafe { vn_decode_vkCreateRenderPass2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18361,13 +19023,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkCmdBeginRenderPass2_EXT => {
             let mut args = Cmd_vkCmdBeginRenderPass2::default();
             unsafe { vn_decode_vkCmdBeginRenderPass2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18386,7 +19055,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdNextSubpass2::default();
             unsafe { vn_decode_vkCmdNextSubpass2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18405,7 +19076,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdEndRenderPass2::default();
             unsafe { vn_decode_vkCmdEndRenderPass2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18424,7 +19097,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetSemaphoreCounterValue::default();
             unsafe { vn_decode_vkGetSemaphoreCounterValue_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18437,8 +19112,13 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
-            else if args.ret == VK_ERROR_DEVICE_LOST {
-                dec.set_fatal();
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+                if args.ret == VK_ERROR_DEVICE_LOST {
+                    dec.set_fatal();
+                }
             }
             dec.reset_temp_pool();
         }
@@ -18446,7 +19126,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkWaitSemaphores::default();
             unsafe { vn_decode_vkWaitSemaphores_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18459,8 +19141,13 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
-            else if args.ret == VK_ERROR_DEVICE_LOST {
-                dec.set_fatal();
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+                if args.ret == VK_ERROR_DEVICE_LOST {
+                    dec.set_fatal();
+                }
             }
             dec.reset_temp_pool();
         }
@@ -18468,7 +19155,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkSignalSemaphore::default();
             unsafe { vn_decode_vkSignalSemaphore_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18481,13 +19170,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkCmdDrawIndirectCount_EXT => {
             let mut args = Cmd_vkCmdDrawIndirectCount::default();
             unsafe { vn_decode_vkCmdDrawIndirectCount_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18506,7 +19202,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdDrawIndexedIndirectCount::default();
             unsafe { vn_decode_vkCmdDrawIndexedIndirectCount_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18525,7 +19223,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdBindTransformFeedbackBuffersEXT::default();
             unsafe { vn_decode_vkCmdBindTransformFeedbackBuffersEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18544,7 +19244,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdBeginTransformFeedbackEXT::default();
             unsafe { vn_decode_vkCmdBeginTransformFeedbackEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18563,7 +19265,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdEndTransformFeedbackEXT::default();
             unsafe { vn_decode_vkCmdEndTransformFeedbackEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18582,7 +19286,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdBeginQueryIndexedEXT::default();
             unsafe { vn_decode_vkCmdBeginQueryIndexedEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18601,7 +19307,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdEndQueryIndexedEXT::default();
             unsafe { vn_decode_vkCmdEndQueryIndexedEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18620,7 +19328,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdDrawIndirectByteCountEXT::default();
             unsafe { vn_decode_vkCmdDrawIndirectByteCountEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18639,7 +19349,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdDrawMeshTasksEXT::default();
             unsafe { vn_decode_vkCmdDrawMeshTasksEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18658,7 +19370,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdDrawMeshTasksIndirectEXT::default();
             unsafe { vn_decode_vkCmdDrawMeshTasksIndirectEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18677,7 +19391,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdDrawMeshTasksIndirectCountEXT::default();
             unsafe { vn_decode_vkCmdDrawMeshTasksIndirectCountEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18696,7 +19412,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkDestroyAccelerationStructureKHR::default();
             unsafe { vn_decode_vkDestroyAccelerationStructureKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18715,7 +19433,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdCopyAccelerationStructureKHR::default();
             unsafe { vn_decode_vkCmdCopyAccelerationStructureKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18734,7 +19454,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCopyAccelerationStructureKHR::default();
             unsafe { vn_decode_vkCopyAccelerationStructureKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18747,13 +19469,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkCmdCopyAccelerationStructureToMemoryKHR_EXT => {
             let mut args = Cmd_vkCmdCopyAccelerationStructureToMemoryKHR::default();
             unsafe { vn_decode_vkCmdCopyAccelerationStructureToMemoryKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18772,7 +19501,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdCopyMemoryToAccelerationStructureKHR::default();
             unsafe { vn_decode_vkCmdCopyMemoryToAccelerationStructureKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18791,7 +19522,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdWriteAccelerationStructuresPropertiesKHR::default();
             unsafe { vn_decode_vkCmdWriteAccelerationStructuresPropertiesKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18816,7 +19549,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             };
             unsafe { vn_decode_vkWriteAccelerationStructuresPropertiesKHR_args_temp(dec, ctx.handle_lookup(), &mut enc_guard, &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18827,6 +19562,11 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     unsafe { vn_encode_vkWriteAccelerationStructuresPropertiesKHR_reply(g, &args); }
                 }
             }
+            else if (cmd_flags & VK_COMMAND_GENERATE_REPLY_BIT_EXT) == 0 {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             drop(enc_guard);
             dec.reset_temp_pool();
         }
@@ -18834,7 +19574,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdTraceRaysKHR::default();
             unsafe { vn_decode_vkCmdTraceRaysKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18859,7 +19601,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             };
             unsafe { vn_decode_vkGetRayTracingShaderGroupHandlesKHR_args_temp(dec, ctx.handle_lookup(), &mut enc_guard, &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18868,6 +19612,11 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             if (cmd_flags & VK_COMMAND_GENERATE_REPLY_BIT_EXT) != 0 && !dec.get_fatal() {
                 if let Some(ref mut g) = enc_guard {
                     unsafe { vn_encode_vkGetRayTracingShaderGroupHandlesKHR_reply(g, &args); }
+                }
+            }
+            else if (cmd_flags & VK_COMMAND_GENERATE_REPLY_BIT_EXT) == 0 {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
                 }
             }
             drop(enc_guard);
@@ -18883,7 +19632,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             };
             unsafe { vn_decode_vkGetRayTracingCaptureReplayShaderGroupHandlesKHR_args_temp(dec, ctx.handle_lookup(), &mut enc_guard, &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18894,6 +19645,11 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     unsafe { vn_encode_vkGetRayTracingCaptureReplayShaderGroupHandlesKHR_reply(g, &args); }
                 }
             }
+            else if (cmd_flags & VK_COMMAND_GENERATE_REPLY_BIT_EXT) == 0 {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             drop(enc_guard);
             dec.reset_temp_pool();
         }
@@ -18901,7 +19657,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCreateRayTracingPipelinesKHR::default();
             unsafe { vn_decode_vkCreateRayTracingPipelinesKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18914,13 +19672,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkCmdTraceRaysIndirectKHR_EXT => {
             let mut args = Cmd_vkCmdTraceRaysIndirectKHR::default();
             unsafe { vn_decode_vkCmdTraceRaysIndirectKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18939,7 +19704,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdTraceRaysIndirect2KHR::default();
             unsafe { vn_decode_vkCmdTraceRaysIndirect2KHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18958,7 +19725,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetDeviceAccelerationStructureCompatibilityKHR::default();
             unsafe { vn_decode_vkGetDeviceAccelerationStructureCompatibilityKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18977,7 +19746,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetRayTracingShaderGroupStackSizeKHR::default();
             unsafe { vn_decode_vkGetRayTracingShaderGroupStackSizeKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -18996,7 +19767,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetRayTracingPipelineStackSizeKHR::default();
             unsafe { vn_decode_vkCmdSetRayTracingPipelineStackSizeKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19015,7 +19788,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetImageDrmFormatModifierPropertiesEXT::default();
             unsafe { vn_decode_vkGetImageDrmFormatModifierPropertiesEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19028,13 +19803,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkGetBufferOpaqueCaptureAddress_EXT => {
             let mut args = Cmd_vkGetBufferOpaqueCaptureAddress::default();
             unsafe { vn_decode_vkGetBufferOpaqueCaptureAddress_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19053,7 +19835,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetBufferDeviceAddress::default();
             unsafe { vn_decode_vkGetBufferDeviceAddress_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19072,7 +19856,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetDeviceMemoryOpaqueCaptureAddress::default();
             unsafe { vn_decode_vkGetDeviceMemoryOpaqueCaptureAddress_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19091,7 +19877,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetLineStipple::default();
             unsafe { vn_decode_vkCmdSetLineStipple_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19110,7 +19898,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetPhysicalDeviceToolProperties::default();
             unsafe { vn_decode_vkGetPhysicalDeviceToolProperties_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.physicalDevice.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19123,13 +19913,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkCreateAccelerationStructureKHR_EXT => {
             let mut args = Cmd_vkCreateAccelerationStructureKHR::default();
             unsafe { vn_decode_vkCreateAccelerationStructureKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19142,13 +19939,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkCmdBuildAccelerationStructuresKHR_EXT => {
             let mut args = Cmd_vkCmdBuildAccelerationStructuresKHR::default();
             unsafe { vn_decode_vkCmdBuildAccelerationStructuresKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19167,7 +19971,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdBuildAccelerationStructuresIndirectKHR::default();
             unsafe { vn_decode_vkCmdBuildAccelerationStructuresIndirectKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19186,7 +19992,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetAccelerationStructureDeviceAddressKHR::default();
             unsafe { vn_decode_vkGetAccelerationStructureDeviceAddressKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19205,7 +20013,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCreateDeferredOperationKHR::default();
             unsafe { vn_decode_vkCreateDeferredOperationKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19218,13 +20028,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkDestroyDeferredOperationKHR_EXT => {
             let mut args = Cmd_vkDestroyDeferredOperationKHR::default();
             unsafe { vn_decode_vkDestroyDeferredOperationKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19243,7 +20060,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetDeferredOperationMaxConcurrencyKHR::default();
             unsafe { vn_decode_vkGetDeferredOperationMaxConcurrencyKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19262,7 +20081,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetDeferredOperationResultKHR::default();
             unsafe { vn_decode_vkGetDeferredOperationResultKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19275,13 +20096,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkDeferredOperationJoinKHR_EXT => {
             let mut args = Cmd_vkDeferredOperationJoinKHR::default();
             unsafe { vn_decode_vkDeferredOperationJoinKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19294,13 +20122,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkCmdSetCullMode_EXT => {
             let mut args = Cmd_vkCmdSetCullMode::default();
             unsafe { vn_decode_vkCmdSetCullMode_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19319,7 +20154,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetFrontFace::default();
             unsafe { vn_decode_vkCmdSetFrontFace_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19338,7 +20175,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetPrimitiveTopology::default();
             unsafe { vn_decode_vkCmdSetPrimitiveTopology_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19357,7 +20196,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetViewportWithCount::default();
             unsafe { vn_decode_vkCmdSetViewportWithCount_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19376,7 +20217,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetScissorWithCount::default();
             unsafe { vn_decode_vkCmdSetScissorWithCount_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19395,7 +20238,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdBindIndexBuffer2::default();
             unsafe { vn_decode_vkCmdBindIndexBuffer2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19414,7 +20259,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdBindVertexBuffers2::default();
             unsafe { vn_decode_vkCmdBindVertexBuffers2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19433,7 +20280,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetDepthTestEnable::default();
             unsafe { vn_decode_vkCmdSetDepthTestEnable_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19452,7 +20301,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetDepthWriteEnable::default();
             unsafe { vn_decode_vkCmdSetDepthWriteEnable_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19471,7 +20322,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetDepthCompareOp::default();
             unsafe { vn_decode_vkCmdSetDepthCompareOp_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19490,7 +20343,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetDepthBoundsTestEnable::default();
             unsafe { vn_decode_vkCmdSetDepthBoundsTestEnable_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19509,7 +20364,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetStencilTestEnable::default();
             unsafe { vn_decode_vkCmdSetStencilTestEnable_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19528,7 +20385,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetStencilOp::default();
             unsafe { vn_decode_vkCmdSetStencilOp_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19547,7 +20406,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetPatchControlPointsEXT::default();
             unsafe { vn_decode_vkCmdSetPatchControlPointsEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19566,7 +20427,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetRasterizerDiscardEnable::default();
             unsafe { vn_decode_vkCmdSetRasterizerDiscardEnable_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19585,7 +20448,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetDepthBiasEnable::default();
             unsafe { vn_decode_vkCmdSetDepthBiasEnable_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19604,7 +20469,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetLogicOpEXT::default();
             unsafe { vn_decode_vkCmdSetLogicOpEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19623,7 +20490,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetPrimitiveRestartEnable::default();
             unsafe { vn_decode_vkCmdSetPrimitiveRestartEnable_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19642,7 +20511,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetTessellationDomainOriginEXT::default();
             unsafe { vn_decode_vkCmdSetTessellationDomainOriginEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19661,7 +20532,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetDepthClampEnableEXT::default();
             unsafe { vn_decode_vkCmdSetDepthClampEnableEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19680,7 +20553,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetPolygonModeEXT::default();
             unsafe { vn_decode_vkCmdSetPolygonModeEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19699,7 +20574,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetRasterizationSamplesEXT::default();
             unsafe { vn_decode_vkCmdSetRasterizationSamplesEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19718,7 +20595,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetSampleMaskEXT::default();
             unsafe { vn_decode_vkCmdSetSampleMaskEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19737,7 +20616,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetAlphaToCoverageEnableEXT::default();
             unsafe { vn_decode_vkCmdSetAlphaToCoverageEnableEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19756,7 +20637,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetAlphaToOneEnableEXT::default();
             unsafe { vn_decode_vkCmdSetAlphaToOneEnableEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19775,7 +20658,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetLogicOpEnableEXT::default();
             unsafe { vn_decode_vkCmdSetLogicOpEnableEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19794,7 +20679,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetColorBlendEnableEXT::default();
             unsafe { vn_decode_vkCmdSetColorBlendEnableEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19813,7 +20700,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetColorBlendEquationEXT::default();
             unsafe { vn_decode_vkCmdSetColorBlendEquationEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19832,7 +20721,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetColorWriteMaskEXT::default();
             unsafe { vn_decode_vkCmdSetColorWriteMaskEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19851,7 +20742,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetRasterizationStreamEXT::default();
             unsafe { vn_decode_vkCmdSetRasterizationStreamEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19870,7 +20763,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetConservativeRasterizationModeEXT::default();
             unsafe { vn_decode_vkCmdSetConservativeRasterizationModeEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19889,7 +20784,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetExtraPrimitiveOverestimationSizeEXT::default();
             unsafe { vn_decode_vkCmdSetExtraPrimitiveOverestimationSizeEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19908,7 +20805,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetDepthClipEnableEXT::default();
             unsafe { vn_decode_vkCmdSetDepthClipEnableEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19927,7 +20826,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetSampleLocationsEnableEXT::default();
             unsafe { vn_decode_vkCmdSetSampleLocationsEnableEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19946,7 +20847,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetColorBlendAdvancedEXT::default();
             unsafe { vn_decode_vkCmdSetColorBlendAdvancedEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19965,7 +20868,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetProvokingVertexModeEXT::default();
             unsafe { vn_decode_vkCmdSetProvokingVertexModeEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -19984,7 +20889,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetLineRasterizationModeEXT::default();
             unsafe { vn_decode_vkCmdSetLineRasterizationModeEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20003,7 +20910,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetLineStippleEnableEXT::default();
             unsafe { vn_decode_vkCmdSetLineStippleEnableEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20022,7 +20931,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetDepthClipNegativeOneToOneEXT::default();
             unsafe { vn_decode_vkCmdSetDepthClipNegativeOneToOneEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20041,7 +20952,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCreatePrivateDataSlot::default();
             unsafe { vn_decode_vkCreatePrivateDataSlot_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20054,13 +20967,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkDestroyPrivateDataSlot_EXT => {
             let mut args = Cmd_vkDestroyPrivateDataSlot::default();
             unsafe { vn_decode_vkDestroyPrivateDataSlot_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20079,7 +20999,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkSetPrivateData::default();
             unsafe { vn_decode_vkSetPrivateData_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20092,13 +21014,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkGetPrivateData_EXT => {
             let mut args = Cmd_vkGetPrivateData::default();
             unsafe { vn_decode_vkGetPrivateData_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20117,7 +21046,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdCopyBuffer2::default();
             unsafe { vn_decode_vkCmdCopyBuffer2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20136,7 +21067,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdCopyImage2::default();
             unsafe { vn_decode_vkCmdCopyImage2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20155,7 +21088,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdBlitImage2::default();
             unsafe { vn_decode_vkCmdBlitImage2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20174,7 +21109,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdCopyBufferToImage2::default();
             unsafe { vn_decode_vkCmdCopyBufferToImage2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20193,7 +21130,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdCopyImageToBuffer2::default();
             unsafe { vn_decode_vkCmdCopyImageToBuffer2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20212,7 +21151,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdResolveImage2::default();
             unsafe { vn_decode_vkCmdResolveImage2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20231,7 +21172,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetFragmentShadingRateKHR::default();
             unsafe { vn_decode_vkCmdSetFragmentShadingRateKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20250,7 +21193,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetPhysicalDeviceFragmentShadingRatesKHR::default();
             unsafe { vn_decode_vkGetPhysicalDeviceFragmentShadingRatesKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.physicalDevice.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20263,13 +21208,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkGetAccelerationStructureBuildSizesKHR_EXT => {
             let mut args = Cmd_vkGetAccelerationStructureBuildSizesKHR::default();
             unsafe { vn_decode_vkGetAccelerationStructureBuildSizesKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20288,7 +21240,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetVertexInputEXT::default();
             unsafe { vn_decode_vkCmdSetVertexInputEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20307,7 +21261,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetColorWriteEnableEXT::default();
             unsafe { vn_decode_vkCmdSetColorWriteEnableEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20326,7 +21282,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetEvent2::default();
             unsafe { vn_decode_vkCmdSetEvent2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20345,7 +21303,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdResetEvent2::default();
             unsafe { vn_decode_vkCmdResetEvent2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20364,7 +21324,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdWaitEvents2::default();
             unsafe { vn_decode_vkCmdWaitEvents2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20383,7 +21345,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdPipelineBarrier2::default();
             unsafe { vn_decode_vkCmdPipelineBarrier2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20402,7 +21366,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkQueueSubmit2::default();
             unsafe { vn_decode_vkQueueSubmit2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.queue.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20415,8 +21381,13 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
-            else if args.ret == VK_ERROR_DEVICE_LOST {
-                dec.set_fatal();
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+                if args.ret == VK_ERROR_DEVICE_LOST {
+                    dec.set_fatal();
+                }
             }
             dec.reset_temp_pool();
         }
@@ -20424,7 +21395,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdWriteTimestamp2::default();
             unsafe { vn_decode_vkCmdWriteTimestamp2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20443,7 +21416,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCopyImageToImage::default();
             unsafe { vn_decode_vkCopyImageToImage_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20456,13 +21431,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkTransitionImageLayout_EXT => {
             let mut args = Cmd_vkTransitionImageLayout::default();
             unsafe { vn_decode_vkTransitionImageLayout_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20475,13 +21457,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkGetPhysicalDeviceVideoCapabilitiesKHR_EXT => {
             let mut args = Cmd_vkGetPhysicalDeviceVideoCapabilitiesKHR::default();
             unsafe { vn_decode_vkGetPhysicalDeviceVideoCapabilitiesKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.physicalDevice.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20494,13 +21483,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkGetPhysicalDeviceVideoFormatPropertiesKHR_EXT => {
             let mut args = Cmd_vkGetPhysicalDeviceVideoFormatPropertiesKHR::default();
             unsafe { vn_decode_vkGetPhysicalDeviceVideoFormatPropertiesKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.physicalDevice.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20513,13 +21509,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkCreateVideoSessionKHR_EXT => {
             let mut args = Cmd_vkCreateVideoSessionKHR::default();
             unsafe { vn_decode_vkCreateVideoSessionKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20532,13 +21535,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkDestroyVideoSessionKHR_EXT => {
             let mut args = Cmd_vkDestroyVideoSessionKHR::default();
             unsafe { vn_decode_vkDestroyVideoSessionKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20557,7 +21567,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCreateVideoSessionParametersKHR::default();
             unsafe { vn_decode_vkCreateVideoSessionParametersKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20570,13 +21582,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkUpdateVideoSessionParametersKHR_EXT => {
             let mut args = Cmd_vkUpdateVideoSessionParametersKHR::default();
             unsafe { vn_decode_vkUpdateVideoSessionParametersKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20589,13 +21608,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkDestroyVideoSessionParametersKHR_EXT => {
             let mut args = Cmd_vkDestroyVideoSessionParametersKHR::default();
             unsafe { vn_decode_vkDestroyVideoSessionParametersKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20614,7 +21640,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetVideoSessionMemoryRequirementsKHR::default();
             unsafe { vn_decode_vkGetVideoSessionMemoryRequirementsKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20627,13 +21655,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkBindVideoSessionMemoryKHR_EXT => {
             let mut args = Cmd_vkBindVideoSessionMemoryKHR::default();
             unsafe { vn_decode_vkBindVideoSessionMemoryKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20646,13 +21681,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkCmdDecodeVideoKHR_EXT => {
             let mut args = Cmd_vkCmdDecodeVideoKHR::default();
             unsafe { vn_decode_vkCmdDecodeVideoKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20671,7 +21713,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdBeginVideoCodingKHR::default();
             unsafe { vn_decode_vkCmdBeginVideoCodingKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20690,7 +21734,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdControlVideoCodingKHR::default();
             unsafe { vn_decode_vkCmdControlVideoCodingKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20709,7 +21755,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdEndVideoCodingKHR::default();
             unsafe { vn_decode_vkCmdEndVideoCodingKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20728,7 +21776,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdBeginRendering::default();
             unsafe { vn_decode_vkCmdBeginRendering_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20747,7 +21797,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdEndRendering::default();
             unsafe { vn_decode_vkCmdEndRendering_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20766,7 +21818,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdEndRendering2KHR::default();
             unsafe { vn_decode_vkCmdEndRendering2KHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20785,7 +21839,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetImageSubresourceLayout2::default();
             unsafe { vn_decode_vkGetImageSubresourceLayout2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20804,7 +21860,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetDepthBias2EXT::default();
             unsafe { vn_decode_vkCmdSetDepthBias2EXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20823,7 +21881,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetDeviceImageSubresourceLayout::default();
             unsafe { vn_decode_vkGetDeviceImageSubresourceLayout_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20842,7 +21902,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkUnmapMemory2::default();
             unsafe { vn_decode_vkUnmapMemory2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20855,13 +21917,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR_EXT => {
             let mut args = Cmd_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR::default();
             unsafe { vn_decode_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.physicalDevice.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20874,13 +21943,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkCmdBindDescriptorSets2_EXT => {
             let mut args = Cmd_vkCmdBindDescriptorSets2::default();
             unsafe { vn_decode_vkCmdBindDescriptorSets2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20899,7 +21975,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdPushConstants2::default();
             unsafe { vn_decode_vkCmdPushConstants2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20918,7 +21996,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdPushDescriptorSet2::default();
             unsafe { vn_decode_vkCmdPushDescriptorSet2_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20937,7 +22017,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetRenderingAttachmentLocations::default();
             unsafe { vn_decode_vkCmdSetRenderingAttachmentLocations_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20956,7 +22038,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetRenderingInputAttachmentIndices::default();
             unsafe { vn_decode_vkCmdSetRenderingInputAttachmentIndices_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20975,7 +22059,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdSetDepthClampRangeEXT::default();
             unsafe { vn_decode_vkCmdSetDepthClampRangeEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -20994,7 +22080,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdBindSamplerHeapEXT::default();
             unsafe { vn_decode_vkCmdBindSamplerHeapEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -21013,7 +22101,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdBindResourceHeapEXT::default();
             unsafe { vn_decode_vkCmdBindResourceHeapEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -21032,7 +22122,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCmdPushDataEXT::default();
             unsafe { vn_decode_vkCmdPushDataEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.commandBuffer.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -21051,7 +22143,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkRegisterCustomBorderColorEXT::default();
             unsafe { vn_decode_vkRegisterCustomBorderColorEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -21064,13 +22158,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkUnregisterCustomBorderColorEXT_EXT => {
             let mut args = Cmd_vkUnregisterCustomBorderColorEXT::default();
             unsafe { vn_decode_vkUnregisterCustomBorderColorEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -21089,7 +22190,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetImageOpaqueCaptureDataEXT::default();
             unsafe { vn_decode_vkGetImageOpaqueCaptureDataEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -21102,13 +22205,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkGetPhysicalDeviceDescriptorSizeEXT_EXT => {
             let mut args = Cmd_vkGetPhysicalDeviceDescriptorSizeEXT::default();
             unsafe { vn_decode_vkGetPhysicalDeviceDescriptorSizeEXT_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.physicalDevice.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -21232,7 +22342,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkGetMemoryResourcePropertiesMESA::default();
             unsafe { vn_decode_vkGetMemoryResourcePropertiesMESA_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -21245,13 +22357,20 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     }
                 }
             }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             dec.reset_temp_pool();
         }
         VK_COMMAND_TYPE_vkResetFenceResourceMESA_EXT => {
             let mut args = Cmd_vkResetFenceResourceMESA::default();
             unsafe { vn_decode_vkResetFenceResourceMESA_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -21270,7 +22389,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkWaitSemaphoreResourceMESA::default();
             unsafe { vn_decode_vkWaitSemaphoreResourceMESA_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -21289,7 +22410,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkImportSemaphoreResourceMESA::default();
             unsafe { vn_decode_vkImportSemaphoreResourceMESA_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -21359,7 +22482,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             };
             unsafe { vn_decode_vkCopyImageToMemoryMESA_args_temp(dec, ctx.handle_lookup(), &mut enc_guard, &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -21370,6 +22495,11 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     unsafe { vn_encode_vkCopyImageToMemoryMESA_reply(g, &args); }
                 }
             }
+            else if (cmd_flags & VK_COMMAND_GENERATE_REPLY_BIT_EXT) == 0 {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
             drop(enc_guard);
             dec.reset_temp_pool();
         }
@@ -21377,7 +22507,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             let mut args = Cmd_vkCopyMemoryToImageMESA::default();
             unsafe { vn_decode_vkCopyMemoryToImageMESA_args_temp(dec, ctx.handle_lookup(), &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -21388,6 +22520,11 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                     if let Some(mut g) = enc.acquire() {
                         unsafe { vn_encode_vkCopyMemoryToImageMESA_reply(&mut g, &args); }
                     }
+                }
+            }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
                 }
             }
             dec.reset_temp_pool();
@@ -21402,7 +22539,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             };
             unsafe { vn_decode_vkWriteSamplerDescriptorMESA_args_temp(dec, ctx.handle_lookup(), &mut enc_guard, &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -21411,6 +22550,11 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             if (cmd_flags & VK_COMMAND_GENERATE_REPLY_BIT_EXT) != 0 && !dec.get_fatal() {
                 if let Some(ref mut g) = enc_guard {
                     unsafe { vn_encode_vkWriteSamplerDescriptorMESA_reply(g, &args); }
+                }
+            }
+            else if (cmd_flags & VK_COMMAND_GENERATE_REPLY_BIT_EXT) == 0 {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
                 }
             }
             drop(enc_guard);
@@ -21426,7 +22570,9 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             };
             unsafe { vn_decode_vkWriteResourceDescriptorMESA_args_temp(dec, ctx.handle_lookup(), &mut enc_guard, &mut args); }
             if args.device.is_null() {
-                dec.set_fatal();
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
                 return;
             }
             if !dec.get_fatal() {
@@ -21435,6 +22581,11 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             if (cmd_flags & VK_COMMAND_GENERATE_REPLY_BIT_EXT) != 0 && !dec.get_fatal() {
                 if let Some(ref mut g) = enc_guard {
                     unsafe { vn_encode_vkWriteResourceDescriptorMESA_reply(g, &args); }
+                }
+            }
+            else if (cmd_flags & VK_COMMAND_GENERATE_REPLY_BIT_EXT) == 0 {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
                 }
             }
             drop(enc_guard);

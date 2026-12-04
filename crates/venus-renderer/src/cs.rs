@@ -18,6 +18,12 @@ pub trait HandleLookup {
 
     /// Resolves a previously validated `id` to its host Vulkan handle (`0` when `id == 0`).
     fn resolve_handle(&self, id: u64, obj_type: i32) -> u64;
+
+    /// Produces a human-readable reason why `validate_handle(id, obj_type)` failed.
+    #[cold]
+    fn describe_invalid_handle(&self, id: u64, obj_type: i32) -> String {
+        format!("id={id} expected_type={obj_type}")
+    }
 }
 
 /// Null lookup used in unit tests and places where object table isn't involved.
@@ -261,6 +267,76 @@ impl CsDecoder {
         self.fatal.load(Ordering::Relaxed)
     }
 
+    #[cold]
+    #[inline(never)]
+    fn fail_handle(&self, lookup: &dyn HandleLookup, id: u64, obj_type: i32) {
+        if !self.get_fatal() {
+            eprintln!(
+                "venus: CS fatal: invalid handle ({}) remaining={}",
+                lookup.describe_invalid_handle(id, obj_type),
+                self.remaining()
+            );
+            self.set_fatal();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub fn fail_stype(&self, expected: i32, got: i32) {
+        if !self.get_fatal() {
+            eprintln!(
+                "venus: CS fatal: unexpected sType got={got} expected={expected} remaining={}",
+                self.remaining()
+            );
+            self.set_fatal();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub fn fail_pnext(&self, parent: &str, stype: i32) {
+        if !self.get_fatal() {
+            eprintln!(
+                "venus: CS fatal: unsupported/unexpected pNext on {parent} stype={stype} remaining={}",
+                self.remaining()
+            );
+            self.set_fatal();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub fn fail_reason(&self, reason: &str) {
+        if !self.get_fatal() {
+            eprintln!(
+                "venus: CS fatal: {reason} remaining={}",
+                self.remaining()
+            );
+            self.set_fatal();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn fail_array_size(&self, got: u64, expected: u64) {
+        if !self.get_fatal() {
+            eprintln!(
+                "venus: CS fatal: array size mismatch got={got} expected={expected} remaining={}",
+                self.remaining()
+            );
+            self.set_fatal();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn fail_underrun(&self, need: usize, remaining: usize) {
+        if !self.get_fatal() {
+            eprintln!("venus: CS fatal: stream underrun need={need} remaining={remaining}");
+            self.set_fatal();
+        }
+    }
+
     /// Sets the active input stream.
     ///
     /// # Safety
@@ -291,6 +367,16 @@ impl CsDecoder {
     #[inline]
     pub fn cur_ptr(&self) -> *const u8 {
         self.cur
+    }
+
+    #[inline]
+    pub fn peek_cmd_type(&self) -> Option<i32> {
+        if self.remaining() < 4 {
+            return None;
+        }
+        let mut bytes = [0u8; 4];
+        unsafe { ptr::copy_nonoverlapping(self.cur, bytes.as_mut_ptr(), 4) };
+        Some(i32::from_le_bytes(bytes))
     }
 
     #[inline]
@@ -361,7 +447,7 @@ impl CsDecoder {
     pub fn alloc_raw(&mut self, size: usize) -> *mut u8 {
         let p = self.pool.alloc_raw(size);
         if p.is_null() {
-            self.set_fatal();
+            self.fail_reason("temp pool allocation failed");
         }
         p
     }
@@ -374,7 +460,7 @@ impl CsDecoder {
     #[inline]
     pub fn alloc_array<T>(&mut self, count: usize) -> *mut T {
         let Some(bytes) = std::mem::size_of::<T>().checked_mul(count) else {
-            self.set_fatal();
+            self.fail_reason("alloc_array size overflow");
             return ptr::null_mut();
         };
         if bytes == 0 {
@@ -398,8 +484,9 @@ impl CsDecoder {
     #[inline]
     unsafe fn peek_bytes(&self, wire_size: usize, dst: *mut u8, val_size: usize) -> bool {
         debug_assert!(val_size <= wire_size);
-        if wire_size > self.remaining() {
-            self.set_fatal();
+        let remaining = self.remaining();
+        if wire_size > remaining {
+            self.fail_underrun(wire_size, remaining);
             if val_size != 0 {
                 unsafe { ptr::write_bytes(dst, 0, val_size) };
             }
@@ -434,8 +521,9 @@ impl CsDecoder {
 
     #[inline]
     pub fn get_blob_storage(&self, byte_size: usize) -> *const u8 {
-        if byte_size > self.remaining() {
-            self.set_fatal();
+        let remaining = self.remaining();
+        if byte_size > remaining {
+            self.fail_underrun(byte_size, remaining);
             return ptr::null();
         }
         self.cur
@@ -508,7 +596,7 @@ impl CsDecoder {
     pub fn read_array_size(&mut self, expected: u64) -> u64 {
         let sz = self.read_u64();
         if sz != expected {
-            self.set_fatal();
+            self.fail_array_size(sz, expected);
             0
         } else {
             sz
@@ -525,11 +613,11 @@ impl CsDecoder {
     /// It must start at the stream cursor or be disjoint from the bytes read.
     unsafe fn read_array<T>(&mut self, dst: *mut T, count: usize) -> bool {
         let Some(bytes) = std::mem::size_of::<T>().checked_mul(count) else {
-            self.set_fatal();
+            self.fail_reason("read_array byte count overflow");
             return false;
         };
         let Some(wire_size) = bytes.checked_next_multiple_of(4) else {
-            self.set_fatal();
+            self.fail_reason("read_array alignment overflow");
             return false;
         };
         unsafe { self.read_bytes(wire_size, dst.cast(), bytes) }
@@ -628,7 +716,7 @@ impl CsDecoder {
     /// It must start at the stream cursor or be disjoint from the bytes read.
     pub unsafe fn read_char_array_into(&mut self, dst: *mut c_char, size: usize) {
         if size == 0 {
-            self.set_fatal();
+            self.fail_reason("read_char_array_into zero size");
             return;
         }
         if unsafe { self.read_array(dst, size) } {
@@ -638,19 +726,20 @@ impl CsDecoder {
 
     pub fn read_cstr_temp(&mut self) -> *const c_char {
         let Ok(size) = usize::try_from(self.read_array_size_unchecked()) else {
-            self.set_fatal();
+            self.fail_reason("cstr length exceeds usize");
             return ptr::null();
         };
         if size == 0 {
-            self.set_fatal();
+            self.fail_reason("cstr length is zero");
             return ptr::null();
         }
         let Some(wire) = size.checked_next_multiple_of(4) else {
-            self.set_fatal();
+            self.fail_reason("cstr alignment overflow");
             return ptr::null();
         };
-        if wire > self.remaining() {
-            self.set_fatal();
+        let remaining = self.remaining();
+        if wire > remaining {
+            self.fail_underrun(wire, remaining);
             return ptr::null();
         }
         let buf = self.alloc_raw(size);
@@ -669,7 +758,7 @@ impl CsDecoder {
     pub fn read_handle_lookup(&mut self, lookup: &dyn HandleLookup, obj_type: i32) -> u64 {
         let id = self.read_u64();
         if !lookup.validate_handle(id, obj_type) {
-            self.set_fatal();
+            self.fail_handle(lookup, id, obj_type);
         }
         id
     }
@@ -1119,5 +1208,42 @@ mod tests {
         assert_eq!(unsafe { *inner_big.cast::<u64>() }, 0xfeed_face_0102_0304);
         drop(retained_standalone);
         drop(retained_nested);
+    }
+
+    #[test]
+    fn decoder_diagnostics_set_fatal_cleanly() {
+        struct RejectLookup;
+        impl HandleLookup for RejectLookup {
+            fn validate_handle(&self, id: u64, _obj_type: i32) -> bool {
+                id == 0
+            }
+            fn resolve_handle(&self, id: u64, _obj_type: i32) -> u64 {
+                id
+            }
+        }
+
+        // 1. read_handle_lookup failure
+        let buf = 42u64.to_le_bytes();
+        let fatal = Arc::new(AtomicBool::new(false));
+        let mut dec = CsDecoder::new(fatal);
+        unsafe { dec.set_stream(buf.as_ptr(), buf.len()) };
+        assert_eq!(dec.read_handle_lookup(&RejectLookup, 14), 42);
+        assert!(dec.get_fatal());
+
+        // 2. read_array_size mismatch
+        let buf = 5u64.to_le_bytes();
+        let fatal = Arc::new(AtomicBool::new(false));
+        let mut dec = CsDecoder::new(fatal);
+        unsafe { dec.set_stream(buf.as_ptr(), buf.len()) };
+        assert_eq!(dec.read_array_size(3), 0);
+        assert!(dec.get_fatal());
+
+        // 3. peek_bytes / stream underrun
+        let buf = [1u8; 4];
+        let fatal = Arc::new(AtomicBool::new(false));
+        let mut dec = CsDecoder::new(fatal);
+        unsafe { dec.set_stream(buf.as_ptr(), buf.len()) };
+        assert_eq!(dec.read_u64(), 0);
+        assert!(dec.get_fatal());
     }
 }

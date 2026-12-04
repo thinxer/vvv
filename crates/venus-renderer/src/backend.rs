@@ -40,6 +40,47 @@ const _: () = assert!(std::mem::size_of::<CapsetVenus>() == 160);
 
 const VIRGL_RENDERER_CONTEXT_FLAG_CAPSET_ID_MASK: u32 = 0xff;
 
+pub(crate) fn venus_capset_info(capset_id: u32) -> (u32, u32) {
+    if capset_id == VIRTGPU_DRM_CAPSET_VENUS {
+        (0, std::mem::size_of::<CapsetVenus>() as u32)
+    } else {
+        (0, 0)
+    }
+}
+
+pub(crate) fn venus_fill_caps(capset_id: u32, _version: u32, out: &mut [u8]) {
+    out.fill(0);
+    if capset_id != VIRTGPU_DRM_CAPSET_VENUS || out.len() < std::mem::size_of::<CapsetVenus>() {
+        return;
+    }
+    let mut cap = CapsetVenus {
+        wire_format_version: VN_WIRE_FORMAT_VERSION,
+        vk_xml_version: VN_VK_XML_VERSION,
+        vk_ext_command_serialization_spec_version: vkr_extension_get_spec_version(
+            "VK_EXT_command_serialization",
+        ),
+        vk_mesa_venus_protocol_spec_version: vkr_extension_get_spec_version(
+            "VK_MESA_venus_protocol",
+        ),
+        supports_blob_id_0: 1,
+        vk_extension_mask1: [0; 32],
+        allow_vk_wait_syncs: 1,
+        supports_multiple_timelines: 1,
+        use_guest_vram: 0,
+    };
+    vn_info_extension_mask_init(&mut cap.vk_extension_mask1);
+    debug_assert!((cap.vk_extension_mask1[0] & 1) == 0);
+    cap.vk_extension_mask1[0] |= 1;
+
+    unsafe {
+        ptr::copy_nonoverlapping(
+            (&cap as *const CapsetVenus).cast::<u8>(),
+            out.as_mut_ptr(),
+            std::mem::size_of::<CapsetVenus>(),
+        );
+    }
+}
+
 pub struct RustVenusBackend {
     vulkan: Arc<VulkanLibrary>,
     pool: Arc<HostDevicePool>,
@@ -93,44 +134,11 @@ impl VenusBackend for RustVenusBackend {
     }
 
     fn get_capset_info(&self, capset_id: u32) -> (u32, u32) {
-        if capset_id == VIRTGPU_DRM_CAPSET_VENUS {
-            (0, std::mem::size_of::<CapsetVenus>() as u32)
-        } else {
-            (0, 0)
-        }
+        venus_capset_info(capset_id)
     }
 
-    fn fill_caps(&self, capset_id: u32, _version: u32, out: &mut [u8]) {
-        out.fill(0);
-        if capset_id != VIRTGPU_DRM_CAPSET_VENUS || out.len() < std::mem::size_of::<CapsetVenus>() {
-            return;
-        }
-        let mut cap = CapsetVenus {
-            wire_format_version: VN_WIRE_FORMAT_VERSION,
-            vk_xml_version: VN_VK_XML_VERSION,
-            vk_ext_command_serialization_spec_version: vkr_extension_get_spec_version(
-                "VK_EXT_command_serialization",
-            ),
-            vk_mesa_venus_protocol_spec_version: vkr_extension_get_spec_version(
-                "VK_MESA_venus_protocol",
-            ),
-            supports_blob_id_0: 1,
-            vk_extension_mask1: [0; 32],
-            allow_vk_wait_syncs: 1,
-            supports_multiple_timelines: 1,
-            use_guest_vram: 0,
-        };
-        vn_info_extension_mask_init(&mut cap.vk_extension_mask1);
-        debug_assert!((cap.vk_extension_mask1[0] & 1) == 0);
-        cap.vk_extension_mask1[0] |= 1;
-
-        unsafe {
-            ptr::copy_nonoverlapping(
-                (&cap as *const CapsetVenus).cast::<u8>(),
-                out.as_mut_ptr(),
-                std::mem::size_of::<CapsetVenus>(),
-            );
-        }
+    fn fill_caps(&self, capset_id: u32, version: u32, out: &mut [u8]) {
+        venus_fill_caps(capset_id, version, out)
     }
 
     fn ctx_create(&mut self, ctx_id: u32, ctx_flags: u32, name: &[u8]) -> Result<(), i32> {

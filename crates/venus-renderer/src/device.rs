@@ -159,9 +159,24 @@ impl VenusDevice {
     }
 
     pub fn wait_all_queues(&self) {
+        let thresh = crate::stall_threshold_ms();
+        let t0 = (thresh > 0).then(std::time::Instant::now);
         let queues: Vec<Arc<VenusQueue>> = self.queues.lock().unwrap().clone();
+        let n = queues.len();
         for q in queues {
             q.wait_idle();
+        }
+        if let Some(t0) = t0 {
+            let elapsed_ms = t0.elapsed().as_secs_f64() * 1e3;
+            if elapsed_ms >= thresh as f64 {
+                eprintln!(
+                    "vvv-stall: [{:.3}s] wait_all_queues dev={} queues={} elapsed={:.1}ms",
+                    crate::monotonic_secs(),
+                    self.id,
+                    n,
+                    elapsed_ms,
+                );
+            }
         }
     }
 
@@ -242,8 +257,14 @@ impl VenusDevice {
         objects: &ObjectTable,
         sync_queues: &Mutex<[Option<Arc<VenusQueue>>; 64]>,
     ) {
+        let thresh = crate::stall_threshold_ms();
+        let t_total = (thresh > 0).then(std::time::Instant::now);
         self.wait_all_queues_blocking();
+        let wait_ms = t_total.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1e3);
+
+        let t_leaked = (thresh > 0).then(std::time::Instant::now);
         let leaked_ids: Vec<u64> = self.objects.lock().unwrap().drain().collect();
+        let leaked_count = leaked_ids.len();
         let mut deferred_sessions = Vec::new();
         for id in leaked_ids {
             if let Some(entry) = objects.remove_any(id) {
@@ -257,10 +278,16 @@ impl VenusDevice {
         for entry in deferred_sessions {
             self.destroy_child_object(entry.obj_type, entry.handle, entry.payload, objects);
         }
+        let leaked_ms = t_leaked.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1e3);
+
+        let t_queues = (thresh > 0).then(std::time::Instant::now);
         let queues: Vec<Arc<VenusQueue>> = self.queues.lock().unwrap().drain(..).collect();
+        let queue_count = queues.len();
         for q in queues {
             q.destroy(objects, sync_queues);
         }
+        let queues_ms = t_queues.map_or(0.0, |t| t.elapsed().as_secs_f64() * 1e3);
+
         let syncs: Vec<VkFence> = self.free_syncs.lock().unwrap().drain(..).collect();
         if let Some(destroy_fence) = self.proc_table.DestroyFence {
             for f in syncs {
@@ -268,6 +295,23 @@ impl VenusDevice {
             }
         }
         let _ = objects.remove_typed(VK_OBJECT_TYPE_DEVICE, self.id);
+
+        if let Some(t_total) = t_total {
+            let total_ms = t_total.elapsed().as_secs_f64() * 1e3;
+            if total_ms >= thresh as f64 {
+                eprintln!(
+                    "vvv-stall: [{:.3}s] dev_destroy dev={} total={:.1}ms (wait={:.1}ms leaked={}({:.1}ms) queues={}({:.1}ms))",
+                    crate::monotonic_secs(),
+                    self.id,
+                    total_ms,
+                    wait_ms,
+                    leaked_count,
+                    leaked_ms,
+                    queue_count,
+                    queues_ms,
+                );
+            }
+        }
     }
 }
 
@@ -609,6 +653,12 @@ pub fn dispatch_create_image(objects: &ObjectTable, args: &mut Cmd_vkCreateImage
     }
     drop(_redirect_guard);
     if args.ret != VK_SUCCESS {
+        if args.ret < 0 {
+            eprintln!(
+                "venus: vkCreateImage host error ret={} guest_id={} format={} usage={:#x} tiling={}",
+                args.ret, guest_id, ci.format, ci.usage, ci.tiling
+            );
+        }
         return Ok(());
     }
 
@@ -673,6 +723,13 @@ pub fn dispatch_create_image_view(
     let mut host_handle: VkImageView = 0;
     args.ret = unsafe { create_fn(args.device, args.pCreateInfo, ptr::null(), &mut host_handle) };
     if args.ret != VK_SUCCESS {
+        if args.ret < 0 {
+            let ci = unsafe { &*args.pCreateInfo };
+            eprintln!(
+                "venus: vkCreateImageView host error ret={} guest_id={} format={} viewType={}",
+                args.ret, guest_id, ci.format, ci.viewType
+            );
+        }
         return Ok(());
     }
     if !objects.insert(
