@@ -25,5 +25,6 @@ ironrdp-displaycontrol = { workspace = true }
 ironrdp-egfx = { workspace = true }
 ironrdp-dvc = { workspace = true }
 ironrdp-pdu = { workspace = true }
+ironrdp-svc = { workspace = true }
 ironrdp-core = { workspace = true }
 ironrdp-graphics = { workspace = true }

@@ -12,9 +12,12 @@ pub trait InputDevice: Send {
 pub struct Input {
     keyboard: Box<dyn InputDevice>,
     tablet: Box<dyn InputDevice>,
+    mouse: Option<Box<dyn InputDevice>>,
     wheel: vvv_desktop::wheel::Wheel,
     keys: BTreeSet<u16>,
     buttons: BTreeSet<u16>,
+    relative_buttons: BTreeSet<u16>,
+    last_relative: bool,
     pub position: (i32, i32),
     pub size: (u32, u32),
 }
@@ -24,12 +27,20 @@ impl Input {
         Self {
             keyboard,
             tablet,
+            mouse: None,
             wheel: Default::default(),
             keys: BTreeSet::new(),
             buttons: BTreeSet::new(),
+            relative_buttons: BTreeSet::new(),
+            last_relative: false,
             position: (0, 0),
             size: (1408, 1008),
         }
+    }
+
+    pub fn with_mouse(mut self, mouse: Box<dyn InputDevice>) -> Self {
+        self.mouse = Some(mouse);
+        self
     }
 
     fn motion(&mut self, x: i32, y: i32) {
@@ -46,11 +57,19 @@ impl Input {
         match event {
             RdpEvent::Reset => {
                 self.wheel = Default::default();
+                self.last_relative = false;
                 for k in std::mem::take(&mut self.keys) {
                     self.keyboard.key(k, false);
                 }
                 for k in std::mem::take(&mut self.buttons) {
                     self.tablet.key(k, false);
+                }
+                if let Some(mouse) = &mut self.mouse {
+                    for k in std::mem::take(&mut self.relative_buttons) {
+                        mouse.key(k, false);
+                    }
+                } else {
+                    self.relative_buttons.clear();
                 }
             }
             RdpEvent::Key {
@@ -81,13 +100,54 @@ impl Input {
                     }
                 }
             }
-            RdpEvent::Move { x, y } => self.motion(x, y),
-            RdpEvent::Relative { dx, dy } => self.motion(
-                self.position.0.saturating_add(dx).max(0),
-                self.position.1.saturating_add(dy).max(0),
-            ),
+            RdpEvent::Move { x, y } => {
+                self.last_relative = false;
+                self.motion(x, y);
+            }
+            RdpEvent::Relative { dx, dy } => {
+                if let Some(mouse) = &mut self.mouse {
+                    self.last_relative = true;
+                    let max_x = self.size.0.saturating_sub(1).max(1) as i32;
+                    let max_y = self.size.1.saturating_sub(1).max(1) as i32;
+                    self.position = (
+                        self.position.0.saturating_add(dx).clamp(0, max_x),
+                        self.position.1.saturating_add(dy).clamp(0, max_y),
+                    );
+                    let mut evs = Vec::with_capacity(2);
+                    if dx != 0 {
+                        evs.push((2, 0, dx));
+                    }
+                    if dy != 0 {
+                        evs.push((2, 1, dy));
+                    }
+                    if !evs.is_empty() {
+                        mouse.send(&evs);
+                    }
+                } else {
+                    self.motion(
+                        self.position.0.saturating_add(dx).max(0),
+                        self.position.1.saturating_add(dy).max(0),
+                    );
+                }
+            }
             RdpEvent::Button { code, down } => {
-                if transition(&mut self.buttons, code, down) {
+                let use_mouse = self.mouse.is_some()
+                    && if down {
+                        self.last_relative
+                    } else if self.relative_buttons.contains(&code) {
+                        true
+                    } else if self.buttons.contains(&code) {
+                        false
+                    } else {
+                        self.last_relative
+                    };
+                if use_mouse {
+                    if transition(&mut self.relative_buttons, code, down)
+                        && let Some(mouse) = &mut self.mouse
+                    {
+                        mouse.key(code, down);
+                    }
+                } else if transition(&mut self.buttons, code, down) {
                     self.tablet.key(code, down);
                 }
             }
@@ -96,7 +156,13 @@ impl Input {
                 self.wheel
                     .report(x, y, |kind, code, value| events.push((kind, code, value)));
                 if !events.is_empty() {
-                    self.tablet.send(&events);
+                    if self.last_relative
+                        && let Some(mouse) = &mut self.mouse
+                    {
+                        mouse.send(&events);
+                    } else {
+                        self.tablet.send(&events);
+                    }
                 }
             }
             RdpEvent::Resize(_) => {}
@@ -268,5 +334,63 @@ mod tests {
         assert_eq!(t_ev[0], [(3, 0, 32767), (3, 1, 0)]);
         assert_eq!(t_ev[1][0], (3, 0, 32767));
         assert!(t_ev.len() >= 3);
+    }
+
+    #[test]
+    fn relative_mouse_routing_and_release_across_mode_switches() {
+        let k_events = Arc::new(Mutex::new(Vec::new()));
+        let t_events = Arc::new(Mutex::new(Vec::new()));
+        let m_events = Arc::new(Mutex::new(Vec::new()));
+        let mut input = Input::from_devices(
+            Box::new(SharedDev(k_events)),
+            Box::new(SharedDev(t_events.clone())),
+        )
+        .with_mouse(Box::new(SharedDev(m_events.clone())));
+        input.size = (1000, 500);
+
+        input.event(RdpEvent::Relative { dx: 15, dy: -8 });
+        input.event(RdpEvent::Button {
+            code: 272,
+            down: true,
+        });
+        input.event(RdpEvent::Wheel120 { x: 0, y: 120 });
+        // Moving back to absolute while left button is held on relative mouse still releases on mouse.
+        input.event(RdpEvent::Move { x: 200, y: 100 });
+        input.event(RdpEvent::Button {
+            code: 272,
+            down: false,
+        });
+        // Press on tablet then switch to relative and press right click -> Reset releases only held buttons cleanly.
+        input.event(RdpEvent::Button {
+            code: 274,
+            down: true,
+        });
+        input.event(RdpEvent::Relative { dx: -5, dy: 4 });
+        input.event(RdpEvent::Button {
+            code: 273,
+            down: true,
+        });
+        input.event(RdpEvent::Reset);
+
+        assert_eq!(
+            m_events.lock().unwrap().as_slice(),
+            &[
+                vec![(2, 0, 15), (2, 1, -8)],
+                vec![(1, 272, 1)],
+                vec![(2, 11, 120), (2, 8, 1)],
+                vec![(1, 272, 0)],
+                vec![(2, 0, -5), (2, 1, 4)],
+                vec![(1, 273, 1)],
+                vec![(1, 273, 0)],
+            ]
+        );
+        assert_eq!(
+            t_events.lock().unwrap().as_slice(),
+            &[
+                vec![(3, 0, 6559), (3, 1, 6566)],
+                vec![(1, 274, 1)],
+                vec![(1, 274, 0)],
+            ]
+        );
     }
 }

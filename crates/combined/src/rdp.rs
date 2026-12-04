@@ -45,6 +45,10 @@ impl DesktopOutput for Receiver {
         self.cursor(cursor);
     }
 
+    fn publish_audio(&self, sample_rate: u32, channels: u16, pcm: &[u8]) {
+        self.audio_pcm(sample_rate, channels, pcm);
+    }
+
     fn refresh_views(&self) {
         Receiver::refresh_views(self);
     }
@@ -60,14 +64,15 @@ pub(super) fn start(
     display: Arc<GuestDisplay>,
     keyboard: Arc<VirtioInput>,
     tablet: Arc<VirtioInput>,
+    mouse: Arc<VirtioInput>,
     seat: Arc<ViewerSeat>,
     encoder: Encoder,
 ) -> Result<Arc<Receiver>> {
     let desktop = screen.clone();
-    let input = Mutex::new(Input::from_devices(
-        Box::new(Device(keyboard)),
-        Box::new(Device(tablet)),
-    ));
+    let input = Mutex::new(
+        Input::from_devices(Box::new(Device(keyboard)), Box::new(Device(tablet)))
+            .with_mouse(Box::new(Device(mouse))),
+    );
     let mut addr = args.listen;
     addr.set_port(args.rdp_port);
     let receiver = Arc::new(vvv_rdp::start_on(

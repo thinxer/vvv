@@ -88,6 +88,11 @@ async fn serve_inner(
         input.clone(),
         vvv_bridge_proto::InputDevice::Keyboard,
     ));
+    #[cfg(feature = "combined")]
+    let mouse = Arc::new(virtio_input::VirtioInput::new(
+        input.clone(),
+        vvv_bridge_proto::InputDevice::Mouse,
+    ));
     let (_capture, mut capture_end) = desktop::Capture::start(
         args.socket.clone(),
         args.shm,
@@ -126,6 +131,7 @@ async fn serve_inner(
             display.clone(),
             keyboard.clone(),
             tablet.clone(),
+            mouse,
             seat.clone(),
             rdp_encoder,
         )?)

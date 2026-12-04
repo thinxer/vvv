@@ -16,6 +16,7 @@ use std::{
     },
 };
 use vhost_gpu::{DisplaySink, DmabufInfo, VenusBackend, VhostGpuServer};
+use vhost_snd::VhostSndServer;
 use vvv_bridge_proto::{
     Dmabuf, VirtioInputEvent,
     input::{EV_KEY, KEY_POWER, encode_report, iter_events},
@@ -25,6 +26,7 @@ use vvv_bridge_proto::{
 };
 
 const MAX_CONTROL_QUEUE: usize = 256;
+const MAX_AUDIO_QUEUE: usize = 16;
 const MAX_VIRTIO_PENDING_BYTES: usize = 64 * 1024;
 
 fn build_power_button_packet() -> Vec<u8> {
@@ -137,6 +139,7 @@ struct StreamerCore<F> {
     out_queue: VecDeque<OutMsg<F>>,
     pending_presents: BTreeMap<u32, (u64, u64)>,
     pending_shm: BTreeMap<u32, (u32, u32, u64, Vec<u8>)>,
+    pending_audio: VecDeque<(u32, u16, Vec<u8>)>,
     pending_cursor: Option<LiveCursor>,
 }
 
@@ -147,6 +150,7 @@ impl<F> Default for StreamerCore<F> {
             out_queue: VecDeque::new(),
             pending_presents: BTreeMap::new(),
             pending_shm: BTreeMap::new(),
+            pending_audio: VecDeque::new(),
             pending_cursor: None,
         }
     }
@@ -157,6 +161,7 @@ impl<F> StreamerCore<F> {
         !self.out_queue.is_empty()
             || !self.pending_presents.is_empty()
             || !self.pending_shm.is_empty()
+            || !self.pending_audio.is_empty()
             || self.pending_cursor.is_some()
     }
 }
@@ -168,6 +173,8 @@ struct BridgeCore<F> {
     display_config: (u32, u32, u32, u32),
     pressed_keys: BTreeSet<u16>,
     pressed_buttons: BTreeSet<u16>,
+    pressed_mouse_buttons: BTreeSet<u16>,
+    pressed_gamepad_buttons: BTreeSet<u16>,
     streamer: Option<StreamerCore<F>>,
 }
 
@@ -180,6 +187,8 @@ impl<F: Clone> BridgeCore<F> {
             display_config: (1280, 720, 96, 60),
             pressed_keys: BTreeSet::new(),
             pressed_buttons: BTreeSet::new(),
+            pressed_mouse_buttons: BTreeSet::new(),
+            pressed_gamepad_buttons: BTreeSet::new(),
             streamer: None,
         }
     }
@@ -245,17 +254,15 @@ impl<F: Clone> BridgeCore<F> {
     fn disconnect_streamer(&mut self) -> Vec<VirtioWrite> {
         self.streamer = None;
         let mut writes = Vec::new();
-        if let Some(pkt) = build_release_packet(&mut self.pressed_keys) {
-            writes.push(VirtioWrite {
-                device: InputDevice::Keyboard,
-                bytes: pkt,
-            });
-        }
-        if let Some(pkt) = build_release_packet(&mut self.pressed_buttons) {
-            writes.push(VirtioWrite {
-                device: InputDevice::Tablet,
-                bytes: pkt,
-            });
+        for (device, held) in [
+            (InputDevice::Keyboard, &mut self.pressed_keys),
+            (InputDevice::Tablet, &mut self.pressed_buttons),
+            (InputDevice::Mouse, &mut self.pressed_mouse_buttons),
+            (InputDevice::Gamepad, &mut self.pressed_gamepad_buttons),
+        ] {
+            if let Some(pkt) = build_release_packet(held) {
+                writes.push(VirtioWrite { device, bytes: pkt });
+            }
         }
         writes
     }
@@ -287,6 +294,9 @@ impl<F: Clone> BridgeCore<F> {
                 protocol::encode_shm_frame(scanout_id, width, height, timestamp_ns, &pixels)
                     .cast_no_fd(),
             );
+        }
+        if let Some((sample_rate, channels, pcm)) = conn.pending_audio.pop_front() {
+            return Some(protocol::encode_audio_pcm(sample_rate, channels, &pcm).cast_no_fd());
         }
         conn.pending_cursor.take().map(|c| c.to_out_msg())
     }
@@ -362,6 +372,20 @@ impl<F: Clone> BridgeCore<F> {
                 pixels,
             },
         );
+    }
+
+    fn audio_pcm(&mut self, sample_rate: u32, channels: u16, pcm: &[u8]) {
+        let Some(conn) = &mut self.streamer else {
+            return;
+        };
+        if pcm.is_empty() {
+            return;
+        }
+        if conn.pending_audio.len() >= MAX_AUDIO_QUEUE {
+            conn.pending_audio.pop_front();
+        }
+        conn.pending_audio
+            .push_back((sample_rate, channels, pcm.to_vec()));
     }
 
     fn cursor_dmabuf(&mut self, id: u64, x: i32, y: i32) -> io::Result<()> {
@@ -449,6 +473,8 @@ impl<F: Clone> BridgeCore<F> {
         let held = match device {
             InputDevice::Keyboard => &mut self.pressed_keys,
             InputDevice::Tablet => &mut self.pressed_buttons,
+            InputDevice::Mouse => &mut self.pressed_mouse_buttons,
+            InputDevice::Gamepad => &mut self.pressed_gamepad_buttons,
         };
         for ev in iter_events(payload) {
             if ev.kind == EV_KEY {
@@ -572,6 +598,8 @@ impl VirtioStream {
 struct BridgeState {
     core: BridgeCore<SharedFd>,
     mouse_stream: Option<VirtioStream>,
+    mouse_rel_stream: Option<VirtioStream>,
+    gamepad_stream: Option<VirtioStream>,
     keyboard_stream: Option<VirtioStream>,
     streamer_stream: Option<UnixStream>,
 }
@@ -581,6 +609,8 @@ impl BridgeState {
         Self {
             core: BridgeCore::new(),
             mouse_stream: None,
+            mouse_rel_stream: None,
+            gamepad_stream: None,
             keyboard_stream: None,
             streamer_stream: None,
         }
@@ -591,21 +621,25 @@ impl BridgeState {
             let slot = match w.device {
                 InputDevice::Keyboard => &mut self.keyboard_stream,
                 InputDevice::Tablet => &mut self.mouse_stream,
+                InputDevice::Mouse => &mut self.mouse_rel_stream,
+                InputDevice::Gamepad => &mut self.gamepad_stream,
             };
             write_virtio(slot, &w.bytes);
         }
     }
 
     fn flush_virtio(&mut self) {
-        if let Some(conn) = &mut self.mouse_stream
-            && !conn.flush()
-        {
-            self.mouse_stream = None;
-        }
-        if let Some(conn) = &mut self.keyboard_stream
-            && !conn.flush()
-        {
-            self.keyboard_stream = None;
+        for slot in [
+            &mut self.mouse_stream,
+            &mut self.mouse_rel_stream,
+            &mut self.gamepad_stream,
+            &mut self.keyboard_stream,
+        ] {
+            if let Some(conn) = slot
+                && !conn.flush()
+            {
+                *slot = None;
+            }
         }
     }
 
@@ -731,6 +765,10 @@ impl BridgeState {
             .frame_shm(display, width, height, pixels, monotonic_ns());
     }
 
+    fn audio_pcm(&mut self, sample_rate: u32, channels: u16, pcm: &[u8]) {
+        self.core.audio_pcm(sample_rate, channels, pcm);
+    }
+
     fn cursor_dmabuf(&mut self, id: u64, x: i32, y: i32) -> io::Result<()> {
         self.core.cursor_dmabuf(id, x, y)
     }
@@ -811,6 +849,14 @@ impl DisplaySink for BridgeSink {
     }
 }
 
+impl vhost_snd::AudioSink for BridgeSink {
+    fn audio_pcm(&mut self, sample_rate: u32, channels: u16, pcm: &[u8]) {
+        self.state
+            .borrow_mut()
+            .audio_pcm(sample_rate, channels, pcm);
+    }
+}
+
 struct SocketCleanup(Vec<PathBuf>);
 
 impl Drop for SocketCleanup {
@@ -865,8 +911,10 @@ pub fn run_with_power_button(
 ) -> Result<(), Box<dyn Error>> {
     let dir = std::path::absolute(session_dir)?;
     let gpu_path = dir.join("gpu.sock");
+    let snd_path = dir.join("snd.sock");
     let backend = open_venus_backend()?;
     let mut vhost_gpu = VhostGpuServer::bind_with_backend(gpu_path.clone(), backend, shm)?;
+    let mut vhost_snd = VhostSndServer::bind(snd_path.clone())?;
 
     let state = Rc::new(RefCell::new(BridgeState::new()));
     state
@@ -878,16 +926,23 @@ pub fn run_with_power_button(
     };
 
     let mouse_path = dir.join("mouse.sock");
+    let mouse_rel_path = dir.join("mouse-rel.sock");
+    let gamepad_path = dir.join("gamepad.sock");
     let keyboard_path = dir.join("keyboard.sock");
     let streamer_path = dir.join("streamer.sock");
     let _cleanup = SocketCleanup(vec![
         gpu_path,
+        snd_path,
         mouse_path.clone(),
+        mouse_rel_path.clone(),
+        gamepad_path.clone(),
         keyboard_path.clone(),
         streamer_path.clone(),
     ]);
 
     let mouse_listener = bind_unix(&mouse_path)?;
+    let mouse_rel_listener = bind_unix(&mouse_rel_path)?;
+    let gamepad_listener = bind_unix(&gamepad_path)?;
     let keyboard_listener = bind_unix(&keyboard_path)?;
     // Bind streamer.sock last so startup probes waiting on it see all sockets ready.
     let streamer_listener = bind_unix(&streamer_path)?;
@@ -912,20 +967,25 @@ pub fn run_with_power_button(
 
         let (streamer_in, streamer_out) = {
             let st = state.borrow();
-            let mut fds = Vec::with_capacity(11);
+            let mut fds = Vec::with_capacity(20);
             vhost_gpu.push_poll_fds(&mut fds);
+            vhost_snd.push_poll_fds(&mut fds);
             fds.push(PollFd::new(&mouse_listener, PollFlags::IN));
+            fds.push(PollFd::new(&mouse_rel_listener, PollFlags::IN));
+            fds.push(PollFd::new(&gamepad_listener, PollFlags::IN));
             fds.push(PollFd::new(&keyboard_listener, PollFlags::IN));
             fds.push(PollFd::new(&streamer_listener, PollFlags::IN));
-            if let Some(conn) = &st.mouse_stream
-                && conn.has_pending()
-            {
-                fds.push(PollFd::new(&conn.stream, PollFlags::OUT));
-            }
-            if let Some(conn) = &st.keyboard_stream
-                && conn.has_pending()
-            {
-                fds.push(PollFd::new(&conn.stream, PollFlags::OUT));
+            for slot in [
+                &st.mouse_stream,
+                &st.mouse_rel_stream,
+                &st.gamepad_stream,
+                &st.keyboard_stream,
+            ] {
+                if let Some(conn) = slot
+                    && conn.has_pending()
+                {
+                    fds.push(PollFd::new(&conn.stream, PollFlags::OUT));
+                }
             }
             let streamer_idx = st.streamer_stream.as_ref().map(|stream| {
                 let idx = fds.len();
@@ -956,6 +1016,8 @@ pub fn run_with_power_button(
         let resizes = {
             let mut st = state.borrow_mut();
             accept_latest(&mouse_listener, &mut st.mouse_stream)?;
+            accept_latest(&mouse_rel_listener, &mut st.mouse_rel_stream)?;
+            accept_latest(&gamepad_listener, &mut st.gamepad_stream)?;
             accept_latest(&keyboard_listener, &mut st.keyboard_stream)?;
             st.flush_virtio();
             if streamer_in {
@@ -978,6 +1040,7 @@ pub fn run_with_power_button(
         }
 
         vhost_gpu.poll_once(&mut sink)?;
+        vhost_snd.poll_once(&mut sink)?;
 
         {
             let mut st = state.borrow_mut();
@@ -1420,6 +1483,65 @@ mod tests {
         for chunk in received.chunks_exact(packet.len()) {
             assert_eq!(chunk, packet.as_slice());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn routes_relative_mouse_gamepad_and_bounded_audio() -> io::Result<()> {
+        let mut st = BridgeState::new();
+        let (rel_tx, mut rel_rx) = UnixStream::pair()?;
+        let (gp_tx, mut gp_rx) = UnixStream::pair()?;
+        rel_rx.set_nonblocking(true)?;
+        gp_rx.set_nonblocking(true)?;
+        st.mouse_rel_stream = Some(VirtioStream::new(rel_tx));
+        st.gamepad_stream = Some(VirtioStream::new(gp_tx));
+
+        let (tx, rx) = UnixStream::pair()?;
+        st.connect_streamer(tx)?;
+
+        // Route EV_REL + BTN_LEFT on Mouse, and BTN_SOUTH + ABS_X on Gamepad.
+        let mouse_pkt = encode_report(&[
+            VirtioInputEvent::rel(vvv_bridge_proto::input::REL_X, 5),
+            VirtioInputEvent::key(272, true),
+        ]);
+        let gamepad_pkt = encode_report(&[
+            VirtioInputEvent::abs(vvv_bridge_proto::input::ABS_X, 40000),
+            VirtioInputEvent::key(vvv_bridge_proto::input::BTN_SOUTH, true),
+        ]);
+        st.forward_input(InputDevice::Mouse, &mouse_pkt);
+        st.forward_input(InputDevice::Gamepad, &gamepad_pkt);
+
+        let mut buf = [0u8; 128];
+        let n_rel = rel_rx.read(&mut buf)?;
+        assert_eq!(&buf[..n_rel], mouse_pkt.as_slice());
+        let n_gp = gp_rx.read(&mut buf)?;
+        assert_eq!(&buf[..n_gp], gamepad_pkt.as_slice());
+
+        // Audio overflows > MAX_AUDIO_QUEUE drop oldest without disconnecting streamer.
+        let _ = drain_available(&rx)?; // drain DisplayConfig
+        for i in 0..(MAX_AUDIO_QUEUE + 4) {
+            st.audio_pcm(48_000, 2, &[i as u8; 8]);
+        }
+        assert!(st.core.is_connected());
+        st.flush_streamer();
+        let msgs = drain_available(&rx)?;
+        assert_eq!(msgs.len(), MAX_AUDIO_QUEUE);
+        assert_eq!(msgs[0].0, protocol::TAG_AUDIO_PCM);
+        // Oldest 4 (0..4) dropped -> first delivered payload is chunk 4.
+        assert_eq!(&msgs[0].2[8..], &[4u8; 8]);
+        assert_eq!(&msgs[MAX_AUDIO_QUEUE - 1].2[8..], &[(MAX_AUDIO_QUEUE + 3) as u8; 8]);
+
+        // Disconnect releases held Mouse and Gamepad buttons cleanly.
+        st.disconnect_streamer();
+        let n_rel = rel_rx.read(&mut buf)?;
+        assert_eq!(n_rel, 16);
+        assert_eq!(&buf[0..8], &VirtioInputEvent::key(272, false).to_le_bytes());
+        let n_gp = gp_rx.read(&mut buf)?;
+        assert_eq!(n_gp, 16);
+        assert_eq!(
+            &buf[0..8],
+            &VirtioInputEvent::key(vvv_bridge_proto::input::BTN_SOUTH, false).to_le_bytes()
+        );
         Ok(())
     }
 }

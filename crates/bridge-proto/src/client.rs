@@ -2,9 +2,10 @@
 use crate::{
     Dmabuf,
     protocol::{
-        self, IMPORT_FLAG_OPAQUE_OPTIMAL, InputDevice, TAG_CURSOR_DMABUF, TAG_CURSOR_HIDE,
-        TAG_CURSOR_SHM, TAG_DESTROY_DMABUF, TAG_DISPLAY_CONFIG, TAG_IMPORT_DMABUF, TAG_PRESENT,
-        TAG_SCANOUT_REMOVED, TAG_SHM_FRAME, decode_i32, decode_u32, decode_u64,
+        self, IMPORT_FLAG_OPAQUE_OPTIMAL, InputDevice, MAX_AUDIO_PAYLOAD, TAG_AUDIO_PCM,
+        TAG_CURSOR_DMABUF, TAG_CURSOR_HIDE, TAG_CURSOR_SHM, TAG_DESTROY_DMABUF,
+        TAG_DISPLAY_CONFIG, TAG_IMPORT_DMABUF, TAG_PRESENT, TAG_SCANOUT_REMOVED, TAG_SHM_FRAME,
+        decode_i32, decode_u16, decode_u32, decode_u64,
     },
 };
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -59,6 +60,11 @@ pub enum BridgeEvent {
         height: u32,
         dpi: u32,
         refresh_hz: u32,
+    },
+    AudioPcm {
+        sample_rate: u32,
+        channels: u16,
+        pcm: Vec<u8>,
     },
 }
 
@@ -288,6 +294,27 @@ fn decode_event(
                 refresh_hz,
             })
         }
+        TAG_AUDIO_PCM => {
+            if payload.len() < 8 || payload.len() > MAX_AUDIO_PAYLOAD + 8 {
+                return Err(invalid("bad AudioPcm payload size"));
+            }
+            let sample_rate = decode_u32(&payload[0..4]);
+            let channels = decode_u16(&payload[4..6]);
+            let format = decode_u16(&payload[6..8]);
+            if sample_rate == 0 || channels == 0 || format != 0 {
+                return Err(invalid("bad AudioPcm metadata"));
+            }
+            let pcm = payload[8..].to_vec();
+            let frame_bytes = usize::from(channels) * 2;
+            if pcm.len() % frame_bytes != 0 {
+                return Err(invalid("unaligned AudioPcm payload"));
+            }
+            Ok(BridgeEvent::AudioPcm {
+                sample_rate,
+                channels,
+                pcm,
+            })
+        }
         other => Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("unexpected bridge tag {other}"),
@@ -327,5 +354,23 @@ mod tests {
                 refresh_hz: 60,
             }
         ));
+    }
+
+    #[test]
+    fn roundtrips_audio_pcm_frame() {
+        let pcm = [1u8, 2, 3, 4, 5, 6, 7, 8];
+        let msg = protocol::encode_audio_pcm(48_000, 2, &pcm);
+        let payload = &msg.bytes[protocol::HEADER_LEN..];
+        assert!(matches!(
+            decode_event(TAG_AUDIO_PCM, 0, payload.to_vec(), None).unwrap(),
+            BridgeEvent::AudioPcm {
+                sample_rate: 48_000,
+                channels: 2,
+                pcm: got,
+            } if got == pcm
+        ));
+        // Unaligned 5-byte stereo S16LE payload must be rejected.
+        let bad = protocol::encode_audio_pcm(48_000, 2, &[1, 2, 3, 4, 5]);
+        assert!(decode_event(TAG_AUDIO_PCM, 0, bad.bytes[protocol::HEADER_LEN..].to_vec(), None).is_err());
     }
 }

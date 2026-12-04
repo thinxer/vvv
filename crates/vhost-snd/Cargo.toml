@@ -1,0 +1,11 @@
+[package]
+name = "vhost-snd"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+vhost-gpu = { path = "../vhost-gpu" }
+libc = { workspace = true }
+rustix = { workspace = true }

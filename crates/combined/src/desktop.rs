@@ -55,6 +55,7 @@ pub(super) struct Screen {
     latest: Mutex<Option<Scanout>>,
     changed: Condvar,
     pub(super) last_input: Mutex<Option<Instant>>,
+    pub(super) audio: vvv_desktop::AudioHub,
 }
 
 impl Default for Screen {
@@ -79,6 +80,7 @@ impl Default for Screen {
             latest: Mutex::new(None),
             changed: Condvar::new(),
             last_input: Mutex::new(None),
+            audio: vvv_desktop::AudioHub::new(),
         }
     }
 }
@@ -237,12 +239,20 @@ impl Screen {
             ready_at: now,
         })
     }
+    pub(super) fn push_audio(&self, sample_rate: u32, channels: u16, pcm: &[u8]) {
+        self.audio.push_s16le(sample_rate, channels, pcm);
+        #[cfg(feature = "combined")]
+        if let Some(output) = self.output.get().and_then(|r| r.upgrade()) {
+            output.publish_audio(sample_rate, channels, pcm);
+        }
+    }
 }
 
 #[cfg(feature = "combined")]
 pub(super) trait DesktopOutput: Send + Sync {
     fn publish_frame(&self, buffer: &Arc<DmabufBuffer>);
     fn publish_cursor(&self, cursor: Option<&CursorImage>);
+    fn publish_audio(&self, sample_rate: u32, channels: u16, pcm: &[u8]);
     fn refresh_views(&self);
     fn set_refresh_hz(&self, hz: u32);
 }

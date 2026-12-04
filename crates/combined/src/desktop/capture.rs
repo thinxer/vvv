@@ -24,7 +24,7 @@ struct GuestCapture {
     hotspots: HashMap<u64, (u16, u16)>,
     dmabuf: Option<DmabufImporter>,
     dmabuf_logged: bool,
-    shm_logged: bool,
+    last_shm_size: Option<(u32, u32)>,
     screen: Arc<Screen>,
 }
 
@@ -98,6 +98,7 @@ impl GuestCapture {
                     .context("received DMA-BUF present in --shm mode")?;
                 let imported = importer.get(buf_id).context("unknown DMA-BUF present")?;
                 imported.wait_ready();
+                self.last_shm_size = None;
                 self.screen.commit(
                     scanout_id,
                     DmabufBuffer::from_dmabuf(imported),
@@ -138,13 +139,9 @@ impl GuestCapture {
                 timestamp_ns,
                 pixels,
             } => {
-                if self.dmabuf.is_some() && !self.shm_logged {
-                    self.shm_logged = true;
-                    tracing::info!(
-                        width,
-                        height,
-                        "received 2D SHM scanout frame (boot/console)"
-                    );
+                if self.last_shm_size != Some((width, height)) {
+                    self.last_shm_size = Some((width, height));
+                    tracing::info!(scanout_id, width, height, "received 2D SHM scanout frame");
                 }
                 if let Ok(buffer) = DmabufBuffer::from_bgrx(width, height, pixels) {
                     self.screen
@@ -156,6 +153,13 @@ impl GuestCapture {
             } => {
                 self.screen.display_dpi.store(dpi, Ordering::Release);
                 self.screen.set_refresh_hz(refresh_hz);
+            }
+            BridgeEvent::AudioPcm {
+                sample_rate,
+                channels,
+                pcm,
+            } => {
+                self.screen.push_audio(sample_rate, channels, &pcm);
             }
         }
         Ok(())
@@ -207,7 +211,7 @@ impl Capture {
             hotspots: HashMap::new(),
             dmabuf,
             dmabuf_logged: false,
-            shm_logged: false,
+            last_shm_size: None,
             screen,
         };
         let (tx, rx) = tokio::sync::oneshot::channel();

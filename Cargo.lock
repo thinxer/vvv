@@ -2268,6 +2268,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "vhost-snd"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rustix",
+ "vhost-gpu",
+]
+
+[[package]]
 name = "vvv"
 version = "0.1.0"
 
@@ -2289,6 +2298,7 @@ dependencies = [
  "rustix",
  "venus-renderer",
  "vhost-gpu",
+ "vhost-snd",
  "vvv-bridge-proto",
 ]
 
@@ -2340,6 +2350,7 @@ dependencies = [
  "ironrdp-egfx",
  "ironrdp-graphics",
  "ironrdp-pdu",
+ "ironrdp-svc",
  "p256",
  "rand_core 0.6.4",
  "rcgen",

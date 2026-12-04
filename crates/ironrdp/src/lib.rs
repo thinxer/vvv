@@ -6,6 +6,7 @@ mod cursor;
 mod gfx;
 mod h264;
 mod nvenc;
+mod rdpsnd;
 mod session;
 mod tls;
 
@@ -39,6 +40,7 @@ pub struct Receiver {
     next_seq: AtomicU64,
     cursor: watch::Sender<DisplayUpdate>,
     refresh_hz: Arc<AtomicU32>,
+    audio: vvv_desktop::AudioHub,
     stop: Option<oneshot::Sender<()>>,
     task: Option<tokio::task::JoinHandle<()>>,
     completion: watch::Receiver<Option<Result<(), String>>>,
@@ -53,6 +55,7 @@ async fn serve_peer<S>(
     managed: bool,
     encoder: Encoder,
     refresh_hz: Arc<AtomicU32>,
+    audio: vvv_desktop::AudioHub,
     seat: Option<Arc<ViewerSeat>>,
     peer_label: impl std::fmt::Display,
 ) where
@@ -100,8 +103,10 @@ async fn serve_peer<S>(
             }
         } => (),
         res = serve_connection(stream, &server_config, session.clone(), display, |registry, ctx| {
+            let snd_channels = ctx.channels.clone();
             gfx.attach(ctx.channels);
             let _ = suppressed_slot.set(ctx.display_suppressed);
+            registry.add_static_channel(rdpsnd::RdpsndServer::new(snd_channels, audio));
             registry.add_dynamic_channel(gfx.dvc_bridge());
             registry.add_dynamic_channel(DisplayControlServer::new(Box::new(display_control)));
         }) => if let Err(error) = res {
@@ -119,6 +124,7 @@ async fn serve(
     managed: bool,
     encoder: Encoder,
     refresh_hz: Arc<AtomicU32>,
+    audio: vvv_desktop::AudioHub,
     mut stopped: oneshot::Receiver<()>,
     seat: Option<Arc<ViewerSeat>>,
 ) -> Result<()> {
@@ -140,13 +146,14 @@ async fn serve(
             peers.abort_all();
             while peers.join_next().await.is_some() {}
         }
-        let (frame_rx, cursor_rx, server_config, handler, seat, refresh_hz) = (
+        let (frame_rx, cursor_rx, server_config, handler, seat, refresh_hz, audio) = (
             frame_rx.clone(),
             cursor_rx.clone(),
             server_config.clone(),
             handler.clone(),
             seat.clone(),
             refresh_hz.clone(),
+            audio.clone(),
         );
         peers.spawn(async move {
             if let Err(error) = stream.set_nodelay(true) {
@@ -162,6 +169,7 @@ async fn serve(
                 managed,
                 encoder,
                 refresh_hz,
+                audio,
                 seat,
                 peer,
             )
@@ -199,12 +207,24 @@ pub fn start_on_with_tls(
     let (frames, frame_rx) = watch::channel::<Option<Frame>>(None);
     let (cursor, cursor_rx) = watch::channel(DisplayUpdate::DefaultPointer);
     let refresh_hz = Arc::new(AtomicU32::new(vvv_desktop::DEFAULT_REFRESH_HZ));
+    let audio = vvv_desktop::AudioHub::new();
     let (stop, stopped) = oneshot::channel();
     let (done, completion) = watch::channel(None);
     let served_hz = refresh_hz.clone();
+    let served_audio = audio.clone();
     let task = tokio::spawn(async move {
         let result = serve(
-            listener, tls, frame_rx, cursor_rx, handler, managed, encoder, served_hz, stopped, seat,
+            listener,
+            tls,
+            frame_rx,
+            cursor_rx,
+            handler,
+            managed,
+            encoder,
+            served_hz,
+            served_audio,
+            stopped,
+            seat,
         )
         .await;
         let result = result.map_err(|error| {
@@ -218,6 +238,7 @@ pub fn start_on_with_tls(
         next_seq: AtomicU64::new(1),
         cursor,
         refresh_hz,
+        audio,
         stop: Some(stop),
         task: Some(task),
         completion,
@@ -236,6 +257,11 @@ impl Drop for Receiver {
 }
 
 impl Receiver {
+    /// Push a chunk of live 48 kHz stereo S16LE guest PCM audio to connected RDP viewers.
+    pub fn audio_pcm(&self, sample_rate: u32, channels: u16, pcm: &[u8]) {
+        self.audio.push_s16le(sample_rate, channels, pcm);
+    }
+
     /// Updates the refresh-rate hint (clamped to [`MIN_REFRESH_HZ..=MAX_REFRESH_HZ`](vvv_desktop::MAX_REFRESH_HZ))
     /// used when configuring or reconfiguring the NVENC H.264 stream.
     pub fn set_refresh_hz(&self, hz: u32) {
@@ -317,6 +343,7 @@ mod lifecycle_tests {
             next_seq: AtomicU64::new(1),
             cursor,
             refresh_hz: Arc::new(AtomicU32::new(vvv_desktop::DEFAULT_REFRESH_HZ)),
+            audio: vvv_desktop::AudioHub::new(),
             stop: None,
             task: None,
             completion,
@@ -332,6 +359,7 @@ mod lifecycle_tests {
             next_seq: AtomicU64::new(1),
             cursor: watch::channel(DisplayUpdate::DefaultPointer).0,
             refresh_hz: Arc::new(AtomicU32::new(vvv_desktop::DEFAULT_REFRESH_HZ)),
+            audio: vvv_desktop::AudioHub::new(),
             stop: None,
             task: None,
             completion,
@@ -600,6 +628,7 @@ mod lifecycle_tests {
             false,
             Encoder::ClearCodec,
             Arc::new(AtomicU32::new(60)),
+            vvv_desktop::AudioHub::new(),
             Some(seat.clone()),
             "duplex-test",
         ));

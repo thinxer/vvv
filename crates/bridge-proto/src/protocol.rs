@@ -11,6 +11,7 @@ pub const HEADER_LEN: usize = 8;
 pub const PROTOCOL_VERSION: u16 = 1;
 pub const MAX_PAYLOAD_LEN: usize = 256 * 1024 * 1024;
 pub const MAX_INPUT_PAYLOAD: usize = 4096;
+pub const MAX_AUDIO_PAYLOAD: usize = 65_536;
 
 pub const TAG_IMPORT_DMABUF: u8 = 1;
 pub const IMPORT_FLAG_OPAQUE_OPTIMAL: u8 = 1;
@@ -22,6 +23,7 @@ pub const TAG_CURSOR_SHM: u8 = 6;
 pub const TAG_CURSOR_HIDE: u8 = 7;
 pub const TAG_SHM_FRAME: u8 = 8;
 pub const TAG_DISPLAY_CONFIG: u8 = 9;
+pub const TAG_AUDIO_PCM: u8 = 10;
 pub const TAG_INPUT: u8 = 16;
 pub const TAG_RESIZE: u8 = 17;
 
@@ -30,6 +32,8 @@ pub const TAG_RESIZE: u8 = 17;
 pub enum InputDevice {
     Keyboard = 0,
     Tablet = 1,
+    Mouse = 2,
+    Gamepad = 3,
 }
 
 impl InputDevice {
@@ -37,6 +41,8 @@ impl InputDevice {
         match flags {
             0 => Ok(Self::Keyboard),
             1 => Ok(Self::Tablet),
+            2 => Ok(Self::Mouse),
+            3 => Ok(Self::Gamepad),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("unknown input device flag {flags}"),
@@ -161,6 +167,15 @@ pub fn encode_display_config(width: u32, height: u32, dpi: u32, refresh_hz: u32)
     msg.bytes.extend_from_slice(&height.to_le_bytes());
     msg.bytes.extend_from_slice(&dpi.to_le_bytes());
     msg.bytes.extend_from_slice(&refresh_hz.to_le_bytes());
+    msg
+}
+
+pub fn encode_audio_pcm(sample_rate: u32, channels: u16, pcm: &[u8]) -> OutMsg {
+    let mut msg = OutMsg::new(TAG_AUDIO_PCM, 0, 8 + pcm.len(), None);
+    msg.bytes.extend_from_slice(&sample_rate.to_le_bytes());
+    msg.bytes.extend_from_slice(&channels.to_le_bytes());
+    msg.bytes.extend_from_slice(&0u16.to_le_bytes());
+    msg.bytes.extend_from_slice(pcm);
     msg
 }
 
@@ -462,6 +477,10 @@ pub fn read_frame(fd: BorrowedFd<'_>) -> io::Result<Option<(u8, u8, Vec<u8>, Opt
     Ok(Some((tag, flags, payload, attached)))
 }
 
+pub fn decode_u16(slice: &[u8]) -> u16 {
+    u16::from_le_bytes(slice[..2].try_into().unwrap())
+}
+
 pub fn decode_u32(slice: &[u8]) -> u32 {
     u32::from_le_bytes(slice[..4].try_into().unwrap())
 }
@@ -688,5 +707,19 @@ mod tests {
             decode_streamer_command(&OutMsg::<()>::new(99, 0, 0, None).bytes),
             DecodeFrame::Invalid(_)
         ));
+
+        for dev in [InputDevice::Mouse, InputDevice::Gamepad] {
+            let msg = encode_input(dev, &[2, 0, 0, 0, 5, 0, 0, 0]);
+            assert_eq!(
+                decode_streamer_command(&msg.bytes),
+                DecodeFrame::Complete {
+                    value: StreamerCommand::Input {
+                        device: dev,
+                        events: vec![2, 0, 0, 0, 5, 0, 0, 0],
+                    },
+                    consumed: HEADER_LEN + 8,
+                }
+            );
+        }
     }
 }
