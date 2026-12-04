@@ -71,6 +71,7 @@ pub const VIRTIO_GPU_FLAG_FENCE: u32 = 1 << 0;
 pub const VIRTIO_GPU_FLAG_INFO_RING_IDX: u32 = 1 << 1;
 
 // Blob constants (shared with venus-backend)
+pub const VIRTIO_GPU_BLOB_MEM_GUEST: u32 = venus_backend::BLOB_MEM_GUEST;
 pub const VIRTIO_GPU_BLOB_MEM_HOST3D: u32 = venus_backend::BLOB_MEM_HOST3D;
 pub const VIRTIO_GPU_BLOB_FLAG_USE_MAPPABLE: u32 = venus_backend::BLOB_FLAG_USE_MAPPABLE;
 pub const VIRTIO_GPU_BLOB_FLAG_USE_SHAREABLE: u32 = venus_backend::BLOB_FLAG_USE_SHAREABLE;

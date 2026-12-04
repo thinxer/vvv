@@ -42,8 +42,9 @@ struct TwoDResource {
 
 struct BlobResource {
     size: u64,
+    blob_mem: u32,
     // Heap-pinned so `res->iov` stored inside `virglrenderer` never moves or dangles.
-    _backing_iovecs: Box<[libc::iovec]>,
+    backing_iovecs: Box<[libc::iovec]>,
     shmem_offset: Option<u64>,
     scanout_meta: Option<DmabufInfo>,
     imported: Option<(u64, DmabufInfo)>,
@@ -734,7 +735,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
                 sink.destroy_dmabuf(buf_id);
             }
             self.backend.resource_unref(res_id);
-            // Drop `blob._backing_iovecs` AFTER `resource_unref`.
+            // Drop `blob.backing_iovecs` AFTER `resource_unref`.
         }
         GpuReply::NoData
     }
@@ -776,7 +777,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
                 {
                     return GpuReply::Err(VIRTIO_GPU_RESP_ERR_UNSPEC);
                 }
-                blob._backing_iovecs = iovs;
+                blob.backing_iovecs = iovs;
                 GpuReply::NoData
             }
         }
@@ -790,7 +791,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
             Resource::TwoD(r2d) => r2d.backing.clear(),
             Resource::Blob(blob) => {
                 self.backend.detach_backing(res_id);
-                blob._backing_iovecs = Box::new([]);
+                blob.backing_iovecs = Box::new([]);
             }
         }
         GpuReply::NoData
@@ -978,16 +979,24 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
                 let Some(info) = blob.scanout_meta else {
                     return Ok(());
                 };
-                if self.shm_fallback {
+                if blob.blob_mem == VIRTIO_GPU_BLOB_MEM_GUEST {
+                    let pixels = readback_iovecs_bgrx(&blob.backing_iovecs, &info)?;
+                    Action::Shm {
+                        w: info.width,
+                        h: info.height,
+                        pixels,
+                    }
+                } else if self.shm_fallback {
                     let pixels = self.readback_blob_bgrx(res_id, &info)?;
                     sink.frame_shm(0, info.width, info.height, pixels);
                     return Ok(());
-                }
-                match blob.imported {
-                    Some((buf_id, old_info)) if old_info == info => {
-                        Action::PresentExisting { buf_id }
+                } else {
+                    match blob.imported {
+                        Some((buf_id, old_info)) if old_info == info => {
+                            Action::PresentExisting { buf_id }
+                        }
+                        _ => Action::ImportAndPresent { info },
                     }
-                    _ => Action::ImportAndPresent { info },
                 }
             }
             None => return Err(VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID),
@@ -1018,6 +1027,11 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
     }
 
     fn readback_blob_bgrx(&mut self, res_id: u32, meta: &DmabufInfo) -> Result<Vec<u8>, u32> {
+        if let Some(Resource::Blob(blob)) = self.resources.get(&res_id)
+            && blob.blob_mem == VIRTIO_GPU_BLOB_MEM_GUEST
+        {
+            return readback_iovecs_bgrx(&blob.backing_iovecs, meta);
+        }
         let (fd_type, fd) = self
             .backend
             .export_blob(res_id)
@@ -1074,7 +1088,8 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
             cmd.resource_id,
             Resource::Blob(BlobResource {
                 size: cmd.size,
-                _backing_iovecs: iovs,
+                blob_mem: cmd.blob_mem,
+                backing_iovecs: iovs,
                 shmem_offset: None,
                 scanout_meta: None,
                 imported: None,
@@ -1249,16 +1264,24 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
                 pixels: r2d.pixels.clone(),
             },
             Some(Resource::Blob(blob)) => {
-                if self.shm_fallback {
+                if blob.blob_mem == VIRTIO_GPU_BLOB_MEM_GUEST {
+                    let pixels = readback_iovecs_bgrx(&blob.backing_iovecs, &cursor_info)?;
+                    CursorAction::Shm {
+                        w: 64,
+                        h: 64,
+                        pixels,
+                    }
+                } else if self.shm_fallback {
                     let pixels = self.readback_blob_bgrx(res_id, &cursor_info)?;
                     sink.cursor_shm(64, 64, &pixels, x, y);
                     return Ok(());
-                }
-                match blob.imported {
-                    Some((buf_id, old_info)) if old_info == cursor_info => {
-                        CursorAction::DmabufExisting(buf_id)
+                } else {
+                    match blob.imported {
+                        Some((buf_id, old_info)) if old_info == cursor_info => {
+                            CursorAction::DmabufExisting(buf_id)
+                        }
+                        _ => CursorAction::DmabufImport,
                     }
-                    _ => CursorAction::DmabufImport,
                 }
             }
             None => return Err(VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID),
@@ -1293,10 +1316,10 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
     pub(crate) fn detach_all_guest_backings(&mut self) {
         for (&res_id, res) in &mut self.resources {
             if let Resource::Blob(blob) = res
-                && !blob._backing_iovecs.is_empty()
+                && !blob.backing_iovecs.is_empty()
             {
                 self.backend.detach_backing(res_id);
-                blob._backing_iovecs = Box::new([]);
+                blob.backing_iovecs = Box::new([]);
             }
         }
     }
@@ -1426,27 +1449,102 @@ fn read_sg_bytes(sg: &[(u64, usize)], mem: &GuestMemory, mut skip: usize, mut ds
     dst.is_empty()
 }
 
-fn readback_fd_bgrx(fd: BorrowedFd<'_>, meta: &DmabufInfo) -> Result<Vec<u8>, u32> {
-    let w = usize::try_from(meta.width).map_err(|_| VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)?;
-    let h = usize::try_from(meta.height).map_err(|_| VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)?;
-    let stride = usize::try_from(meta.stride).map_err(|_| VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)?;
-    let offset = usize::try_from(meta.offset).map_err(|_| VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)?;
-    let row_bytes = w.checked_mul(4).ok_or(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)?;
-    if stride < row_bytes || w == 0 || h == 0 {
-        return Err(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER);
+struct ReadbackLayout {
+    h: usize,
+    stride: usize,
+    offset: usize,
+    row_bytes: usize,
+    need: usize,
+    swizzle_rb: bool,
+}
+
+impl ReadbackLayout {
+    fn from_meta(meta: &DmabufInfo) -> Result<Self, u32> {
+        let w = usize::try_from(meta.width).map_err(|_| VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)?;
+        let h = usize::try_from(meta.height).map_err(|_| VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)?;
+        let stride = usize::try_from(meta.stride).map_err(|_| VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)?;
+        let offset = usize::try_from(meta.offset).map_err(|_| VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)?;
+        let row_bytes = w.checked_mul(4).ok_or(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)?;
+        if stride < row_bytes || w == 0 || h == 0 {
+            return Err(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER);
+        }
+        let need = offset
+            .checked_add(
+                (h - 1)
+                    .checked_mul(stride)
+                    .ok_or(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)?,
+            )
+            .and_then(|v| v.checked_add(row_bytes))
+            .ok_or(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)?;
+        Ok(Self {
+            h,
+            stride,
+            offset,
+            row_bytes,
+            need,
+            swizzle_rb: matches!(meta.fourcc, FOURCC_AB24 | FOURCC_XB24),
+        })
     }
-    let need = offset
-        .checked_add((h - 1).checked_mul(stride).ok_or(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)?)
-        .and_then(|v| v.checked_add(row_bytes))
-        .ok_or(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER)?;
+}
+
+fn swizzle_row_rb(dst: &mut [u8]) {
+    for px in dst.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+}
+
+fn read_iovecs_bytes(iovecs: &[libc::iovec], mut skip: usize, mut dst: &mut [u8]) -> bool {
+    for iov in iovecs {
+        if dst.is_empty() {
+            return true;
+        }
+        if iov.iov_len == 0 {
+            continue;
+        }
+        if iov.iov_base.is_null() {
+            return false;
+        }
+        if skip >= iov.iov_len {
+            skip -= iov.iov_len;
+            continue;
+        }
+        let avail = iov.iov_len - skip;
+        let chunk = dst.len().min(avail);
+        // SAFETY: `iov_base..iov_base + iov_len` comes from `GuestMemory::gpa_to_ptr_mut`
+        // for a live guest memory region; `skip + chunk <= iov.iov_len`.
+        let src = unsafe { std::slice::from_raw_parts(iov.iov_base.cast::<u8>().add(skip), chunk) };
+        dst[..chunk].copy_from_slice(src);
+        dst = &mut dst[chunk..];
+        skip = 0;
+    }
+    dst.is_empty()
+}
+
+fn readback_iovecs_bgrx(iovecs: &[libc::iovec], meta: &DmabufInfo) -> Result<Vec<u8>, u32> {
+    let layout = ReadbackLayout::from_meta(meta)?;
+    let mut pixels = vec![0u8; layout.h * layout.row_bytes];
+    for y in 0..layout.h {
+        let dst = &mut pixels[y * layout.row_bytes..(y + 1) * layout.row_bytes];
+        if !read_iovecs_bytes(iovecs, layout.offset + y * layout.stride, dst) {
+            return Err(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER);
+        }
+        if layout.swizzle_rb {
+            swizzle_row_rb(dst);
+        }
+    }
+    Ok(pixels)
+}
+
+fn readback_fd_bgrx(fd: BorrowedFd<'_>, meta: &DmabufInfo) -> Result<Vec<u8>, u32> {
+    let layout = ReadbackLayout::from_meta(meta)?;
     let file_len = unsafe { libc::lseek(fd.as_raw_fd(), 0, libc::SEEK_END) };
-    if file_len < 0 || (file_len as usize) < need {
+    if file_len < 0 || (file_len as usize) < layout.need {
         return Err(VIRTIO_GPU_RESP_ERR_UNSPEC);
     }
     let map_ptr = unsafe {
         libc::mmap(
             ptr::null_mut(),
-            need,
+            layout.need,
             libc::PROT_READ,
             libc::MAP_SHARED,
             fd.as_raw_fd(),
@@ -1456,20 +1554,22 @@ fn readback_fd_bgrx(fd: BorrowedFd<'_>, meta: &DmabufInfo) -> Result<Vec<u8>, u3
     if map_ptr == libc::MAP_FAILED {
         return Err(VIRTIO_GPU_RESP_ERR_UNSPEC);
     }
-    let mut pixels = vec![0u8; h * row_bytes];
-    let swizzle_rb = matches!(meta.fourcc, FOURCC_AB24 | FOURCC_XB24);
-    for y in 0..h {
-        let src = unsafe { std::slice::from_raw_parts(map_ptr.cast::<u8>().add(offset + y * stride), row_bytes) };
-        let dst = &mut pixels[y * row_bytes..(y + 1) * row_bytes];
+    let mut pixels = vec![0u8; layout.h * layout.row_bytes];
+    for y in 0..layout.h {
+        let src = unsafe {
+            std::slice::from_raw_parts(
+                map_ptr.cast::<u8>().add(layout.offset + y * layout.stride),
+                layout.row_bytes,
+            )
+        };
+        let dst = &mut pixels[y * layout.row_bytes..(y + 1) * layout.row_bytes];
         dst.copy_from_slice(src);
-        if swizzle_rb {
-            for px in dst.chunks_exact_mut(4) {
-                px.swap(0, 2);
-            }
+        if layout.swizzle_rb {
+            swizzle_row_rb(dst);
         }
     }
     unsafe {
-        libc::munmap(map_ptr, need);
+        libc::munmap(map_ptr, layout.need);
     }
     Ok(pixels)
 }
@@ -1608,6 +1708,7 @@ mod tests {
         imports: Vec<(u64, DmabufInfo)>,
         dmabuf_frames: Vec<(u32, u64)>,
         cursor_shms: Vec<(u32, u32, i32, i32)>,
+        cursor_shm_pixels: Vec<Vec<u8>>,
         cursor_dmabufs: Vec<(u64, i32, i32)>,
         destroyed: Vec<u64>,
     }
@@ -1616,8 +1717,9 @@ mod tests {
         fn frame_shm(&mut self, display: u32, width: u32, height: u32, pixels: Vec<u8>) {
             self.shm_frames.push((display, width, height, pixels));
         }
-        fn cursor_shm(&mut self, width: u32, height: u32, _pixels: &[u8], x: i32, y: i32) {
+        fn cursor_shm(&mut self, width: u32, height: u32, pixels: &[u8], x: i32, y: i32) {
             self.cursor_shms.push((width, height, x, y));
+            self.cursor_shm_pixels.push(pixels.to_vec());
         }
         fn import_dmabuf(&mut self, id: u64, dmabuf: &DmabufInfo, _fd: BorrowedFd<'_>) -> io::Result<()> {
             self.imports.push((id, *dmabuf));
@@ -1739,7 +1841,8 @@ mod tests {
                 id,
                 Resource::Blob(BlobResource {
                     size: 4096,
-                    _backing_iovecs: Box::new([]),
+                    blob_mem: VIRTIO_GPU_BLOB_MEM_HOST3D,
+                    backing_iovecs: Box::new([]),
                     shmem_offset: None,
                     scanout_meta: None,
                     imported: None,
@@ -2393,5 +2496,164 @@ mod tests {
         );
         dev.reset_device(Some(&reqs), &mut sink);
         assert!(reqs.unmaps.lock().unwrap().contains(&(VIRTIO_GPU_SHM_ID_HOST_VISIBLE, 0x4000, 8192)));
+    }
+
+    #[test]
+    fn blob_mem_guest_scanout_reads_backing_iovecs_with_stride_offset_and_swizzle() {
+        let fd = make_memfd(65536);
+        let mem = GuestMemory::from_mmap_regions(&[(0x1000_0000, 65536, 0x7f00_0000_0000, 0, fd.as_fd())])
+            .unwrap();
+        let mut dev = VirtioGpuDevice::new(MockBackend::new(), false);
+        let mut sink = TestSink::default();
+
+        // Populate a 2x2 R8G8B8A8 scanout across two split guest-RAM iovecs with offset=4 and stride=12.
+        // Layout: 4-byte skip + row 0 (8 px + 4 pad) = 16 bytes; row 1 (8 px + 4 pad) = 12 bytes -> 28 bytes total.
+        // Split at 18 bytes across GPA 0x1000_2000 (len 18) and GPA 0x1000_4000 (len 14).
+        let part1 = mem.gpa_to_ptr_mut(0x1000_2000, 18).unwrap();
+        let part2 = mem.gpa_to_ptr_mut(0x1000_4000, 14).unwrap();
+        let raw = [
+            0xaa, 0xaa, 0xaa, 0xaa, // offset = 4
+            0x11, 0x22, 0x33, 0xff, // (0, 0) RGBA
+            0x44, 0x55, 0x66, 0xff, // (1, 0) RGBA
+            0xbb, 0xbb, 0xbb, 0xbb, // stride padding
+            0x77, 0x88, 0x99, 0xee, // (0, 1) RGBA (crosses split boundary!)
+            0x10, 0x20, 0x30, 0xdd, // (1, 1) RGBA
+            0xcc, 0xcc, 0xcc, 0xcc, // tail padding
+        ];
+        unsafe {
+            ptr::copy_nonoverlapping(raw[..18].as_ptr(), part1, 18);
+            ptr::copy_nonoverlapping(raw[18..].as_ptr(), part2, raw.len() - 18);
+        }
+
+        let iovs = vec![
+            libc::iovec {
+                iov_base: part1.cast(),
+                iov_len: 18,
+            },
+            libc::iovec {
+                iov_base: part2.cast(),
+                iov_len: 14,
+            },
+        ]
+        .into_boxed_slice();
+        dev.resources.insert(
+            77,
+            Resource::Blob(BlobResource {
+                size: 32,
+                blob_mem: VIRTIO_GPU_BLOB_MEM_GUEST,
+                backing_iovecs: iovs,
+                shmem_offset: None,
+                scanout_meta: None,
+                imported: None,
+            }),
+        );
+        assert_eq!(
+            dev.cmd_set_scanout_blob(
+                &VirtioGpuSetScanoutBlob {
+                    hdr: Default::default(),
+                    r: VirtioGpuRect {
+                        x: 0,
+                        y: 0,
+                        width: 2,
+                        height: 2,
+                    },
+                    scanout_id: 0,
+                    resource_id: 77,
+                    width: 2,
+                    height: 2,
+                    format: VIRTIO_GPU_FORMAT_R8G8B8A8_UNORM,
+                    padding: 0,
+                    strides: [12, 0, 0, 0],
+                    offsets: [4, 0, 0, 0],
+                },
+                &mut sink,
+            )
+            .resp_type(),
+            VIRTIO_GPU_RESP_OK_NODATA
+        );
+        assert_eq!(
+            dev.cmd_flush(
+                &VirtioGpuResourceFlush {
+                    hdr: Default::default(),
+                    r: Default::default(),
+                    resource_id: 77,
+                    padding: 0,
+                },
+                &mut sink,
+            )
+            .resp_type(),
+            VIRTIO_GPU_RESP_OK_NODATA
+        );
+        assert!(sink.imports.is_empty());
+        assert_eq!(sink.shm_frames.len(), 1);
+        assert_eq!(sink.shm_frames[0].0, 0);
+        assert_eq!((sink.shm_frames[0].1, sink.shm_frames[0].2), (2, 2));
+        assert_eq!(
+            sink.shm_frames[0].3,
+            vec![
+                0x33, 0x22, 0x11, 0xff, // swizzled BGRA (0, 0)
+                0x66, 0x55, 0x44, 0xff, // swizzled BGRA (1, 0)
+                0x99, 0x88, 0x77, 0xee, // swizzled BGRA (0, 1)
+                0x30, 0x20, 0x10, 0xdd, // swizzled BGRA (1, 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn blob_mem_guest_cursor_reads_backing_iovecs() {
+        let fd = make_memfd(65536);
+        let mem = GuestMemory::from_mmap_regions(&[(0x1000_0000, 65536, 0x7f00_0000_0000, 0, fd.as_fd())])
+            .unwrap();
+        let mut dev = VirtioGpuDevice::new(MockBackend::new(), false);
+        let mut sink = TestSink::default();
+
+        let cursor_bytes = 64 * 64 * 4;
+        let ptr = mem.gpa_to_ptr_mut(0x1000_2000, cursor_bytes).unwrap();
+        let mut expected = vec![0u8; cursor_bytes];
+        expected[0..4].copy_from_slice(&[0x01, 0x02, 0x03, 0x80]);
+        expected[cursor_bytes - 4..].copy_from_slice(&[0xfe, 0xed, 0xfa, 0xce]);
+        unsafe {
+            ptr::copy_nonoverlapping(expected.as_ptr(), ptr, cursor_bytes);
+        }
+
+        let iovs = vec![libc::iovec {
+            iov_base: ptr.cast(),
+            iov_len: cursor_bytes,
+        }]
+        .into_boxed_slice();
+        dev.resources.insert(
+            88,
+            Resource::Blob(BlobResource {
+                size: cursor_bytes as u64,
+                blob_mem: VIRTIO_GPU_BLOB_MEM_GUEST,
+                backing_iovecs: iovs,
+                shmem_offset: None,
+                scanout_meta: None,
+                imported: None,
+            }),
+        );
+        assert_eq!(
+            dev.cmd_update_cursor(
+                &VirtioGpuUpdateCursor {
+                    hdr: Default::default(),
+                    pos: VirtioGpuCursorPos {
+                        scanout_id: 0,
+                        x: 19,
+                        y: 23,
+                        padding: 0,
+                    },
+                    resource_id: 88,
+                    hot_x: 1,
+                    hot_y: 2,
+                    padding: 0,
+                },
+                &mut sink,
+            )
+            .resp_type(),
+            VIRTIO_GPU_RESP_OK_NODATA
+        );
+        assert!(sink.cursor_dmabufs.is_empty());
+        assert_eq!(sink.cursor_shms.last().copied(), Some((64, 64, 19, 23)));
+        assert_eq!(sink.cursor_shm_pixels.last().unwrap(), &expected);
     }
 }

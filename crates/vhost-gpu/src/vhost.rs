@@ -478,7 +478,7 @@ pub struct VhostReply {
 pub struct VhostState<S = UnixStream> {
     pub stream: S,
     pub mem: GuestMemory,
-    pub queues: [SplitVring; NUM_QUEUES],
+    pub queues: Vec<SplitVring>,
     pub acked_features: u64,
     pub protocol_features: u64,
     pub backend_req: Option<BackendReqClient>,
@@ -487,10 +487,14 @@ pub struct VhostState<S = UnixStream> {
 
 impl VhostState<()> {
     pub fn in_memory() -> Self {
+        Self::in_memory_with_queues(NUM_QUEUES)
+    }
+
+    pub fn in_memory_with_queues(num_queues: usize) -> Self {
         Self {
             stream: (),
             mem: GuestMemory::default(),
-            queues: [SplitVring::default(), SplitVring::default()],
+            queues: (0..num_queues).map(|_| SplitVring::default()).collect(),
             acked_features: 0,
             protocol_features: 0,
             backend_req: None,
@@ -712,7 +716,7 @@ impl<S> VhostState<S> {
         }
     }
 
-    pub(crate) fn dispatch_message(
+    pub fn dispatch_message(
         &mut self,
         hdr: &VhostUserMsgHeader,
         payload: &[u8],
@@ -745,11 +749,15 @@ impl<S> VhostState<S> {
 
 impl VhostState<UnixStream> {
     pub fn new(stream: UnixStream) -> io::Result<Self> {
+        Self::new_with_queues(stream, NUM_QUEUES)
+    }
+
+    pub fn new_with_queues(stream: UnixStream, num_queues: usize) -> io::Result<Self> {
         stream.set_nonblocking(true)?;
         Ok(Self {
             stream,
             mem: GuestMemory::default(),
-            queues: [SplitVring::default(), SplitVring::default()],
+            queues: (0..num_queues).map(|_| SplitVring::default()).collect(),
             acked_features: 0,
             protocol_features: 0,
             backend_req: None,
