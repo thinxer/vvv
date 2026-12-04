@@ -10,6 +10,7 @@
 /bin/busybox modprobe virtio_input
 /bin/busybox modprobe evdev
 /bin/busybox modprobe virtio_net
+/bin/busybox modprobe virtio_snd
 /bin/busybox modprobe af_packet
 /bin/busybox modprobe fuse
 /bin/busybox modprobe overlay

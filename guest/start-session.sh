@@ -191,7 +191,7 @@ for _ in $(seq 1 100); do
         echo "vvv-bridge exited before binding session sockets" >&2
         exit 1
     fi
-    if [[ -S "$state/gpu.sock" && -S "$state/mouse.sock" && -S "$state/keyboard.sock" && -S "$state/streamer.sock" ]]; then
+    if [[ -S "$state/gpu.sock" && -S "$state/snd.sock" && -S "$state/mouse.sock" && -S "$state/mouse-rel.sock" && -S "$state/gamepad.sock" && -S "$state/keyboard.sock" && -S "$state/streamer.sock" ]]; then
         ready=1
         break
     fi
@@ -218,13 +218,54 @@ else
             ;;
     esac
 fi
-export CROSVM_VHOST_GPU_SOCK="$state/gpu.sock" CROSVM_MOUSE_SOCK="$state/mouse.sock" CROSVM_KEYBOARD_SOCK="$state/keyboard.sock"
+export CROSVM_VHOST_GPU_SOCK="$state/gpu.sock" CROSVM_MOUSE_SOCK="$state/mouse.sock" CROSVM_MOUSE_REL_SOCK="$state/mouse-rel.sock" CROSVM_KEYBOARD_SOCK="$state/keyboard.sock"
+if [[ "${VVV_AUDIO:-1}" != "0" ]]; then
+    export CROSVM_VHOST_SND_SOCK="$state/snd.sock"
+else
+    unset CROSVM_VHOST_SND_SOCK
+fi
+if [[ "${VVV_GAMEPAD:-1}" != "0" ]]; then
+    export CROSVM_GAMEPAD_SOCK="$state/gamepad.sock"
+else
+    unset CROSVM_GAMEPAD_SOCK
+fi
 if [[ "$net_enabled" -eq 1 ]]; then
     export CROSVM_VHOST_NET_SOCK="$state/net.sock"
 else
     unset CROSVM_VHOST_NET_SOCK
 fi
 export CROSVM_CPUS="${CROSVM_CPUS:-8}" CROSVM_MEM="${CROSVM_MEM:-16384}"
+
+# Pin crosvm to homogeneous Cortex-X925 cores (MIDR part 0xd85) on heterogeneous
+# hosts like NVIDIA GB10 when homogeneous pinning is requested or vCPUs fit on X925s.
+vvv_auto_cpu_affinity() {
+    if [[ -n "${CROSVM_CPU_AFFINITY+x}" ]]; then
+        return 0
+    fi
+    local x925_cpus=()
+    local other_cpus=0
+    local midr_path cpu_dir cpu_idx midr_val part_num x925_sorted
+    for midr_path in /sys/devices/system/cpu/cpu[0-9]*/regs/identification/midr_el1; do
+        [[ -r "$midr_path" ]] || continue
+        cpu_dir=${midr_path%/regs/identification/midr_el1}
+        cpu_idx=${cpu_dir##*/cpu}
+        midr_val=$(<"$midr_path")
+        part_num=$(( (midr_val >> 4) & 0xfff ))
+        if (( part_num == 0xd85 )); then
+            x925_cpus+=("$cpu_idx")
+        else
+            other_cpus=$((other_cpus + 1))
+        fi
+    done
+    if (( ${#x925_cpus[@]} > 0 && other_cpus > 0 )); then
+        if [[ "${VVV_HOMOGENEOUS_CPUS:-0}" == "1" ]] || (( CROSVM_CPUS <= ${#x925_cpus[@]} )); then
+            IFS=$'\n' read -r -d '' -a x925_sorted < <(printf '%s\n' "${x925_cpus[@]}" | sort -n && printf '\0') || true
+            CROSVM_CPU_AFFINITY=$(IFS=,; printf '%s' "${x925_sorted[*]}")
+            export CROSVM_CPU_AFFINITY
+        fi
+    fi
+}
+vvv_auto_cpu_affinity
 
 if [[ ! -w /dev/kvm ]]; then
     sg kvm -c 'exec guest/run-crosvm.sh' 9>&- &

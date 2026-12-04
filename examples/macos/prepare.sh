@@ -25,29 +25,8 @@ if [[ ! -e "$state/macos-host.img" ]]; then
     trap - EXIT
 fi
 
-# Pin crosvm to homogeneous Cortex-X925 cores (MIDR part 0xd85) on heterogeneous
-# hosts like NVIDIA GB10 so KVM vCPUs never straddle A725/X925 microarchitectures.
-if [[ -z "${CROSVM_CPU_AFFINITY+x}" ]]; then
-    x925_cpus=()
-    other_cpus=0
-    for midr_path in /sys/devices/system/cpu/cpu[0-9]*/regs/identification/midr_el1; do
-        [[ -r "$midr_path" ]] || continue
-        cpu_dir=${midr_path%/regs/identification/midr_el1}
-        cpu_idx=${cpu_dir##*/cpu}
-        midr_val=$(<"$midr_path")
-        part_num=$(( (midr_val >> 4) & 0xfff ))
-        if (( part_num == 0xd85 )); then
-            x925_cpus+=("$cpu_idx")
-        else
-            other_cpus=$((other_cpus + 1))
-        fi
-    done
-    if (( ${#x925_cpus[@]} > 0 && other_cpus > 0 )); then
-        IFS=$'\n' read -r -d '' -a x925_sorted < <(printf '%s\n' "${x925_cpus[@]}" | sort -n && printf '\0') || true
-        CROSVM_CPU_AFFINITY=$(IFS=,; printf '%s' "${x925_sorted[*]}")
-        export CROSVM_CPU_AFFINITY
-    fi
-fi
+# Pin crosvm to homogeneous Cortex-X925 cores on heterogeneous hosts (handled in guest/start-session.sh).
+export VVV_HOMOGENEOUS_CPUS="${VVV_HOMOGENEOUS_CPUS:-1}"
 
 # Attach optional user-supplied macOS 27 disk as /dev/vdb.
 macos_disk="${MACOS_DISK:-}"
