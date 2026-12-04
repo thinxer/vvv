@@ -11,7 +11,6 @@ from collections import defaultdict
 from pathlib import Path
 
 import av
-from Crypto.Cipher import AES
 from isharescreen.proxy.media.nalu import reassemble_group
 from isharescreen.proxy.protocol.offers import create_offers
 from isharescreen.proxy.protocol.srtp import SRTCPEncryptor, SRTPDecryptor
@@ -34,21 +33,138 @@ def field(stream, size):
     return read(stream, int.from_bytes(read(stream, size), "big"))
 
 
+def _sha512(*parts):
+    h = hashlib.sha512()
+    for part in parts:
+        h.update(part)
+    return h.digest()
+
+
+def _srp_pack(fields):
+    body = bytearray()
+    for kind, val in fields:
+        if kind == "c":
+            body.append(val)
+        elif kind == "o":
+            assert len(val) <= 255
+            body.append(len(val))
+            body.extend(val)
+        elif kind in ("m", "s"):
+            raw = val.encode("utf-8") if kind == "s" else val
+            body.extend(struct.pack(">H", len(raw)))
+            body.extend(raw)
+        elif kind == "u":
+            body.extend(struct.pack(">I", val))
+        elif kind == "q":
+            body.extend(struct.pack(">Q", val))
+        else:
+            raise ValueError(f"unknown SRP field kind {kind!r}")
+    return struct.pack(">I", len(body)) + bytes(body)
+
+
+class _SrpReader:
+    def __init__(self, buf):
+        assert len(buf) >= 4
+        inner_len = struct.unpack_from(">I", buf, 0)[0]
+        assert inner_len == len(buf) - 4
+        self.buf = memoryview(buf)[4:]
+
+    def _take(self, n):
+        assert len(self.buf) >= n
+        head = bytes(self.buf[:n])
+        self.buf = self.buf[n:]
+        return head
+
+    def c(self):
+        return self._take(1)[0]
+
+    def o(self):
+        return self._take(self.c())
+
+    def m(self):
+        return self._take(struct.unpack(">H", self._take(2))[0])
+
+    def s(self):
+        return self.m().decode("utf-8")
+
+    def u(self):
+        return struct.unpack(">I", self._take(4))[0]
+
+    def q(self):
+        return struct.unpack(">Q", self._take(8))[0]
+
+    def finish(self):
+        assert len(self.buf) == 0
+
+
+def _srp_write_msg(sock, fields):
+    packed = _srp_pack(fields)
+    sock.sendall(struct.pack(">I", len(packed)) + packed)
+
+
+def _srp_read_msg(stream):
+    buf = field(stream, 4)
+    if len(buf) == 1:
+        raise RuntimeError(f"SRP authentication rejected ({buf[0]})")
+    return _SrpReader(buf)
+
+
 def login(sock, stream):
     banner = read(stream, 12)
     assert banner == b"RFB 003.889\n"
     sock.sendall(banner)
-    assert field(stream, 1) == bytes([30])
-    sock.sendall(bytes([30]))
-    generator, size = struct.unpack(">HH", read(stream, 4))
-    prime = int.from_bytes(read(stream, size), "big")
-    public = int.from_bytes(read(stream, size), "big")
-    private = secrets.randbits(256)
-    shared = pow(public, private, prime).to_bytes(size, "big")
-    key = hashlib.md5(shared).digest()
-    credentials = b"".join(secrets.token_hex(12).encode().ljust(64, b"\0") for _ in range(2))
-    sock.sendall(AES.new(key, AES.MODE_ECB).encrypt(credentials)
-                 + pow(generator, private, prime).to_bytes(size, "big"))
+    assert 36 in field(stream, 1)
+    sock.sendall(bytes([36]))
+
+    _srp_write_msg(sock, [("s", ""), ("s", "user"), ("s", ""), ("o", b"")])
+
+    r = _srp_read_msg(stream)
+    assert r.c() == 0
+    n_bytes = r.m()
+    g_bytes = r.m()
+    salt = r.o()
+    b_bytes = r.m()
+    iterations = r.q()
+    _server_options = r.s()
+    r.finish()
+
+    n_len = len(n_bytes)
+    n_int = int.from_bytes(n_bytes, "big")
+    g_int = int.from_bytes(g_bytes, "big")
+    b_int = int.from_bytes(b_bytes, "big")
+
+    a_int = int.from_bytes(secrets.token_bytes(64), "big")
+    a_pub = pow(g_int, a_int, n_int)
+    a_pub_bytes = a_pub.to_bytes(max(1, (a_pub.bit_length() + 7) // 8), "big")
+    pa = a_pub.to_bytes(n_len, "big")
+    pb = b_int.to_bytes(n_len, "big")
+    pg = g_int.to_bytes(n_len, "big")
+
+    dk = hashlib.pbkdf2_hmac("sha512", b"pass", salt, iterations, dklen=128)
+    x = int.from_bytes(_sha512(salt, _sha512(b":", dk)), "big")
+    k = int.from_bytes(_sha512(n_bytes, pg), "big")
+    u = int.from_bytes(_sha512(pa, pb), "big")
+    gx = (k * pow(g_int, x, n_int)) % n_int
+    s_int = pow((b_int - gx) % n_int, a_int + u * x, n_int)
+    key = _sha512(s_int.to_bytes(n_len, "big"))
+
+    hng = bytes(x ^ y for x, y in zip(_sha512(n_bytes), _sha512(pg)))
+    m1 = _sha512(hng, _sha512(b""), salt, pa, pb, key)
+
+    _srp_write_msg(
+        sock,
+        [("m", a_pub_bytes), ("o", m1), ("s", "mda=SHA-512"), ("o", secrets.token_bytes(16))],
+    )
+
+    r = _srp_read_msg(stream)
+    m2 = r.o()
+    siv = r.o()
+    _opts = r.s()
+    _flags = r.u()
+    r.finish()
+    assert len(siv) == 16
+    assert m2 == _sha512(pa, m1, key)
+
     assert read(stream, 4) == bytes(4)
     sock.sendall(b"\x81")
     read(stream, 20)

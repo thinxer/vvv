@@ -259,6 +259,14 @@ where
     r.finish()?;
     debug!(a_len = a.len(), m1_len = m1.len(), %options, civ_len = civ.len(), "SRP step 3");
 
+    if let Some(layer) = requested_security_layer(&options) {
+        stream.write_all(&[0, 0, 0, 1, 0]).await?;
+        stream.flush().await?;
+        bail!(
+            "client requested unsupported SRP security layer {layer:?} (options={options:?}); plain TCP mode requires auth-only SRP"
+        );
+    }
+
     let result = server.verify(&a, &m1).and_then(|v| {
         ensure!(known, "unknown user");
         Ok(v)
@@ -282,6 +290,15 @@ where
     write_srp_message(stream, &reply).await?;
     debug!("sent SRP M2");
     Ok((username, srp::rfb_session_key(&verified.key)))
+}
+
+fn requested_security_layer(options: &str) -> Option<&str> {
+    options.split(',').map(str::trim).find(|opt| {
+        opt.starts_with("conf+int=")
+            || opt.starts_with("conf=")
+            || opt.starts_with("int=")
+            || opt.starts_with("cipher=")
+    })
 }
 
 async fn fail<S: AsyncWrite + Unpin>(stream: &mut S, reason: &str) -> Result<()> {
@@ -670,5 +687,65 @@ pub(crate) mod tests {
             };
             assert!(format!("{err:#}").contains("is 0 mod N"), "{err:#}");
         }
+    }
+
+    #[tokio::test]
+    async fn srp_rejects_requested_security_layer() {
+        let (mut client, mut server) = tokio::io::duplex(4096);
+        let auth = both_config();
+        let srv = tokio::spawn(async move {
+            run(
+                &mut server,
+                &auth,
+                640,
+                480,
+                &PixelFormat::NATIVE,
+                "test",
+                BASE_CLIENT_MESSAGES,
+            )
+            .await
+        });
+        client.read_exact(&mut [0u8; 12]).await.unwrap();
+        client.write_all(b"RFB 003.889\n").await.unwrap();
+        client.read_exact(&mut [0u8; 3]).await.unwrap();
+        let step1 = BufWriter::default().s("").s("wes").s("").o(&[]).finish();
+        client.write_u8(SECURITY_SRP).await.unwrap();
+        client.write_u32(step1.len() as u32).await.unwrap();
+        client.write_all(&step1).await.unwrap();
+
+        let len = client.read_u32().await.unwrap() as usize;
+        let mut buf = vec![0u8; len];
+        client.read_exact(&mut buf).await.unwrap();
+        let mut r = BufReader::new(&buf).unwrap();
+        let _c = r.c().unwrap();
+        let _n = r.m().unwrap();
+        let _g = r.m().unwrap();
+        let salt = r.o().unwrap().to_vec();
+        let b_pub = BigUint::from_bytes_be(r.m().unwrap());
+        let iterations = r.q().unwrap() as u32;
+        let _opts = r.s().unwrap();
+        r.finish().unwrap();
+
+        let c = SrpClient::new();
+        let dk = srp::derive_dk(b"pw", &salt, iterations);
+        let (m1, _) = c.respond(&salt, &dk, &b_pub);
+        let step3 = BufWriter::default()
+            .m(&c.public)
+            .o(&m1)
+            .s("mda=SHA-512,conf+int=ChaCha20-Poly1305")
+            .o(&[7; 16])
+            .finish();
+        client.write_u32(step3.len() as u32).await.unwrap();
+        client.write_all(&step3).await.unwrap();
+
+        assert_eq!(client.read_u32().await.unwrap(), 1);
+        assert_eq!(client.read_u8().await.unwrap(), 0);
+        let Err(err) = srv.await.unwrap() else {
+            panic!("security layer request unexpectedly accepted");
+        };
+        assert!(
+            format!("{err:#}").contains("unsupported SRP security layer"),
+            "{err:#}"
+        );
     }
 }

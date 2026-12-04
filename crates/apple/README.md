@@ -9,7 +9,7 @@ Build with `./build.sh`. Start the receiver and guest in separate terminals. Rep
 ./target/debug/vvv guest --session mac --example kde
 ```
 
-Open `vnc://192.0.2.10:5990` in Screen Sharing and select **High Performance**. For password verification, run `vvv set-password --session mac -- --user vvv` and omit `--dev-login` when serving. TCP 5990 carries session control. UDP 5992 and 5994 carry video and audio. Session files live under `.local/sessions/mac`.
+Open `vnc://192.0.2.10:5990` in Screen Sharing and select **High Performance**. With `--dev-login`, the receiver offers SRP (`36`) with DH (`30`) fallback using `user` / `pass`; for custom credentials, run `vvv set-password --session mac -- --user vvv` and omit `--dev-login` when serving. TCP 5990 carries session control. UDP 5992 and 5994 carry video and audio. Session files live under `.local/sessions/mac`.
 
 The Rust receiver connects to `vvv-bridge` (`streamer.sock`) to receive guest DMA-BUF scanouts (or SHM frames when `--shm` is passed explicitly), sends display resize and virtio-input requests back through the bridge, and encodes HEVC through the NVIDIA driver. Audio is a 48 kHz stereo AAC-ELD silence track. Each 10 ms packet carries the same 160-byte reference access unit with a fresh RTP sequence number, timestamp and authentication tag.
 

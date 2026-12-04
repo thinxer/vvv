@@ -32,7 +32,7 @@ pub struct ServerConfig {
     /// SRP verifier created with vvv-combined set-password.
     #[arg(long, conflicts_with = "dev_login")]
     pub srp_file: Option<PathBuf>,
-    /// Development receiver: accept any viewer credentials using Apple DH login.
+    /// Development receiver: accept fixed credentials (`user` / `pass`) via Apple SRP (36) or DH (30).
     #[arg(long)]
     pub dev_login: bool,
     #[arg(long, default_value_t = DEFAULT_LISTEN)]

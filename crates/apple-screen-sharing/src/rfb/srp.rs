@@ -209,6 +209,7 @@ impl Server {
             &a % &self.n != BigUint::ZERO,
             "client SRP public key A is 0 mod N"
         );
+        ensure!(a < self.n, "client SRP public key A exceeds modulus N");
         let (pa, pb) = (pad(&a), pad(&self.public));
         let u = BigUint::from_bytes_be(&h(&[&pa, &pb]));
         ensure!(u != BigUint::ZERO, "SRP u is 0");
@@ -408,6 +409,19 @@ pub(crate) mod tests {
         let server = Server::new(&record(b"salt", b"pw"));
         assert!(server.verify(&modulus().to_bytes_be(), &[0; 64]).is_err());
         assert!(server.verify(&[0], &[0; 64]).is_err());
+    }
+
+    #[test]
+    fn rejects_a_exceeding_modulus() {
+        let server = Server::new(&record(b"salt", b"pw"));
+        let err = server
+            .verify(&(&modulus() + 1u32).to_bytes_be(), &[0; 64])
+            .err()
+            .expect("A > N should be rejected");
+        assert!(
+            err.to_string().contains("exceeds modulus N"),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]

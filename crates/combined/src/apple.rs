@@ -5,11 +5,18 @@ mod view;
 use crate::{Screen, ServerConfig, cursor, input, resize::GuestDisplay, virtio_input::VirtioInput};
 use anyhow::{Context, Result, ensure};
 use apple_screen_sharing::{
-    rfb::{AuthConfig, Config, srp::VerifierRecord},
+    auth::StaticPassword,
+    rfb::{
+        AuthConfig, Config,
+        srp::{DEFAULT_ITERATIONS, VerifierRecord},
+    },
     server::ExternalScreen,
 };
 use cuda_scanout::buffer::DmabufBuffer;
 use std::sync::Arc;
+
+const DEV_LOGIN_USER: &str = "user";
+const DEV_LOGIN_PASS: &str = "pass";
 
 pub(super) fn auth(args: &ServerConfig) -> Result<AuthConfig> {
     ensure!(
@@ -22,14 +29,25 @@ pub(super) fn auth(args: &ServerConfig) -> Result<AuthConfig> {
     );
     Ok(match &args.srp_file {
         Some(path) => AuthConfig {
-            srp: Some(VerifierRecord::load(&path)?),
+            srp: Some(VerifierRecord::load(path)?),
             dh: None,
         },
         None => {
-            tracing::info!("development login enabled: accepting any viewer credentials");
+            tracing::info!(
+                user = DEV_LOGIN_USER,
+                password = DEV_LOGIN_PASS,
+                "development login enabled (Apple SRP type 36 with DH type 30 fallback)"
+            );
             AuthConfig {
-                srp: None,
-                dh: Some(Arc::new(DevelopmentLogin)),
+                srp: Some(VerifierRecord::generate(
+                    DEV_LOGIN_USER,
+                    DEV_LOGIN_PASS.as_bytes(),
+                    DEFAULT_ITERATIONS,
+                )),
+                dh: Some(Arc::new(StaticPassword::new(
+                    DEV_LOGIN_USER,
+                    DEV_LOGIN_PASS.as_bytes(),
+                ))),
             }
         }
     })
@@ -88,13 +106,6 @@ pub(super) fn configure(
     view::configure_apple_seat(&mut cfg, display.clone(), seat);
     cfg.display = Some(display);
     Ok(cfg)
-}
-struct DevelopmentLogin;
-
-impl apple_screen_sharing::auth::Authenticator for DevelopmentLogin {
-    fn verify(&self, _username: &str, _password: &[u8]) -> bool {
-        true
-    }
 }
 
 impl Screen {
@@ -199,5 +210,50 @@ impl DisplayControl for GuestDisplay {
             *self.screen.preferred_layout.lock().unwrap() = None;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use apple_screen_sharing::rfb::{
+        handshake::{SECURITY_DH, SECURITY_SRP},
+        srp,
+    };
+
+    fn pad_verifier(bytes: &[u8]) -> Vec<u8> {
+        let mut out = vec![0u8; srp::N_LEN];
+        out[srp::N_LEN - bytes.len()..].copy_from_slice(bytes);
+        out
+    }
+
+    #[test]
+    fn dev_login_uses_srp_type_36_with_dh_fallback() {
+        let mut cfg = ServerConfig::new("unused.sock".into());
+        cfg.dev_login = true;
+        let auth_cfg = auth(&cfg).unwrap();
+
+        assert_eq!(auth_cfg.security_types(), vec![SECURITY_SRP, SECURITY_DH]);
+
+        let rec = auth_cfg.srp.as_ref().expect("SRP verifier record");
+        assert_eq!(rec.username, "user");
+        assert_eq!(rec.iterations, DEFAULT_ITERATIONS);
+
+        let dk = srp::derive_dk(b"pass", &rec.salt, rec.iterations);
+        assert_eq!(
+            rec.verifier,
+            pad_verifier(&srp::verifier(&rec.salt, &dk).to_bytes_be())
+        );
+
+        let bad_dk = srp::derive_dk(b"wrong", &rec.salt, rec.iterations);
+        assert_ne!(
+            rec.verifier,
+            pad_verifier(&srp::verifier(&rec.salt, &bad_dk).to_bytes_be())
+        );
+
+        let dh = auth_cfg.dh.as_ref().expect("DH fallback authenticator");
+        assert!(dh.verify("user", b"pass"));
+        assert!(!dh.verify("user", b"wrong"));
+        assert!(!dh.verify("other", b"pass"));
     }
 }
