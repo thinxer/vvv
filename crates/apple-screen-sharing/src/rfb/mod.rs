@@ -36,7 +36,7 @@ pub struct Config {
     pub auth: AuthConfig,
     pub clipboard: Option<Arc<dyn clipboard::Clipboard>>,
     pub hp: Option<Arc<dyn media::HpBackend>>,
-    /// Apple in-band stream encryption (encoding 1103). Unverified against the real client.
+    /// Apple in-band stream encryption (msg 18 / encoding 1103). Enabled by default.
     pub stream_encryption: bool,
     pub device_info: Option<DeviceInfo>,
     /// Creates the framebuffer source for each session. Defaults to a test pattern.
@@ -86,7 +86,7 @@ impl Config {
             auth,
             clipboard: None,
             hp: None,
-            stream_encryption: false,
+            stream_encryption: true,
             device_info: None,
             display: None,
             input: None,
@@ -202,6 +202,11 @@ mod tests {
     #[test]
     fn bitmap_only_advertises_configured_features() {
         let mut cfg = Config::new("t", 10, 10, AuthConfig::default());
+        assert_eq!(
+            cfg.server_cmds(std::net::Ipv4Addr::LOCALHOST.into()),
+            [0, 2, 3, 4, 5, 6, 9, 18, 33]
+        );
+        cfg.stream_encryption = false;
         assert_eq!(
             cfg.server_cmds(std::net::Ipv4Addr::LOCALHOST.into()),
             [0, 2, 3, 4, 5, 6, 9, 33]

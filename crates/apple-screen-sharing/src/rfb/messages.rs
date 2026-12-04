@@ -1,6 +1,7 @@
 use anyhow::{Result, bail, ensure};
+use tracing::{debug, info};
 
-use super::crypt::RecordReader;
+use super::crypt::{MAX_RECORD_LEN, RecordReader};
 use super::pixel::PixelFormat;
 
 const MAX_CUT_TEXT: usize = 16 << 20;
@@ -502,6 +503,12 @@ pub fn decode(buf: &[u8]) -> Result<DecodeResult> {
     Ok(DecodeResult::Message { msg, consumed })
 }
 
+const PLAINTEXT_SET_ENCRYPTION_ACK: [u8; 8] = [18, 0, 0, 2, 0, 1, 0, 0];
+
+fn valid_record_len(len: usize) -> bool {
+    len >= 32 && len.is_multiple_of(16) && len <= MAX_RECORD_LEN
+}
+
 /// Incremental sans-IO RFB inbound frame decoder, including mid-stream CBC decryption switchover.
 #[derive(Default)]
 pub struct InboundFramer {
@@ -509,6 +516,7 @@ pub struct InboundFramer {
     plain: Vec<u8>,
     pending_keys: Option<([u8; 16], [u8; 16])>,
     decrypt: Option<RecordReader>,
+    awaiting_late_cmd2: bool,
 }
 
 impl InboundFramer {
@@ -520,32 +528,110 @@ impl InboundFramer {
         self.pending_keys = Some((key, iv));
     }
 
+    pub fn is_encrypted(&self) -> bool {
+        self.decrypt.is_some()
+    }
+
     pub fn has_buffered_bytes(&self) -> bool {
         !self.wire.is_empty() || !self.plain.is_empty()
     }
 
-    pub fn next_message(&mut self) -> Result<Option<ClientMessage>> {
-        if let Some(reader) = &mut self.decrypt {
-            while self.wire.len() >= 2 {
-                let len = u16::from_be_bytes([self.wire[0], self.wire[1]]) as usize;
-                if self.wire.len() < 2 + len {
+    fn next_encrypted_message(&mut self) -> Result<Option<ClientMessage>> {
+        let reader = self
+            .decrypt
+            .as_mut()
+            .expect("next_encrypted_message called without decryptor");
+        while !self.wire.is_empty() {
+            if self.awaiting_late_cmd2 {
+                if self.wire.starts_with(&PLAINTEXT_SET_ENCRYPTION_ACK) {
+                    self.wire.drain(..PLAINTEXT_SET_ENCRYPTION_ACK.len());
+                    self.awaiting_late_cmd2 = false;
+                    info!("consumed late plaintext SetEncryption(cmd=2) after implicit switchover");
+                    continue;
+                }
+                if self.wire.len() < PLAINTEXT_SET_ENCRYPTION_ACK.len()
+                    && PLAINTEXT_SET_ENCRYPTION_ACK.starts_with(&self.wire)
+                {
                     break;
                 }
-                let opened = reader.open(&self.wire[2..2 + len])?;
-                self.plain.extend_from_slice(&opened);
-                self.wire.drain(..2 + len);
             }
-            return match decode(&self.plain)? {
-                DecodeResult::Message { msg, consumed } => {
-                    self.plain.drain(..consumed);
-                    Ok(Some(msg))
+            if self.wire.len() < 2 {
+                break;
+            }
+            let len = u16::from_be_bytes([self.wire[0], self.wire[1]]) as usize;
+            if self.wire.len() < 2 + len {
+                break;
+            }
+            let opened = reader.open(&self.wire[2..2 + len])?;
+            self.plain.extend_from_slice(&opened);
+            self.wire.drain(..2 + len);
+        }
+        match decode(&self.plain)? {
+            DecodeResult::Message { msg, consumed } => {
+                self.plain.drain(..consumed);
+                if matches!(
+                    msg,
+                    ClientMessage::SetEncryption {
+                        cmd: 2,
+                        param: 1,
+                        ..
+                    }
+                ) {
+                    self.awaiting_late_cmd2 = false;
                 }
-                DecodeResult::Incomplete => Ok(None),
-            };
+                Ok(Some(msg))
+            }
+            DecodeResult::Incomplete => Ok(None),
+        }
+    }
+
+    pub fn next_message(&mut self) -> Result<Option<ClientMessage>> {
+        if self.decrypt.is_some() {
+            return self.next_encrypted_message();
+        }
+        if self.pending_keys.is_some() && self.wire.len() < 2 {
+            return Ok(None);
         }
 
-        match decode(&self.wire)? {
-            DecodeResult::Message { msg, consumed } => {
+        let mut candidate_record_incomplete = false;
+        if let Some((key, iv)) = self.pending_keys
+            && self.wire.len() >= 2
+        {
+            let rec_len = u16::from_be_bytes([self.wire[0], self.wire[1]]) as usize;
+            if valid_record_len(rec_len) {
+                if self.wire.len() >= 2 + rec_len {
+                    let mut candidate = RecordReader::new(&key, &iv);
+                    match candidate.open(&self.wire[2..2 + rec_len]) {
+                        Ok(opened) => {
+                            self.pending_keys = None;
+                            self.decrypt = Some(candidate);
+                            self.awaiting_late_cmd2 = true;
+                            self.wire.drain(..2 + rec_len);
+                            self.plain.extend_from_slice(&opened);
+                            info!("stream encryption on (client to server, implicit switchover)");
+                            return self.next_encrypted_message();
+                        }
+                        Err(err) if self.wire[0] == 0 => {
+                            debug!(
+                                rec_len,
+                                wire_len = self.wire.len(),
+                                %err,
+                                "candidate implicit stream encryption record did not verify"
+                            );
+                        }
+                        Err(_) => {}
+                    }
+                } else if self.wire[0] == 0 {
+                    // Wait for a complete split <256-byte record rather than parsing 0x00 as SetPixelFormat.
+                    return Ok(None);
+                } else {
+                    candidate_record_incomplete = true;
+                }
+            }
+        }
+
+        match decode(&self.wire) {
+            Ok(DecodeResult::Message { msg, consumed }) => {
                 self.wire.drain(..consumed);
                 if matches!(
                     msg,
@@ -562,10 +648,13 @@ impl InboundFramer {
                         );
                     };
                     self.decrypt = Some(RecordReader::new(&key, &iv));
+                    info!("stream encryption on (client to server)");
                 }
                 Ok(Some(msg))
             }
-            DecodeResult::Incomplete => Ok(None),
+            Ok(DecodeResult::Incomplete) => Ok(None),
+            Err(_) if candidate_record_incomplete => Ok(None),
+            Err(err) => Err(err),
         }
     }
 }
@@ -600,6 +689,23 @@ impl EventBlock {
             mouse,
             raw_kvk,
         })
+    }
+
+    /// Strict sanity check used to identify the wire mode of 16-byte `EventBlock`s under stream
+    /// encryption without accepting random wrong-key decryptions.
+    pub fn parse_strict(b: &[u8; 16]) -> Option<Self> {
+        let ev = Self::parse(b).ok()?;
+        if ev.key.is_none() && ev.mouse.is_none() {
+            return (*b == [0; 16]).then_some(ev);
+        }
+        if b[0] == 0xff {
+            if b[1] > 1 || b[2] > 0x10 {
+                return None;
+            }
+        } else if b[1..6] != [0; 5] {
+            return None;
+        }
+        Some(ev)
     }
 
     pub fn is_wheel(&self) -> bool {
@@ -901,5 +1007,158 @@ mod tests {
         ));
         assert!(framer.next_message().unwrap().is_none());
         assert!(!framer.has_buffered_bytes());
+    }
+
+    #[test]
+    fn inbound_framer_handles_implicit_cbc_switchover_and_split_first_record() {
+        use crate::rfb::crypt::RecordWriter;
+        let (key, iv) = ([0x11; 16], [0x22; 16]);
+        let mut framer = InboundFramer::default();
+        framer.set_decrypt_keys(key, iv);
+
+        // Plaintext SetPixelFormat still decodes immediately while pending_keys is set.
+        framer.push(&[
+            0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 16, 8, 0, 0, 0, 0,
+        ]);
+        assert!(matches!(
+            framer.next_message().unwrap().unwrap(),
+            ClientMessage::SetPixelFormat(PixelFormat {
+                bits_per_pixel: 32,
+                ..
+            })
+        ));
+        assert!(!framer.has_buffered_bytes());
+
+        // Plaintext MediaStreamConfig followed by encrypted SetEncryption(cmd=2) (split at 20 bytes)
+        // and encrypted KeyEvent without an unencrypted cmd=2 in between.
+        let mut writer = RecordWriter::new(&key, &iv);
+        let mut rec1 = Vec::new();
+        writer.seal(&[18, 0, 0, 2, 0, 1, 0, 0], &mut rec1);
+        let mut rec2 = Vec::new();
+        writer.seal(&[4, 1, 0, 0, 0, 0, 0xff, 0x0d], &mut rec2);
+
+        framer.push(&[28, 0, 0, 2, 0, 3]);
+        framer.push(&rec1[..20]);
+        assert!(matches!(
+            framer.next_message().unwrap().unwrap(),
+            ClientMessage::MediaStreamConfig(ref b) if b == &[28, 0, 0, 2, 0, 3]
+        ));
+        assert!(framer.next_message().unwrap().is_none());
+
+        framer.push(&rec1[20..]);
+        framer.push(&rec2);
+        assert!(matches!(
+            framer.next_message().unwrap().unwrap(),
+            ClientMessage::SetEncryption { cmd: 2, param: 1, .. }
+        ));
+        assert!(matches!(
+            framer.next_message().unwrap().unwrap(),
+            ClientMessage::KeyEvent { down: true, keysym: 0xff0d }
+        ));
+        assert!(framer.next_message().unwrap().is_none());
+        assert!(!framer.has_buffered_bytes());
+    }
+
+    #[test]
+    fn inbound_framer_consumes_late_plaintext_set_encryption_after_implicit_switchover() {
+        use crate::rfb::crypt::RecordWriter;
+        let (key, iv) = ([0x11; 16], [0x22; 16]);
+        let mut framer = InboundFramer::default();
+        framer.set_decrypt_keys(key, iv);
+
+        let mut writer = RecordWriter::new(&key, &iv);
+        let mut rec0 = Vec::new();
+        writer.seal(&[3, 1, 0, 0, 0, 0, 8, 0xb0, 6, 0x50], &mut rec0);
+        let mut rec1 = Vec::new();
+        writer.seal(&[4, 1, 0, 0, 0, 0, 0xff, 0x0d], &mut rec1);
+        let mut rec2 = Vec::new();
+        writer.seal(&[5, 1, 0, 10, 0, 20], &mut rec2);
+
+        framer.push(&[28, 0, 0, 2, 0, 3]);
+        framer.push(&rec0);
+        framer.push(&[18, 0, 0, 2]);
+        assert!(matches!(
+            framer.next_message().unwrap().unwrap(),
+            ClientMessage::MediaStreamConfig(ref b) if b == &[28, 0, 0, 2, 0, 3]
+        ));
+        assert!(matches!(
+            framer.next_message().unwrap().unwrap(),
+            ClientMessage::FramebufferUpdateRequest {
+                incremental: true,
+                w: 2224,
+                h: 1616,
+                ..
+            }
+        ));
+        assert!(framer.is_encrypted());
+        assert!(framer.next_message().unwrap().is_none());
+
+        framer.push(&[0, 1, 0, 0]);
+        framer.push(&rec1);
+        framer.push(&rec2);
+        assert!(matches!(
+            framer.next_message().unwrap().unwrap(),
+            ClientMessage::KeyEvent {
+                down: true,
+                keysym: 0xff0d
+            }
+        ));
+        assert!(matches!(
+            framer.next_message().unwrap().unwrap(),
+            ClientMessage::PointerEvent {
+                buttons: 1,
+                x: 10,
+                y: 20
+            }
+        ));
+        assert!(framer.next_message().unwrap().is_none());
+        assert!(!framer.has_buffered_bytes());
+    }
+
+    #[test]
+    fn event_block_parse_strict() {
+        // Key event with non-zero timestamp, XF86/Unicode keysym, and non-zero trailing byte.
+        let mut key_xf86 = [0xff, 1, 0x10, 0x08, 0xff, 0x13, 1, 2, 3, 4, 0, 0, 0, 7, 0, 0x24];
+        let ev = EventBlock::parse_strict(&key_xf86).unwrap();
+        assert_eq!(ev.key, Some((true, 0x1008_ff13)));
+        assert_eq!(ev.mouse, None);
+        assert_eq!(ev.raw_kvk, 0x24);
+
+        let key_unicode = [0xff, 0, 0x01, 0x00, 0x4e, 0x2d, 0, 0, 0, 9, 0, 0, 0, 0, 0, 0];
+        let ev = EventBlock::parse_strict(&key_unicode).unwrap();
+        assert_eq!(ev.key, Some((false, 0x0100_4e2d)));
+
+        // Mouse-only block.
+        let mut mouse = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 1, 0, 10, 0, 20];
+        let ev = EventBlock::parse_strict(&mouse).unwrap();
+        assert_eq!(ev.key, None);
+        assert_eq!(ev.mouse, Some((1, 10, 20)));
+
+        // Combined key + mouse block.
+        let combined = [0xff, 1, 0, 0, 0, b'a', 1, 2, 3, 4, 0xff, 2, 0, 5, 0, 6];
+        let ev = EventBlock::parse_strict(&combined).unwrap();
+        assert_eq!(ev.key, Some((true, u32::from(b'a'))));
+        assert_eq!(ev.mouse, Some((2, 5, 6)));
+
+        // All-zero block.
+        let zero = [0u8; 16];
+        let ev = EventBlock::parse_strict(&zero).unwrap();
+        assert!(ev.key.is_none() && ev.mouse.is_none());
+
+        // Reject non-bool down state and out-of-range keysym top byte.
+        key_xf86[1] = 2;
+        assert!(EventBlock::parse_strict(&key_xf86).is_none());
+        key_xf86[1] = 1;
+        key_xf86[2] = 0x11;
+        assert!(EventBlock::parse_strict(&key_xf86).is_none());
+
+        // Reject non-zero key bytes on mouse-only blocks.
+        mouse[3] = 1;
+        assert!(EventBlock::parse_strict(&mouse).is_none());
+
+        // Reject non-zero blocks with neither key nor mouse marker.
+        let mut non_zero_empty = [0u8; 16];
+        non_zero_empty[7] = 1;
+        assert!(EventBlock::parse_strict(&non_zero_empty).is_none());
     }
 }

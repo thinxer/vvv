@@ -37,6 +37,7 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 const ENCRYPTION_METHOD: u32 = 1;
 const MAX_RECTS: usize = 64;
 const HP_OFFER_GRACE: Duration = Duration::from_secs(2);
+const ENCRYPTION_OFFER_GRACE: Duration = Duration::from_millis(500);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
 type Rect = (u16, u16, u16, u16);
@@ -299,6 +300,30 @@ struct CaptureSizeMismatch {
     captured: (u16, u16),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EventBlockMode {
+    AuthKey,
+    StreamKey,
+    Plaintext,
+}
+
+#[derive(Clone, Copy)]
+struct Event2Meta {
+    hdr_flags: u8,
+    prefix: [u8; 6],
+    body_len: usize,
+}
+
+impl std::fmt::Debug for Event2Meta {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "hdr_flags={:#04x} body_len={} prefix={:02x?}",
+            self.hdr_flags, self.body_len, self.prefix
+        )
+    }
+}
+
 struct Session {
     input_stats: InputStats,
     id: SessionId,
@@ -324,6 +349,8 @@ struct Session {
     peer: SocketAddr,
     local: SocketAddr,
     auth_key: [u8; 16],
+    stream_key: Option<[u8; 16]>,
+    event_block_mode: Option<EventBlockMode>,
     inbound: InboundFramer,
     outbound: OutboundFramer,
     next_encryption_keys: fn() -> ([u8; 16], [u8; 16]),
@@ -345,6 +372,7 @@ struct Session {
     device_info_sent: bool,
     hp_offered: bool,
     hp_offer_deadline: Option<Instant>,
+    hp_offer_wait_encryption_until: Option<Instant>,
     deferred_frame: bool,
     /// HP media was stopped on purpose for a display change; a new msg 28 is expected.
     hp_restarting: bool,
@@ -385,6 +413,8 @@ impl Session {
             peer,
             local,
             auth_key,
+            stream_key: None,
+            event_block_mode: None,
             inbound: InboundFramer::default(),
             outbound: OutboundFramer::default(),
             next_encryption_keys: random_encryption_keys,
@@ -406,6 +436,7 @@ impl Session {
             device_info_sent: false,
             hp_offered: false,
             hp_offer_deadline: None,
+            hp_offer_wait_encryption_until: None,
             deferred_frame: false,
             hp_restarting: false,
             last_first_frame_mismatch: None,
@@ -431,8 +462,24 @@ impl Session {
 
     fn handle_bytes(&mut self, bytes: &[u8], has_notify: bool, now: Instant) -> Result<()> {
         self.inbound.push(bytes);
-        while let Some(msg) = self.inbound.next_message()? {
-            self.handle(msg, has_notify, now)?;
+        loop {
+            let was_encrypted = self.inbound.is_encrypted();
+            match self.inbound.next_message()? {
+                Some(msg) => {
+                    self.handle(msg, has_notify, now)?;
+                    if !was_encrypted && self.inbound.is_encrypted() {
+                        self.hp_offer_wait_encryption_until = None;
+                        self.offer_media_stream(now);
+                    }
+                }
+                None => {
+                    if !was_encrypted && self.inbound.is_encrypted() {
+                        self.hp_offer_wait_encryption_until = None;
+                        self.offer_media_stream(now);
+                    }
+                    break;
+                }
+            }
         }
         Ok(())
     }
@@ -456,6 +503,7 @@ impl Session {
                 self.select_encoding();
                 if !self.supports(ENC_MEDIA_STREAM) {
                     self.hp_offer_deadline = None;
+                    self.hp_offer_wait_encryption_until = None;
                 }
                 if let Some(display) = self.pending_display_info.take() {
                     self.send_display_info(display);
@@ -519,7 +567,7 @@ impl Session {
                 input_result("pointer", self.input.pointer(x as i32, y as i32, buttons));
             }
             ClientMessage::EncryptedEvent { flags, block } => {
-                self.apply_encrypted_event("EncryptedEvent", flags, block, false);
+                self.apply_encrypted_event("EncryptedEvent", flags, block, false, None);
             }
             ClientMessage::EventMessage2 { hdr_flags, body } => {
                 match Event2::parse(hdr_flags, &body) {
@@ -528,7 +576,15 @@ impl Session {
                         input_result("scroll", self.input.scroll(&ev))
                     }
                     Ok(Event2::KeyMouse { flags, block, .. }) => {
-                        self.apply_encrypted_event("EventMessage2/V2", flags, block, true);
+                        let meta = body
+                            .get(..6)
+                            .and_then(|s| s.try_into().ok())
+                            .map(|prefix| Event2Meta {
+                                hdr_flags,
+                                prefix,
+                                body_len: body.len(),
+                            });
+                        self.apply_encrypted_event("EventMessage2/V2", flags, block, true, meta);
                     }
                     Ok(other) => debug!(?other, "EventMessage2 dropped"),
                     Err(e) => warn!("EventMessage2: {e:#}"),
@@ -740,6 +796,12 @@ impl Session {
         {
             self.outbound.send(&pseudo::server_cut_text(text.as_bytes()));
             debug!(len = text.len(), "sent ServerCutText");
+        }
+        if self
+            .hp_offer_wait_encryption_until
+            .is_some_and(|deadline| now >= deadline)
+        {
+            self.offer_media_stream(now);
         }
         if self
             .hp_offer_deadline
@@ -1053,6 +1115,22 @@ impl Session {
         if self.hp_offered || !self.supports(ENC_MEDIA_STREAM) {
             return;
         }
+        if self.cfg.stream_encryption
+            && self.supports(crypt::ENC_ENCRYPTION)
+            && !self.inbound.is_encrypted()
+        {
+            let deadline = *self
+                .hp_offer_wait_encryption_until
+                .get_or_insert(now + ENCRYPTION_OFFER_GRACE);
+            if now < deadline {
+                if !self.media_active {
+                    self.hp_offer_deadline.get_or_insert(now + HP_OFFER_GRACE);
+                }
+                debug!("deferring media stream ports (1010 type 1) until stream encryption completes");
+                return;
+            }
+            self.hp_offer_wait_encryption_until = None;
+        }
         let ports = hp.ports();
         self.outbound.send(&media::ports_update(&ports));
         info!(?ports, "sent media stream ports (1010 type 1)");
@@ -1142,48 +1220,147 @@ impl Session {
             return;
         }
         let (key, iv) = (self.next_encryption_keys)();
+        self.stream_key = Some(key);
+        self.event_block_mode = None;
         self.outbound
             .send(&crypt::encryption_update(&self.auth_key, &key, &iv));
         self.outbound.enable_encryption(key, iv);
         self.inbound.set_decrypt_keys(key, iv);
         info!("stream encryption on (server to client)");
     }
+
+    fn decrypt_event_block_for_mode(
+        &self,
+        mode: EventBlockMode,
+        mut raw: [u8; 16],
+    ) -> Option<[u8; 16]> {
+        match mode {
+            EventBlockMode::AuthKey => {
+                ecb_decrypt(&self.auth_key, &mut raw);
+                Some(raw)
+            }
+            EventBlockMode::StreamKey => {
+                ecb_decrypt(&self.stream_key?, &mut raw);
+                Some(raw)
+            }
+            EventBlockMode::Plaintext => Some(raw),
+        }
+    }
+
+    fn decode_event_block(
+        &mut self,
+        what: &str,
+        flags: u8,
+        block: [u8; 16],
+        event2_meta: Option<Event2Meta>,
+    ) -> Option<EventBlock> {
+        let auth_dec = self
+            .decrypt_event_block_for_mode(EventBlockMode::AuthKey, block)
+            .expect("auth_key always present");
+        if !self.inbound.is_encrypted() {
+            return match EventBlock::parse(&auth_dec) {
+                Ok(ev) => Some(ev),
+                Err(e) => {
+                    warn!(
+                        what,
+                        flags = format_args!("{flags:#04x}"),
+                        ?event2_meta,
+                        "{e}"
+                    );
+                    None
+                }
+            };
+        }
+
+        if let Some(latched) = self.event_block_mode
+            && let Some(dec) = self.decrypt_event_block_for_mode(latched, block)
+            && let Ok(ev) = EventBlock::parse(&dec)
+        {
+            return Some(ev);
+        }
+
+        for mode in [
+            EventBlockMode::AuthKey,
+            EventBlockMode::StreamKey,
+            EventBlockMode::Plaintext,
+        ] {
+            if self.event_block_mode == Some(mode) {
+                continue;
+            }
+            let Some(dec) = self.decrypt_event_block_for_mode(mode, block) else {
+                continue;
+            };
+            let Some(ev) = EventBlock::parse_strict(&dec) else {
+                continue;
+            };
+            self.event_block_mode = Some(mode);
+            info!(
+                what,
+                ?mode,
+                flags = format_args!("{flags:#04x}"),
+                has_key = ev.key.is_some(),
+                has_mouse = ev.mouse.is_some(),
+                ?event2_meta,
+                "latched EventBlock mode"
+            );
+            return Some(ev);
+        }
+
+        if self.event_block_mode.is_none()
+            && let Ok(ev) = EventBlock::parse(&auth_dec)
+        {
+            return Some(ev);
+        }
+
+        let stream_dec = self.decrypt_event_block_for_mode(EventBlockMode::StreamKey, block);
+        warn!(
+            what,
+            stream_encrypted = self.inbound.is_encrypted(),
+            latched = ?self.event_block_mode,
+            flags = format_args!("{flags:#04x}"),
+            ?event2_meta,
+            raw = format_args!("{block:02x?}"),
+            auth = format_args!("{auth_dec:02x?}"),
+            stream = format_args!("{stream_dec:02x?}"),
+            "EventBlock decode failed"
+        );
+        None
+    }
+
     fn apply_encrypted_event(
         &mut self,
         what: &str,
         flags: u8,
-        mut block: [u8; 16],
+        block: [u8; 16],
         event_message2: bool,
+        event2_meta: Option<Event2Meta>,
     ) {
-        ecb_decrypt(&self.auth_key, &mut block);
         self.input_stats.encrypted += 1;
-        match EventBlock::parse(&block) {
-            Ok(ev) => {
-                if let Some((down, keysym)) = ev.key {
-                    tracing::trace!(
-                        flags,
-                        down,
-                        keysym = format_args!("{keysym:#x}"),
-                        "{what} key"
-                    );
-                    self.input_stats.enc_keys += 1;
-                }
-                if let Some(mouse) = ev.mouse {
-                    let (buttons, x, y) = mouse;
-                    tracing::trace!(flags, buttons, x, y, "{what} pointer");
-                    record_mouse_stats(&mut self.input_stats, Some(mouse), event_message2);
-                    self.input_stats.scroll += u64::from(ev.is_wheel());
-                }
-                let r = input::apply_event_block(
-                    self.input.as_mut(),
-                    flags,
-                    &ev,
-                    self.keycode_needs_bit1,
-                );
-                input_result(what, r);
-            }
-            Err(e) => warn!("{what}: {e}"),
+        let Some(ev) = self.decode_event_block(what, flags, block, event2_meta) else {
+            return;
+        };
+        if let Some((down, keysym)) = ev.key {
+            tracing::trace!(
+                flags,
+                down,
+                keysym = format_args!("{keysym:#x}"),
+                "{what} key"
+            );
+            self.input_stats.enc_keys += 1;
         }
+        if let Some(mouse) = ev.mouse {
+            let (buttons, x, y) = mouse;
+            tracing::trace!(flags, buttons, x, y, "{what} pointer");
+            record_mouse_stats(&mut self.input_stats, Some(mouse), event_message2);
+            self.input_stats.scroll += u64::from(ev.is_wheel());
+        }
+        let r = input::apply_event_block(
+            self.input.as_mut(),
+            flags,
+            &ev,
+            self.keycode_needs_bit1,
+        );
+        input_result(what, r);
     }
 }
 
@@ -2777,6 +2954,90 @@ mod tests {
     }
 
     #[test]
+    fn sans_io_stream_encryption_implicit_switchover() {
+        let mut cfg = test_config();
+        cfg.stream_encryption = true;
+        let t0 = Instant::now();
+        let (mut s, events) = make_sans_io_session(cfg, t0);
+
+        s.handle_bytes(&[18, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1], true, t0)
+            .unwrap();
+        assert!(matches!(
+            s.outbound.pop_front(),
+            Some(OutboundAction::Send { .. })
+        ));
+        assert!(s.outbound.pop_front().is_none());
+
+        let (key, iv) = fixed_keys();
+        let mut client_writer = RecordWriter::new(&key, &iv);
+        let mut encrypted = Vec::new();
+        client_writer.seal(&[18, 0, 0, 2, 0, 1, 0, 0], &mut encrypted);
+        client_writer.seal(&[4, 1, 0, 0, 0, 0, 0, b'a'], &mut encrypted);
+
+        s.handle_bytes(&encrypted[..20], true, t0).unwrap();
+        assert!(events.lock().unwrap().is_empty());
+        s.handle_bytes(&encrypted[20..], true, t0).unwrap();
+        assert_eq!(events.lock().unwrap().as_slice(), ["key:true:0x61:None"]);
+    }
+
+    #[test]
+    fn sans_io_hp_offer_waits_for_stream_encryption_when_1103_advertised() {
+        let mut cfg = test_config();
+        assert!(cfg.stream_encryption);
+        cfg.hp = Some(Arc::new(FakeHp(Arc::new(Log::default()))));
+        let t0 = Instant::now();
+        let (mut s, _) = make_sans_io_session(cfg, t0);
+
+        let mut msgs = vec![2, 0, 0, 2];
+        msgs.extend_from_slice(&ENC_MEDIA_STREAM.to_be_bytes());
+        msgs.extend_from_slice(&crypt::ENC_ENCRYPTION.to_be_bytes());
+        msgs.extend_from_slice(&[18, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]);
+        msgs.extend_from_slice(&[3, 0, 0, 0, 0, 0, 0, 16, 0, 16]);
+        s.handle_bytes(&msgs, true, t0).unwrap();
+
+        let (key, iv) = fixed_keys();
+        let OutboundAction::Send { bytes, .. } = s.outbound.pop_front().unwrap() else {
+            panic!("expected plaintext encryption_update");
+        };
+        assert_eq!(bytes, crypt::encryption_update(&[0x77; 16], &key, &iv));
+        assert!(s.outbound.pop_front().is_none());
+
+        s.handle_bytes(&[18, 0, 0, 2, 0, 1, 0, 0], true, t0).unwrap();
+        let OutboundAction::Send { bytes: sealed, .. } = s.outbound.pop_front().unwrap() else {
+            panic!("expected encrypted ports_update");
+        };
+        assert!(s.outbound.pop_front().is_none());
+        let mut client_reader = crate::rfb::crypt::RecordReader::new(&key, &iv);
+        let t = u16::from_be_bytes([sealed[0], sealed[1]]) as usize;
+        assert_eq!(sealed.len(), 2 + t);
+        let plain = client_reader.open(&sealed[2..]).unwrap();
+        assert_eq!(plain, media::ports_update(&media::MediaPorts::default()));
+
+        let mut cfg2 = test_config();
+        cfg2.hp = Some(Arc::new(FakeHp(Arc::new(Log::default()))));
+        let (mut s2, _) = make_sans_io_session(cfg2, t0);
+        let mut set_enc = vec![2, 0, 0, 2];
+        set_enc.extend_from_slice(&ENC_MEDIA_STREAM.to_be_bytes());
+        set_enc.extend_from_slice(&crypt::ENC_ENCRYPTION.to_be_bytes());
+        s2.handle_bytes(&set_enc, true, t0).unwrap();
+        assert!(s2.outbound.pop_front().is_none());
+
+        s2.housekeeping(
+            &StaticCursor::default(),
+            t0 + ENCRYPTION_OFFER_GRACE - Duration::from_millis(1),
+        )
+        .unwrap();
+        assert!(s2.outbound.pop_front().is_none());
+
+        s2.housekeeping(&StaticCursor::default(), t0 + ENCRYPTION_OFFER_GRACE)
+            .unwrap();
+        let OutboundAction::Send { bytes, .. } = s2.outbound.pop_front().unwrap() else {
+            panic!("expected fallback plaintext ports_update");
+        };
+        assert_eq!(bytes, media::ports_update(&media::MediaPorts::default()));
+    }
+
+    #[test]
     fn sans_io_hp_offer_grace_defers_until_exact_synthetic_deadline() {
         let log = Arc::new(Log::default());
         let mut cfg = test_config();
@@ -2942,5 +3203,122 @@ mod tests {
         assert!(actions[..actions.len() - 1]
             .iter()
             .all(|a| matches!(a, OutboundAction::Send { .. })));
+    }
+
+    #[test]
+    fn sans_io_event_block_modes_under_stream_encryption() {
+        use crate::rfb::dh::ecb_encrypt;
+
+        fn encode_event_msgs(mode: EventBlockMode, auth_key: &[u8; 16], stream_key: &[u8; 16]) -> Vec<u8> {
+            let wrap = |b: &mut [u8; 16]| match mode {
+                EventBlockMode::AuthKey => ecb_encrypt(auth_key, b),
+                EventBlockMode::StreamKey => ecb_encrypt(stream_key, b),
+                EventBlockMode::Plaintext => {}
+            };
+
+            let mut down = [0u8; 16];
+            down[0] = 0xff;
+            down[1] = 1;
+            down[2..6].copy_from_slice(&0x0061u32.to_be_bytes());
+            down[6..10].copy_from_slice(&0x1234_5678u32.to_be_bytes());
+            wrap(&mut down);
+
+            let mut up = [0u8; 16];
+            up[0] = 0xff;
+            up[1] = 0;
+            up[2..6].copy_from_slice(&0x0061u32.to_be_bytes());
+            wrap(&mut up);
+
+            let mut ptr = [0u8; 16];
+            ptr[10] = 0xff;
+            ptr[11] = 1;
+            ptr[12..14].copy_from_slice(&12i16.to_be_bytes());
+            ptr[14..16].copy_from_slice(&34i16.to_be_bytes());
+            wrap(&mut ptr);
+
+            let mut key16 = [0u8; 16];
+            key16[0] = 0xff;
+            key16[1] = 1;
+            key16[2..6].copy_from_slice(&0x0062u32.to_be_bytes());
+            wrap(&mut key16);
+
+            let mut plain = Vec::new();
+            for blk in [down, up] {
+                let mut body = vec![0x00, 0x00, 0x00, 12, 0x00, 0x00];
+                body.extend_from_slice(&blk);
+                plain.extend_from_slice(&[23, 0]);
+                plain.extend_from_slice(&(body.len() as u16).to_be_bytes());
+                plain.extend_from_slice(&body);
+            }
+            for blk in [ptr, key16] {
+                plain.extend_from_slice(&[16, 0]);
+                plain.extend_from_slice(&blk);
+            }
+            plain
+        }
+
+        let t0 = Instant::now();
+        let auth_key = [0x77; 16];
+        let (stream_key, iv) = fixed_keys();
+
+        for mode in [
+            EventBlockMode::AuthKey,
+            EventBlockMode::StreamKey,
+            EventBlockMode::Plaintext,
+        ] {
+            let cfg = test_config();
+            let (mut s, events) = make_sans_io_session(cfg, t0);
+
+            s.handle_bytes(&[18, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1], true, t0)
+                .unwrap();
+            let _ = s.outbound.pop_front().unwrap();
+            s.handle_bytes(&[18, 0, 0, 2, 0, 1, 0, 0], true, t0)
+                .unwrap();
+
+            let mut writer = RecordWriter::new(&stream_key, &iv);
+            let mut sealed = Vec::new();
+            writer.seal(&encode_event_msgs(mode, &auth_key, &stream_key), &mut sealed);
+            s.handle_bytes(&sealed, true, t0).unwrap();
+
+            assert_eq!(s.event_block_mode, Some(mode));
+            assert_eq!(s.input_stats.encrypted, 4);
+            assert_eq!(s.input_stats.enc_keys, 3);
+            assert_eq!(
+                events.lock().unwrap().as_slice(),
+                [
+                    "key:true:0x61:None",
+                    "key:false:0x61:None",
+                    "ptr:12:34:1",
+                    "key:true:0x62:None",
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn sans_io_plaintext_event_block_rejected_without_stream_encryption() {
+        let t0 = Instant::now();
+        let (mut s, events) = make_sans_io_session(test_config(), t0);
+
+        let mut plain_key = [0u8; 16];
+        plain_key[0] = 0xff;
+        plain_key[1] = 1;
+        plain_key[2..6].copy_from_slice(&0x0061u32.to_be_bytes());
+
+        let mut msg23_body = vec![0x00, 0x00, 0x00, 12, 0x00, 0x00];
+        msg23_body.extend_from_slice(&plain_key);
+        let mut msg23 = vec![23, 0];
+        msg23.extend_from_slice(&(msg23_body.len() as u16).to_be_bytes());
+        msg23.extend_from_slice(&msg23_body);
+
+        let mut msg16 = vec![16, 0];
+        msg16.extend_from_slice(&plain_key);
+
+        s.handle_bytes(&msg23, true, t0).unwrap();
+        s.handle_bytes(&msg16, true, t0).unwrap();
+
+        assert!(events.lock().unwrap().is_empty());
+        assert_eq!(s.input_stats.encrypted, 2);
+        assert_eq!(s.input_stats.enc_keys, 0);
     }
 }

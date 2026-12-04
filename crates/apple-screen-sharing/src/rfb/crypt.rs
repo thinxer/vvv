@@ -9,9 +9,11 @@ pub const ENC_ENCRYPTION: i32 = 1103;
 pub const MAX_CHUNK: usize = 0x8000;
 const MAC_LEN: usize = 20;
 
-pub fn record_len(data_len: usize) -> usize {
+pub const fn record_len(data_len: usize) -> usize {
     (data_len + 2 + MAC_LEN + 15) & !15
 }
+
+pub const MAX_RECORD_LEN: usize = record_len(MAX_CHUNK);
 
 fn mac(seq: u32, plain: &[u8]) -> [u8; MAC_LEN] {
     let mut h = Sha1::new();
