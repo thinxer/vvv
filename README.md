@@ -6,9 +6,9 @@ The tested platform is AArch64 Linux with NVIDIA GB10 (`nvidia-drm.modeset=1` an
 
 ## Bring your own guest
 
-From a fresh Linux checkout with Podman, run `tools/verify/run` to build and test. See [verification](docs/verification.md) for the GPU smoke test, CPU-only Venus CI, and host DRM prerequisites, and [Venus host workarounds](docs/venus-host-workarounds.md) for NVIDIA + Venus contract details. Run `./build.sh` to build the workspace launcher, bridge daemon, and combined receiver. `./build.sh` builds purely with Cargo and Rust (zero C compiler needed); `libclang` is only required when running `cargo test` ABI parity checks (`vvv-nvenc-driver` and `venus-renderer`), and the reusable Apple protocol crate builds with pure Cargo. VM launch requires a stock crosvm binary (built with `--no-default-features`; no `gpu`, `virgl_renderer`, or Wayland features are needed) and host Vulkan (`libvulkan.so.1`); `virglrenderer` (`VVV_VENUS_BACKEND=virgl`) is optional for fallback/CTS comparison.
+From a fresh Linux checkout with Podman, run `tools/verify/run` to build and test. See [verification](docs/verification.md) for the GPU smoke test, CPU-only Venus CI, and host DRM prerequisites, and [Venus host workarounds](docs/venus-host-workarounds.md) for NVIDIA + Venus contract details. Run `./build.sh` to build the workspace launcher, bridge daemon, and combined receiver. `./build.sh` builds purely with Cargo and Rust (zero C compiler needed); `libclang` is only required when running `cargo test` ABI parity checks (`vvv-nvenc-driver` and `venus-renderer`), and the reusable Apple protocol crate builds with pure Cargo. VM launch requires a stock crosvm binary (built with `--no-default-features`; no `gpu`, `virgl_renderer`, or Wayland features are needed) and host Vulkan (`libvulkan.so.1`); `virglrenderer` (`VVV_VENUS_BACKEND=virgl`) is optional for fallback/CTS comparison. Applying the optional [crosvm RTC patch](patches/crosvm/0001-virtio-rtc-vhost-user-and-counter-offset.patch) adds `--vhost-user type=rtc` support for `vhost-user-rtc` host clock sync (`VVV_RTC=auto` in [guest/start-session.sh](guest/start-session.sh) detects support automatically and falls back cleanly on stock `crosvm`).
 
-Start the receiver first, then boot a guest in a second terminal (`vvv-bridge` owns the guest's `vhost-user-gpu` and `virtio-input` sockets for the VM lifetime, so `vvv serve` can be restarted independently of `vvv guest`):
+Start the receiver first, then boot a guest in a second terminal (`vvv-bridge` owns the guest's `vhost-user-gpu`, `vhost-user-snd`, `vhost-user-rtc`, and `virtio-input` sockets for the VM lifetime, so `vvv serve` can be restarted independently of `vvv guest`):
 
 ```sh
 ./target/debug/vvv serve --protocol both --session demo --dev-login
@@ -32,9 +32,12 @@ Start the receiver first, then boot a guest in a second terminal (`vvv-bridge` o
 | `vvv-desktop` | Shared frame, cursor, display layout, and takeover geometry types for producers and protocol adapters. |
 | `vvv-session` | `ViewerSeat` coordinates control, resize preferences, observer views and ownership changes across protocol adapters. |
 | `vvv-bridge-proto` | Dependency-free wire protocol, client, and shared `Dmabuf`/`VirtioInputEvent` types for `streamer.sock` (used by `vvv-remote` without pulling in GPU/Venus crates). |
-| `vvv-bridge` | Session-lifetime `vhost-user-gpu` and `virtio-input` daemon multiplexing scanouts, resizes, and input over `streamer.sock`. |
+| `vvv-bridge` | Session-lifetime `vhost-user-gpu`, `vhost-user-snd`, `vhost-user-rtc`, and `virtio-input` daemon multiplexing scanouts, audio, resizes, and input over `streamer.sock`. |
 | `venus-backend` | Minimal `VenusBackend` trait, fence channel, and mapped-backing primitives decoupling `venus-renderer` from `vhost-gpu`. |
+| `vhost-core` | Shared pure-Rust `vhost-user` transport, guest memory mapping, split virtqueues, and POD helpers. |
 | `vhost-gpu` | Embedded `vhost-user-gpu` device server behind `VenusBackend` (plus feature-gated `virgl` fallback). |
+| `vhost-snd` | Pure-Rust `vhost-user-snd` 48 kHz stereo PCM playback device server running on its own bridge worker thread. |
+| `vhost-rtc` | Pure-Rust `vhost-user-rtc` device server exposing smeared UTC wall-clock reads and ARM64 `CNTVCT_EL0` cross-timestamps. |
 | `venus-renderer` | Pure-Rust Venus Vulkan renderer implementing `VenusBackend` directly against host `libvulkan.so.1`. |
 | `cuda-scanout` | Rust CUDA frame, NV12/fit kernels, and direct CUDA DMA-BUF importer for GB10. |
 
