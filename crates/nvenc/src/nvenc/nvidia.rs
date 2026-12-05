@@ -4,6 +4,19 @@ use anyhow::{Context, Result, ensure};
 use std::ptr;
 use vvv_nvenc_driver::{Handle, Session, guid, sys::*};
 
+const HEVC_PRESET: GUID = guid::PRESET_P4;
+const HEVC_TUNING: NV_ENC_TUNING_INFO = NV_ENC_TUNING_INFO_LOW_LATENCY;
+const MIN_QP_INTRA: u32 = 18;
+const MIN_QP_INTER: u32 = 20;
+
+/// Size the CBR VBV buffer across 1.5 display frame intervals so tiled encodings
+/// can share budget between busy and idle strips while bounding cellular bursts.
+fn vbv_buffer_bits(bitrate: u32, fps: u32) -> u32 {
+    (u64::from(bitrate) * 3)
+        .div_ceil(u64::from(fps.max(1)) * 2)
+        .min(u64::from(u32::MAX)) as u32
+}
+
 #[derive(Default)]
 struct Slot {
     output: Handle,
@@ -18,6 +31,7 @@ pub(super) struct Nvidia {
     input: Handle,
     slots: [Slot; crate::TILE_COUNT],
     tile_count: u32,
+    fps: u32,
     params: NV_ENC_INITIALIZE_PARAMS,
     config: NV_ENC_CONFIG,
     pts: u64,
@@ -28,20 +42,25 @@ impl Nvidia {
     pub(super) fn open(layout: super::TileLayout, cfg: &super::EncoderConfig) -> Result<Self> {
         let full_chroma = cfg.chroma == super::Chroma::Yuv444;
         let tile_count = u32::try_from(layout.tile_count)?;
+        let fps = cfg.fps.clamp(1, 240);
         let driver = Session::open()?;
-        let picture_rate = cfg.fps.saturating_mul(tile_count);
+        let picture_rate = fps.saturating_mul(tile_count);
+        let bitrate = u32::try_from(cfg.bitrate_bps.context("missing average bitrate")?)?;
+        ensure!(picture_rate > 0 && bitrate > 0, "invalid encoder rate");
+        let vbv = vbv_buffer_bits(bitrate, fps);
         tracing::info!(
-            preset = "P1",
+            preset = "P4",
+            tuning = "LOW_LATENCY",
+            multipass = "DISABLED",
+            min_qp_i = MIN_QP_INTRA,
+            min_qp_p = MIN_QP_INTER,
             bitrate_bps = ?cfg.bitrate_bps,
-            fps = cfg.fps,
+            fps,
             picture_rate,
+            vbv_bits = vbv,
             "Apple HEVC encoder configuration"
         );
-        let mut c = driver.preset_config(
-            guid::CODEC_HEVC,
-            guid::PRESET_P1,
-            NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY,
-        )?;
+        let mut c = driver.preset_config(guid::CODEC_HEVC, HEVC_PRESET, HEVC_TUNING)?;
         c.profileGUID = if full_chroma {
             guid::PROFILE_HEVC_FREXT
         } else if cfg.color.transfer == super::Transfer::Pq {
@@ -53,11 +72,18 @@ impl Nvidia {
         c.frameIntervalP = 1;
         c.rcParams.set_enableLookahead(0);
         c.rcParams.set_zeroReorderDelay(1);
-        let bitrate = u32::try_from(cfg.bitrate_bps.context("missing average bitrate")?)?;
-        ensure!(picture_rate > 0 && bitrate > 0, "invalid encoder rate");
+        c.rcParams.set_enableAQ(1);
+        c.rcParams.multiPass = NV_ENC_MULTI_PASS_DISABLED;
+        c.rcParams.set_enableMinQP(1);
+        c.rcParams.minQP = NV_ENC_QP {
+            qpInterP: MIN_QP_INTER,
+            qpInterB: MIN_QP_INTER,
+            qpIntra: MIN_QP_INTRA,
+        };
         c.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
         c.rcParams.averageBitRate = bitrate;
-        c.rcParams.vbvBufferSize = bitrate.div_ceil(picture_rate);
+        c.rcParams.vbvBufferSize = vbv;
+        c.rcParams.vbvInitialDelay = vbv;
         let hevc = unsafe { &mut c.encodeCodecConfig.hevcConfig };
         if cfg.color.transfer == super::Transfer::Pq {
             hevc.inputBitDepth = NV_ENC_BIT_DEPTH_10;
@@ -85,8 +111,8 @@ impl Nvidia {
         let params = NV_ENC_INITIALIZE_PARAMS {
             version: RUST_NV_ENC_INITIALIZE_PARAMS_VER,
             encodeGUID: guid::CODEC_HEVC,
-            presetGUID: guid::PRESET_P1,
-            tuningInfo: NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY,
+            presetGUID: HEVC_PRESET,
+            tuningInfo: HEVC_TUNING,
             encodeWidth: layout.width,
             encodeHeight: layout.tile_height,
             darWidth: layout.width,
@@ -108,6 +134,7 @@ impl Nvidia {
             input: ptr::null_mut(),
             slots: Default::default(),
             tile_count,
+            fps,
             config: c,
             params,
             pts: 0,
@@ -132,7 +159,9 @@ impl Nvidia {
     pub(super) fn rate(&mut self, bitrate: u32) -> Result<()> {
         let mut config = self.config;
         ensure!(bitrate > 0, "invalid average bitrate");
-        config.rcParams.vbvBufferSize = bitrate.div_ceil(self.params.frameRateNum);
+        let vbv = vbv_buffer_bits(bitrate, self.fps);
+        config.rcParams.vbvBufferSize = vbv;
+        config.rcParams.vbvInitialDelay = vbv;
         config.rcParams.averageBitRate = bitrate;
         self.driver.reconfigure_encoder(&self.params, &mut config)?;
         self.config = config;
@@ -140,15 +169,19 @@ impl Nvidia {
     }
 
     pub(super) fn set_fps(&mut self, fps: u32) -> Result<()> {
-        let picture_rate = fps.clamp(1, 240).saturating_mul(self.tile_count);
-        if picture_rate == self.params.frameRateNum {
+        let fps = fps.clamp(1, 240);
+        let picture_rate = fps.saturating_mul(self.tile_count);
+        if fps == self.fps && picture_rate == self.params.frameRateNum {
             return Ok(());
         }
         let mut params = self.params;
         let mut config = self.config;
+        let vbv = vbv_buffer_bits(config.rcParams.averageBitRate, fps);
         params.frameRateNum = picture_rate;
-        config.rcParams.vbvBufferSize = config.rcParams.averageBitRate.div_ceil(picture_rate);
+        config.rcParams.vbvBufferSize = vbv;
+        config.rcParams.vbvInitialDelay = vbv;
         self.driver.reconfigure_encoder(&params, &mut config)?;
+        self.fps = fps;
         self.params = params;
         self.config = config;
         Ok(())
@@ -414,5 +447,19 @@ impl Drop for Nvidia {
             }
             self.driver.destroy_input(self.input);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::vbv_buffer_bits;
+
+    #[test]
+    fn vbv_buffer_covers_one_and_half_display_frames_without_overflow() {
+        assert_eq!(vbv_buffer_bits(20_000_000, 60), 500_000);
+        assert_eq!(vbv_buffer_bits(6_000_000, 60), 150_000);
+        assert_eq!(vbv_buffer_bits(20_000_000, 120), 250_000);
+        assert_eq!(vbv_buffer_bits(20_000_000, 0), 30_000_000);
+        assert_eq!(vbv_buffer_bits(u32::MAX, 1), u32::MAX);
     }
 }

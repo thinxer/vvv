@@ -74,7 +74,6 @@ pub(super) fn configure(
         output,
         args.listen,
         args.media_port,
-        args.avg_bitrate,
         if args.apple_444 {
             vvv_apple::Chroma::Yuv444
         } else {

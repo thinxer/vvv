@@ -108,6 +108,10 @@ impl VideoEncoder for NvencEncoder {
         self.tiles.pending()
     }
 
+    fn coded_frames(&self) -> u64 {
+        self.tiles.coded_frames()
+    }
+
     fn can_submit(&mut self) -> bool {
         true
     }

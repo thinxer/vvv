@@ -60,7 +60,7 @@ pub struct EncoderConfig {
 impl Default for EncoderConfig {
     fn default() -> Self {
         Self {
-            bitrate_bps: Some(8_000_000),
+            bitrate_bps: Some(20_000_000),
             fps: 60,
             chroma: Chroma::Yuv420,
             color: ColorTags::default(),
@@ -77,8 +77,20 @@ impl apple_screen_sharing::encode::EncoderFactory<capture::DmabufBuffer> for Enc
         layout: TileLayout,
         fps: u32,
     ) -> anyhow::Result<Encoder<capture::DmabufBuffer>> {
+        self.open_with_config(layout, fps, None)
+    }
+
+    fn open_with_config(
+        &self,
+        layout: TileLayout,
+        fps: u32,
+        bitrate_bps: Option<u64>,
+    ) -> anyhow::Result<Encoder<capture::DmabufBuffer>> {
         let mut cfg = self.clone();
         cfg.fps = fps.max(1);
+        if let Some(bps) = bitrate_bps {
+            cfg.bitrate_bps = Some(bps);
+        }
         Ok(Box::new(NvencEncoder::with_layout(layout, &cfg)?))
     }
 }
@@ -88,8 +100,8 @@ impl EncoderConfig {
         let session = vvv_nvenc_driver::Session::open()?;
         let _ = session.preset_config(
             vvv_nvenc_driver::guid::CODEC_HEVC,
-            vvv_nvenc_driver::guid::PRESET_P1,
-            vvv_nvenc_driver::sys::NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY,
+            vvv_nvenc_driver::guid::PRESET_P4,
+            vvv_nvenc_driver::sys::NV_ENC_TUNING_INFO_LOW_LATENCY,
         )?;
         Ok(())
     }

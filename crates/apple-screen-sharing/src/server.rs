@@ -258,6 +258,7 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
             port: self.port,
             encoder: hdr.unwrap_or(&self.encoder).clone(),
             bitrate_cap: self.bitrate_cap,
+            low_bandwidth: video.mode == negotiation::MODE_LOW_BANDWIDTH_VIDEO,
             ssrc: v.ssrc,
             remote_ssrc: v.remote_ssrc,
             payload_type: v.payload_type,
@@ -319,7 +320,7 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
         let thread_resized_to = resized_to.clone();
         let thread = std::thread::Builder::new()
             .name("hp-media".into())
-            .spawn(move || match media::run_media(params, &thread_stop) {
+            .spawn(move || match media::run_media(params, thread_stop) {
                 Ok(media::MediaEnd::Stopped) => {}
                 Ok(media::MediaEnd::OutputResized {
                     width,

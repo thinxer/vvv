@@ -7,7 +7,7 @@ mod pixels;
 pub mod wheel;
 
 pub const DEFAULT_AVG_BITRATE: std::num::NonZeroU32 =
-    std::num::NonZeroU32::new(8_000_000).unwrap();
+    std::num::NonZeroU32::new(20_000_000).unwrap();
 
 pub use audio::{AUDIO_CHANNELS, AUDIO_SAMPLE_RATE, AudioHub, AudioSubscriber};
 pub use cursor::ObserverCursor;

@@ -12,7 +12,9 @@ pub const PT_BYE: u8 = 203;
 pub const PT_APP: u8 = 204;
 pub const PT_PSFB: u8 = 206;
 const PSFB_PLI: u8 = 1;
+const PSFB_SLI: u8 = 2;
 const PSFB_FIR: u8 = 4;
+const PSFB_AFB: u8 = 15;
 pub const APP_DON_ACK: [u8; 4] = [0, 0, 0, 5];
 pub const APP_RATE_CONTROL: [u8; 4] = *b"RCTL";
 
@@ -62,6 +64,17 @@ pub enum RtcpEvent {
     /// send a refresh frame.
     KeyframeRequest {
         ssrc: u32,
+    },
+    /// PSFB Slice Loss Indication (PT 206, FMT 2).
+    SliceLoss {
+        ssrc: u32,
+        media_ssrc: u32,
+    },
+    /// PSFB Application Layer Feedback (PT 206, FMT 15).
+    ApplicationFeedback {
+        ssrc: u32,
+        media_ssrc: u32,
+        data: Vec<u8>,
     },
     GenericNack {
         media_ssrc: u32,
@@ -170,9 +183,22 @@ pub fn parse(buf: &[u8]) -> Result<Vec<RtcpEvent>> {
                 }
             }
             PT_FIR if len >= 8 => RtcpEvent::KeyframeRequest { ssrc },
-            PT_PSFB if len >= 12 && matches!(count, PSFB_PLI | PSFB_FIR) => {
-                RtcpEvent::KeyframeRequest { ssrc }
-            }
+            PT_PSFB if len >= 12 => match count {
+                PSFB_PLI | PSFB_FIR => RtcpEvent::KeyframeRequest { ssrc },
+                PSFB_SLI => RtcpEvent::SliceLoss {
+                    ssrc,
+                    media_ssrc: be32(p, 8),
+                },
+                PSFB_AFB => RtcpEvent::ApplicationFeedback {
+                    ssrc,
+                    media_ssrc: be32(p, 8),
+                    data: p[12..].to_vec(),
+                },
+                _ => RtcpEvent::Other {
+                    pt,
+                    data: p.to_vec(),
+                },
+            },
             PT_SDES => RtcpEvent::Sdes,
             PT_BYE => RtcpEvent::Bye {
                 ssrcs: p[4..]
@@ -328,6 +354,30 @@ mod nack_tests {
             vec![RtcpEvent::GenericNack {
                 media_ssrc: 23,
                 sequences: vec![65535, 0, 2],
+            }]
+        );
+    }
+
+    #[test]
+    fn parses_psfb_sli_and_afb_captures() {
+        let sli = [130, 206, 0, 3, 153, 144, 159, 49, 49, 221, 40, 97, 0, 8, 124, 0];
+        let afb = [
+            143, 206, 0, 5, 153, 144, 159, 49, 49, 221, 40, 97, 0, 0, 0, 6, 89, 211, 116, 230, 34,
+            246, 9, 3,
+        ];
+        assert_eq!(
+            parse(&sli).unwrap(),
+            vec![RtcpEvent::SliceLoss {
+                ssrc: 0x9990_9f31,
+                media_ssrc: 0x31dd_2861,
+            }]
+        );
+        assert_eq!(
+            parse(&afb).unwrap(),
+            vec![RtcpEvent::ApplicationFeedback {
+                ssrc: 0x9990_9f31,
+                media_ssrc: 0x31dd_2861,
+                data: afb[12..].to_vec(),
             }]
         );
     }

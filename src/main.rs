@@ -21,7 +21,7 @@ unsafe extern "C" {
 }
 
 const USAGE: &str =
-    "vvv serve --protocol rdp|apple|both --session NAME [--dev-login] [--shm] [--avg-bitrate BPS] [--max-fps HZ] [-- RECEIVER_OPTIONS...]
+    "vvv serve --protocol rdp|apple|both --session NAME [--dev-login] [--shm] [--max-fps HZ] [-- RECEIVER_OPTIONS...]
 vvv guest --session NAME [--shm] [--no-net | --tcp-ports SPEC | --udp-ports SPEC] [--kernel PATH --disk PATH [--initrd PATH] | --example kde|debian|macos]
 vvv set-password --session NAME -- --user USER [--password-file PATH]
 vvv stop --session NAME [--guest | --receiver | --all] [--timeout SECS]";
@@ -117,13 +117,6 @@ fn main() -> Result<(), Box<dyn Error>> {
                     .ok_or("missing timeout in seconds")?
                     .parse()?;
                 stop_timeout = Duration::from_secs(secs);
-            }
-            "--avg-bitrate" if action == "serve" => {
-                let bitrate = args
-                    .next()
-                    .ok_or("missing average bitrate in bits per second")?
-                    .parse::<std::num::NonZeroU32>()?;
-                options.extend([arg, bitrate.to_string()]);
             }
             "--max-fps" if action == "serve" => {
                 let fps = args

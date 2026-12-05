@@ -16,11 +16,10 @@ pub fn configure_video_modes(
     output: Arc<dyn ExternalScreen<DmabufBuffer>>,
     listen: SocketAddr,
     media_port: u16,
-    bitrate: std::num::NonZeroU32,
     chroma: Chroma,
     hdr: bool,
 ) -> anyhow::Result<()> {
-    configure_video_modes_with_audio(cfg, output, listen, media_port, bitrate, chroma, hdr, None)
+    configure_video_modes_with_audio(cfg, output, listen, media_port, chroma, hdr, None)
 }
 
 /// Attach standard framebuffer reads, High Performance video, and an optional live [`AudioHub`].
@@ -30,14 +29,12 @@ pub fn configure_video_modes_with_audio(
     output: Arc<dyn ExternalScreen<DmabufBuffer>>,
     listen: SocketAddr,
     media_port: u16,
-    bitrate: std::num::NonZeroU32,
     chroma: Chroma,
     hdr: bool,
     audio: Option<AudioHub>,
 ) -> anyhow::Result<()> {
     let encoder = EncoderConfig {
         chroma,
-        bitrate_bps: Some(u64::from(bitrate.get())),
         ..Default::default()
     };
     encoder.check()?;
@@ -61,14 +58,7 @@ pub fn configure_video_modes_with_audio(
         },
         ..encoder.clone()
     });
-    let mut hp = HpServer::new(
-        output,
-        listen,
-        media_port,
-        Arc::new(encoder),
-        Some(u64::from(bitrate.get())),
-        true,
-    );
+    let mut hp = HpServer::new(output, listen, media_port, Arc::new(encoder), None, true);
     if let Some(hub) = audio {
         hp = hp.with_audio_hub(hub);
     }

@@ -29,9 +29,9 @@ pub async fn serve(
 #[cfg(feature = "combined")]
 pub fn rdp_nvenc_encoder(config: &ServerConfig) -> vvv_rdp::Encoder {
     if config.rdp_444 {
-        vvv_rdp::Encoder::Nvenc444(config.avg_bitrate)
+        vvv_rdp::Encoder::Nvenc444(vvv_desktop::DEFAULT_AVG_BITRATE)
     } else {
-        vvv_rdp::Encoder::Nvenc(config.avg_bitrate)
+        vvv_rdp::Encoder::Nvenc(vvv_desktop::DEFAULT_AVG_BITRATE)
     }
 }
 

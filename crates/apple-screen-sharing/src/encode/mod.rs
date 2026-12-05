@@ -123,6 +123,10 @@ pub trait VideoEncoder {
     ) -> anyhow::Result<Option<EncodedFrame>>;
     /// Frames submitted and not yet received.
     fn pending(&self) -> usize;
+    /// Total coded frames emitted by this encoder (skipped unchanged frames do not count).
+    fn coded_frames(&self) -> u64 {
+        0
+    }
     /// Whether `submit` would start right away instead of waiting for the encoder. Callers that
     /// care about latency hold only the newest frame until this is true (skipped frames lose
     /// nothing: change detection compares against the last submitted frame).
@@ -159,6 +163,14 @@ pub trait EncoderFactory<B>: Send + Sync {
     fn open(&self, layout: TileLayout) -> anyhow::Result<Encoder<B>>;
     fn open_with_fps(&self, layout: TileLayout, _fps: u32) -> anyhow::Result<Encoder<B>> {
         self.open(layout)
+    }
+    fn open_with_config(
+        &self,
+        layout: TileLayout,
+        fps: u32,
+        _bitrate_bps: Option<u64>,
+    ) -> anyhow::Result<Encoder<B>> {
+        self.open_with_fps(layout, fps)
     }
 }
 

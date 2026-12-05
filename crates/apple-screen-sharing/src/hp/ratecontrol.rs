@@ -68,8 +68,30 @@ impl Default for RateConfig {
     }
 }
 
-const QUEUE_HIGH: f64 = 0.100;
-const QUEUE_LOW: f64 = 0.030;
+impl RateConfig {
+    /// Rate bounds for constrained links (`MODE_LOW_BANDWIDTH_VIDEO`).
+    pub fn low_bandwidth() -> Self {
+        RateConfig {
+            min_bps: 1_000_000,
+            start_bps: 6_000_000,
+            max_bps: 20_000_000,
+        }
+    }
+
+    /// Apply an optional bitrate ceiling without lifting the floor above it.
+    pub fn with_cap(mut self, cap_bps: Option<u64>) -> Self {
+        if let Some(bps) = cap_bps {
+            let cap = bps.clamp(1, u32::MAX as u64) as u32;
+            self.max_bps = self.max_bps.min(cap);
+            self.start_bps = self.start_bps.min(self.max_bps);
+            self.min_bps = self.min_bps.min(self.start_bps);
+        }
+        self
+    }
+}
+
+const QUEUE_HIGH: f64 = 0.050;
+const QUEUE_LOW: f64 = 0.020;
 const DECREASE_FACTOR: f64 = 0.85;
 const BWE_HEADROOM: f64 = 0.9;
 const RAMP_PER_SEC: f64 = 0.08;
@@ -79,6 +101,10 @@ const FIR_BURST: usize = 3;
 const FIR_FACTOR: f64 = 0.7;
 const FIR_SAME_EVENT: Duration = Duration::from_millis(100);
 const OWRD_FLOOR_WINDOW: Duration = Duration::from_secs(10);
+const RR_LOSS_HIGH: u8 = 5;
+const ACK_SAMPLE_GAP: Duration = Duration::from_millis(50);
+const ACK_MIN_SAMPLES: usize = 4;
+const FALLBACK_RAMP_HOLD: Duration = Duration::from_secs(1);
 /// Smaller target changes are not reported, so the encoder is not reconfigured constantly.
 const REPORT_STEP: f64 = 0.05;
 
@@ -86,10 +112,16 @@ pub struct RateController {
     cfg: RateConfig,
     target: f64,
     reported: f64,
+    seen_rctl: bool,
+    fallback_max: f64,
     last_feedback: Option<Duration>,
     last_decrease: Option<Duration>,
+    last_fallback_ramp: Option<Duration>,
     firs: VecDeque<Duration>,
     owrd_samples: VecDeque<(Duration, f64)>,
+    ack_ewma: Option<f64>,
+    last_ack_sample: Option<Duration>,
+    ack_samples: VecDeque<(Duration, f64)>,
 }
 
 impl RateController {
@@ -99,10 +131,16 @@ impl RateController {
             cfg,
             target: start,
             reported: start,
+            seen_rctl: false,
+            fallback_max: start,
             last_feedback: None,
             last_decrease: None,
+            last_fallback_ramp: None,
             firs: VecDeque::new(),
             owrd_samples: VecDeque::new(),
+            ack_ewma: None,
+            last_ack_sample: None,
+            ack_samples: VecDeque::new(),
         }
     }
 
@@ -119,12 +157,59 @@ impl RateController {
                 self.on_feedback(&fb, now);
             }
             RtcpEvent::KeyframeRequest { .. } => self.on_keyframe_request(now),
+            RtcpEvent::SliceLoss { .. } if !self.seen_rctl => self.fallback_backoff(now),
+            RtcpEvent::ReceiverReport { blocks, .. } if !self.seen_rctl => {
+                if let Some(max_loss) = blocks.iter().map(|b| b.fraction_lost).max() {
+                    if max_loss >= RR_LOSS_HIGH {
+                        self.fallback_backoff(now);
+                    } else if max_loss == 0 && self.ack_queueing().is_none_or(|q| q < QUEUE_LOW) {
+                        self.fallback_ramp(now);
+                    }
+                }
+            }
             _ => return None,
         }
         self.report()
     }
 
+    /// Feeds one matched `DON_ACK` send-to-ack delay in milliseconds for clients that omit `RCTL`.
+    pub fn on_ack_delay(&mut self, delay_ms: f64, now: Duration) -> Option<u32> {
+        if self.seen_rctl || !delay_ms.is_finite() || delay_ms < 0.0 {
+            return None;
+        }
+        if self
+            .last_ack_sample
+            .is_some_and(|t| now.saturating_sub(t) < ACK_SAMPLE_GAP)
+        {
+            return None;
+        }
+        self.last_ack_sample = Some(now);
+        let delay = delay_ms / 1000.0;
+        while self
+            .ack_samples
+            .front()
+            .is_some_and(|&(t, _)| now.saturating_sub(t) > OWRD_FLOOR_WINDOW)
+        {
+            self.ack_samples.pop_front();
+        }
+        self.ack_samples.push_back((now, delay));
+        self.ack_ewma = Some(match self.ack_ewma {
+            Some(prev) => prev * 0.75 + delay * 0.25,
+            None => delay,
+        });
+        let Some(queueing) = self.ack_queueing() else {
+            return None;
+        };
+        if queueing > QUEUE_HIGH {
+            self.fallback_backoff(now);
+        } else if queueing < QUEUE_LOW {
+            self.fallback_ramp(now);
+        }
+        self.report()
+    }
+
     fn on_feedback(&mut self, fb: &RateFeedback, now: Duration) {
+        self.seen_rctl = true;
         let dt = self
             .last_feedback
             .map_or(0.0, |t| now.saturating_sub(t).as_secs_f64().min(1.0));
@@ -203,6 +288,48 @@ impl RateController {
             self.clamp();
             tracing::debug!(target_kbps = (self.target / 1e3).round(), "FIR burst cut");
         }
+    }
+
+    fn ack_queueing(&self) -> Option<f64> {
+        if self.ack_samples.len() < ACK_MIN_SAMPLES {
+            return None;
+        }
+        let ewma = self.ack_ewma?;
+        let floor = self
+            .ack_samples
+            .iter()
+            .map(|&(_, d)| d)
+            .fold(f64::INFINITY, f64::min);
+        Some(ewma - floor)
+    }
+
+    fn fallback_backoff(&mut self, now: Duration) {
+        if self
+            .last_decrease
+            .is_none_or(|t| now.saturating_sub(t) >= MIN_DECREASE_GAP)
+        {
+            self.decrease_to(self.target * DECREASE_FACTOR, now);
+            self.clamp();
+        }
+    }
+
+    fn fallback_ramp(&mut self, now: Duration) {
+        if self
+            .last_decrease
+            .is_some_and(|t| now.saturating_sub(t) < FALLBACK_RAMP_HOLD)
+        {
+            self.last_fallback_ramp = Some(now);
+            return;
+        }
+        let dt = self
+            .last_fallback_ramp
+            .map_or(0.0, |t| now.saturating_sub(t).as_secs_f64().min(1.0));
+        self.last_fallback_ramp = Some(now);
+        let ceiling = self.fallback_max.min(f64::from(self.cfg.max_bps));
+        self.target = (self.target * (1.0 + RAMP_PER_SEC * dt))
+            .min(ceiling)
+            .max(self.target);
+        self.clamp();
     }
 
     fn decrease_to(&mut self, bps: f64, now: Duration) {
@@ -428,5 +555,148 @@ mod tests {
             Some(14_000_000)
         );
         assert_eq!(rc.on_event(&fir, Duration::from_millis(5000)), None);
+    }
+
+    #[test]
+    fn rate_config_low_bandwidth_and_with_cap() {
+        let low = RateConfig::low_bandwidth();
+        assert_eq!((low.min_bps, low.start_bps, low.max_bps), (1_000_000, 6_000_000, 20_000_000));
+
+        let uncapped = RateConfig::default().with_cap(None);
+        assert_eq!(
+            (uncapped.min_bps, uncapped.start_bps, uncapped.max_bps),
+            (1_000_000, 20_000_000, 60_000_000)
+        );
+
+        let below_min = RateConfig::default().with_cap(Some(500_000));
+        assert_eq!((below_min.min_bps, below_min.start_bps, below_min.max_bps), (500_000, 500_000, 500_000));
+
+        let below_start = RateConfig::default().with_cap(Some(8_000_000));
+        assert_eq!((below_start.min_bps, below_start.start_bps, below_start.max_bps), (1_000_000, 8_000_000, 8_000_000));
+
+        let mid = RateConfig::default().with_cap(Some(35_000_000));
+        assert_eq!((mid.min_bps, mid.start_bps, mid.max_bps), (1_000_000, 20_000_000, 35_000_000));
+
+        let above_max = RateConfig::default().with_cap(Some(100_000_000));
+        assert_eq!((above_max.min_bps, above_max.start_bps, above_max.max_bps), (1_000_000, 20_000_000, 60_000_000));
+    }
+
+    #[test]
+    fn queue_high_50ms_backs_off_for_rctl() {
+        let mut rc = RateController::new(RateConfig::default());
+        let base = RateFeedback {
+            loss_raw: 0,
+            echo_ts: 0,
+            ms_since_last_rx: 0,
+            rx_time_1024: 0,
+            owrd: 0.010,
+            bursty_loss: 0,
+            rx_packets: 0,
+            bwe_bps: 30_000_000,
+        };
+        assert_eq!(rc.target_bps(), 20_000_000);
+        rc.on_feedback(&base, Duration::from_millis(0));
+        assert_eq!(rc.report(), None);
+
+        // 55 ms above floor (> 50 ms QUEUE_HIGH) backs off without waiting for 100 ms.
+        let queued = RateFeedback {
+            owrd: 0.065,
+            ..base
+        };
+        rc.on_feedback(&queued, Duration::from_millis(500));
+        assert_eq!(rc.report(), Some(17_000_000));
+    }
+
+    #[test]
+    fn non_rctl_sli_and_rr_loss_back_off_and_recover_to_start() {
+        let mut rc = RateController::new(RateConfig::default());
+        let sli = RtcpEvent::SliceLoss {
+            ssrc: 1,
+            media_ssrc: 2,
+        };
+        assert_eq!(
+            rc.on_event(&sli, Duration::from_millis(100)),
+            Some(17_000_000)
+        );
+        // Backoff is rate-limited to MIN_DECREASE_GAP (300 ms).
+        assert_eq!(rc.on_event(&sli, Duration::from_millis(200)), None);
+
+        let lossy_rr = RtcpEvent::ReceiverReport {
+            ssrc: 1,
+            blocks: vec![crate::hp::rtcp::ReportBlock {
+                ssrc: 2,
+                fraction_lost: 5,
+                ..Default::default()
+            }],
+        };
+        assert_eq!(
+            rc.on_event(&lossy_rr, Duration::from_millis(500)),
+            Some(14_450_000)
+        );
+
+        let clean_rr = RtcpEvent::ReceiverReport {
+            ssrc: 1,
+            blocks: vec![crate::hp::rtcp::ReportBlock {
+                ssrc: 2,
+                fraction_lost: 0,
+                ..Default::default()
+            }],
+        };
+        // Hold off for FALLBACK_RAMP_HOLD, then ramp gently back up toward fallback_max (20 Mbps).
+        let mut t = 1_600;
+        let mut ramped = false;
+        while t <= 8_000 {
+            if let Some(new_bps) = rc.on_event(&clean_rr, Duration::from_millis(t)) {
+                assert!(new_bps > 14_450_000);
+                ramped = true;
+            }
+            t += 1_000;
+        }
+        assert!(ramped);
+        assert!(rc.target_bps() <= 20_000_000);
+    }
+
+    #[test]
+    fn non_rctl_ack_delay_ignores_single_spike_and_backs_off_on_sustained_queue() {
+        let mut rc = RateController::new(RateConfig::default());
+        for i in 0..4 {
+            assert_eq!(rc.on_ack_delay(5.0, Duration::from_millis(i * 50)), None);
+        }
+        // Single 150 ms spike raises EWMA to ~41 ms (below 50 ms QUEUE_HIGH) -> no cut.
+        assert_eq!(rc.on_ack_delay(150.0, Duration::from_millis(200)), None);
+
+        // Sustained 120 ms queue pushes EWMA well past baseline + 50 ms -> back off.
+        let mut cut = None;
+        for i in 5..12 {
+            if let Some(bps) = rc.on_ack_delay(120.0, Duration::from_millis(i * 50)) {
+                cut = Some(bps);
+                break;
+            }
+        }
+        assert_eq!(cut, Some(17_000_000));
+    }
+
+    #[test]
+    fn rctl_takes_precedence_over_fallback_signals() {
+        let mut rc = RateController::new(RateConfig::default());
+        let rctl = RateFeedback {
+            loss_raw: 0,
+            echo_ts: 0,
+            ms_since_last_rx: 0,
+            rx_time_1024: 0,
+            owrd: 0.010,
+            bursty_loss: 0,
+            rx_packets: 0,
+            bwe_bps: 30_000_000,
+        };
+        rc.on_feedback(&rctl, Duration::from_millis(100));
+
+        let sli = RtcpEvent::SliceLoss {
+            ssrc: 1,
+            media_ssrc: 2,
+        };
+        assert_eq!(rc.on_event(&sli, Duration::from_millis(500)), None);
+        assert_eq!(rc.on_ack_delay(200.0, Duration::from_millis(600)), None);
+        assert_eq!(rc.target_bps(), 20_000_000);
     }
 }

@@ -42,9 +42,11 @@ impl RateState {
             self.pending = None;
             return None;
         }
-        if self
-            .changed_at
-            .is_some_and(|t| t.elapsed() < self.min_interval)
+        let decreasing = self.current.is_some_and(|cur| bps < cur);
+        if !decreasing
+            && self
+                .changed_at
+                .is_some_and(|t| t.elapsed() < self.min_interval)
         {
             return None;
         }
@@ -61,6 +63,7 @@ pub(super) struct Tiles<B> {
     planner: Planner,
     rate: RateState,
     seq: u64,
+    coded_frames: u64,
     /// In submission order: `Some` for frames with nothing to code, `None` while the backend
     /// works on a frame. Unused once an output channel is set.
     pending: VecDeque<Option<EncodedFrame>>,
@@ -88,6 +91,7 @@ impl<B: Backend> Tiles<B> {
                 min_interval: rate_interval,
             },
             seq: 0,
+            coded_frames: 0,
             pending: VecDeque::new(),
             output: None,
             last_coded: Instant::now(),
@@ -116,6 +120,10 @@ impl<B: Backend> Tiles<B> {
 
     pub(super) fn pending(&self) -> usize {
         self.pending.len()
+    }
+
+    pub(super) fn coded_frames(&self) -> u64 {
+        self.coded_frames
     }
 
     /// Sends coded frames to `tx` as soon as they finish; frames with nothing coded are
@@ -165,6 +173,7 @@ impl<B: Backend> Tiles<B> {
             self.planner.request_keyframe(None);
             return Err(e);
         }
+        self.coded_frames += 1;
         self.last_coded = Instant::now();
         if let Some(tx) = &self.output {
             while let Some(f) = self.backend.receive(Some(Duration::ZERO))? {
@@ -196,5 +205,107 @@ impl<B: Backend> Tiles<B> {
                 Err(e)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rate_state_applies_decreases_immediately_and_throttles_increases() {
+        let mut r = RateState {
+            current: Some(20_000_000),
+            pending: Some(25_000_000),
+            changed_at: Some(Instant::now()),
+            min_interval: Duration::from_secs(1),
+        };
+        // Increases within min_interval are deferred.
+        assert_eq!(r.take_due(), None);
+
+        // Decreases apply immediately without waiting for min_interval.
+        r.pending = Some(14_000_000);
+        assert_eq!(r.take_due(), Some(14_000_000));
+        assert_eq!(r.current, Some(14_000_000));
+
+        // Subsequent increases are still throttled.
+        r.pending = Some(18_000_000);
+        assert_eq!(r.take_due(), None);
+    }
+
+    struct MockBackend {
+        submitted: VecDeque<EncodedFrame>,
+    }
+
+    impl Backend for MockBackend {
+        fn submit(
+            &mut self,
+            _frame: &Frame,
+            _pics: &[TilePic],
+            meta: EncodedFrame,
+        ) -> Result<()> {
+            self.submitted.push_back(meta);
+            Ok(())
+        }
+
+        fn receive(&mut self, _timeout: Option<Duration>) -> Result<Option<EncodedFrame>> {
+            Ok(self.submitted.pop_front())
+        }
+
+        fn set_bitrate(&mut self, _bps: u64) {}
+    }
+
+    #[test]
+    fn coded_frames_counts_only_non_skipped_submissions() {
+        let layout = TileLayout::single(64, 64);
+        let mut tiles = Tiles::new(
+            MockBackend {
+                submitted: VecDeque::new(),
+            },
+            layout,
+            &EncoderConfig::default(),
+            false,
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        let (tx, rx) = mpsc::channel();
+        tiles.set_output(tx);
+
+        let now = Instant::now();
+        let make_frame = |seq, damage| Frame {
+            seq,
+            buffer: std::sync::Arc::new(
+                crate::capture::DmabufBuffer::from_bgrx(64, 64, vec![0; 64 * 64 * 4]).unwrap(),
+            ),
+            damage,
+            presented: None,
+            requested_at: now,
+            ready_at: now,
+        };
+
+        // First frame forces a keyframe refresh even with empty damage -> coded_frames == 1.
+        tiles.submit(&make_frame(1, Vec::new())).unwrap();
+        assert_eq!(tiles.coded_frames(), 1);
+        assert!(rx.try_recv().is_ok());
+
+        // Second frame with no damage is skipped -> coded_frames remains 1.
+        tiles.submit(&make_frame(2, Vec::new())).unwrap();
+        assert_eq!(tiles.coded_frames(), 1);
+        assert!(rx.try_recv().is_err());
+
+        // Third frame with damage codes -> coded_frames == 2.
+        tiles
+            .submit(&make_frame(
+                3,
+                vec![super::super::Rect {
+                    x: 0,
+                    y: 0,
+                    width: 16,
+                    height: 16,
+                }],
+            ))
+            .unwrap();
+        assert_eq!(tiles.coded_frames(), 2);
+        assert!(rx.try_recv().is_ok());
     }
 }
