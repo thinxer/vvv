@@ -1109,14 +1109,11 @@ impl Session {
     }
 
     fn offer_media_stream(&mut self, now: Instant) {
-        let Some(hp) = &self.cfg.hp else {
-            return;
-        };
-        if self.hp_offered || !self.supports(ENC_MEDIA_STREAM) {
+        if self.cfg.hp.is_none() || self.hp_offered || !self.supports(ENC_MEDIA_STREAM) {
             return;
         }
         if self.cfg.stream_encryption
-            && self.supports(crypt::ENC_ENCRYPTION)
+            && (self.supports(crypt::ENC_ENCRYPTION) || self.outbound.enc.is_some())
             && !self.inbound.is_encrypted()
         {
             let deadline = *self
@@ -1131,7 +1128,11 @@ impl Session {
             }
             self.hp_offer_wait_encryption_until = None;
         }
-        let ports = hp.ports();
+        if self.display_applied.is_some() && !self.media_active {
+            blocking(|| self.source.advance());
+            self.sync_size();
+        }
+        let ports = self.cfg.hp.as_ref().unwrap().ports();
         self.outbound.send(&media::ports_update(&ports));
         info!(?ports, "sent media stream ports (1010 type 1)");
         self.hp_offered = true;
@@ -3035,6 +3036,38 @@ mod tests {
             panic!("expected fallback plaintext ports_update");
         };
         assert_eq!(bytes, media::ports_update(&media::MediaPorts::default()));
+    }
+
+    #[test]
+    fn sans_io_hp_offer_waits_for_stream_encryption_without_1103_encoding() {
+        let mut cfg = test_config();
+        assert!(cfg.stream_encryption);
+        cfg.hp = Some(Arc::new(FakeHp(Arc::new(Log::default()))));
+        let t0 = Instant::now();
+        let (mut s, _) = make_sans_io_session(cfg, t0);
+
+        let mut msgs = vec![18, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1];
+        msgs.extend_from_slice(&[2, 0, 0, 1]);
+        msgs.extend_from_slice(&ENC_MEDIA_STREAM.to_be_bytes());
+        s.handle_bytes(&msgs, true, t0).unwrap();
+
+        let (key, iv) = fixed_keys();
+        let OutboundAction::Send { bytes, .. } = s.outbound.pop_front().unwrap() else {
+            panic!("expected plaintext encryption_update");
+        };
+        assert_eq!(bytes, crypt::encryption_update(&[0x77; 16], &key, &iv));
+        assert!(s.outbound.pop_front().is_none());
+
+        s.handle_bytes(&[18, 0, 0, 2, 0, 1, 0, 0], true, t0).unwrap();
+        let OutboundAction::Send { bytes: sealed, .. } = s.outbound.pop_front().unwrap() else {
+            panic!("expected encrypted ports_update");
+        };
+        assert!(s.outbound.pop_front().is_none());
+        let mut client_reader = crate::rfb::crypt::RecordReader::new(&key, &iv);
+        let t = u16::from_be_bytes([sealed[0], sealed[1]]) as usize;
+        assert_eq!(sealed.len(), 2 + t);
+        let plain = client_reader.open(&sealed[2..]).unwrap();
+        assert_eq!(plain, media::ports_update(&media::MediaPorts::default()));
     }
 
     #[test]

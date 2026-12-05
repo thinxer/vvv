@@ -259,7 +259,7 @@ where
     r.finish()?;
     debug!(a_len = a.len(), m1_len = m1.len(), %options, civ_len = civ.len(), "SRP step 3");
 
-    if let Some(layer) = requested_security_layer(&options) {
+    if let Some(layer) = unsupported_security_layer(&options) {
         stream.write_all(&[0, 0, 0, 1, 0]).await?;
         stream.flush().await?;
         bail!(
@@ -292,12 +292,15 @@ where
     Ok((username, srp::rfb_session_key(&verified.key)))
 }
 
-fn requested_security_layer(options: &str) -> Option<&str> {
+fn unsupported_security_layer(options: &str) -> Option<&str> {
+    // macOS Screen Sharing echoes `srp::SERVER_OPTIONS` verbatim (including
+    // `conf+int=ChaCha20-Poly1305`) before negotiating RFB stream encryption via msg 18.
     options.split(',').map(str::trim).find(|opt| {
-        opt.starts_with("conf+int=")
-            || opt.starts_with("conf=")
-            || opt.starts_with("int=")
-            || opt.starts_with("cipher=")
+        *opt != "conf+int=ChaCha20-Poly1305"
+            && (opt.starts_with("conf+int=")
+                || opt.starts_with("conf=")
+                || opt.starts_with("int=")
+                || opt.starts_with("cipher="))
     })
 }
 
@@ -564,7 +567,7 @@ pub(crate) mod tests {
         let step3 = BufWriter::default()
             .m(&c.public)
             .o(&m1)
-            .s("mda=SHA-512")
+            .s(srp::SERVER_OPTIONS)
             .o(&[7; 16])
             .finish();
         client.write_u32(step3.len() as u32).await?;
@@ -732,7 +735,7 @@ pub(crate) mod tests {
         let step3 = BufWriter::default()
             .m(&c.public)
             .o(&m1)
-            .s("mda=SHA-512,conf+int=ChaCha20-Poly1305")
+            .s("mda=SHA-512,conf+int=AES-256-GCM")
             .o(&[7; 16])
             .finish();
         client.write_u32(step3.len() as u32).await.unwrap();
