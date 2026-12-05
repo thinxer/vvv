@@ -1,0 +1,93 @@
+From: vvv <vvv@local>
+Date: Sat, 5 Dec 2026 23:23:00 +0800
+Subject: [PATCH] tcp_vu: handle empty RX virtqueue and small fillsize windows
+
+When the guest RX virtqueue has no free descriptors (vu_collect()
+returns 0), tcp_vu_sock_recv() previously still called
+recvmsg(..., MSG_PEEK) with msg_iovlen == 0, which returns 0 on Linux
+even when unread data remains in the socket. tcp_vu_data_from_sock()
+then mistook 0 for EOF when SOCK_FIN_RCVD was set and called
+tcp_vu_send_flag(FIN | ACK), which either reset the connection on
+-EAGAIN or sent FIN ahead of unread data. Return -EAGAIN when no
+frames were collected and avoid calling tcp_rst() on -EAGAIN when
+sending FIN | ACK.
+
+Also bound each frame's payload capacity by MIN(mss, fillsize) after
+vu_collect(), since vu_collect() pads requested sizes below
+ETH_ZLEN + VNET_HLEN (72 bytes). On IPv4 (hdrlen 66) with a small
+fillsize (such as a 1-byte zero-window probe), subtracting
+frame_size - hdrlen (6 bytes) underflowed fillsize and over-read past
+the guest TCP window.
+
+---
+ tcp_vu.c | 23 ++++++++++++++++++-----
+ 1 file changed, 18 insertions(+), 5 deletions(-)
+
+diff --git a/tcp_vu.c b/tcp_vu.c
+--- a/tcp_vu.c
++++ b/tcp_vu.c
+@@ -254,31 +254,42 @@
+ 	while (fillsize > 0 && elem_cnt < ARRAY_SIZE(elem) &&
+ 	       iov_used < ARRAY_SIZE(iov_vu) &&
+ 	       *frame_cnt < ARRAY_SIZE(frame)) {
+-		size_t frame_size, in_total;
++		size_t frame_size, in_total, payload_max, payload_cap;
+ 		int cnt;
+ 
++		payload_max = MIN(mss, fillsize);
+ 		cnt = vu_collect(vdev, vq, &elem[elem_cnt],
+ 				 ARRAY_SIZE(elem) - elem_cnt,
+ 				 &iov_vu[iov_used],
+ 				 ARRAY_SIZE(iov_vu) - iov_used, &in_total,
+-				 MIN(mss, fillsize) + hdrlen,
++				 payload_max + hdrlen,
+ 				 &frame_size);
+ 		if (cnt == 0)
+ 			break;
+ 
++		if (frame_size <= hdrlen) {
++			vu_queue_rewind(vq, cnt);
++			break;
++		}
++
++		payload_cap = MIN(frame_size - hdrlen, payload_max);
++
+ 		frame[*frame_cnt].idx_element = elem_cnt;
+ 		frame[*frame_cnt].num_element = cnt;
+ 		frame[*frame_cnt].idx_iovec = iov_used;
+ 		frame[*frame_cnt].num_iovec = in_total;
+-		frame[*frame_cnt].size = frame_size;
++		frame[*frame_cnt].size = payload_cap + hdrlen;
+ 		(*frame_cnt)++;
+ 
+ 		iov_used += in_total;
+ 		elem_cnt += cnt;
+ 
+-		fillsize -= frame_size - hdrlen;
++		fillsize -= payload_cap;
+ 	}
+ 
++	if (*frame_cnt == 0)
++		return -EAGAIN;
++
+ 	/* build an iov array without headers */
+ 	for (i = 0, j = DISCARD_IOV_NUM; i < *frame_cnt &&
+ 	     j < ARRAY_SIZE(iov_msg); i++) {
+@@ -295,7 +306,7 @@
+ 		if (cnt < 0)
+ 			die("Missing entries in iov_msg");
+ 
+-		j += cnt;
++		j += iov_truncate(&iov_msg[j], cnt, frame[i].size - hdrlen);
+ 	}
+ 
+ 	if (tcp_prepare_iov(&mh_sock, iov_msg, already_sent,
+@@ -481,6 +492,8 @@
+ 
+ 			ret = tcp_vu_send_flag(c, conn, FIN | ACK, now);
+ 			if (ret) {
++				if (ret == -EAGAIN)
++					return 0;
+ 				tcp_rst(c, conn, now);
+ 				return ret;
+ 			}

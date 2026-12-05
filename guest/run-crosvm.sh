@@ -30,7 +30,7 @@ if [[ -n "${CROSVM_VHOST_RTC_SOCK:-}" ]]; then
 fi
 NET_ARGS=()
 if [[ -n "${CROSVM_VHOST_NET_SOCK:-}" ]]; then
-    NET_ARGS=(--vhost-user "type=net,socket=$CROSVM_VHOST_NET_SOCK,max-queue-size=256")
+    NET_ARGS=(--vhost-user "type=net,socket=$CROSVM_VHOST_NET_SOCK,max-queue-size=1024")
 fi
 if [[ "${CROSVM_SKIP_ZINK_ENV:-0}" != "1" ]]; then
     case "$CMDLINE" in
