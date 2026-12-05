@@ -16,10 +16,12 @@ export CROSVM_INITRD="$state/debian-initramfs.img"
     cp examples/debian/vvv-output-scale{,.desktop} "$staging/"
     cp examples/debian/vvv-powerkey.conf "$staging/"
     cp examples/debian/50-vvv-powerkey.rules "$staging/"
+    cp examples/debian/99-vvv-virtio-rtc.rules "$staging/"
+    cp examples/debian/vvv-virtio-rtc.conf "$staging/"
     cp --reflink=auto guest/initramfs-arm64.img "$staging/image"
     cd "$staging"
     truncate -s %4 image
-    printf '%s\n' init vvv-output-scale vvv-output-scale.desktop vvv-powerkey.conf 50-vvv-powerkey.rules | cpio --quiet -o -H newc >> image
+    printf '%s\n' init vvv-output-scale vvv-output-scale.desktop vvv-powerkey.conf 50-vvv-powerkey.rules 99-vvv-virtio-rtc.rules vvv-virtio-rtc.conf | cpio --quiet -o -H newc >> image
     mv image "$CROSVM_INITRD"
 )
 export CROSVM_DISK="$state/debian.img"

@@ -11,6 +11,10 @@
 /bin/busybox modprobe evdev
 /bin/busybox modprobe virtio_net
 /bin/busybox modprobe virtio_snd
+/bin/busybox modprobe virtio_rtc || true
+if [ -e /dev/rtc0 ]; then
+    /bin/busybox hwclock -s -u 2>/dev/null || true
+fi
 /bin/busybox modprobe af_packet
 /bin/busybox modprobe fuse
 /bin/busybox modprobe overlay

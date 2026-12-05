@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-KERNEL="${CROSVM_KERNEL:-$ROOT/guest/vmlinux-stable.elf}"
+KERNEL="${CROSVM_KERNEL:-$ROOT/guest/vmlinux-virt.elf}"
 DISK="${CROSVM_DISK:-$ROOT/guest/alpine-arm64.img}"
 CPUS="${CROSVM_CPUS:-2}"
 MEM="${CROSVM_MEM:-1024}"
@@ -23,6 +23,10 @@ GPU_ARGS=(--vhost-user "type=gpu,socket=$CROSVM_VHOST_GPU_SOCK,max-queue-size=25
 SND_ARGS=()
 if [[ -n "${CROSVM_VHOST_SND_SOCK:-}" ]]; then
     SND_ARGS=(--vhost-user "type=sound,socket=$CROSVM_VHOST_SND_SOCK,max-queue-size=256")
+fi
+RTC_ARGS=()
+if [[ -n "${CROSVM_VHOST_RTC_SOCK:-}" ]]; then
+    RTC_ARGS=(--vhost-user "type=rtc,socket=$CROSVM_VHOST_RTC_SOCK,max-queue-size=64")
 fi
 NET_ARGS=()
 if [[ -n "${CROSVM_VHOST_NET_SOCK:-}" ]]; then
@@ -74,6 +78,7 @@ exec "${TASKSET_PREFIX[@]}" "${CROSVM_BIN:-$ROOT/crosvm/target/debug/crosvm}" ru
   "${EXTRA_DISK_ARGS[@]}" \
   "${initrd_args[@]}" \
   "${GPU_ARGS[@]}" \
+  "${RTC_ARGS[@]}" \
   "${SND_ARGS[@]}" \
   "${NET_ARGS[@]}" \
   "${KEYBOARD_ARGS[@]}" \

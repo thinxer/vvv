@@ -16,6 +16,7 @@ path = "src/main.rs"
 [dependencies]
 vvv-bridge-proto = { path = "../bridge-proto" }
 vhost-gpu = { path = "../vhost-gpu", features = ["virgl"] }
+vhost-rtc = { path = "../vhost-rtc" }
 vhost-snd = { path = "../vhost-snd" }
 venus-renderer = { path = "../venus-renderer" }
 libc = { workspace = true }

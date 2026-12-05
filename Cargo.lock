@@ -2268,6 +2268,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "vhost-rtc"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rustix",
+ "vhost-gpu",
+]
+
+[[package]]
 name = "vhost-snd"
 version = "0.1.0"
 dependencies = [
@@ -2298,6 +2307,7 @@ dependencies = [
  "rustix",
  "venus-renderer",
  "vhost-gpu",
+ "vhost-rtc",
  "vhost-snd",
  "vvv-bridge-proto",
 ]

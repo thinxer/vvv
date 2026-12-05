@@ -1,6 +1,6 @@
 # Debian GNOME test guest
 
-The demo uses an AArch64 Debian 13 (`trixie`) disk with GNOME Wayland (Mutter), Mesa from `trixie-backports` (Zink + Virtio-GPU Venus), a virtio-capable kernel and an initramfs. Supply the prepared files at `guest/debian-gnome-arm64.img`, `guest/vmlinux-stable.elf` and `guest/initramfs-arm64.img`. Guest images and binaries are external build inputs. The scripts here prepare a per-session copy of the disk and install the example’s GNOME/Mutter `DisplayConfig` scaling helper and power-key shutdown rules at boot.
+The demo uses an AArch64 Debian 13 (`trixie`) disk with GNOME Wayland (Mutter), Mesa from `trixie-backports` (Zink + Virtio-GPU Venus), a virtio-capable kernel (`guest/vmlinux-virt.elf`, refreshed via [tools/update-guest-kernel-virt.sh](../../tools/update-guest-kernel-virt.sh)) and an initramfs. Supply the prepared files at `guest/debian-gnome-arm64.img`, `guest/vmlinux-virt.elf` and `guest/initramfs-arm64.img`. Guest images and binaries are external build inputs. The scripts here prepare a per-session copy of the disk and install the example’s GNOME/Mutter `DisplayConfig` scaling helper, `virtio-rtc` udev/chrony rules, and power-key shutdown rules at boot.
 
 Start these in separate terminals from the workspace root after building vvv:
 

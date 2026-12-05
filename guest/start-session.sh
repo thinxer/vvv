@@ -191,7 +191,7 @@ for _ in $(seq 1 100); do
         echo "vvv-bridge exited before binding session sockets" >&2
         exit 1
     fi
-    if [[ -S "$state/gpu.sock" && -S "$state/snd.sock" && -S "$state/mouse.sock" && -S "$state/mouse-rel.sock" && -S "$state/gamepad.sock" && -S "$state/keyboard.sock" && -S "$state/streamer.sock" ]]; then
+    if [[ -S "$state/gpu.sock" && -S "$state/rtc.sock" && -S "$state/snd.sock" && -S "$state/mouse.sock" && -S "$state/mouse-rel.sock" && -S "$state/gamepad.sock" && -S "$state/keyboard.sock" && -S "$state/streamer.sock" ]]; then
         ready=1
         break
     fi
@@ -224,6 +224,32 @@ if [[ "${VVV_AUDIO:-1}" != "0" ]]; then
 else
     unset CROSVM_VHOST_SND_SOCK
 fi
+crosvm_has_rtc() {
+    local bin="${CROSVM_BIN:-$PWD/crosvm/target/debug/crosvm}"
+    command -v "$bin" >/dev/null 2>&1 || return 1
+    ! "$bin" run --vhost-user type=rtc,socket=/dev/null 2>&1 | grep -q "unknown variant"
+}
+rtc_mode="${VVV_RTC:-auto}"
+case "$rtc_mode" in
+    0|false|off|no)
+        unset CROSVM_VHOST_RTC_SOCK
+        ;;
+    1|true|on|yes)
+        export CROSVM_VHOST_RTC_SOCK="$state/rtc.sock"
+        ;;
+    auto)
+        if crosvm_has_rtc; then
+            export CROSVM_VHOST_RTC_SOCK="$state/rtc.sock"
+        else
+            echo "vvv: crosvm lacks vhost-user rtc support; booting guest without virtio-rtc" >&2
+            unset CROSVM_VHOST_RTC_SOCK
+        fi
+        ;;
+    *)
+        echo "Unsupported VVV_RTC=$rtc_mode (expected auto, 1, or 0)" >&2
+        exit 1
+        ;;
+esac
 if [[ "${VVV_GAMEPAD:-1}" != "0" ]]; then
     export CROSVM_GAMEPAD_SOCK="$state/gamepad.sock"
 else

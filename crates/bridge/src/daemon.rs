@@ -17,6 +17,7 @@ use std::{
     time::Instant,
 };
 use vhost_gpu::{DisplaySink, DmabufInfo, VenusBackend, VhostGpuServer};
+use vhost_rtc::VhostRtcServer;
 use vhost_snd::VhostSndServer;
 use vvv_bridge_proto::{
     Dmabuf, VirtioInputEvent,
@@ -878,6 +879,20 @@ impl Drop for SocketCleanup {
     }
 }
 
+struct RtcThreadGuard {
+    stop: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for RtcThreadGuard {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
 fn bind_unix(path: &Path) -> io::Result<UnixListener> {
     let _ = fs::remove_file(path);
     let listener = UnixListener::bind(path)?;
@@ -930,9 +945,11 @@ pub fn run_with_power_button(
 ) -> Result<(), Box<dyn Error>> {
     let dir = std::path::absolute(session_dir)?;
     let gpu_path = dir.join("gpu.sock");
+    let rtc_path = dir.join("rtc.sock");
     let snd_path = dir.join("snd.sock");
     let backend = open_venus_backend()?;
     let mut vhost_gpu = VhostGpuServer::bind_with_backend(gpu_path.clone(), backend, shm)?;
+    let mut vhost_rtc = VhostRtcServer::bind(rtc_path.clone())?;
     let mut vhost_snd = VhostSndServer::bind(snd_path.clone())?;
 
     let state = Rc::new(RefCell::new(BridgeState::new()));
@@ -951,6 +968,7 @@ pub fn run_with_power_button(
     let streamer_path = dir.join("streamer.sock");
     let _cleanup = SocketCleanup(vec![
         gpu_path,
+        rtc_path,
         snd_path,
         mouse_path.clone(),
         mouse_rel_path.clone(),
@@ -958,6 +976,20 @@ pub fn run_with_power_button(
         keyboard_path.clone(),
         streamer_path.clone(),
     ]);
+
+    let rtc_stop = Arc::new(AtomicBool::new(false));
+    let rtc_stop_thread = Arc::clone(&rtc_stop);
+    let rtc_handle = std::thread::Builder::new()
+        .name("vvv-vhost-rtc".into())
+        .spawn(move || {
+            if let Err(err) = vhost_rtc.run_until_stopped(&rtc_stop_thread) {
+                eprintln!("vhost-rtc: event loop error: {err}");
+            }
+        })?;
+    let _rtc_guard = RtcThreadGuard {
+        stop: rtc_stop,
+        handle: Some(rtc_handle),
+    };
 
     let mouse_listener = bind_unix(&mouse_path)?;
     let mouse_rel_listener = bind_unix(&mouse_rel_path)?;

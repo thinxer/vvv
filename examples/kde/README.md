@@ -1,6 +1,6 @@
 # KDE Plasma test guest
 
-The demo uses an AArch64 Arch Linux disk with Plasma, a virtio-capable kernel and an initramfs. Supply the prepared files at `guest/arch-kde-arm64.img`, `guest/vmlinux-stable.elf` and `guest/initramfs-arm64.img`. Guest images and binaries are external build inputs. The scripts here prepare a per-session copy of the disk and install the example’s KScreen scaling helper at boot.
+The demo uses an AArch64 Arch Linux disk with Plasma, a virtio-capable kernel (`guest/vmlinux-virt.elf`, refreshed via [tools/update-guest-kernel-virt.sh](../../tools/update-guest-kernel-virt.sh)) and an initramfs. Supply the prepared files at `guest/arch-kde-arm64.img`, `guest/vmlinux-virt.elf` and `guest/initramfs-arm64.img`. Guest images and binaries are external build inputs. The scripts here prepare a per-session copy of the disk and install the example’s KScreen scaling helper at boot.
 
 Start these in separate terminals from the workspace root after building vvv:
 
