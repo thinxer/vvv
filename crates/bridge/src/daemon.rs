@@ -6,12 +6,12 @@ use std::{
     error::Error,
     fs,
     io::{self, Read, Write},
-    os::fd::{AsFd, BorrowedFd, OwnedFd},
+    os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
     os::unix::net::{UnixListener, UnixStream},
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
-        Arc, OnceLock,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::Instant,
@@ -861,11 +861,91 @@ impl DisplaySink for BridgeSink {
     }
 }
 
-impl vhost_snd::AudioSink for BridgeSink {
+struct QueuedAudio {
+    sample_rate: u32,
+    channels: u16,
+    pcm: Vec<u8>,
+}
+
+struct AudioChannel {
+    queue: Mutex<VecDeque<QueuedAudio>>,
+    wake_fd: OwnedFd,
+}
+
+impl AudioChannel {
+    fn new() -> io::Result<Arc<Self>> {
+        // SAFETY: `eventfd` takes valid flag bits and returns an owned FD on success.
+        let raw = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+        if raw < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `raw` is a newly created valid file descriptor.
+        let wake_fd = unsafe { OwnedFd::from_raw_fd(raw) };
+        Ok(Arc::new(Self {
+            queue: Mutex::new(VecDeque::with_capacity(MAX_AUDIO_QUEUE)),
+            wake_fd,
+        }))
+    }
+
+    fn wake_fd(&self) -> &OwnedFd {
+        &self.wake_fd
+    }
+
+    fn push(&self, sample_rate: u32, channels: u16, pcm: &[u8]) {
+        // Enqueue before signalling `wake_fd` so `drain` (which clears `wake_fd` before
+        // draining the queue) never drops a wakeup.
+        {
+            let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            if q.len() >= MAX_AUDIO_QUEUE {
+                q.pop_front();
+            }
+            q.push_back(QueuedAudio {
+                sample_rate,
+                channels,
+                pcm: pcm.to_vec(),
+            });
+        }
+        let val = 1u64.to_ne_bytes();
+        loop {
+            // SAFETY: `wake_fd` is a valid eventfd and `val` points to 8 readable bytes.
+            let n = unsafe {
+                libc::write(self.wake_fd.as_raw_fd(), val.as_ptr().cast(), val.len())
+            };
+            if n >= 0 {
+                break;
+            }
+            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            break;
+        }
+    }
+
+    fn drain(&self, out: &mut Vec<QueuedAudio>) {
+        let mut buf = [0u8; 8];
+        loop {
+            // SAFETY: `wake_fd` is a valid nonblocking eventfd and `buf` holds 8 writable bytes.
+            let n = unsafe {
+                libc::read(self.wake_fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len())
+            };
+            if n > 0 {
+                continue;
+            }
+            if n < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            break;
+        }
+        let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        out.extend(q.drain(..));
+    }
+}
+
+struct ThreadedAudioSink(Arc<AudioChannel>);
+
+impl vhost_snd::AudioSink for ThreadedAudioSink {
     fn audio_pcm(&mut self, sample_rate: u32, channels: u16, pcm: &[u8]) {
-        self.state
-            .borrow_mut()
-            .audio_pcm(sample_rate, channels, pcm);
+        self.0.push(sample_rate, channels, pcm);
     }
 }
 
@@ -879,12 +959,26 @@ impl Drop for SocketCleanup {
     }
 }
 
-struct RtcThreadGuard {
+struct WorkerThreadGuard {
     stop: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
-impl Drop for RtcThreadGuard {
+impl WorkerThreadGuard {
+    fn spawn(name: &str, run: impl FnOnce(&AtomicBool) + Send + 'static) -> io::Result<Self> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_thread = Arc::clone(&stop);
+        let handle = std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || run(&stop_thread))?;
+        Ok(Self {
+            stop,
+            handle: Some(handle),
+        })
+    }
+}
+
+impl Drop for WorkerThreadGuard {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
         if let Some(handle) = self.handle.take() {
@@ -977,19 +1071,21 @@ pub fn run_with_power_button(
         streamer_path.clone(),
     ]);
 
-    let rtc_stop = Arc::new(AtomicBool::new(false));
-    let rtc_stop_thread = Arc::clone(&rtc_stop);
-    let rtc_handle = std::thread::Builder::new()
-        .name("vvv-vhost-rtc".into())
-        .spawn(move || {
-            if let Err(err) = vhost_rtc.run_until_stopped(&rtc_stop_thread) {
-                eprintln!("vhost-rtc: event loop error: {err}");
-            }
-        })?;
-    let _rtc_guard = RtcThreadGuard {
-        stop: rtc_stop,
-        handle: Some(rtc_handle),
-    };
+    let _rtc_guard = WorkerThreadGuard::spawn("vvv-vhost-rtc", move |stop| {
+        if let Err(err) = vhost_rtc.run_until_stopped(stop) {
+            eprintln!("vhost-rtc: event loop error: {err}");
+        }
+    })?;
+
+    let audio_channel = AudioChannel::new()?;
+    let audio_sink_channel = Arc::clone(&audio_channel);
+    let _snd_guard = WorkerThreadGuard::spawn("vvv-vhost-snd", move |stop| {
+        let mut snd_sink = ThreadedAudioSink(audio_sink_channel);
+        if let Err(err) = vhost_snd.run_until_stopped(stop, &mut snd_sink) {
+            eprintln!("vhost-snd: event loop error: {err}");
+        }
+    })?;
+    let mut pending_audio = Vec::with_capacity(MAX_AUDIO_QUEUE);
 
     let mouse_listener = bind_unix(&mouse_path)?;
     let mouse_rel_listener = bind_unix(&mouse_rel_path)?;
@@ -1029,7 +1125,7 @@ pub fn run_with_power_button(
             let st = state.borrow();
             let mut fds = Vec::with_capacity(20);
             vhost_gpu.push_poll_fds(&mut fds);
-            vhost_snd.push_poll_fds(&mut fds);
+            fds.push(PollFd::new(audio_channel.wake_fd(), PollFlags::IN));
             fds.push(PollFd::new(&mouse_listener, PollFlags::IN));
             fds.push(PollFd::new(&mouse_rel_listener, PollFlags::IN));
             fds.push(PollFd::new(&gamepad_listener, PollFlags::IN));
@@ -1114,16 +1210,11 @@ pub fn run_with_power_button(
             }
         }
 
-        let snd_t0 = (stall_thresh > 0).then(Instant::now);
-        vhost_snd.poll_once(&mut sink)?;
-        if let Some(t0) = snd_t0 {
-            let ms = t0.elapsed().as_secs_f64() * 1e3;
-            if ms >= stall_thresh as f64 {
-                eprintln!(
-                    "vvv-stall: [{:.3}s] bridge vhost_snd.poll_once elapsed={:.1}ms",
-                    monotonic_ns() as f64 / 1e9,
-                    ms,
-                );
+        audio_channel.drain(&mut pending_audio);
+        if !pending_audio.is_empty() {
+            let mut st = state.borrow_mut();
+            for pkt in pending_audio.drain(..) {
+                st.audio_pcm(pkt.sample_rate, pkt.channels, &pkt.pcm);
             }
         }
 
@@ -1647,6 +1738,37 @@ mod tests {
         assert_eq!(
             &buf[0..8],
             &VirtioInputEvent::key(vvv_bridge_proto::input::BTN_SOUTH, false).to_le_bytes()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn audio_channel_wakes_and_drops_oldest_when_full() -> io::Result<()> {
+        let ch = AudioChannel::new()?;
+        let zero = Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        let is_readable = || -> io::Result<bool> {
+            let mut fds = [PollFd::new(ch.wake_fd(), PollFlags::IN)];
+            let n = poll(&mut fds, Some(&zero))?;
+            Ok(n > 0 && fds[0].revents().contains(PollFlags::IN))
+        };
+
+        assert!(!is_readable()?);
+        for i in 0..(MAX_AUDIO_QUEUE + 3) {
+            ch.push(48_000, 2, &[i as u8; 4]);
+        }
+        assert!(is_readable()?);
+
+        let mut drained = Vec::new();
+        ch.drain(&mut drained);
+        assert!(!is_readable()?);
+        assert_eq!(drained.len(), MAX_AUDIO_QUEUE);
+        assert_eq!(drained[0].pcm, &[3u8; 4]);
+        assert_eq!(
+            drained[MAX_AUDIO_QUEUE - 1].pcm,
+            &[(MAX_AUDIO_QUEUE + 2) as u8; 4]
         );
         Ok(())
     }

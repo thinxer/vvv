@@ -5,12 +5,13 @@ pub mod protocol;
 
 pub use device::{AudioSink, VirtioSndDevice};
 use protocol::{CTRL_QUEUE, NUM_QUEUES, RX_QUEUE, TX_QUEUE};
-use rustix::event::{PollFd, PollFlags};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::fs;
 use std::io;
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use vhost_core::vhost::VhostState;
 
@@ -106,6 +107,28 @@ impl VhostSndServer {
             self.set_timer(None)?;
         }
 
+        Ok(())
+    }
+
+    /// Runs the `vhost-user-snd` event loop on the current thread until `stop` is set.
+    pub fn run_until_stopped(&mut self, stop: &AtomicBool, sink: &mut impl AudioSink) -> io::Result<()> {
+        let timeout = Timespec {
+            tv_sec: 0,
+            tv_nsec: 100_000_000,
+        };
+        while !stop.load(Ordering::Acquire) {
+            {
+                let mut fds = Vec::with_capacity(8);
+                self.push_poll_fds(&mut fds);
+                if let Err(err) = poll(&mut fds, Some(&timeout)) {
+                    if err == rustix::io::Errno::INTR {
+                        continue;
+                    }
+                    return Err(io::Error::from_raw_os_error(err.raw_os_error()));
+                }
+            }
+            self.poll_once(sink)?;
+        }
         Ok(())
     }
 
@@ -656,5 +679,19 @@ mod tests {
         assert_eq!(used_idx(&mem, &rxq), 1);
         let rx_st: VirtioSndPcmStatus = read_pod(&read_gpa(&mem, rx_resp_gpa, 8)).unwrap();
         assert_eq!(rx_st.status, VIRTIO_SND_S_NOT_SUPP);
+    }
+
+    #[test]
+    fn run_until_stopped_exits_when_stop_is_set() {
+        let sock_path = std::env::temp_dir().join(format!("vvv-vhost-snd-stop-{}.sock", std::process::id()));
+        let mut server = VhostSndServer::bind(sock_path).unwrap();
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let stop_thread = std::sync::Arc::clone(&stop);
+        let handle = std::thread::spawn(move || {
+            let mut sink = RecordingAudioSink::default();
+            server.run_until_stopped(&stop_thread, &mut sink).unwrap();
+        });
+        stop.store(true, Ordering::Release);
+        handle.join().unwrap();
     }
 }
