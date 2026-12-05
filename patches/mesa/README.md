@@ -31,6 +31,7 @@ Built reproducibly via [`tools/build-guest-zink.sh`](../../tools/build-guest-zin
 | `upstream/0001-zink-fix-vbo-batch-tracking-on-optimal-path.patch` | `Pending` | upstream merged | Updates `vertex_buffers_enabled_mask` on the optimal VBO path, clears trailing slots, and pins bound VBOs in `ctx->bs` before `vkCmdBindVertexBuffers2`. |
 | `upstream/0002-zink-fallback-to-total-video-mem-when-sysconf-blocked.patch` | `Pending` | upstream merged | Falls back to `total_video_mem` when `os_get_total_physical_memory()` fails inside Firefox's RDD seccomp sandbox. |
 | `upstream/0003-zink-remove-padding-from-bufferview-key.patch` | `Pending` | upstream merged | Removes the `:12` bitfield from `zink_bufferview_key::format` so stack keys contain no uninitialized padding bits when hashed/compared with `_mesa_hash_data`/`memcmp`. |
+| `upstream/0004-dri-synchronize-damage-rects-and-guard-zink-null.patch` | `Pending` | upstream merged | Synchronizes `dri_drawable` `damage_rects`/`num_damage_rects` across `dri_set_damage_region()` and `dri_st_framebuffer_validate()` under `damage_lock`, guards `resource`/OOM, and null-checks `rects` in `zink_set_damage_region()`. |
 
 ### `venus-26.2.7/` (Upstream Mesa `26.2.7` standalone Venus ICD)
 

@@ -1,0 +1,157 @@
+From: Jianfei Wang <dev@jfwang.me>
+Date: Sat, 5 Dec 2026 23:55:00 +0800
+Subject: [PATCH] dri,zink: synchronize dri_drawable damage_rects and guard NULL rects
+
+dri_set_damage_region() frees and replaces drawable->damage_rects and
+updates drawable->num_damage_rects without synchronization, while
+dri_st_framebuffer_validate() may run concurrently on a glthread worker
+thread and read those fields to flush pending damage to
+pscreen->set_damage_region().
+
+On weakly ordered architectures (such as AArch64), the glthread reader can
+observe a non-zero num_damage_rects paired with a newly stored NULL
+damage_rects pointer after SwapBuffers resets damage, or read a freed
+buffer, leading to SIGSEGV at address 0x0 inside zink_set_damage_region()
+when dereferencing rects[0].
+
+Add a per-drawable simple_mtx_t damage_lock to struct dri_drawable to
+serialize updates/reads of damage_rects and num_damage_rects across
+dri_set_damage_region() and dri_st_framebuffer_validate(), handle empty
+or failed box allocations without leaving num_damage_rects non-zero,
+guard resource/set_damage_region in dri_set_damage_region(), and
+defensively guard !rects in zink_set_damage_region().
+
+Target-Mesa: 26.1.6-1~bpo13+1 (Debian trixie-backports)
+Upstream-Status: Pending (still present in Mesa 26.2.7)
+Drop-When: upstream merged
+
+--- a/src/gallium/frontends/dri/dri_drawable.h
++++ b/src/gallium/frontends/dri/dri_drawable.h
+@@ -30,6 +30,7 @@
+ 
+ #include "util/compiler.h"
+ #include "util/format/u_formats.h"
++#include "util/simple_mtx.h"
+ #include "frontend/api.h"
+ #include "dri_util.h"
+ 
+@@ -53,6 +54,7 @@ struct dri_drawable
+    unsigned old_w;
+    unsigned old_h;
+ 
++   simple_mtx_t damage_lock;
+    struct pipe_box *damage_rects;
+    unsigned int num_damage_rects;
+ 
+--- a/src/gallium/frontends/dri/dri_drawable.c
++++ b/src/gallium/frontends/dri/dri_drawable.c
+@@ -33,6 +33,7 @@
+ #include "dri_context.h"
+ #include "dri_drawable.h"
+ 
++#include "c11/threads.h"
+ #include "pipe/p_screen.h"
+ #include "util/format/u_format.h"
+ #include "util/u_memory.h"
+@@ -97,9 +98,11 @@ dri_st_framebuffer_validate(struct st_co
+       struct pipe_resource *resource = textures[ST_ATTACHMENT_BACK_LEFT];
+ 
+       if (resource) {
++         simple_mtx_lock(&drawable->damage_lock);
+          pscreen->set_damage_region(pscreen, resource,
+                                     drawable->num_damage_rects,
+                                     drawable->damage_rects);
++         simple_mtx_unlock(&drawable->damage_lock);
+       }
+    }
+ 
+@@ -161,6 +164,7 @@ dri_create_drawable(struct dri_screen *s
+    if (!drawable)
+       return NULL;
+ 
++   simple_mtx_init(&drawable->damage_lock, mtx_plain);
+    drawable->loaderPrivate = loaderPrivate;
+    drawable->refcount = 1;
+    drawable->lastStamp = 0;
+@@ -218,6 +222,7 @@ dri_destroy_drawable(struct dri_drawabl
+       kopper_destroy_drawable(drawable);
+ 
+    FREE(drawable->damage_rects);
++   simple_mtx_destroy(&drawable->damage_lock);
+    FREE(drawable);
+ }
+ 
+--- a/src/gallium/frontends/dri/dri2.c
++++ b/src/gallium/frontends/dri/dri2.c
+@@ -1678,38 +1678,51 @@ dri_interop_flush_objects(struct dri_con
+ void
+ dri_set_damage_region(struct dri_drawable *drawable, unsigned int nrects, int *rects)
+ {
+-   struct pipe_box *boxes = NULL;
++   struct pipe_box *boxes = NULL, *old_boxes;
+ 
+-   if (nrects) {
++   if (nrects && rects) {
+       boxes = CALLOC(nrects, sizeof(*boxes));
+       assert(boxes);
+ 
+-      for (unsigned int i = 0; i < nrects; i++) {
+-         int *rect = &rects[i * 4];
++      if (boxes) {
++         for (unsigned int i = 0; i < nrects; i++) {
++            int *rect = &rects[i * 4];
+ 
+-         u_box_2d(rect[0], rect[1], rect[2], rect[3], &boxes[i]);
++            u_box_2d(rect[0], rect[1], rect[2], rect[3], &boxes[i]);
++         }
++      } else {
++         nrects = 0;
+       }
++   } else {
++      nrects = 0;
+    }
+ 
+-   FREE(drawable->damage_rects);
++   simple_mtx_lock(&drawable->damage_lock);
++
++   old_boxes = drawable->damage_rects;
+    drawable->damage_rects = boxes;
+    drawable->num_damage_rects = nrects;
+ 
+    /* Only apply the damage region if the BACK_LEFT texture is up-to-date. */
+    if (drawable->texture_stamp == drawable->lastStamp &&
+        (drawable->texture_mask & (1 << ST_ATTACHMENT_BACK_LEFT))) {
+       struct pipe_screen *screen = drawable->screen->base.screen;
+       struct pipe_resource *resource;
+ 
+       if (drawable->stvis.samples > 1)
+          resource = drawable->msaa_textures[ST_ATTACHMENT_BACK_LEFT];
+       else
+          resource = drawable->textures[ST_ATTACHMENT_BACK_LEFT];
+ 
+-      screen->set_damage_region(screen, resource,
+-                                drawable->num_damage_rects,
+-                                drawable->damage_rects);
++      if (resource && screen->set_damage_region) {
++         screen->set_damage_region(screen, resource,
++                                   drawable->num_damage_rects,
++                                   drawable->damage_rects);
++      }
+    }
++
++   simple_mtx_unlock(&drawable->damage_lock);
++   FREE(old_boxes);
+ }
+ 
+ /**
+--- a/src/gallium/drivers/zink/zink_screen.c
++++ b/src/gallium/drivers/zink/zink_screen.c
+@@ -1511,7 +1511,7 @@ zink_set_damage_region(struct pipe_scree
+ {
+    struct zink_resource *res = zink_resource(pres);
+ 
+-   if (nrects == 0) {
++   if (nrects == 0 || !rects) {
+       res->use_damage = false;
+       return;
+    }
