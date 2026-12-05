@@ -33,11 +33,11 @@ pub fn configure_video_modes_with_audio(
     hdr: bool,
     audio: Option<AudioHub>,
 ) -> anyhow::Result<()> {
-    let encoder = EncoderConfig {
+    let mut encoder = EncoderConfig {
         chroma,
         ..Default::default()
     };
-    encoder.check()?;
+    encoder.check_and_resolve()?;
     let standard = output.clone();
     cfg.frame_source = Arc::new(move || {
         let frame = standard

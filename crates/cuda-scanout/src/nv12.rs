@@ -1,4 +1,4 @@
-//! Reusable device-local NV12 surface and unified 1-pass RGBA/BGRA -> NV12 conversion.
+//! Reusable device-local NV12/YUV444 surfaces and 1-pass RGBA/BGRA conversion kernels.
 use crate::{GpuSource, GpuSourceData, driver::*, overlay::Stamp};
 use anyhow::{Result, ensure};
 use std::{ffi::c_void, ptr, sync::OnceLock};
@@ -12,36 +12,65 @@ pub enum ColorSpace {
 }
 
 #[derive(Clone, Copy)]
-struct Nv12Kernels {
-    linear: usize,
-    tex: usize,
+struct YuvKernels {
+    nv12_linear: usize,
+    nv12_tex: usize,
+    yuv444_linear: usize,
+    yuv444_tex: usize,
 }
 
-fn kernels() -> Result<Nv12Kernels> {
-    static KERNELS: OnceLock<Result<Nv12Kernels, String>> = OnceLock::new();
+fn kernels() -> Result<YuvKernels> {
+    static KERNELS: OnceLock<Result<YuvKernels, String>> = OnceLock::new();
     KERNELS
         .get_or_init(|| {
             (|| -> Result<_> {
                 let d = driver()?;
                 let _ctx = d.enter()?;
                 let mut module = 0;
-                let mut linear = 0;
-                let mut tex = 0;
+                let mut nv12_linear = 0;
+                let mut nv12_tex = 0;
+                let mut yuv444_linear = 0;
+                let mut yuv444_tex = 0;
                 unsafe {
                     ok(
                         (d.load_module)(&mut module, concat!(include_str!("nv12.ptx"), "\0").as_ptr()),
-                        "load NV12 kernels",
+                        "load YUV kernels",
                     )?;
                     ok(
-                        (d.function)(&mut linear, module, c"to_nv12_linear".as_ptr().cast()),
+                        (d.function)(
+                            &mut nv12_linear,
+                            module,
+                            c"to_nv12_linear".as_ptr().cast(),
+                        ),
                         "find to_nv12_linear kernel",
                     )?;
                     ok(
-                        (d.function)(&mut tex, module, c"to_nv12_tex".as_ptr().cast()),
+                        (d.function)(&mut nv12_tex, module, c"to_nv12_tex".as_ptr().cast()),
                         "find to_nv12_tex kernel",
                     )?;
+                    ok(
+                        (d.function)(
+                            &mut yuv444_linear,
+                            module,
+                            c"to_yuv444_linear".as_ptr().cast(),
+                        ),
+                        "find to_yuv444_linear kernel",
+                    )?;
+                    ok(
+                        (d.function)(
+                            &mut yuv444_tex,
+                            module,
+                            c"to_yuv444_tex".as_ptr().cast(),
+                        ),
+                        "find to_yuv444_tex kernel",
+                    )?;
                 }
-                Ok(Nv12Kernels { linear, tex })
+                Ok(YuvKernels {
+                    nv12_linear,
+                    nv12_tex,
+                    yuv444_linear,
+                    yuv444_tex,
+                })
             })()
             .map_err(|e| e.to_string())
         })
@@ -50,23 +79,23 @@ fn kernels() -> Result<Nv12Kernels> {
         .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
-pub struct Nv12Surface {
+struct PlanarSurface {
     ptr: u64,
     width: u32,
     height: u32,
     pitch: u32,
 }
 
-impl Nv12Surface {
-    pub fn new(width: u32, height: u32) -> Result<Self> {
+impl PlanarSurface {
+    fn new(width: u32, height: u32, height_mul: usize, height_div: usize, label: &str) -> Result<Self> {
         ensure!(
             width > 0 && width <= 8192 && height > 0 && height <= 8192 && (width | height) % 2 == 0,
-            "invalid NV12 surface size {width}x{height}"
+            "invalid {label} surface size {width}x{height}"
         );
         let d = driver()?;
         let _ctx = d.enter()?;
         let pitch = width.next_multiple_of(256);
-        let ptr = d.alloc_mem(pitch as usize * height as usize * 3 / 2)?;
+        let ptr = d.alloc_mem(pitch as usize * height as usize * height_mul / height_div)?;
         Ok(Self {
             ptr,
             width,
@@ -75,33 +104,29 @@ impl Nv12Surface {
         })
     }
 
-    pub fn device_ptr(&self) -> u64 {
-        self.ptr
-    }
-
-    pub fn pitch(&self) -> u32 {
-        self.pitch
-    }
-
-    pub fn convert(
+    fn convert(
         &mut self,
+        (linear_fn, tex_fn): (usize, usize),
+        (grid_x, grid_y): (u32, u32),
+        (block_x, block_y): (u32, u32),
         src: GpuSource,
         top: u32,
         color: ColorSpace,
         badge: Option<&Stamp>,
+        label: &str,
     ) -> Result<()> {
         let src_w = src.width();
         let src_h = src.height();
         ensure!(
             src_w > 0 && src_w <= self.width && top < src_h && top % 2 == 0,
-            "invalid NV12 conversion source {}x{} into {}x{} at top={top}",
+            "invalid {label} conversion source {}x{} into {}x{} at top={top}",
             src_w,
             src_h,
             self.width,
             self.height
         );
         let src_rows = (src_h - top).min(self.height);
-        ensure!(src_rows > 0, "empty NV12 slice");
+        ensure!(src_rows > 0, "empty {label} slice");
 
         let (mut badge_ptr, mut bx, mut by, mut bw, mut bh, mut badge_stride) =
             (0u64, 0i32, 0i32, 0i32, 0i32, 0i32);
@@ -117,7 +142,6 @@ impl Nv12Surface {
             }
         }
 
-        let k = kernels()?;
         let mut dst_ptr = self.ptr;
         let mut dst_pitch = self.pitch as i32;
         let mut dst_width = self.width as i32;
@@ -157,19 +181,19 @@ impl Nv12Surface {
                     ];
                     ok(
                         (d.launch)(
-                            k.linear,
-                            self.width.div_ceil(32),
-                            self.height.div_ceil(16),
+                            linear_fn,
+                            grid_x,
+                            grid_y,
                             1,
-                            16,
-                            8,
+                            block_x,
+                            block_y,
                             1,
                             0,
                             0,
                             args.as_mut_ptr(),
                             ptr::null_mut(),
                         ),
-                        "convert linear source to NV12",
+                        "convert linear source to YUV",
                     )?;
                 }
                 GpuSourceData::Texture { tex } => {
@@ -194,34 +218,108 @@ impl Nv12Surface {
                     ];
                     ok(
                         (d.launch)(
-                            k.tex,
-                            self.width.div_ceil(32),
-                            self.height.div_ceil(16),
+                            tex_fn,
+                            grid_x,
+                            grid_y,
                             1,
-                            16,
-                            8,
+                            block_x,
+                            block_y,
                             1,
                             0,
                             0,
                             args.as_mut_ptr(),
                             ptr::null_mut(),
                         ),
-                        "convert texture source to NV12",
+                        "convert texture source to YUV",
                     )?;
                 }
             }
-            ok((d.sync)(), "finish NV12 conversion")
+            ok((d.sync)(), "finish YUV conversion")
         }
     }
 }
 
-impl Drop for Nv12Surface {
+impl Drop for PlanarSurface {
     fn drop(&mut self) {
         if let Ok(d) = driver()
             && let Ok(_ctx) = d.enter()
         {
             d.free_mem(self.ptr);
         }
+    }
+}
+
+pub struct Nv12Surface(PlanarSurface);
+
+impl Nv12Surface {
+    pub fn new(width: u32, height: u32) -> Result<Self> {
+        Ok(Self(PlanarSurface::new(width, height, 3, 2, "NV12")?))
+    }
+
+    pub fn device_ptr(&self) -> u64 {
+        self.0.ptr
+    }
+
+    pub fn pitch(&self) -> u32 {
+        self.0.pitch
+    }
+
+    pub fn convert(
+        &mut self,
+        src: GpuSource,
+        top: u32,
+        color: ColorSpace,
+        badge: Option<&Stamp>,
+    ) -> Result<()> {
+        let k = kernels()?;
+        let grid = (self.0.width.div_ceil(32), self.0.height.div_ceil(16));
+        self.0.convert(
+            (k.nv12_linear, k.nv12_tex),
+            grid,
+            (16, 8),
+            src,
+            top,
+            color,
+            badge,
+            "NV12",
+        )
+    }
+}
+
+pub struct Yuv444Surface(PlanarSurface);
+
+impl Yuv444Surface {
+    pub fn new(width: u32, height: u32) -> Result<Self> {
+        Ok(Self(PlanarSurface::new(width, height, 3, 1, "YUV444")?))
+    }
+
+    pub fn device_ptr(&self) -> u64 {
+        self.0.ptr
+    }
+
+    pub fn pitch(&self) -> u32 {
+        self.0.pitch
+    }
+
+    pub fn convert(
+        &mut self,
+        src: GpuSource,
+        top: u32,
+        color: ColorSpace,
+        badge: Option<&Stamp>,
+    ) -> Result<()> {
+        let k = kernels()?;
+        let grid = (self.0.width.div_ceil(16), self.0.height.div_ceil(16));
+        self.0.convert(
+            (k.yuv444_linear, k.yuv444_tex),
+            grid,
+            (16, 16),
+            src,
+            top,
+            color,
+            badge,
+            "YUV444",
+        )
     }
 }
 
@@ -256,12 +354,11 @@ mod tests {
         }
     }
 
-    fn download_nv12(surface: &Nv12Surface) -> Result<Vec<u8>> {
+    fn download_planes(surface: &PlanarSurface, rows: usize) -> Result<Vec<u8>> {
         let d = driver()?;
         let _ctx = d.enter()?;
         let w = surface.width as usize;
-        let h = surface.height as usize * 3 / 2;
-        let mut actual = vec![0u8; w * h];
+        let mut actual = vec![0u8; w * rows];
         unsafe {
             ok(
                 (d.copy)(&Copy2D {
@@ -278,12 +375,20 @@ mod tests {
                         ..Default::default()
                     },
                     width: w,
-                    height: h,
+                    height: rows,
                 }),
                 "read test surface",
             )?;
         }
         Ok(actual)
+    }
+
+    fn download_nv12(surface: &Nv12Surface) -> Result<Vec<u8>> {
+        download_planes(&surface.0, surface.0.height as usize * 3 / 2)
+    }
+
+    fn download_yuv444(surface: &Yuv444Surface) -> Result<Vec<u8>> {
+        download_planes(&surface.0, surface.0.height as usize * 3)
     }
 
     #[test]
@@ -319,6 +424,40 @@ mod tests {
 
     #[test]
     #[ignore = "requires an NVIDIA GPU and driver"]
+    fn offset_and_padded_yuv444_tile() -> Result<()> {
+        let frame = Frame::allocate(2, 4)?;
+        let mut tile = Yuv444Surface::new(2, 4)?;
+        let rgba = [
+            [0, 255, 0, 255],
+            [0, 255, 0, 255],
+            [255, 0, 0, 255],
+            [0, 0, 255, 255],
+        ]
+        .into_iter()
+        .flat_map(|pixel: [u8; 4]| pixel.repeat(2))
+        .collect::<Vec<_>>();
+        upload_rgba(&frame, &rgba)?;
+        for (color, r_y, r_u, r_v, b_y, b_u, b_v) in [
+            (ColorSpace::Bt709Full, 54, 99, 255, 18, 255, 116),
+            (ColorSpace::Bt709Limited, 63, 102, 240, 32, 240, 118),
+            (ColorSpace::Bt601Limited, 81, 90, 240, 41, 240, 110),
+        ] {
+            tile.convert(frame.gpu_source(), 2, color, None)?;
+            let actual = download_yuv444(&tile)?;
+            assert_eq!(
+                actual,
+                [
+                    r_y, r_y, b_y, b_y, b_y, b_y, b_y, b_y, // Y
+                    r_u, r_u, b_u, b_u, b_u, b_u, b_u, b_u, // U
+                    r_v, r_v, b_v, b_v, b_v, b_v, b_v, b_v, // V
+                ]
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires an NVIDIA GPU and driver"]
     fn bgra_input_non_16_padding_and_status_badge_blend() -> Result<()> {
         // Test 320x200 source into 320x208 (non-16-aligned height clamping) with BGRA source + badge.
         let (w, h) = (320u32, 200u32);
@@ -331,7 +470,7 @@ mod tests {
         let mut surface = Nv12Surface::new(w, h.next_multiple_of(16))?;
         surface.convert(src, 0, ColorSpace::Bt601Limited, Some(&badge))?;
         let nv12 = download_nv12(&surface)?;
-        let y_plane = &nv12[..surface.width as usize * surface.height as usize];
+        let y_plane = &nv12[..surface.0.width as usize * surface.0.height as usize];
         // Pure red in BT.601 limited has Y = 81.
         assert_eq!(y_plane[0], 81);
         // Padded rows 200..208 clamp to bottom row 199 (pure red -> Y=81).
@@ -426,6 +565,12 @@ mod tests {
         nv12_lin.convert(linear_src, 0, ColorSpace::Bt709Limited, Some(&badge))?;
         nv12_tex.convert(tex_src, 0, ColorSpace::Bt709Limited, Some(&badge))?;
         assert_eq!(download_nv12(&nv12_lin)?, download_nv12(&nv12_tex)?);
+
+        let mut yuv444_lin = Yuv444Surface::new(w, h.next_multiple_of(16))?;
+        let mut yuv444_tex = Yuv444Surface::new(w, h.next_multiple_of(16))?;
+        yuv444_lin.convert(linear_src, 0, ColorSpace::Bt709Full, Some(&badge))?;
+        yuv444_tex.convert(tex_src, 0, ColorSpace::Bt709Full, Some(&badge))?;
+        assert_eq!(download_yuv444(&yuv444_lin)?, download_yuv444(&yuv444_tex)?);
 
         let cursor = ObserverCursor {
             position: (80, 60),

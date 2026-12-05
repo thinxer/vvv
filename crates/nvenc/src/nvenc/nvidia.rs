@@ -17,10 +17,37 @@ fn vbv_buffer_bits(bitrate: u32, fps: u32) -> u32 {
         .min(u64::from(u32::MAX)) as u32
 }
 
+enum GpuSurface {
+    Nv12(cuda_scanout::Nv12Surface),
+    Yuv444(cuda_scanout::Yuv444Surface),
+}
+
+impl GpuSurface {
+    fn pitch(&self) -> u32 {
+        match self {
+            Self::Nv12(s) => s.pitch(),
+            Self::Yuv444(s) => s.pitch(),
+        }
+    }
+
+    fn convert(
+        &mut self,
+        src: cuda_scanout::GpuSource,
+        top: u32,
+        color: cuda_scanout::ColorSpace,
+        badge: Option<&cuda_scanout::overlay::Stamp>,
+    ) -> Result<()> {
+        match self {
+            Self::Nv12(s) => s.convert(src, top, color, badge),
+            Self::Yuv444(s) => s.convert(src, top, color, badge),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Slot {
     output: Handle,
-    surface: Option<cuda_scanout::Nv12Surface>,
+    surface: Option<GpuSurface>,
     registered: Handle,
     mapped: Handle,
     pending: bool,
@@ -52,6 +79,7 @@ impl Nvidia {
             preset = "P4",
             tuning = "LOW_LATENCY",
             multipass = "DISABLED",
+            chroma = if full_chroma { "444" } else { "420" },
             min_qp_i = MIN_QP_INTRA,
             min_qp_p = MIN_QP_INTER,
             bitrate_bps = ?cfg.bitrate_bps,
@@ -337,20 +365,40 @@ impl Nvidia {
             "NVENC tile still in use"
         );
         if slot.surface.is_none() {
-            let surface =
-                cuda_scanout::Nv12Surface::new(self.params.encodeWidth, self.params.encodeHeight)?;
-            slot.registered = self.driver.register_cuda_nv12(
-                surface.device_ptr(),
-                self.params.encodeWidth,
-                self.params.encodeHeight,
-                surface.pitch(),
-            )?;
+            let (surface, registered, format_name) = if self.format == NV_ENC_BUFFER_FORMAT_YUV444
+            {
+                let s = cuda_scanout::Yuv444Surface::new(
+                    self.params.encodeWidth,
+                    self.params.encodeHeight,
+                )?;
+                let reg = self.driver.register_cuda_yuv444(
+                    s.device_ptr(),
+                    self.params.encodeWidth,
+                    self.params.encodeHeight,
+                    s.pitch(),
+                )?;
+                (GpuSurface::Yuv444(s), reg, "YUV444")
+            } else {
+                let s = cuda_scanout::Nv12Surface::new(
+                    self.params.encodeWidth,
+                    self.params.encodeHeight,
+                )?;
+                let reg = self.driver.register_cuda_nv12(
+                    s.device_ptr(),
+                    self.params.encodeWidth,
+                    self.params.encodeHeight,
+                    s.pitch(),
+                )?;
+                (GpuSurface::Nv12(s), reg, "NV12")
+            };
+            slot.registered = registered;
             slot.surface = Some(surface);
             if pic.tile == 0 {
                 tracing::info!(
+                    format = format_name,
                     width = self.params.encodeWidth,
                     tile_height = self.params.encodeHeight,
-                    "Apple HEVC using pipelined CUDA NV12 tiles"
+                    "Apple HEVC using pipelined CUDA tiles"
                 );
             }
         }

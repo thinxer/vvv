@@ -7,7 +7,7 @@ pub mod overlay;
 use anyhow::{Result, ensure};
 pub use driver::alloc_stats;
 use driver::*;
-pub use nv12::{ColorSpace, Nv12Surface};
+pub use nv12::{ColorSpace, Nv12Surface, Yuv444Surface};
 
 /// Backing storage for a GPU-resident source image accepted by `to_nv12` and `fit` kernels.
 #[derive(Clone, Copy, Debug)]

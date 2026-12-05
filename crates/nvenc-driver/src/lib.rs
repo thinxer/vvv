@@ -18,6 +18,7 @@ use sys::*;
 
 pub type Handle = *mut c_void;
 type ReleaseContext = unsafe extern "C" fn(i32) -> i32;
+const NV_ENC_CAPS_PARAM_VER: u32 = RUST_NVENCAPI_VERSION | (1 << 16) | (0x7 << 28);
 
 /// Static NVENC API 13 codec, preset, and profile GUIDs from `nvEncodeAPI.h`.
 pub mod guid {
@@ -176,6 +177,23 @@ impl Session {
         &self.api
     }
 
+    /// Query an encoder capability value for `codec`.
+    pub fn get_encode_caps(&self, codec: GUID, cap: NV_ENC_CAPS) -> Result<i32> {
+        let mut param = NV_ENC_CAPS_PARAM {
+            version: NV_ENC_CAPS_PARAM_VER,
+            capsToQuery: cap,
+            ..Default::default()
+        };
+        let mut val: std::os::raw::c_int = 0;
+        nvenc_call!(self, nvEncGetEncodeCaps, codec, &mut param, &mut val);
+        Ok(val)
+    }
+
+    /// Return whether the hardware supports HEVC 4:4:4 (`chromaFormatIDC == 3`) encoding.
+    pub fn supports_hevc_yuv444(&self) -> Result<bool> {
+        Ok(self.get_encode_caps(guid::CODEC_HEVC, NV_ENC_CAPS_SUPPORT_YUV444_ENCODE)? != 0)
+    }
+
     /// Query the default preset configuration for a codec/preset/tuning tuple.
     pub fn preset_config(
         &self,
@@ -268,6 +286,27 @@ impl Session {
         height: u32,
         pitch: u32,
     ) -> Result<Handle> {
+        self.register_cuda_surface(device_ptr, width, height, pitch, NV_ENC_BUFFER_FORMAT_NV12)
+    }
+
+    pub fn register_cuda_yuv444(
+        &self,
+        device_ptr: u64,
+        width: u32,
+        height: u32,
+        pitch: u32,
+    ) -> Result<Handle> {
+        self.register_cuda_surface(device_ptr, width, height, pitch, NV_ENC_BUFFER_FORMAT_YUV444)
+    }
+
+    fn register_cuda_surface(
+        &self,
+        device_ptr: u64,
+        width: u32,
+        height: u32,
+        pitch: u32,
+        buffer_format: NV_ENC_BUFFER_FORMAT,
+    ) -> Result<Handle> {
         let mut reg = NV_ENC_REGISTER_RESOURCE {
             version: RUST_NV_ENC_REGISTER_RESOURCE_VER,
             resourceType: NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR,
@@ -275,7 +314,7 @@ impl Session {
             height,
             pitch,
             resourceToRegister: device_ptr as Handle,
-            bufferFormat: NV_ENC_BUFFER_FORMAT_NV12,
+            bufferFormat: buffer_format,
             ..Default::default()
         };
         nvenc_call!(self, nvEncRegisterResource, &mut reg);

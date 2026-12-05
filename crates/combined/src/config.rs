@@ -20,9 +20,9 @@ pub struct ServerConfig {
     /// Maximum guest refresh rate in Hz negotiated with viewers.
     #[arg(long, default_value_t = vvv_desktop::MAX_REFRESH_HZ, value_parser = clap::value_parser!(u32).range(24..=120))]
     pub max_fps: u32,
-    /// Use HEVC Range Extensions for an Apple HP viewer that can decode 4:4:4.
+    /// Force HEVC 4:2:0 for Apple HP viewers instead of the default 4:4:4.
     #[arg(long)]
-    pub apple_444: bool,
+    pub apple_420: bool,
     /// Offer 10-bit P3/PQ video to Apple viewers requesting an HDR display mode.
     #[arg(long)]
     pub apple_hdr: bool,
@@ -60,7 +60,7 @@ impl ServerConfig {
         Self {
             socket,
             shm: false,
-            apple_444: false,
+            apple_420: false,
             apple_hdr: false,
             max_fps: vvv_desktop::MAX_REFRESH_HZ,
             srp_file: None,
@@ -85,6 +85,8 @@ mod tests {
         assert_eq!(cli.listen, sdk.listen);
         assert_eq!(cli.media_port, sdk.media_port);
         assert_eq!(cli.max_fps, sdk.max_fps);
+        assert_eq!(cli.apple_420, sdk.apple_420);
+        assert!(!cli.apple_420);
         #[cfg(feature = "combined")]
         {
             assert_eq!(cli.rdp_444, sdk.rdp_444);

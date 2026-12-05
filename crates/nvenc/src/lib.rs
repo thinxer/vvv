@@ -62,7 +62,7 @@ impl Default for EncoderConfig {
         Self {
             bitrate_bps: Some(20_000_000),
             fps: 60,
-            chroma: Chroma::Yuv420,
+            chroma: Chroma::Yuv444,
             color: ColorTags::default(),
         }
     }
@@ -95,14 +95,24 @@ impl apple_screen_sharing::encode::EncoderFactory<capture::DmabufBuffer> for Enc
     }
 }
 impl EncoderConfig {
-    /// Verify the NVIDIA driver, CUDA primary context, and HEVC preset are available.
-    pub fn check(&self) -> anyhow::Result<()> {
+    /// Verify the NVIDIA driver, CUDA primary context, and HEVC preset, falling back to 4:2:0 if
+    /// the GPU lacks HEVC 4:4:4 support.
+    pub fn check_and_resolve(&mut self) -> anyhow::Result<()> {
         let session = vvv_nvenc_driver::Session::open()?;
         let _ = session.preset_config(
             vvv_nvenc_driver::guid::CODEC_HEVC,
             vvv_nvenc_driver::guid::PRESET_P4,
             vvv_nvenc_driver::sys::NV_ENC_TUNING_INFO_LOW_LATENCY,
         )?;
+        if self.chroma == Chroma::Yuv444 && !session.supports_hevc_yuv444()? {
+            tracing::warn!("GPU does not support HEVC 4:4:4 encoding; falling back to 4:2:0");
+            self.chroma = Chroma::Yuv420;
+        }
         Ok(())
+    }
+
+    /// Verify the NVIDIA driver, CUDA primary context, and HEVC preset are available.
+    pub fn check(&self) -> anyhow::Result<()> {
+        self.clone().check_and_resolve()
     }
 }

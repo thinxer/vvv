@@ -134,7 +134,7 @@ impl Backend for Session {
     fn submit(&mut self, frame: &Frame, pics: &[TilePic], mut meta: EncodedFrame) -> Result<()> {
         let start = Instant::now();
         let width = self.layout.width as usize;
-        let gpu = frame.buffer.is_gpu() && self.chroma == Chroma::Yuv420 && !self.hdr;
+        let gpu = frame.buffer.is_gpu() && !self.hdr;
         let subsampling = if self.chroma == Chroma::Yuv420 { 2 } else { 1 };
         let pq = self.hdr.then(|| frame.buffer.p3_pq10()).transpose()?;
         if !gpu && pq.is_none() {

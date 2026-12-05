@@ -74,10 +74,10 @@ pub(super) fn configure(
         output,
         args.listen,
         args.media_port,
-        if args.apple_444 {
-            vvv_apple::Chroma::Yuv444
-        } else {
+        if args.apple_420 {
             vvv_apple::Chroma::Yuv420
+        } else {
+            vvv_apple::Chroma::Yuv444
         },
         args.apple_hdr,
         Some(screen.audio.clone()),

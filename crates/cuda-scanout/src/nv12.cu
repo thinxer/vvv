@@ -200,3 +200,90 @@ extern "C" __global__ void to_nv12_tex(
         fetch, dst, dst_pitch, dst_width, dst_height, src_width, src_top, src_rows,
         is_bgra, color_mode, badge, bx, by, bw, bh, badge_stride);
 }
+
+template <typename Fetch>
+__device__ __forceinline__ void to_yuv444_impl(
+    const Fetch &fetch,
+    unsigned char *dst,
+    int dst_pitch,
+    int dst_width,
+    int dst_height,
+    int src_width,
+    int src_top,
+    int src_rows,
+    int is_bgra,
+    int color_mode,
+    const uchar4 *badge,
+    int bx,
+    int by,
+    int bw,
+    int bh,
+    int badge_stride) {
+    int x = (int)(blockIdx.x * blockDim.x + threadIdx.x);
+    int y = (int)(blockIdx.y * blockDim.y + threadIdx.y);
+    if (x >= dst_width || y >= dst_height) return;
+
+    YuvCoeffs k = load_coeffs(color_mode);
+    int sx = min(x, src_width - 1);
+    int sy = src_top + min(y, src_rows - 1);
+    unsigned int r, g, b;
+    sample_rgb(fetch, sx, sy, is_bgra, badge, bx, by, bw, bh, badge_stride, r, g, b);
+
+    int luma = (((int)r * k.yr + (int)g * k.yg + (int)b * k.yb + 32768) >> 16) + k.y_off;
+    unsigned char u = clamp_u8(((int)r * k.ur + (int)g * k.ug + (int)b * k.ub + 8421376) >> 16);
+    unsigned char v = clamp_u8(((int)r * k.vr + (int)g * k.vg + (int)b * k.vb + 8421376) >> 16);
+
+    size_t pitch = (size_t)dst_pitch;
+    size_t h = (size_t)dst_height;
+    size_t row = (size_t)y;
+    dst[row * pitch + (size_t)x] = clamp_u8(luma);
+    dst[(h + row) * pitch + (size_t)x] = u;
+    dst[(2u * h + row) * pitch + (size_t)x] = v;
+}
+
+extern "C" __global__ void to_yuv444_linear(
+    const unsigned char *src,
+    int src_stride,
+    unsigned char *dst,
+    int dst_pitch,
+    int dst_width,
+    int dst_height,
+    int src_width,
+    int src_top,
+    int src_rows,
+    int is_bgra,
+    int color_mode,
+    const uchar4 *badge,
+    int bx,
+    int by,
+    int bw,
+    int bh,
+    int badge_stride) {
+    LinearFetch fetch{src, src_stride};
+    to_yuv444_impl(
+        fetch, dst, dst_pitch, dst_width, dst_height, src_width, src_top, src_rows,
+        is_bgra, color_mode, badge, bx, by, bw, bh, badge_stride);
+}
+
+extern "C" __global__ void to_yuv444_tex(
+    cudaTextureObject_t tex,
+    unsigned char *dst,
+    int dst_pitch,
+    int dst_width,
+    int dst_height,
+    int src_width,
+    int src_top,
+    int src_rows,
+    int is_bgra,
+    int color_mode,
+    const uchar4 *badge,
+    int bx,
+    int by,
+    int bw,
+    int bh,
+    int badge_stride) {
+    TexFetch fetch{tex};
+    to_yuv444_impl(
+        fetch, dst, dst_pitch, dst_width, dst_height, src_width, src_top, src_rows,
+        is_bgra, color_mode, badge, bx, by, bw, bh, badge_stride);
+}
