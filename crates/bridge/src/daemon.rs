@@ -104,12 +104,16 @@ enum LiveCursor {
         buf_id: u64,
         x: i32,
         y: i32,
+        hot_x: u32,
+        hot_y: u32,
     },
     Shm {
         width: u32,
         height: u32,
         x: i32,
         y: i32,
+        hot_x: u32,
+        hot_y: u32,
         pixels: Vec<u8>,
     },
     Hidden,
@@ -118,16 +122,23 @@ enum LiveCursor {
 impl LiveCursor {
     fn to_out_msg<F>(&self) -> OutMsg<F> {
         match self {
-            Self::Dmabuf { buf_id, x, y } => {
-                protocol::encode_cursor_dmabuf(*buf_id, *x, *y).cast_no_fd()
-            }
+            Self::Dmabuf {
+                buf_id,
+                x,
+                y,
+                hot_x,
+                hot_y,
+            } => protocol::encode_cursor_dmabuf(*buf_id, *x, *y, *hot_x, *hot_y).cast_no_fd(),
             Self::Shm {
                 width,
                 height,
                 x,
                 y,
+                hot_x,
+                hot_y,
                 pixels,
-            } => protocol::encode_cursor_shm(*width, *height, *x, *y, pixels).cast_no_fd(),
+            } => protocol::encode_cursor_shm(*width, *height, *x, *y, *hot_x, *hot_y, pixels)
+                .cast_no_fd(),
             Self::Hidden => protocol::encode_cursor_hide().cast_no_fd(),
         }
     }
@@ -400,14 +411,20 @@ impl<F: Clone> BridgeCore<F> {
             .push_back((sample_rate, channels, pcm.to_vec()));
     }
 
-    fn cursor_dmabuf(&mut self, id: u64, x: i32, y: i32) -> io::Result<()> {
+    fn cursor_dmabuf(&mut self, id: u64, x: i32, y: i32, hot_x: u32, hot_y: u32) -> io::Result<()> {
         if !self.live_dmabufs.contains_key(&id) {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("unknown cursor DMA-BUF {id}"),
             ));
         }
-        let cursor = LiveCursor::Dmabuf { buf_id: id, x, y };
+        let cursor = LiveCursor::Dmabuf {
+            buf_id: id,
+            x,
+            y,
+            hot_x,
+            hot_y,
+        };
         if let Some(conn) = &mut self.streamer {
             conn.pending_cursor = Some(cursor.clone());
         }
@@ -415,7 +432,16 @@ impl<F: Clone> BridgeCore<F> {
         Ok(())
     }
 
-    fn cursor_shm(&mut self, width: u32, height: u32, pixels: &[u8], x: i32, y: i32) {
+    fn cursor_shm(
+        &mut self,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+        x: i32,
+        y: i32,
+        hot_x: u32,
+        hot_y: u32,
+    ) {
         let cursor = if width == 0 || height == 0 || pixels.is_empty() {
             LiveCursor::Hidden
         } else {
@@ -424,6 +450,8 @@ impl<F: Clone> BridgeCore<F> {
                 height,
                 x,
                 y,
+                hot_x,
+                hot_y,
                 pixels: pixels.to_vec(),
             }
         };
@@ -781,12 +809,22 @@ impl BridgeState {
         self.core.audio_pcm(sample_rate, channels, pcm);
     }
 
-    fn cursor_dmabuf(&mut self, id: u64, x: i32, y: i32) -> io::Result<()> {
-        self.core.cursor_dmabuf(id, x, y)
+    fn cursor_dmabuf(&mut self, id: u64, x: i32, y: i32, hot_x: u32, hot_y: u32) -> io::Result<()> {
+        self.core.cursor_dmabuf(id, x, y, hot_x, hot_y)
     }
 
-    fn cursor_shm(&mut self, width: u32, height: u32, pixels: &[u8], x: i32, y: i32) {
-        self.core.cursor_shm(width, height, pixels, x, y);
+    fn cursor_shm(
+        &mut self,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+        x: i32,
+        y: i32,
+        hot_x: u32,
+        hot_y: u32,
+    ) {
+        self.core
+            .cursor_shm(width, height, pixels, x, y, hot_x, hot_y);
     }
 
     fn destroy_dmabuf(&mut self, id: u64) {
@@ -835,8 +873,19 @@ impl DisplaySink for BridgeSink {
             .frame_shm(display, width, height, pixels);
     }
 
-    fn cursor_shm(&mut self, width: u32, height: u32, pixels: &[u8], x: i32, y: i32) {
-        self.state.borrow_mut().cursor_shm(width, height, pixels, x, y);
+    fn cursor_shm(
+        &mut self,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+        x: i32,
+        y: i32,
+        hot_x: u32,
+        hot_y: u32,
+    ) {
+        self.state
+            .borrow_mut()
+            .cursor_shm(width, height, pixels, x, y, hot_x, hot_y);
     }
 
     fn import_dmabuf(&mut self, id: u64, dmabuf: &DmabufInfo, fd: BorrowedFd<'_>) -> io::Result<()> {
@@ -848,8 +897,10 @@ impl DisplaySink for BridgeSink {
         self.state.borrow_mut().frame_dmabuf(display, id)
     }
 
-    fn cursor_dmabuf(&mut self, id: u64, x: i32, y: i32) -> io::Result<()> {
-        self.state.borrow_mut().cursor_dmabuf(id, x, y)
+    fn cursor_dmabuf(&mut self, id: u64, x: i32, y: i32, hot_x: u32, hot_y: u32) -> io::Result<()> {
+        self.state
+            .borrow_mut()
+            .cursor_dmabuf(id, x, y, hot_x, hot_y)
     }
 
     fn destroy_dmabuf(&mut self, id: u64) {
@@ -1315,7 +1366,7 @@ mod tests {
         let fd = temp_fd(b"dmabuf-content")?;
         st.import_dmabuf(7, &dmabuf, fd.as_fd())?;
         st.frame_dmabuf(0, 7)?;
-        st.cursor_dmabuf(7, 12, 34)?;
+        st.cursor_dmabuf(7, 12, 34, 5, 9)?;
 
         let (tx, rx) = UnixStream::pair()?;
         st.connect_streamer(tx)?;
@@ -1331,7 +1382,10 @@ mod tests {
         assert_eq!(protocol::decode_u32(&msgs[2].2[0..4]), 0);
         assert_eq!(protocol::decode_u64(&msgs[2].2[4..12]), 7);
         assert_eq!(msgs[3].0, protocol::TAG_CURSOR_DMABUF);
+        assert_eq!(msgs[3].1, protocol::CURSOR_FLAG_HOTSPOT);
         assert_eq!(protocol::decode_u64(&msgs[3].2[0..8]), 7);
+        assert_eq!(protocol::decode_u32(&msgs[3].2[16..20]), 5);
+        assert_eq!(protocol::decode_u32(&msgs[3].2[20..24]), 9);
         Ok(())
     }
 
@@ -1483,7 +1537,7 @@ mod tests {
         };
         assert!(core.import_dmabuf(10, &dmabuf, 777).is_empty());
         core.frame_dmabuf(0, 10, 10_000).unwrap();
-        core.cursor_dmabuf(10, 50, 60).unwrap();
+        core.cursor_dmabuf(10, 50, 60, 14, 22).unwrap();
 
         // Connect replays display config, dmabuf import (cloned u32 fake fd), present, cursor.
         assert!(core.connect_streamer().is_empty());
@@ -1496,6 +1550,15 @@ mod tests {
         assert_eq!(msgs[2].bytes[0], protocol::TAG_PRESENT);
         assert_eq!(protocol::decode_u64(&msgs[2].bytes[protocol::HEADER_LEN + 12..]), 10_000);
         assert_eq!(msgs[3].bytes[0], protocol::TAG_CURSOR_DMABUF);
+        assert_eq!(msgs[3].bytes[1], protocol::CURSOR_FLAG_HOTSPOT);
+        assert_eq!(
+            protocol::decode_u32(&msgs[3].bytes[protocol::HEADER_LEN + 16..protocol::HEADER_LEN + 20]),
+            14
+        );
+        assert_eq!(
+            protocol::decode_u32(&msgs[3].bytes[protocol::HEADER_LEN + 20..protocol::HEADER_LEN + 24]),
+            22
+        );
         assert!(!core.has_pending_output());
 
         // Partial outbound write requeue stays ahead of coalesced presents.
@@ -1519,7 +1582,7 @@ mod tests {
 
         // Destroying live dmabuf 10 purges its pending present and hides matching cursor.
         core.frame_dmabuf(0, 10, 35_000).unwrap();
-        core.cursor_dmabuf(10, 1, 2).unwrap();
+        core.cursor_dmabuf(10, 1, 2, 0, 0).unwrap();
         assert!(core.destroy_dmabuf(10).is_empty());
         let after_destroy = drain_core(&mut core);
         assert_eq!(
@@ -1562,7 +1625,7 @@ mod tests {
         let mut core = BridgeCore::<u32>::new();
         core.connect_streamer();
         core.frame_shm(0, 2, 1, vec![0xaa; 8], 555);
-        core.cursor_shm(1, 1, &[1, 2, 3, 4], 9, -3);
+        core.cursor_shm(1, 1, &[1, 2, 3, 4], 9, -3, 1, 0);
         let msgs = drain_core(&mut core);
         assert_eq!(
             msgs.iter().map(|m| m.bytes[0]).collect::<Vec<_>>(),
@@ -1571,6 +1634,15 @@ mod tests {
                 protocol::TAG_SHM_FRAME,
                 protocol::TAG_CURSOR_SHM,
             ]
+        );
+        assert_eq!(msgs[2].bytes[1], protocol::CURSOR_FLAG_HOTSPOT);
+        assert_eq!(
+            protocol::decode_u32(&msgs[2].bytes[protocol::HEADER_LEN + 16..protocol::HEADER_LEN + 20]),
+            1
+        );
+        assert_eq!(
+            protocol::decode_u32(&msgs[2].bytes[protocol::HEADER_LEN + 20..protocol::HEADER_LEN + 24]),
+            0
         );
         // Removing scanout clears pending SHM before next flush.
         core.frame_shm(0, 2, 1, vec![0xbb; 8], 777);

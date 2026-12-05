@@ -129,6 +129,7 @@ pub fn image(
     bytes: &[u8],
     origin: (i32, i32),
     pointer: Option<(i32, i32)>,
+    explicit_hotspot: Option<(u32, u32)>,
     hotspots: &mut HashMap<u64, (u16, u16)>,
 ) -> Option<CursorImage> {
     let (w, h) = (u16::try_from(w).ok()?, u16::try_from(h).ok()?);
@@ -155,39 +156,53 @@ pub fn image(
             pixels: vec![0],
         });
     }
-    // crosvm gives the cursor plane origin. KDE can supply logical coordinates on HiDPI.
-    let observed = pointer.and_then(|(x, y)| {
-        [1, 2].into_iter().find_map(|scale| {
-            let hx = i64::from(x) - scale * i64::from(origin.0);
-            let hy = i64::from(y) - scale * i64::from(origin.1);
-            ((i64::from(left)..=right.into()).contains(&hx)
-                && (i64::from(top)..=bottom.into()).contains(&hy))
-            .then(|| (hx as u16 - left, hy as u16 - top))
-        })
+    let valid_explicit = explicit_hotspot.and_then(|(hx, hy)| {
+        let hx = u16::try_from(hx).ok().filter(|&hx| hx < w)?;
+        let hy = u16::try_from(hy).ok().filter(|&hy| hy < h)?;
+        Some((hx, hy))
     });
-    // Input and scanout arrive asynchronously. Keep the first observed hotspot for each
-    // plane image so a delayed motion event cannot shift an already displayed pointer.
-    let mut plane = DefaultHasher::new();
-    (w, h, bytes).hash(&mut plane);
-    let key = plane.finish();
-    let hotspot = hotspots
-        .get(&key)
-        .copied()
-        .or_else(|| {
-            let point = observed?;
-            if hotspots.len() >= 256 {
-                hotspots.clear();
-            }
-            hotspots.insert(key, point);
-            Some(point)
-        })
-        .unwrap_or_else(|| {
-            if left >= 16 && top >= 16 {
-                ((right - left) / 2, (bottom - top) / 2)
-            } else {
-                (0, 0)
-            }
+    let hotspot = if let Some((hx, hy)) = valid_explicit {
+        // Expand the crop rectangle if the explicit hotspot lies in transparent margin.
+        left = left.min(hx);
+        right = right.max(hx);
+        top = top.min(hy);
+        bottom = bottom.max(hy);
+        (hx - left, hy - top)
+    } else {
+        // crosvm gives the cursor plane origin. KDE can supply logical coordinates on HiDPI.
+        let observed = pointer.and_then(|(x, y)| {
+            [1, 2].into_iter().find_map(|scale| {
+                let hx = i64::from(x) - scale * i64::from(origin.0);
+                let hy = i64::from(y) - scale * i64::from(origin.1);
+                ((i64::from(left)..=right.into()).contains(&hx)
+                    && (i64::from(top)..=bottom.into()).contains(&hy))
+                .then(|| (hx as u16 - left, hy as u16 - top))
+            })
         });
+        // Input and scanout arrive asynchronously. Keep the first observed hotspot for each
+        // plane image so a delayed motion event cannot shift an already displayed pointer.
+        let mut plane = DefaultHasher::new();
+        (w, h, bytes).hash(&mut plane);
+        let key = plane.finish();
+        hotspots
+            .get(&key)
+            .copied()
+            .or_else(|| {
+                let point = observed?;
+                if hotspots.len() >= 256 {
+                    hotspots.clear();
+                }
+                hotspots.insert(key, point);
+                Some(point)
+            })
+            .unwrap_or_else(|| {
+                if left >= 16 && top >= 16 {
+                    ((right - left) / 2, (bottom - top) / 2)
+                } else {
+                    (0, 0)
+                }
+            })
+    };
     let width = right - left + 1;
     let height = bottom - top + 1;
     let mut pixels = Vec::with_capacity(usize::from(width) * usize::from(height));
@@ -237,5 +252,72 @@ mod tests {
         );
         assert_eq!(cursor.pixels, [0x80ff0000, 0xff00ff00]);
         assert_ne!(source.serial, cursor.serial);
+    }
+
+    fn make_plane(w: usize, h: usize, rect: (usize, usize, usize, usize)) -> Vec<u8> {
+        let mut bytes = vec![0u8; w * h * 4];
+        for y in rect.1..rect.3 {
+            for x in rect.0..rect.2 {
+                let idx = (y * w + x) * 4;
+                bytes[idx..idx + 4].copy_from_slice(&[0xff, 0x80, 0x40, 0xff]);
+            }
+        }
+        bytes
+    }
+
+    #[test]
+    fn explicit_hotspot_ignores_motion_lag_and_sets_cropped_offset() {
+        let bytes = make_plane(64, 64, (8, 4, 48, 52));
+        let mut hotspots = HashMap::new();
+        // Pointer moved asynchronously past the cursor plane origin, which would poison the heuristic.
+        let cursor = image(
+            64,
+            64,
+            &bytes,
+            (100, 200),
+            Some((145, 240)),
+            Some((24, 12)),
+            &mut hotspots,
+        )
+        .unwrap();
+        assert_eq!((cursor.width, cursor.height), (40, 48));
+        assert_eq!(cursor.hotspot, (16, 8));
+        assert!(hotspots.is_empty());
+    }
+
+    #[test]
+    fn explicit_hotspot_outside_opaque_bounds_expands_crop() {
+        let bytes = make_plane(32, 32, (10, 12, 20, 22));
+        let mut hotspots = HashMap::new();
+        let cursor = image(32, 32, &bytes, (0, 0), None, Some((6, 25)), &mut hotspots).unwrap();
+        assert_eq!((cursor.width, cursor.height), (14, 14));
+        assert_eq!(cursor.hotspot, (0, 13));
+    }
+
+    #[test]
+    fn out_of_bounds_explicit_hotspot_falls_back_safely() {
+        let bytes = make_plane(32, 32, (4, 6, 12, 14));
+        let mut hotspots = HashMap::new();
+        let cursor = image(
+            32,
+            32,
+            &bytes,
+            (50, 60),
+            Some((56, 69)),
+            Some((99, 99)),
+            &mut hotspots,
+        )
+        .unwrap();
+        assert_eq!(cursor.hotspot, (2, 3));
+        assert_eq!(hotspots.len(), 1);
+    }
+
+    #[test]
+    fn fallback_heuristic_derives_hotspot_when_explicit_is_absent() {
+        let bytes = make_plane(32, 32, (4, 6, 12, 14));
+        let mut hotspots = HashMap::new();
+        let cursor = image(32, 32, &bytes, (100, 100), Some((108, 111)), None, &mut hotspots).unwrap();
+        assert_eq!(cursor.hotspot, (4, 5));
+        assert_eq!(hotspots.len(), 1);
     }
 }

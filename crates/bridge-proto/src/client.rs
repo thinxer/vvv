@@ -2,8 +2,8 @@
 use crate::{
     Dmabuf,
     protocol::{
-        self, IMPORT_FLAG_OPAQUE_OPTIMAL, InputDevice, MAX_AUDIO_PAYLOAD, TAG_AUDIO_PCM,
-        TAG_CURSOR_DMABUF, TAG_CURSOR_HIDE, TAG_CURSOR_SHM, TAG_DESTROY_DMABUF,
+        self, CURSOR_FLAG_HOTSPOT, IMPORT_FLAG_OPAQUE_OPTIMAL, InputDevice, MAX_AUDIO_PAYLOAD,
+        TAG_AUDIO_PCM, TAG_CURSOR_DMABUF, TAG_CURSOR_HIDE, TAG_CURSOR_SHM, TAG_DESTROY_DMABUF,
         TAG_DISPLAY_CONFIG, TAG_IMPORT_DMABUF, TAG_PRESENT, TAG_SCANOUT_REMOVED, TAG_SHM_FRAME,
         decode_i32, decode_u16, decode_u32, decode_u64,
     },
@@ -39,12 +39,14 @@ pub enum BridgeEvent {
         buf_id: u64,
         x: i32,
         y: i32,
+        hotspot: Option<(u32, u32)>,
     },
     CursorShm {
         width: u32,
         height: u32,
         x: i32,
         y: i32,
+        hotspot: Option<(u32, u32)>,
         pixels: Vec<u8>,
     },
     CursorHide,
@@ -220,19 +222,33 @@ fn decode_event(
             })
         }
         TAG_CURSOR_DMABUF => {
-            if payload.len() != 16 {
-                return Err(invalid("bad CursorDmabuf payload size"));
-            }
+            let hotspot = match (flags, payload.len()) {
+                (0, 16) => None,
+                (CURSOR_FLAG_HOTSPOT, 24) => Some((
+                    decode_u32(&payload[16..20]),
+                    decode_u32(&payload[20..24]),
+                )),
+                _ => return Err(invalid("bad CursorDmabuf flags or payload size")),
+            };
             Ok(BridgeEvent::CursorDmabuf {
                 buf_id: decode_u64(&payload[0..8]),
                 x: decode_i32(&payload[8..12]),
                 y: decode_i32(&payload[12..16]),
+                hotspot,
             })
         }
         TAG_CURSOR_SHM => {
-            if payload.len() < 16 {
-                return Err(invalid("bad CursorShm header"));
-            }
+            let (header_len, hotspot) = match (flags, payload.len()) {
+                (0, len) if len >= 16 => (16usize, None),
+                (CURSOR_FLAG_HOTSPOT, len) if len >= 24 => (
+                    24usize,
+                    Some((
+                        decode_u32(&payload[16..20]),
+                        decode_u32(&payload[20..24]),
+                    )),
+                ),
+                _ => return Err(invalid("bad CursorShm flags or header")),
+            };
             let width = decode_u32(&payload[0..4]);
             let height = decode_u32(&payload[4..8]);
             let x = decode_i32(&payload[8..12]);
@@ -241,7 +257,7 @@ fn decode_event(
                 .checked_mul(height as usize)
                 .and_then(|n| n.checked_mul(4))
                 .ok_or_else(|| invalid("CursorShm overflow"))?;
-            let pixels = payload[16..].to_vec();
+            let pixels = payload[header_len..].to_vec();
             if pixels.len() != expected {
                 return Err(invalid("CursorShm pixel length mismatch"));
             }
@@ -250,6 +266,7 @@ fn decode_event(
                 height,
                 x,
                 y,
+                hotspot,
                 pixels,
             })
         }
@@ -372,5 +389,81 @@ mod tests {
         // Unaligned 5-byte stereo S16LE payload must be rejected.
         let bad = protocol::encode_audio_pcm(48_000, 2, &[1, 2, 3, 4, 5]);
         assert!(decode_event(TAG_AUDIO_PCM, 0, bad.bytes[protocol::HEADER_LEN..].to_vec(), None).is_err());
+    }
+
+    #[test]
+    fn decodes_cursor_frames_with_and_without_hotspot() {
+        let dmabuf_hot = protocol::encode_cursor_dmabuf(9, -12, 34, 15, 22);
+        assert!(matches!(
+            decode_event(
+                TAG_CURSOR_DMABUF,
+                CURSOR_FLAG_HOTSPOT,
+                dmabuf_hot.bytes[protocol::HEADER_LEN..].to_vec(),
+                None,
+            )
+            .unwrap(),
+            BridgeEvent::CursorDmabuf {
+                buf_id: 9,
+                x: -12,
+                y: 34,
+                hotspot: Some((15, 22)),
+            }
+        ));
+
+        let mut dmabuf_legacy = Vec::new();
+        dmabuf_legacy.extend_from_slice(&9u64.to_le_bytes());
+        dmabuf_legacy.extend_from_slice(&(-12i32).to_le_bytes());
+        dmabuf_legacy.extend_from_slice(&34i32.to_le_bytes());
+        assert!(matches!(
+            decode_event(TAG_CURSOR_DMABUF, 0, dmabuf_legacy.clone(), None).unwrap(),
+            BridgeEvent::CursorDmabuf {
+                buf_id: 9,
+                x: -12,
+                y: 34,
+                hotspot: None,
+            }
+        ));
+        assert!(decode_event(TAG_CURSOR_DMABUF, CURSOR_FLAG_HOTSPOT, dmabuf_legacy, None).is_err());
+        assert!(decode_event(TAG_CURSOR_DMABUF, 2, vec![0; 24], None).is_err());
+
+        let px = [1u8, 2, 3, 4];
+        let shm_hot = protocol::encode_cursor_shm(1, 1, 5, 6, 0, 1, &px);
+        assert!(matches!(
+            decode_event(
+                TAG_CURSOR_SHM,
+                CURSOR_FLAG_HOTSPOT,
+                shm_hot.bytes[protocol::HEADER_LEN..].to_vec(),
+                None,
+            )
+            .unwrap(),
+            BridgeEvent::CursorShm {
+                width: 1,
+                height: 1,
+                x: 5,
+                y: 6,
+                hotspot: Some((0, 1)),
+                pixels,
+            } if pixels == px
+        ));
+
+        let mut shm_legacy = Vec::new();
+        shm_legacy.extend_from_slice(&1u32.to_le_bytes());
+        shm_legacy.extend_from_slice(&1u32.to_le_bytes());
+        shm_legacy.extend_from_slice(&5i32.to_le_bytes());
+        shm_legacy.extend_from_slice(&6i32.to_le_bytes());
+        shm_legacy.extend_from_slice(&px);
+        assert!(matches!(
+            decode_event(TAG_CURSOR_SHM, 0, shm_legacy.clone(), None).unwrap(),
+            BridgeEvent::CursorShm {
+                width: 1,
+                height: 1,
+                x: 5,
+                y: 6,
+                hotspot: None,
+                pixels,
+            } if pixels == px
+        ));
+        assert!(decode_event(TAG_CURSOR_SHM, CURSOR_FLAG_HOTSPOT, shm_legacy, None).is_err());
+        assert!(decode_event(TAG_CURSOR_SHM, 2, vec![0; 28], None).is_err());
     }
 }

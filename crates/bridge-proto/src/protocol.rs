@@ -21,6 +21,7 @@ pub const TAG_SCANOUT_REMOVED: u8 = 4;
 pub const TAG_CURSOR_DMABUF: u8 = 5;
 pub const TAG_CURSOR_SHM: u8 = 6;
 pub const TAG_CURSOR_HIDE: u8 = 7;
+pub const CURSOR_FLAG_HOTSPOT: u8 = 1;
 pub const TAG_SHM_FRAME: u8 = 8;
 pub const TAG_DISPLAY_CONFIG: u8 = 9;
 pub const TAG_AUDIO_PCM: u8 = 10;
@@ -123,20 +124,32 @@ pub fn encode_scanout_removed(scanout_id: u32) -> OutMsg {
     msg
 }
 
-pub fn encode_cursor_dmabuf(buf_id: u64, x: i32, y: i32) -> OutMsg {
-    let mut msg = OutMsg::new(TAG_CURSOR_DMABUF, 0, 16, None);
+pub fn encode_cursor_dmabuf(buf_id: u64, x: i32, y: i32, hot_x: u32, hot_y: u32) -> OutMsg {
+    let mut msg = OutMsg::new(TAG_CURSOR_DMABUF, CURSOR_FLAG_HOTSPOT, 24, None);
     msg.bytes.extend_from_slice(&buf_id.to_le_bytes());
     msg.bytes.extend_from_slice(&x.to_le_bytes());
     msg.bytes.extend_from_slice(&y.to_le_bytes());
+    msg.bytes.extend_from_slice(&hot_x.to_le_bytes());
+    msg.bytes.extend_from_slice(&hot_y.to_le_bytes());
     msg
 }
 
-pub fn encode_cursor_shm(width: u32, height: u32, x: i32, y: i32, pixels: &[u8]) -> OutMsg {
-    let mut msg = OutMsg::new(TAG_CURSOR_SHM, 0, 16 + pixels.len(), None);
+pub fn encode_cursor_shm(
+    width: u32,
+    height: u32,
+    x: i32,
+    y: i32,
+    hot_x: u32,
+    hot_y: u32,
+    pixels: &[u8],
+) -> OutMsg {
+    let mut msg = OutMsg::new(TAG_CURSOR_SHM, CURSOR_FLAG_HOTSPOT, 24 + pixels.len(), None);
     msg.bytes.extend_from_slice(&width.to_le_bytes());
     msg.bytes.extend_from_slice(&height.to_le_bytes());
     msg.bytes.extend_from_slice(&x.to_le_bytes());
     msg.bytes.extend_from_slice(&y.to_le_bytes());
+    msg.bytes.extend_from_slice(&hot_x.to_le_bytes());
+    msg.bytes.extend_from_slice(&hot_y.to_le_bytes());
     msg.bytes.extend_from_slice(pixels);
     msg
 }
@@ -546,8 +559,8 @@ mod tests {
         send_msg_blocking(tx.as_fd(), encode_present(0, 1, 123_456_789))?;
         send_msg_blocking(tx.as_fd(), encode_destroy_dmabuf(1))?;
         send_msg_blocking(tx.as_fd(), encode_scanout_removed(0))?;
-        send_msg_blocking(tx.as_fd(), encode_cursor_dmabuf(2, 10, -20))?;
-        send_msg_blocking(tx.as_fd(), encode_cursor_shm(1, 1, 3, 4, &[1, 2, 3, 4]))?;
+        send_msg_blocking(tx.as_fd(), encode_cursor_dmabuf(2, 10, -20, 7, 13))?;
+        send_msg_blocking(tx.as_fd(), encode_cursor_shm(1, 1, 3, 4, 0, 1, &[1, 2, 3, 4]))?;
         send_msg_blocking(tx.as_fd(), encode_shm_frame(1, 1, 1, 999, &[9, 8, 7, 6]))?;
         send_msg_blocking(tx.as_fd(), encode_input(InputDevice::Keyboard, &[0; 8]))?;
         drop(tx);
@@ -587,20 +600,35 @@ mod tests {
         let (tag, _, p, _) = read_frame(rx.as_fd())?.unwrap();
         assert_eq!((tag, decode_u32(&p[0..4])), (TAG_SCANOUT_REMOVED, 0));
 
-        let (tag, _, p, _) = read_frame(rx.as_fd())?.unwrap();
+        let (tag, flags, p, _) = read_frame(rx.as_fd())?.unwrap();
         assert_eq!(
             (
                 tag,
+                flags,
                 decode_u64(&p[0..8]),
                 decode_i32(&p[8..12]),
-                decode_i32(&p[12..16])
+                decode_i32(&p[12..16]),
+                decode_u32(&p[16..20]),
+                decode_u32(&p[20..24]),
             ),
-            (TAG_CURSOR_DMABUF, 2, 10, -20)
+            (TAG_CURSOR_DMABUF, CURSOR_FLAG_HOTSPOT, 2, 10, -20, 7, 13)
         );
 
-        let (tag, _, p, _) = read_frame(rx.as_fd())?.unwrap();
-        assert_eq!(tag, TAG_CURSOR_SHM);
-        assert_eq!(&p[16..], &[1, 2, 3, 4]);
+        let (tag, flags, p, _) = read_frame(rx.as_fd())?.unwrap();
+        assert_eq!(
+            (
+                tag,
+                flags,
+                decode_u32(&p[0..4]),
+                decode_u32(&p[4..8]),
+                decode_i32(&p[8..12]),
+                decode_i32(&p[12..16]),
+                decode_u32(&p[16..20]),
+                decode_u32(&p[20..24]),
+            ),
+            (TAG_CURSOR_SHM, CURSOR_FLAG_HOTSPOT, 1, 1, 3, 4, 0, 1)
+        );
+        assert_eq!(&p[24..], &[1, 2, 3, 4]);
 
         let (tag, _, p, _) = read_frame(rx.as_fd())?.unwrap();
         assert_eq!(tag, TAG_SHM_FRAME);

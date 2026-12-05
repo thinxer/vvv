@@ -131,10 +131,19 @@ pub struct DmabufInfo {
 
 pub trait DisplaySink {
     fn frame_shm(&mut self, display: u32, width: u32, height: u32, pixels: Vec<u8>);
-    fn cursor_shm(&mut self, width: u32, height: u32, pixels: &[u8], x: i32, y: i32);
+    fn cursor_shm(
+        &mut self,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+        x: i32,
+        y: i32,
+        hot_x: u32,
+        hot_y: u32,
+    );
     fn import_dmabuf(&mut self, id: u64, dmabuf: &DmabufInfo, fd: BorrowedFd<'_>) -> io::Result<()>;
     fn frame_dmabuf(&mut self, display: u32, id: u64) -> io::Result<()>;
-    fn cursor_dmabuf(&mut self, id: u64, x: i32, y: i32) -> io::Result<()>;
+    fn cursor_dmabuf(&mut self, id: u64, x: i32, y: i32, hot_x: u32, hot_y: u32) -> io::Result<()>;
     fn destroy_dmabuf(&mut self, id: u64);
     fn scanout_removed(&mut self, display: u32);
 }
@@ -297,6 +306,7 @@ pub struct VirtioGpuDevice<B: VenusBackend> {
     pub(super) scanout_resource: Option<u32>,
     pub(super) cursor_resource: Option<u32>,
     pub(super) cursor_pos: (i32, i32),
+    pub(super) cursor_hot: (u32, u32),
     pub(super) next_dmabuf_id: u64,
     pub(super) resources: HashMap<u32, Resource>,
     pub(super) pending_fences: Vec<PendingFence>,
@@ -316,6 +326,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
             scanout_resource: None,
             cursor_resource: None,
             cursor_pos: (0, 0),
+            cursor_hot: (0, 0),
             next_dmabuf_id: 1,
             resources: HashMap::new(),
             pending_fences: Vec::new(),
@@ -369,8 +380,10 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
         if self.scanout_resource.take().is_some() {
             sink.scanout_removed(0);
         }
+        self.cursor_pos = (0, 0);
+        self.cursor_hot = (0, 0);
         if self.cursor_resource.take().is_some() {
-            sink.cursor_shm(0, 0, &[], 0, 0);
+            sink.cursor_shm(0, 0, &[], 0, 0, 0, 0);
         }
         self.events_read = 0;
         self.backend.reset();

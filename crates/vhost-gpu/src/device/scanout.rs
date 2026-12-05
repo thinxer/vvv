@@ -56,7 +56,8 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
         }
         if self.cursor_resource == Some(res_id) {
             self.cursor_resource = None;
-            sink.cursor_shm(0, 0, &[], 0, 0);
+            self.cursor_hot = (0, 0);
+            sink.cursor_shm(0, 0, &[], 0, 0, 0, 0);
         }
         if let Resource::Blob(blob) = res {
             if let Some(off) = blob.shmem_offset
@@ -397,13 +398,15 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
         self.cursor_pos = pos;
         if cmd.resource_id == 0 {
             self.cursor_resource = None;
-            sink.cursor_shm(0, 0, &[], 0, 0);
+            self.cursor_hot = (0, 0);
+            sink.cursor_shm(0, 0, &[], 0, 0, 0, 0);
             return GpuReply::NoData;
         }
         if !self.resources.contains_key(&cmd.resource_id) {
             return GpuReply::Err(VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID);
         }
         self.cursor_resource = Some(cmd.resource_id);
+        self.cursor_hot = (cmd.hot_x, cmd.hot_y);
         match self.emit_cursor_resource(cmd.resource_id, sink) {
             Ok(()) => GpuReply::NoData,
             Err(code) => GpuReply::Err(code),
@@ -428,6 +431,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
         sink: &mut impl DisplaySink,
     ) -> Result<(), u32> {
         let (x, y) = self.cursor_pos;
+        let (hot_x, hot_y) = self.cursor_hot;
         enum CursorAction {
             Shm { w: u32, h: u32, pixels: Vec<u8> },
             DmabufExisting(u64),
@@ -460,7 +464,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
                     }
                 } else if self.shm_fallback {
                     let pixels = self.readback_blob_bgrx(res_id, &cursor_info)?;
-                    sink.cursor_shm(64, 64, &pixels, x, y);
+                    sink.cursor_shm(64, 64, &pixels, x, y, hot_x, hot_y);
                     return Ok(());
                 } else {
                     match blob.imported {
@@ -476,23 +480,23 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
 
         match action {
             CursorAction::Shm { w, h, pixels } => {
-                sink.cursor_shm(w, h, &pixels, x, y);
+                sink.cursor_shm(w, h, &pixels, x, y, hot_x, hot_y);
                 Ok(())
             }
             CursorAction::DmabufExisting(buf_id) => {
                 self.sync_blob_traced(res_id);
-                sink.cursor_dmabuf(buf_id, x, y)
+                sink.cursor_dmabuf(buf_id, x, y, hot_x, hot_y)
                     .map_err(|_| VIRTIO_GPU_RESP_ERR_UNSPEC)
             }
             CursorAction::DmabufImport => {
                 match self.export_or_import_blob(res_id, cursor_info, sink)? {
                     Ok(buf_id) => {
                         self.sync_blob_traced(res_id);
-                        sink.cursor_dmabuf(buf_id, x, y)
+                        sink.cursor_dmabuf(buf_id, x, y, hot_x, hot_y)
                             .map_err(|_| VIRTIO_GPU_RESP_ERR_UNSPEC)
                     }
                     Err(pixels) => {
-                        sink.cursor_shm(64, 64, &pixels, x, y);
+                        sink.cursor_shm(64, 64, &pixels, x, y, hot_x, hot_y);
                         Ok(())
                     }
                 }

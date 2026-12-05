@@ -130,9 +130,9 @@ struct TestSink {
     shm_frames: Vec<(u32, u32, u32, Vec<u8>)>,
     imports: Vec<(u64, DmabufInfo)>,
     dmabuf_frames: Vec<(u32, u64)>,
-    cursor_shms: Vec<(u32, u32, i32, i32)>,
+    cursor_shms: Vec<(u32, u32, i32, i32, u32, u32)>,
     cursor_shm_pixels: Vec<Vec<u8>>,
-    cursor_dmabufs: Vec<(u64, i32, i32)>,
+    cursor_dmabufs: Vec<(u64, i32, i32, u32, u32)>,
     destroyed: Vec<u64>,
 }
 
@@ -140,8 +140,18 @@ impl DisplaySink for TestSink {
     fn frame_shm(&mut self, display: u32, width: u32, height: u32, pixels: Vec<u8>) {
         self.shm_frames.push((display, width, height, pixels));
     }
-    fn cursor_shm(&mut self, width: u32, height: u32, pixels: &[u8], x: i32, y: i32) {
-        self.cursor_shms.push((width, height, x, y));
+    fn cursor_shm(
+        &mut self,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+        x: i32,
+        y: i32,
+        hot_x: u32,
+        hot_y: u32,
+    ) {
+        self.cursor_shms
+            .push((width, height, x, y, hot_x, hot_y));
         self.cursor_shm_pixels.push(pixels.to_vec());
     }
     fn import_dmabuf(&mut self, id: u64, dmabuf: &DmabufInfo, _fd: BorrowedFd<'_>) -> io::Result<()> {
@@ -152,8 +162,8 @@ impl DisplaySink for TestSink {
         self.dmabuf_frames.push((display, id));
         Ok(())
     }
-    fn cursor_dmabuf(&mut self, id: u64, x: i32, y: i32) -> io::Result<()> {
-        self.cursor_dmabufs.push((id, x, y));
+    fn cursor_dmabuf(&mut self, id: u64, x: i32, y: i32, hot_x: u32, hot_y: u32) -> io::Result<()> {
+        self.cursor_dmabufs.push((id, x, y, hot_x, hot_y));
         Ok(())
     }
     fn destroy_dmabuf(&mut self, id: u64) {
@@ -323,14 +333,14 @@ fn twod_transfer_swizzle_and_blob_formats() {
                 padding: 0,
             },
             resource_id: 10,
-            hot_x: 0,
-            hot_y: 0,
+            hot_x: 7,
+            hot_y: 11,
             padding: 0,
         },
         &mut sink,
     );
     assert_eq!(sink.destroyed, vec![1]);
-    assert_eq!(sink.cursor_dmabufs.last().copied(), Some((5, -4, -8)));
+    assert_eq!(sink.cursor_dmabufs.last().copied(), Some((5, -4, -8, 7, 11)));
     dev.cmd_update_cursor(
         &VirtioGpuUpdateCursor {
             resource_id: 0,
@@ -338,7 +348,7 @@ fn twod_transfer_swizzle_and_blob_formats() {
         },
         &mut sink,
     );
-    assert_eq!(sink.cursor_shms.last().copied(), Some((0, 0, 0, 0)));
+    assert_eq!(sink.cursor_shms.last().copied(), Some((0, 0, 0, 0, 0, 0)));
 
     // Fence retirement + resize event flag.
     let mut ctrlq = SplitVring::default();
@@ -839,8 +849,8 @@ fn in_memory_ctrlq_and_cursorq_cover_venus_blobs_fences_and_reset() {
                 padding: 0,
             },
             resource_id: 22,
-            hot_x: 0,
-            hot_y: 0,
+            hot_x: 5,
+            hot_y: 9,
             padding: 0,
         }),
         24,
@@ -871,8 +881,8 @@ fn in_memory_ctrlq_and_cursorq_cover_venus_blobs_fences_and_reset() {
     );
     dev.process_cursorq(&mem, &mut cursorq, &mut sink).unwrap();
     assert_eq!(used_idx(&mem, cursorq.used_addr), 2);
-    assert!(sink.cursor_shms.contains(&(4, 4, 15, 25)));
-    assert!(sink.cursor_shms.contains(&(4, 4, 30, 40)));
+    assert!(sink.cursor_shms.contains(&(4, 4, 15, 25, 5, 9)));
+    assert!(sink.cursor_shms.contains(&(4, 4, 30, 40, 5, 9)));
 
     // 6. resize triggers MockBackendReq::config_change; create+map blob 12 then reset_device unmaps it.
     dev.resize(1920, 1080, 96, 120, Some(&reqs)).unwrap();
@@ -1076,6 +1086,6 @@ fn blob_mem_guest_cursor_reads_backing_iovecs() {
         VIRTIO_GPU_RESP_OK_NODATA
     );
     assert!(sink.cursor_dmabufs.is_empty());
-    assert_eq!(sink.cursor_shms.last().copied(), Some((64, 64, 19, 23)));
+    assert_eq!(sink.cursor_shms.last().copied(), Some((64, 64, 19, 23, 1, 2)));
     assert_eq!(sink.cursor_shm_pixels.last().unwrap(), &expected);
 }

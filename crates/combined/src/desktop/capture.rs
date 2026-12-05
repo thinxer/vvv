@@ -22,6 +22,7 @@ pub(crate) struct Capture {
 
 struct GuestCapture {
     hotspots: HashMap<u64, (u16, u16)>,
+    explicit_hotspots_seen: bool,
     dmabuf: Option<DmabufImporter>,
     dmabuf_logged: bool,
     last_shm_size: Option<(u32, u32)>,
@@ -108,7 +109,12 @@ impl GuestCapture {
             BridgeEvent::ScanoutRemoved { scanout_id } => {
                 self.screen.remove_scanout(scanout_id);
             }
-            BridgeEvent::CursorDmabuf { buf_id, x, y } => {
+            BridgeEvent::CursorDmabuf {
+                buf_id,
+                x,
+                y,
+                hotspot,
+            } => {
                 let importer = self
                     .dmabuf
                     .as_ref()
@@ -118,19 +124,20 @@ impl GuestCapture {
                 let pixels = imported
                     .read_bgra()
                     .context("DMA-BUF cursor readback failed")?;
-                self.cursor(imported.width, imported.height, &pixels, x, y);
+                self.cursor(imported.width, imported.height, &pixels, x, y, hotspot);
             }
             BridgeEvent::CursorShm {
                 width,
                 height,
                 x,
                 y,
+                hotspot,
                 pixels,
             } => {
-                self.cursor(width, height, &pixels, x, y);
+                self.cursor(width, height, &pixels, x, y, hotspot);
             }
             BridgeEvent::CursorHide => {
-                self.cursor(0, 0, &[], 0, 0);
+                self.cursor(0, 0, &[], 0, 0, None);
             }
             BridgeEvent::ShmFrame {
                 scanout_id,
@@ -165,11 +172,44 @@ impl GuestCapture {
         Ok(())
     }
 
-    fn cursor(&mut self, w: u32, h: u32, pixels: &[u8], x: i32, y: i32) {
+    fn cursor(
+        &mut self,
+        w: u32,
+        h: u32,
+        pixels: &[u8],
+        x: i32,
+        y: i32,
+        hotspot: Option<(u32, u32)>,
+    ) {
+        if let Some((hx, hy)) = hotspot
+            && (hx != 0 || hy != 0)
+            && hx < w
+            && hy < h
+            && !self.explicit_hotspots_seen
+        {
+            self.explicit_hotspots_seen = true;
+            self.hotspots.clear();
+        }
+        let explicit_hotspot = hotspot.filter(|_| self.explicit_hotspots_seen);
         let pointer = *self.screen.pointer_position.lock().unwrap();
-        let image = cursor::image(w, h, pixels, (x, y), pointer, &mut self.hotspots);
+        let image = cursor::image(
+            w,
+            h,
+            pixels,
+            (x, y),
+            pointer,
+            explicit_hotspot,
+            &mut self.hotspots,
+        );
         let mut current = self.screen.cursor.lock().unwrap();
         if current.as_ref().map(|c| c.serial) != image.as_ref().map(|c| c.serial) {
+            tracing::debug!(
+                w,
+                h,
+                explicit = ?explicit_hotspot,
+                hotspot = ?image.as_ref().map(|c| c.hotspot),
+                "updated guest cursor"
+            );
             let shared = image.map(Arc::new);
             *current = shared.clone();
             drop(current);
@@ -209,6 +249,7 @@ impl Capture {
         };
         let mut guest = GuestCapture {
             hotspots: HashMap::new(),
+            explicit_hotspots_seen: false,
             dmabuf,
             dmabuf_logged: false,
             last_shm_size: None,
