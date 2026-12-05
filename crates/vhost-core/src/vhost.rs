@@ -1,8 +1,6 @@
 //! vhost-user wire protocol (`FrontendReq` server + `BackendReq` client).
 
-use crate::protocol::{
-    NUM_QUEUES, as_pod_bytes, read_pod,
-};
+use crate::pod::{Pod, as_pod_bytes, read_pod};
 use crate::vring::{GuestMemory, SplitVring};
 use std::io;
 use std::mem::{self, size_of};
@@ -48,6 +46,10 @@ const BE_CONFIG_CHANGE_MSG: u32 = 2;
 const BE_SHMEM_MAP: u32 = 9;
 const BE_SHMEM_UNMAP: u32 = 10;
 
+// VirtIO feature bits shared by vhost-user backends.
+pub const VHOST_USER_F_PROTOCOL_FEATURES: u32 = 30;
+pub const VIRTIO_F_VERSION_1: u32 = 32;
+
 // Protocol feature bits
 pub const PROTO_MQ: u64 = 0x0000_0001;
 pub const PROTO_REPLY_ACK: u64 = 0x0000_0008;
@@ -55,9 +57,6 @@ pub const PROTO_BACKEND_REQ: u64 = 0x0000_0020;
 pub const PROTO_CONFIG: u64 = 0x0000_0200;
 pub const PROTO_RESET_DEVICE: u64 = 0x0000_2000;
 pub const PROTO_SHMEM: u64 = 0x0040_0000;
-
-pub const GPU_PROTOCOL_FEATURES: u64 =
-    PROTO_MQ | PROTO_REPLY_ACK | PROTO_BACKEND_REQ | PROTO_CONFIG | PROTO_RESET_DEVICE | PROTO_SHMEM;
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -134,15 +133,15 @@ struct VhostUserMMap {
     flags: u64,
 }
 
-unsafe impl crate::protocol::Pod for VhostUserMsgHeader {}
-unsafe impl crate::protocol::Pod for VhostUserU64 {}
-unsafe impl crate::protocol::Pod for VhostUserMemory {}
-unsafe impl crate::protocol::Pod for VhostUserMemoryRegion {}
-unsafe impl crate::protocol::Pod for VhostUserVringState {}
-unsafe impl crate::protocol::Pod for VhostUserVringAddr {}
-unsafe impl crate::protocol::Pod for VhostUserConfig {}
-unsafe impl crate::protocol::Pod for VhostUserShMemConfig {}
-unsafe impl crate::protocol::Pod for VhostUserMMap {}
+unsafe impl Pod for VhostUserMsgHeader {}
+unsafe impl Pod for VhostUserU64 {}
+unsafe impl Pod for VhostUserMemory {}
+unsafe impl Pod for VhostUserMemoryRegion {}
+unsafe impl Pod for VhostUserVringState {}
+unsafe impl Pod for VhostUserVringAddr {}
+unsafe impl Pod for VhostUserConfig {}
+unsafe impl Pod for VhostUserShMemConfig {}
+unsafe impl Pod for VhostUserMMap {}
 
 #[repr(C)]
 union CmsgFds {
@@ -455,9 +454,7 @@ fn borrow_stream(s: &UnixStream) -> BorrowedFd<'_> {
 pub trait VhostHandler {
     fn advertised_features(&self) -> u64;
     fn protocol_features(&self) -> u64;
-    fn queue_num(&self) -> u64 {
-        NUM_QUEUES as u64
-    }
+    fn queue_num(&self) -> u64;
     fn read_config(&self, offset: u32, dst: &mut [u8]);
     fn write_config(&mut self, _offset: u32, _data: &[u8]) {}
     /// Optional shared memory BAR region `(shmid, size)` for `FE_GET_SHMEM_CONFIG`.
@@ -486,11 +483,7 @@ pub struct VhostState<S = UnixStream> {
 }
 
 impl VhostState<()> {
-    pub fn in_memory() -> Self {
-        Self::in_memory_with_queues(NUM_QUEUES)
-    }
-
-    pub fn in_memory_with_queues(num_queues: usize) -> Self {
+    pub fn in_memory(num_queues: usize) -> Self {
         Self {
             stream: (),
             mem: GuestMemory::default(),
@@ -748,11 +741,7 @@ impl<S> VhostState<S> {
 }
 
 impl VhostState<UnixStream> {
-    pub fn new(stream: UnixStream) -> io::Result<Self> {
-        Self::new_with_queues(stream, NUM_QUEUES)
-    }
-
-    pub fn new_with_queues(stream: UnixStream, num_queues: usize) -> io::Result<Self> {
+    pub fn new(stream: UnixStream, num_queues: usize) -> io::Result<Self> {
         stream.set_nonblocking(true)?;
         Ok(Self {
             stream,
@@ -822,23 +811,29 @@ fn invalid_msg() -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::{
-        HOST_VISIBLE_BAR_SIZE, VHOST_USER_F_PROTOCOL_FEATURES, VIRTIO_F_VERSION_1,
-        VIRTIO_GPU_F_CONTEXT_INIT, VIRTIO_GPU_F_EDID, VIRTIO_GPU_F_RESOURCE_BLOB,
-        VIRTIO_GPU_F_RESOURCE_UUID, VIRTIO_GPU_F_VIRGL, VIRTIO_GPU_SHM_ID_HOST_VISIBLE,
-        VirtioGpuConfig,
-    };
     use std::fs::File;
     use std::io::Write;
     use std::os::fd::FromRawFd;
 
-    const TEST_GPU_FEATURES: u64 = (1u64 << VIRTIO_GPU_F_VIRGL)
-        | (1u64 << VIRTIO_GPU_F_EDID)
-        | (1u64 << VIRTIO_GPU_F_RESOURCE_UUID)
-        | (1u64 << VIRTIO_GPU_F_RESOURCE_BLOB)
-        | (1u64 << VIRTIO_GPU_F_CONTEXT_INIT)
+    const TEST_NUM_QUEUES: usize = 2;
+    const TEST_SHMEM_ID: u8 = 1;
+    const TEST_SHMEM_SIZE: u64 = 1u64 << 33;
+    const TEST_PROTOCOL_FEATURES: u64 =
+        PROTO_MQ | PROTO_REPLY_ACK | PROTO_BACKEND_REQ | PROTO_CONFIG | PROTO_RESET_DEVICE | PROTO_SHMEM;
+    const TEST_FEATURES: u64 = (1u64 << 0)
+        | (1u64 << 1)
         | (1u64 << VHOST_USER_F_PROTOCOL_FEATURES)
         | (1u64 << VIRTIO_F_VERSION_1);
+
+    #[repr(C)]
+    #[derive(Copy, Clone, Debug, Default)]
+    struct DummyConfig {
+        events_read: u32,
+        events_clear: u32,
+        num_scanouts: u32,
+        num_capsets: u32,
+    }
+    unsafe impl Pod for DummyConfig {}
 
     struct DummyHandler {
         events_read: u32,
@@ -847,13 +842,16 @@ mod tests {
 
     impl VhostHandler for DummyHandler {
         fn advertised_features(&self) -> u64 {
-            TEST_GPU_FEATURES
+            TEST_FEATURES
         }
         fn protocol_features(&self) -> u64 {
-            GPU_PROTOCOL_FEATURES
+            TEST_PROTOCOL_FEATURES
+        }
+        fn queue_num(&self) -> u64 {
+            TEST_NUM_QUEUES as u64
         }
         fn read_config(&self, offset: u32, dst: &mut [u8]) {
-            let cfg = VirtioGpuConfig {
+            let cfg = DummyConfig {
                 events_read: self.events_read,
                 events_clear: 0,
                 num_scanouts: 1,
@@ -866,6 +864,7 @@ mod tests {
             }
         }
         fn write_config(&mut self, offset: u32, data: &[u8]) {
+            // DummyConfig bytes 4..8 are `events_clear` (W1C into `events_read`).
             let mut clear_bytes = [0u8; 4];
             let mut any_clear = false;
             for (i, &b) in data.iter().enumerate() {
@@ -880,7 +879,7 @@ mod tests {
             }
         }
         fn shmem_region(&self) -> Option<(u8, u64)> {
-            Some((VIRTIO_GPU_SHM_ID_HOST_VISIBLE, HOST_VISIBLE_BAR_SIZE))
+            Some((TEST_SHMEM_ID, TEST_SHMEM_SIZE))
         }
         fn reset(&mut self, _backend_req: Option<&dyn BackendReq>) {
             self.reset_called = true;
@@ -889,7 +888,7 @@ mod tests {
 
     #[test]
     fn sans_io_vhost_dispatch_covers_features_vrings_config_and_reply_ack() {
-        let mut state = VhostState::in_memory();
+        let mut state = VhostState::in_memory(TEST_NUM_QUEUES);
         state.mem = GuestMemory::from_in_memory_regions(&[(
             0x1000_0000,
             65536,
@@ -913,7 +912,7 @@ mod tests {
         assert_eq!(rep.hdr.request, FE_GET_FEATURES);
         assert_eq!(rep.hdr.flags, FLAG_VERSION_1 | FLAG_REPLY);
         let feats: VhostUserU64 = read_pod(&rep.payload).unwrap();
-        assert_eq!(feats.value, TEST_GPU_FEATURES);
+        assert_eq!(feats.value, TEST_FEATURES);
 
         assert!(
             state
@@ -935,7 +934,7 @@ mod tests {
             .dispatch_message(
                 &hdr(FE_SET_PROTOCOL_FEATURES, FLAG_VERSION_1 | FLAG_NEED_REPLY, 8),
                 as_pod_bytes(&VhostUserU64 {
-                    value: GPU_PROTOCOL_FEATURES,
+                    value: TEST_PROTOCOL_FEATURES,
                 }),
                 vec![],
                 &mut handler,
@@ -969,7 +968,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             read_pod::<VhostUserU64>(&rep.payload).unwrap().value,
-            NUM_QUEUES as u64
+            TEST_NUM_QUEUES as u64
         );
 
         let rep = state
@@ -979,8 +978,8 @@ mod tests {
         let shmem: VhostUserShMemConfig = read_pod(&rep.payload).unwrap();
         assert_eq!(shmem.nregions, 1);
         assert_eq!(
-            shmem.sizes[usize::from(VIRTIO_GPU_SHM_ID_HOST_VISIBLE)],
-            HOST_VISIBLE_BAR_SIZE
+            shmem.sizes[usize::from(TEST_SHMEM_ID)],
+            TEST_SHMEM_SIZE
         );
 
         // Configure vring 0 via NUM, ADDR, BASE, ENABLE, then GET_VRING_BASE disables and returns base.
@@ -1055,7 +1054,7 @@ mod tests {
             .dispatch_message(&hdr(FE_GET_CONFIG, FLAG_VERSION_1, get_cfg.len()), &get_cfg, vec![], &mut handler)
             .unwrap()
             .unwrap();
-        assert_eq!(read_pod::<VirtioGpuConfig>(&rep.payload[12..]).unwrap().events_read, 0b101);
+        assert_eq!(read_pod::<DummyConfig>(&rep.payload[12..]).unwrap().events_read, 0b101);
 
         let mut clr_cfg = Vec::from(as_pod_bytes(&VhostUserConfig {
             offset: 4,
@@ -1099,7 +1098,7 @@ mod tests {
     #[test]
     fn vhost_config_shmem_and_backend_req_roundtrip() {
         let (fe, be) = UnixStream::pair().unwrap();
-        let mut state = VhostState::new(be).unwrap();
+        let mut state = VhostState::new(be, TEST_NUM_QUEUES).unwrap();
         let mut handler = DummyHandler {
             events_read: 0x3,
             reset_called: false,
@@ -1119,7 +1118,7 @@ mod tests {
             FE_SET_PROTOCOL_FEATURES,
             FLAG_VERSION_1 | FLAG_NEED_REPLY,
             as_pod_bytes(&VhostUserU64 {
-                value: GPU_PROTOCOL_FEATURES,
+                value: TEST_PROTOCOL_FEATURES,
             }),
             &[],
         )
@@ -1134,8 +1133,8 @@ mod tests {
         let shmem: VhostUserShMemConfig = read_pod(&payload).unwrap();
         assert_eq!(shmem.nregions, 1);
         assert_eq!(
-            shmem.sizes[usize::from(VIRTIO_GPU_SHM_ID_HOST_VISIBLE)],
-            HOST_VISIBLE_BAR_SIZE
+            shmem.sizes[usize::from(TEST_SHMEM_ID)],
+            TEST_SHMEM_SIZE
         );
 
         let req_cfg = VhostUserConfig {
@@ -1148,9 +1147,9 @@ mod tests {
         send_message(fe_fd, FE_GET_CONFIG, FLAG_VERSION_1, &cfg_req_bytes, &[]).unwrap();
         assert!(state.handle_readable(&mut handler).unwrap());
         let (_, payload, _) = recv_message(fe_fd).unwrap().unwrap();
-        let gpu_cfg: VirtioGpuConfig = read_pod(&payload[12..]).unwrap();
-        assert_eq!(gpu_cfg.events_read, 0x3);
-        assert_eq!(gpu_cfg.num_capsets, 1);
+        let cfg: DummyConfig = read_pod(&payload[12..]).unwrap();
+        assert_eq!(cfg.events_read, 0x3);
+        assert_eq!(cfg.num_capsets, 1);
 
         // SET_CONFIG writes events_clear = 1 at offset 4.
         let set_cfg = VhostUserConfig {
@@ -1204,7 +1203,7 @@ mod tests {
             .backend_req
             .as_ref()
             .unwrap()
-            .shmem_map(VIRTIO_GPU_SHM_ID_HOST_VISIBLE, 0x1000, 4096, unsafe {
+            .shmem_map(TEST_SHMEM_ID, 0x1000, 4096, unsafe {
                 BorrowedFd::borrow_raw(mfd.as_raw_fd())
             }, true)
             .unwrap();

@@ -11,5 +11,6 @@ virgl = []
 
 [dependencies]
 venus-backend = { path = "../venus-backend" }
+vhost-core = { path = "../vhost-core" }
 libc = { workspace = true }
 rustix = { workspace = true }

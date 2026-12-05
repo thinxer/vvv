@@ -4,9 +4,9 @@ use crate::protocol::*;
 use std::io;
 use std::mem::{MaybeUninit, size_of};
 use std::sync::atomic::{Ordering, compiler_fence};
-use vhost_gpu::protocol::{Pod, VHOST_USER_F_PROTOCOL_FEATURES, VIRTIO_F_VERSION_1, as_pod_bytes};
-use vhost_gpu::vhost::{BackendReq, VhostHandler};
-use vhost_gpu::vring::{GuestMemory, Reader, SplitVring, Writer};
+use vhost_core::vhost::{BackendReq, VhostHandler};
+use vhost_core::vring::{GuestMemory, Reader, SplitVring, Writer};
+use vhost_core::{Pod, VHOST_USER_F_PROTOCOL_FEATURES, VIRTIO_F_VERSION_1, as_pod_bytes};
 
 const CROSS_TSTAMP_SAMPLES: usize = 3;
 

@@ -5,20 +5,63 @@ use std::io;
 use std::os::fd::{BorrowedFd, OwnedFd};
 use std::ptr;
 use std::sync::atomic::{AtomicU16, Ordering, fence};
-use venus_backend::MappedBacking;
 
-pub(crate) const VRING_DESC_F_NEXT: u16 = 1;
-pub(crate) const VRING_DESC_F_WRITE: u16 = 2;
+enum MappedBacking {
+    Mmap { ptr: *mut u8, len: usize },
+    Heap { ptr: *mut u8, len: usize, cap: usize },
+}
+
+unsafe impl Send for MappedBacking {}
+unsafe impl Sync for MappedBacking {}
+
+impl MappedBacking {
+    unsafe fn from_mmap(ptr: *mut u8, len: usize) -> Self {
+        Self::Mmap { ptr, len }
+    }
+
+    fn from_vec(mut buf: Vec<u8>) -> Self {
+        let ptr = buf.as_mut_ptr();
+        let len = buf.len();
+        let cap = buf.capacity();
+        std::mem::forget(buf);
+        Self::Heap { ptr, len, cap }
+    }
+
+    #[inline]
+    fn as_mut_ptr(&self) -> *mut u8 {
+        match *self {
+            Self::Mmap { ptr, .. } | Self::Heap { ptr, .. } => ptr,
+        }
+    }
+}
+
+impl Drop for MappedBacking {
+    fn drop(&mut self) {
+        match *self {
+            Self::Mmap { ptr, len } => {
+                if !ptr.is_null() && len > 0 {
+                    unsafe { libc::munmap(ptr.cast(), len) };
+                }
+            }
+            Self::Heap { ptr, len, cap } => {
+                unsafe { drop(Vec::from_raw_parts(ptr, len, cap)) };
+            }
+        }
+    }
+}
+
+pub const VRING_DESC_F_NEXT: u16 = 1;
+pub const VRING_DESC_F_WRITE: u16 = 2;
 const VRING_DESC_F_INDIRECT: u16 = 4;
 const VRING_AVAIL_F_NO_INTERRUPT: u16 = 1;
 
 #[derive(Copy, Clone, Debug)]
 #[repr(C)]
-pub(crate) struct VringDesc {
-    pub(crate) addr: u64,
-    pub(crate) len: u32,
-    pub(crate) flags: u16,
-    pub(crate) next: u16,
+pub struct VringDesc {
+    pub addr: u64,
+    pub len: u32,
+    pub flags: u16,
+    pub next: u16,
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -558,7 +601,7 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
-    pub fn read_pod<T: crate::protocol::Pod>(&mut self) -> io::Result<T> {
+    pub fn read_pod<T: crate::pod::Pod>(&mut self) -> io::Result<T> {
         let mut val = std::mem::MaybeUninit::<T>::uninit();
         let bytes = unsafe {
             std::slice::from_raw_parts_mut(val.as_mut_ptr().cast::<u8>(), std::mem::size_of::<T>())

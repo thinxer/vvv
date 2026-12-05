@@ -1,8 +1,8 @@
 //! VirtIO RTC wire constants and POD request/response structs (`uapi/linux/virtio_rtc.h`).
 
 use std::mem::size_of;
-use vhost_gpu::protocol::Pod;
-use vhost_gpu::vhost::{PROTO_MQ, PROTO_REPLY_ACK, PROTO_RESET_DEVICE};
+use vhost_core::Pod;
+use vhost_core::vhost::{PROTO_MQ, PROTO_REPLY_ACK, PROTO_RESET_DEVICE};
 
 pub const REQUEST_QUEUE: usize = 0;
 pub const NUM_QUEUES: usize = 1;

@@ -3,8 +3,8 @@
 use crate::backend::{BlobFdType, CreateBlobArgs, VIRGL_RENDERER_FENCE_FLAG_MERGEABLE, VenusBackend, VirglBox};
 use crate::edid::build_edid;
 use crate::protocol::*;
-use crate::vhost::{BackendReq, VhostHandler};
-use crate::vring::{DescChain, GuestMemory, Reader, SplitVring, Writer};
+use vhost_core::vhost::{BackendReq, VhostHandler};
+use vhost_core::vring::{DescChain, GuestMemory, Reader, SplitVring, Writer};
 use std::collections::HashMap;
 use std::io;
 use std::mem::size_of;
@@ -1497,7 +1497,11 @@ impl<B: VenusBackend, S: DisplaySink> VhostHandler for VhostDeviceAdapter<'_, B,
     }
 
     fn protocol_features(&self) -> u64 {
-        crate::vhost::GPU_PROTOCOL_FEATURES
+        GPU_PROTOCOL_FEATURES
+    }
+
+    fn queue_num(&self) -> u64 {
+        NUM_QUEUES as u64
     }
 
     fn read_config(&self, offset: u32, dst: &mut [u8]) {
@@ -2115,22 +2119,22 @@ mod tests {
             let desc_base = mem
                 .hva_to_ptr_mut(0x7f00_0000_0000, 256)
                 .unwrap()
-                .cast::<crate::vring::VringDesc>();
+                .cast::<vhost_core::vring::VringDesc>();
             ptr::write(
                 desc_base.add(0),
-                crate::vring::VringDesc {
+                vhost_core::vring::VringDesc {
                     addr: 0x1000_4000,
                     len: req_bytes.len() as u32,
-                    flags: crate::vring::VRING_DESC_F_NEXT,
+                    flags: vhost_core::vring::VRING_DESC_F_NEXT,
                     next: 1,
                 },
             );
             ptr::write(
                 desc_base.add(1),
-                crate::vring::VringDesc {
+                vhost_core::vring::VringDesc {
                     addr: resp_gpa,
                     len: resp_len as u32,
-                    flags: crate::vring::VRING_DESC_F_WRITE,
+                    flags: vhost_core::vring::VRING_DESC_F_WRITE,
                     next: 0,
                 },
             );
@@ -2193,26 +2197,26 @@ mod tests {
         let desc_base = mem
             .hva_to_ptr_mut(vq.desc_addr, usize::from(vq.size) * 16)
             .unwrap()
-            .cast::<crate::vring::VringDesc>();
+            .cast::<vhost_core::vring::VringDesc>();
         let d0 = slot * 2;
         let d1 = slot * 2 + 1;
         unsafe {
             ptr::copy_nonoverlapping(req.as_ptr(), p_req, req.len());
             ptr::write(
                 desc_base.add(usize::from(d0)),
-                crate::vring::VringDesc {
+                vhost_core::vring::VringDesc {
                     addr: req_gpa,
                     len: req.len() as u32,
-                    flags: crate::vring::VRING_DESC_F_NEXT,
+                    flags: vhost_core::vring::VRING_DESC_F_NEXT,
                     next: d1,
                 },
             );
             ptr::write(
                 desc_base.add(usize::from(d1)),
-                crate::vring::VringDesc {
+                vhost_core::vring::VringDesc {
                     addr: resp_gpa,
                     len: resp_len,
-                    flags: crate::vring::VRING_DESC_F_WRITE,
+                    flags: vhost_core::vring::VRING_DESC_F_WRITE,
                     next: 0,
                 },
             );

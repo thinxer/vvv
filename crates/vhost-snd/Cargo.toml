@@ -6,6 +6,6 @@ license = "MIT"
 publish = false
 
 [dependencies]
-vhost-gpu = { path = "../vhost-gpu" }
+vhost-core = { path = "../vhost-core" }
 libc = { workspace = true }
 rustix = { workspace = true }

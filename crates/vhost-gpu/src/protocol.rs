@@ -1,9 +1,17 @@
 //! VirtIO-GPU wire protocol definitions and helpers.
 
-use std::mem::{size_of, size_of_val};
-use std::ptr;
+use std::mem::size_of;
+use vhost_core::vhost::{
+    PROTO_BACKEND_REQ, PROTO_CONFIG, PROTO_MQ, PROTO_REPLY_ACK, PROTO_RESET_DEVICE, PROTO_SHMEM,
+};
+pub use vhost_core::{
+    Pod, VHOST_USER_F_PROTOCOL_FEATURES, VIRTIO_F_VERSION_1, as_pod_bytes, read_pod,
+};
 
 pub const NUM_QUEUES: usize = 2;
+
+pub const GPU_PROTOCOL_FEATURES: u64 =
+    PROTO_MQ | PROTO_REPLY_ACK | PROTO_BACKEND_REQ | PROTO_CONFIG | PROTO_RESET_DEVICE | PROTO_SHMEM;
 
 // VirtIO feature bits
 pub const VIRTIO_GPU_F_VIRGL: u32 = 0;
@@ -11,8 +19,6 @@ pub const VIRTIO_GPU_F_EDID: u32 = 1;
 pub const VIRTIO_GPU_F_RESOURCE_UUID: u32 = 2;
 pub const VIRTIO_GPU_F_RESOURCE_BLOB: u32 = 3;
 pub const VIRTIO_GPU_F_CONTEXT_INIT: u32 = 4;
-pub const VHOST_USER_F_PROTOCOL_FEATURES: u32 = 30;
-pub const VIRTIO_F_VERSION_1: u32 = 32;
 
 pub const VIRTIO_GPU_SHM_ID_HOST_VISIBLE: u8 = 1;
 pub const HOST_VISIBLE_BAR_SIZE: u64 = 1u64 << 33; // 8 GiB
@@ -411,14 +417,6 @@ pub struct VirtioGpuSetScanoutBlob {
     pub offsets: [u32; 4],
 }
 
-/// Marker trait for `#[repr(C)]` plain-old-data wire types with no padding bytes
-/// and where every bit pattern is valid.
-///
-/// # Safety
-/// Implementors must be `#[repr(C)]` (or primitive integers/arrays thereof), have no
-/// uninitialized padding bytes, and accept every bit pattern as a valid value.
-pub unsafe trait Pod: Copy {}
-
 macro_rules! impl_pod {
     ($($t:ty),* $(,)?) => {
         $(unsafe impl Pod for $t {})*
@@ -426,10 +424,6 @@ macro_rules! impl_pod {
 }
 
 impl_pod!(
-    u8,
-    u16,
-    u32,
-    u64,
     VirtioGpuConfig,
     VirtioGpuCtrlHdr,
     VirtioGpuRect,
@@ -463,19 +457,6 @@ impl_pod!(
     VirtioGpuRespResourceUuid,
     VirtioGpuSetScanoutBlob,
 );
-
-/// Safely read a `Pod` `#[repr(C)]` struct from raw bytes (unaligned-safe).
-pub fn read_pod<T: Pod>(bytes: &[u8]) -> Option<T> {
-    if bytes.len() < size_of::<T>() {
-        return None;
-    }
-    Some(unsafe { ptr::read_unaligned(bytes.as_ptr().cast::<T>()) })
-}
-
-/// View a `Pod` `#[repr(C)]` value with no uninitialized padding as raw bytes.
-pub fn as_pod_bytes<T: Pod>(val: &T) -> &[u8] {
-    unsafe { std::slice::from_raw_parts((val as *const T).cast::<u8>(), size_of_val(val)) }
-}
 
 const _: () = {
     assert!(size_of::<VirtioGpuConfig>() == 16);

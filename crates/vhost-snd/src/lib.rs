@@ -12,7 +12,7 @@ use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
-use vhost_gpu::vhost::VhostState;
+use vhost_core::vhost::VhostState;
 
 const MIN_TIMER_ARM: Duration = Duration::from_micros(100);
 
@@ -60,7 +60,7 @@ impl VhostSndServer {
                 Ok((stream, _)) => {
                     self.device.reset_device();
                     self.set_timer(None)?;
-                    self.conn = Some(VhostState::new_with_queues(stream, NUM_QUEUES)?);
+                    self.conn = Some(VhostState::new(stream, NUM_QUEUES)?);
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -196,9 +196,9 @@ mod tests {
     use std::io::Write;
     use std::mem::size_of;
     use std::os::fd::AsFd;
-    use vhost_gpu::protocol::{as_pod_bytes, read_pod};
-    use vhost_gpu::vhost::{VhostHandler, VhostState, VhostUserMsgHeader};
-    use vhost_gpu::vring::{GuestMemory, SplitVring};
+    use vhost_core::pod::{as_pod_bytes, read_pod};
+    use vhost_core::vhost::{VhostHandler, VhostState, VhostUserMsgHeader};
+    use vhost_core::vring::{GuestMemory, SplitVring};
 
     const RING_STRIDE: u64 = 0x4000;
     const DATA_GPA: u64 = 0x1001_0000;
@@ -360,7 +360,7 @@ mod tests {
             }
         );
 
-        let mut vstate = VhostState::in_memory_with_queues(NUM_QUEUES);
+        let mut vstate = VhostState::in_memory(NUM_QUEUES);
         assert_eq!(vstate.queues.len(), 4);
         // FE_GET_QUEUE_NUM = 17, FLAG_VERSION_1 = 1
         let rep = vstate

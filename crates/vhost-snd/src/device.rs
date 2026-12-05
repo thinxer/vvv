@@ -5,9 +5,10 @@ use std::collections::VecDeque;
 use std::io;
 use std::mem::{size_of, size_of_val};
 use std::time::{Duration, Instant};
-use vhost_gpu::protocol::{VHOST_USER_F_PROTOCOL_FEATURES, VIRTIO_F_VERSION_1, as_pod_bytes};
-use vhost_gpu::vhost::{BackendReq, VhostHandler};
-use vhost_gpu::vring::{GuestMemory, Reader, SplitVring, Writer};
+use vhost_core::pod::Pod;
+use vhost_core::vhost::{BackendReq, VhostHandler};
+use vhost_core::vring::{GuestMemory, Reader, SplitVring, Writer};
+use vhost_core::{VHOST_USER_F_PROTOCOL_FEATURES, VIRTIO_F_VERSION_1, as_pod_bytes};
 
 const MAX_PENDING_TX: usize = 256;
 const MAX_PERIOD_BYTES: usize = 1024 * 1024;
@@ -514,7 +515,7 @@ fn write_zero_pad(writer: &mut Writer<'_>, mut count: usize) -> io::Result<()> {
     Ok(())
 }
 
-fn read_rest<T: vhost_gpu::protocol::Pod>(
+fn read_rest<T: Pod>(
     hdr_bytes: &[u8; size_of::<VirtioSndHdr>()],
     reader: &mut Reader<'_>,
 ) -> Option<T> {

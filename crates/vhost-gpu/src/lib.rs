@@ -4,19 +4,18 @@ pub mod backend;
 pub mod device;
 pub mod edid;
 pub mod protocol;
-pub mod vhost;
-pub mod vring;
 
 pub use backend::VenusBackend;
 #[cfg(feature = "virgl")]
 pub use backend::VirglVenusBackend;
 pub use device::{DisplaySink, DmabufInfo, VirtioGpuDevice, VhostDeviceAdapter};
+use protocol::NUM_QUEUES;
 use rustix::event::{PollFd, PollFlags};
 use std::fs;
 use std::io;
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
-use vhost::VhostState;
+use vhost_core::vhost::{BackendReq, VhostState};
 
 pub struct VhostGpuServer<B: VenusBackend> {
     sock_path: PathBuf,
@@ -84,7 +83,7 @@ impl<B: VenusBackend> VhostGpuServer<B> {
                             q.reset();
                         }
                     }
-                    self.conn = Some(VhostState::new(stream)?);
+                    self.conn = Some(VhostState::new(stream, NUM_QUEUES)?);
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -123,7 +122,7 @@ impl<B: VenusBackend> VhostGpuServer<B> {
             self.device.process_ctrlq(
                 &conn.mem,
                 &mut ctrl_slice[0],
-                conn.backend_req.as_ref().map(|c| c as &dyn vhost::BackendReq),
+                conn.backend_req.as_ref().map(|c| c as &dyn BackendReq),
                 sink,
             )?;
             self.device

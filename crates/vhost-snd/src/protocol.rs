@@ -1,8 +1,8 @@
 //! VirtIO 1.2 Sound wire constants and POD request/response structs.
 
 use std::mem::size_of;
-use vhost_gpu::protocol::Pod;
-use vhost_gpu::vhost::{PROTO_CONFIG, PROTO_MQ, PROTO_REPLY_ACK, PROTO_RESET_DEVICE};
+use vhost_core::Pod;
+use vhost_core::vhost::{PROTO_CONFIG, PROTO_MQ, PROTO_REPLY_ACK, PROTO_RESET_DEVICE};
 
 pub const NUM_QUEUES: usize = 4;
 pub const CTRL_QUEUE: usize = 0;

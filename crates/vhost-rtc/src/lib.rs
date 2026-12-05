@@ -11,7 +11,7 @@ use std::io;
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use vhost_gpu::vhost::VhostState;
+use vhost_core::vhost::VhostState;
 
 /// `vhost-user-rtc` Unix socket server handling `crosvm --vhost-user type=rtc,...`.
 pub struct VhostRtcServer<C = HostClock> {
@@ -62,7 +62,7 @@ impl<C: ClockSource> VhostRtcServer<C> {
         loop {
             match self.listener.accept() {
                 Ok((stream, _)) => {
-                    self.conn = Some(VhostState::new_with_queues(stream, NUM_QUEUES)?);
+                    self.conn = Some(VhostState::new(stream, NUM_QUEUES)?);
                 }
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -128,9 +128,9 @@ mod tests {
     use std::io::Write;
     use std::mem::size_of;
     use std::os::fd::{AsFd, FromRawFd, OwnedFd};
-    use vhost_gpu::protocol::{Pod, as_pod_bytes, read_pod};
-    use vhost_gpu::vhost::VhostHandler;
-    use vhost_gpu::vring::{GuestMemory, SplitVring};
+    use vhost_core::pod::{Pod, as_pod_bytes, read_pod};
+    use vhost_core::vhost::VhostHandler;
+    use vhost_core::vring::{GuestMemory, SplitVring};
 
     const RING_BASE_HVA: u64 = 0x7f00_0000_0000;
     const DATA_GPA: u64 = 0x1001_0000;
