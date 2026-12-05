@@ -1,0 +1,36 @@
+Subject: [PATCH] zink: remove uninitialized bitfield padding from zink_bufferview_key
+
+`struct zink_bufferview_key` defines `enum pipe_format format:12;` followed by
+`unsigned offset;`, leaving 20 unnamed padding bits inside the first 4 bytes
+while the struct still occupies 12 bytes total.
+
+In `get_buffer_view()`, a stack-allocated `struct zink_bufferview_key key = {
+format, offset, size };` is hashed with `_mesa_hash_data(&key, sizeof(key))`
+and compared via `memcmp(a, b, sizeof(key))` against zero-initialized
+`CALLOC_STRUCT(zink_buffer_view)` entries. On aarch64 GCC 14 (`-O2`),
+initializing only 12 bits performs an `ldrh`/`bfxil`/`strh` read-modify-write
+that leaves bits 12..31 as uninitialized stack data, causing spurious cache
+misses and `VkBufferView` leaks.
+
+Use a plain `enum pipe_format format;` field so all 12 bytes of
+`zink_bufferview_key` are deterministically initialized with zero padding.
+
+Target-Mesa: 26.1.6-1~bpo13+1 (Debian trixie-backports)
+Upstream-Status: Pending (still present in Mesa 26.2.7, 26.2.8, 26.3.1)
+Drop-When: upstream merged
+---
+ src/gallium/drivers/zink/zink_types.h | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/gallium/drivers/zink/zink_types.h b/src/gallium/drivers/zink/zink_types.h
+--- a/src/gallium/drivers/zink/zink_types.h
++++ b/src/gallium/drivers/zink/zink_types.h
+@@ -1604,7 +1604,7 @@ struct zink_sampler_state {
+ };
+ 
+ struct zink_bufferview_key {
+-   enum pipe_format format:12;
++   enum pipe_format format;
+    unsigned offset;
+    unsigned size;
+ };

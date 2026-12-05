@@ -125,13 +125,24 @@ Host NVIDIA Vulkan Video drivers may retain raw `pNext` and `StdVideo*` sequence
 
 ## Guest Mesa Patches (`patches/mesa/`)
 
-Core desktop rendering runs on stock distro Mesa (with `#1` and `#6` on the kernel cmdline). Optional guest patches are tracked in [`patches/mesa/`](../patches/mesa/) for Firefox stability and opt-in Vulkan Video decode (`VK_VVV_venus_video_decode`):
+Core desktop rendering runs on stock distro Mesa (with `#1` and `#6` on the kernel cmdline). Optional guest patches are tracked in [`patches/mesa/`](../patches/mesa/) (see [`patches/mesa/README.md`](../patches/mesa/README.md) for layout and upgrade rules), separated by **target Mesa** and **lifecycle** (`backport/`, `upstream/`, `private/`):
 
-| Patch | Scope | Upstreamable? | Purpose |
+### Debian 13 `trixie-backports` Zink (`patches/mesa/zink-26.1.6-bpo13/`)
+
+| Patch | Lifecycle | Drop-When | Purpose |
 | --- | --- | --- | --- |
-| [`0001-zink-update-vertex_buffers_enabled_mask-on-optimal-path.patch`](../patches/mesa/0001-zink-update-vertex_buffers_enabled_mask-on-optimal-path.patch) | Mesa `26.1.6` Zink (`libgallium`) | Yes (upstream bug) | Fixes VBO batch-reference pinning and trailing-slot clearing on Zink's optimal bind path (eliminates Firefox WebGL/HiDPI `vkCmdBindVertexBuffers2` Venus CS errors). |
-| [`0002-zink-fallback-to-total-video-mem-when-sysconf-blocked.patch`](../patches/mesa/0002-zink-fallback-to-total-video-mem-when-sysconf-blocked.patch) | Mesa `26.1.6` Zink (`libgallium`) | Yes (upstream bug) | Falls back to Vulkan heap `total_video_mem` when `os_get_total_physical_memory()` (`sysconf(_SC_PHYS_PAGES)` / `sysinfo()`) is blocked inside Firefox's RDD seccomp sandbox, preventing silent fallback to `llvmpipe`. |
-| [`0003-venus-vulkan-video-decode.patch`](../patches/mesa/0003-venus-vulkan-video-decode.patch) | Mesa `26.2.7` Venus (`libvulkan_virtio.so`) | Private opt-in (`VK_VVV_venus_video_decode`) | Adds guest Vulkan Video decode (H.264/H.265/AV1) and disables Venus query feedback on `VK_QUERY_TYPE_RESULT_STATUS_ONLY_KHR` pools (`vkCmdCopyQueryPoolResults` is invalid on video queues). Wire headers `vn_protocol_driver_video{,_structs}.h` are generated at build time by [`gen_venus.py`](../crates/venus-renderer/gen/gen_venus.py) `--emit-mesa-video-dir`. |
+| [`backport/0001-zink-put-buffer-view-cache-key-first.patch`](../patches/mesa/zink-26.1.6-bpo13/backport/0001-zink-put-buffer-view-cache-key-first.patch) | Backport (`26.2.3`) | `mesa >= 26.2.3` | Places `zink_bufferview_key key` first in `struct zink_buffer_view`; without this, `equals_bufferview_key()` fails 100% of lookups and leaks `VkBufferView` handles until host NVIDIA OOM. |
+| [`upstream/0001-zink-fix-vbo-batch-tracking-on-optimal-path.patch`](../patches/mesa/zink-26.1.6-bpo13/upstream/0001-zink-fix-vbo-batch-tracking-on-optimal-path.patch) | Upstream pending | Upstream merged | Fixes VBO batch-reference pinning and trailing-slot clearing on Zink's optimal bind path (eliminates Firefox WebGL/HiDPI `vkCmdBindVertexBuffers2` Venus CS errors). |
+| [`upstream/0002-zink-fallback-to-total-video-mem-when-sysconf-blocked.patch`](../patches/mesa/zink-26.1.6-bpo13/upstream/0002-zink-fallback-to-total-video-mem-when-sysconf-blocked.patch) | Upstream pending | Upstream merged | Falls back to Vulkan heap `total_video_mem` when `os_get_total_physical_memory()` (`sysconf(_SC_PHYS_PAGES)` / `sysinfo()`) is blocked inside Firefox's RDD seccomp sandbox, preventing silent fallback to `llvmpipe`. |
+| [`upstream/0003-zink-remove-padding-from-bufferview-key.patch`](../patches/mesa/zink-26.1.6-bpo13/upstream/0003-zink-remove-padding-from-bufferview-key.patch) | Upstream pending | Upstream merged | Removes `:12` bitfield padding from `zink_bufferview_key::format` so stack keys contain zero uninitialized bits when hashed/compared via `_mesa_hash_data` / `memcmp`. |
+
+Use [`tools/build-guest-zink.sh`](../tools/build-guest-zink.sh) to reproducibly build `libgallium-26.1.6-1~bpo13+1.so` in Podman.
+
+### Upstream `26.2.7` Standalone Venus ICD (`patches/mesa/venus-26.2.7/`)
+
+| Patch | Lifecycle | Drop-When | Purpose |
+| --- | --- | --- | --- |
+| [`private/0001-venus-vulkan-video-decode.patch`](../patches/mesa/venus-26.2.7/private/0001-venus-vulkan-video-decode.patch) | Private opt-in (`VK_VVV_venus_video_decode`) | Upstream Venus video decode | Adds guest Vulkan Video decode (H.264/H.265/AV1) and disables Venus query feedback on `VK_QUERY_TYPE_RESULT_STATUS_ONLY_KHR` pools (`vkCmdCopyQueryPoolResults` is invalid on video queues). Wire headers `vn_protocol_driver_video{,_structs}.h` are generated at build time by [`gen_venus.py`](../crates/venus-renderer/gen/gen_venus.py) `--emit-mesa-video-dir`. |
 
 Use [`tools/build-guest-venus-icd.sh`](../tools/build-guest-venus-icd.sh) to reproducibly build standalone `libvulkan_virtio.so` in Podman. On Debian 13, install it under `/usr/lib/aarch64-linux-gnu/vvv/libvulkan_virtio.so` (inside `/usr/lib/` so Firefox's RDD sandbox allows `dlopen()`) and divert `/usr/share/vulkan/icd.d/virtio_icd.json` via `dpkg-divert --local --rename --add` so `apt upgrade mesa-vulkan-drivers` does not overwrite it.
 

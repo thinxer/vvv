@@ -49,6 +49,10 @@ Context / Reproduction (vvv project):
   scale 2.0 (`about:blank`, WebGL, and web video browsing).
 - Confirmed identical code present in upstream Mesa 26.2.7.
 
+Target-Mesa: 26.1.6-1~bpo13+1 (Debian trixie-backports)
+Upstream-Status: Pending (still present in Mesa 26.2.7, 26.2.8, 26.3.1)
+Drop-When: upstream merged
+
 ---
  src/gallium/drivers/zink/zink_context.c | 15 ++++++++++-----
  src/gallium/drivers/zink/zink_draw.cpp  |  3 +++
@@ -65,7 +69,7 @@ diff --git a/src/gallium/drivers/zink/zink_context.c b/src/gallium/drivers/zink/
     }
     if (cso) {
        if (state->element_state != &ctx->element_state->hw_state) {
-@@ -1536,15 +1537,20 @@ zink_set_vertex_buffers_internal(struct pipe_context *pctx,
+@@ -1536,16 +1537,21 @@ zink_set_vertex_buffers_internal(struct pipe_context *pctx,
           enabled_buffers &= ~BITFIELD_BIT(i);
        }
     }

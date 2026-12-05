@@ -4,11 +4,11 @@
 #
 # Uses the pinned Mesa tarball, generates vn_protocol_driver_video{,_structs}.h
 # directly from crates/venus-renderer/gen/gen_venus.py so host and guest wire
-# layouts stay 100% in sync, applies patches/mesa/0003-venus-vulkan-video-decode.patch,
+# layouts stay 100% in sync, applies patches/mesa/venus-26.2.7/series,
 # and builds only the standalone virtio Vulkan ICD (zero coupling to distro libgallium).
 #
 # Usage:
-#   tools/build-guest-venus-icd.sh [--out PATH] [--image IMAGE]
+#   tools/build-guest-venus-icd.sh [--out PATH] [--image IMAGE] [--check-patches]
 
 set -euo pipefail
 
@@ -19,6 +19,7 @@ MESA_URL="https://archive.mesa3d.org/mesa-${MESA_VERSION}.tar.xz"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="${ROOT}/.local/guest/libvulkan_virtio-debian13.so"
 IMAGE="docker.io/library/debian:trixie-slim"
+CHECK_PATCHES=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -29,6 +30,10 @@ while [[ $# -gt 0 ]]; do
         --image)
             IMAGE="$2"
             shift 2
+            ;;
+        --check-patches)
+            CHECK_PATCHES=1
+            shift
             ;;
         -h|--help)
             sed -n '2,15p' "$0"
@@ -42,7 +47,8 @@ while [[ $# -gt 0 ]]; do
 done
 
 TARBALL="${ROOT}/.local/src/mesa-${MESA_VERSION}.tar.xz"
-PATCH="${ROOT}/patches/mesa/0003-venus-vulkan-video-decode.patch"
+PATCH_DIR="${ROOT}/patches/mesa/venus-26.2.7"
+SERIES_FILE="${PATCH_DIR}/series"
 GEN="${ROOT}/crates/venus-renderer/gen/gen_venus.py"
 
 mkdir -p "$(dirname "$TARBALL")" "$(dirname "$OUT")"
@@ -65,8 +71,19 @@ SRC="${WORKDIR}/mesa-${MESA_VERSION}"
 echo "Generating Venus video protocol headers via gen_venus.py..."
 python3 "$GEN" --emit-mesa-video-dir "${SRC}/src/virtio/venus-protocol"
 
-echo "Applying ${PATCH}..."
-patch -d "$SRC" -p1 --no-backup-if-mismatch < "$PATCH"
+while IFS= read -r rel || [[ -n "$rel" ]]; do
+    rel="${rel%%#*}"
+    rel="${rel#"${rel%%[![:space:]]*}"}"
+    rel="${rel%"${rel##*[![:space:]]}"}"
+    [[ -z "$rel" ]] && continue
+    echo "Applying ${PATCH_DIR}/${rel}..."
+    patch -d "$SRC" -p1 --no-backup-if-mismatch --fuzz=0 < "${PATCH_DIR}/${rel}"
+done < "$SERIES_FILE"
+
+if [[ "$CHECK_PATCHES" -eq 1 ]]; then
+    echo "All Venus patches applied cleanly (--fuzz=0)."
+    exit 0
+fi
 
 mkdir -p "${WORKDIR}/out"
 

@@ -1,0 +1,33 @@
+Subject: [PATCH] zink: put the buffer view cache key first
+
+`get_buffer_view()` searches `res->obj->surface_cache` with a pointer to
+`struct zink_bufferview_key` and stores the resulting `struct zink_buffer_view *`
+as `he->key`. `equals_bufferview_key()` then compares them via
+`memcmp(a, b, sizeof(struct zink_bufferview_key))`.
+
+With `struct pipe_resource *pres` placed before `struct zink_bufferview_key key`,
+every lookup compares the 8-byte `pres` pointer against the key and misses 100%
+of the time, leaking a `VkBufferView` on every `get_buffer_view()` call until
+the backing resource is destroyed. Put `key` first so `he->key` points directly
+to `struct zink_bufferview_key`.
+
+Target-Mesa: 26.1.6-1~bpo13+1 (Debian trixie-backports)
+Upstream-Status: Backport (upstream Mesa 26.2.3: "zink: put the buffer view cache key first")
+Drop-When: mesa >= 26.2.3
+---
+ src/gallium/drivers/zink/zink_types.h | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/src/gallium/drivers/zink/zink_types.h b/src/gallium/drivers/zink/zink_types.h
+--- a/src/gallium/drivers/zink/zink_types.h
++++ b/src/gallium/drivers/zink/zink_types.h
+@@ -1610,8 +1610,8 @@ struct zink_bufferview_key {
+ };
+ 
+ struct zink_buffer_view {
+-   struct pipe_resource *pres;
+    struct zink_bufferview_key key;
++   struct pipe_resource *pres;
+    VkBufferView buffer_view;
+ };
+ 

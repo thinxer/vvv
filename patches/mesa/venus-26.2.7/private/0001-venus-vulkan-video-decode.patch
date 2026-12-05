@@ -14,6 +14,10 @@ Note: src/virtio/venus-protocol/vn_protocol_driver_video{,_structs}.h are
 generated at build time by crates/venus-renderer/gen/gen_venus.py
 --emit-mesa-video-dir rather than stored in this patch.
 
+Target-Mesa: 26.2.7
+Upstream-Status: Private (gated behind VK_VVV_venus_video_decode)
+Drop-When: upstream Venus adds Vulkan Video decode
+
 diff --git a/src/virtio/venus-protocol/vn_protocol_driver_buffer.h b/src/virtio/venus-protocol/vn_protocol_driver_buffer.h
 --- a/src/virtio/venus-protocol/vn_protocol_driver_buffer.h
 +++ b/src/virtio/venus-protocol/vn_protocol_driver_buffer.h

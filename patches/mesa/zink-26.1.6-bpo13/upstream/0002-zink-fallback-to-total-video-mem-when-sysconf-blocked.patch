@@ -11,6 +11,10 @@ virtio-gpu Vulkan DMA-BUFs).
 Fall back to the Vulkan heap-derived screen->total_video_mem when it is
 non-zero so Zink initializes cleanly inside the RDD sandbox.
 
+Target-Mesa: 26.1.6-1~bpo13+1 (Debian trixie-backports)
+Upstream-Status: Pending (still present in Mesa 26.2.7, 26.2.8, 26.3.1)
+Drop-When: upstream merged
+
 --- a/src/gallium/drivers/zink/zink_screen.c
 +++ b/src/gallium/drivers/zink/zink_screen.c
 @@ -3671,9 +3671,13 @@ zink_internal_create_screen(const struct pipe_screen_config *config, int64_t dev
