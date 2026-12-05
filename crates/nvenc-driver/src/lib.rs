@@ -13,7 +13,13 @@ pub mod sys {
 
 use anyhow::{Context, Result, ensure};
 use libloading::Library;
-use std::{ffi::c_void, ptr};
+use std::{
+    ffi::c_void,
+    marker::PhantomData,
+    ptr::{self, NonNull},
+    slice,
+    sync::Arc,
+};
 use sys::*;
 
 pub type Handle = *mut c_void;
@@ -75,12 +81,13 @@ pub mod guid {
 }
 
 macro_rules! nvenc_call {
-    ($self:ident, $name:ident $(, $arg:expr)*) => {{
-        let f = $self
+    ($inner:expr, $name:ident $(, $arg:expr)*) => {{
+        let inner = &$inner;
+        let f = inner
             .api
             .$name
             .context(concat!("missing NVIDIA function ", stringify!($name)))?;
-        let status = unsafe { f($self.handle $(, $arg)*) };
+        let status = unsafe { f(inner.handle $(, $arg)*) };
         ensure!(
             status == NV_ENC_SUCCESS,
             "{} returned NVIDIA status {}",
@@ -90,15 +97,299 @@ macro_rules! nvenc_call {
     }};
 }
 
-/// Owns one encoder session and the retained CUDA context it uses. The codec
-/// owner releases its registered surfaces and buffers before dropping this.
-pub struct Session {
+struct SessionInner {
     handle: Handle,
     api: NV_ENCODE_API_FUNCTION_LIST,
     device: i32,
     release: ReleaseContext,
     _cuda: Library,
     _driver: Library,
+}
+
+// SAFETY: `Session` is !Clone and codecs serialize NVENC calls via `&mut self`. Sharing
+// `Arc<SessionInner>` across RAII resource wrappers only orders destruction so buffers and
+// registered/mapped resources are destroyed before `nvEncDestroyEncoder` and `cuDevicePrimaryCtxRelease_v2`.
+unsafe impl Send for SessionInner {}
+unsafe impl Sync for SessionInner {}
+
+impl Drop for SessionInner {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.handle.is_null()
+                && let Some(destroy) = self.api.nvEncDestroyEncoder
+            {
+                destroy(self.handle);
+            }
+            (self.release)(self.device);
+        }
+    }
+}
+
+/// Owns one encoder session and the retained CUDA context it uses.
+pub struct Session {
+    inner: Arc<SessionInner>,
+}
+
+/// Input selection passed to [`Session::encode_picture`].
+pub enum EncodeInput<'a> {
+    Cpu(&'a InputBuffer),
+    Mapped(&'a MappedResource),
+}
+
+impl EncodeInput<'_> {
+    fn raw_handle(&self) -> Handle {
+        match self {
+            Self::Cpu(buf) => buf.handle.as_ptr(),
+            // `MappedResource::handle` stays `Some` until consumed by `unmap` or `Drop`.
+            Self::Mapped(res) => res.handle.expect("mapped resource already unmapped").as_ptr(),
+        }
+    }
+}
+
+/// Parameters describing one frame submitted to [`Session::encode_picture`].
+pub struct PictureParams {
+    pub width: u32,
+    pub height: u32,
+    pub pitch: u32,
+    pub format: NV_ENC_BUFFER_FORMAT,
+    pub flags: u32,
+    pub timestamp: u64,
+}
+
+/// View of a locked NVENC CPU input buffer returned inside [`InputBuffer::with_locked`].
+pub struct LockedInput<'a> {
+    ptr: *mut u8,
+    pitch: usize,
+    _marker: PhantomData<&'a mut InputBuffer>,
+}
+
+impl LockedInput<'_> {
+    pub fn pitch(&self) -> usize {
+        self.pitch
+    }
+
+    /// Borrow `total_rows * self.pitch()` writable bytes, checking non-null pointer and `pitch >= min_pitch`.
+    pub fn bytes_mut(&mut self, min_pitch: usize, total_rows: usize) -> Result<&mut [u8]> {
+        ensure!(
+            !self.ptr.is_null() && self.pitch >= min_pitch,
+            "invalid NVENC input surface"
+        );
+        let byte_len = self
+            .pitch
+            .checked_mul(total_rows)
+            .context("NVENC input surface size overflow")?;
+        // SAFETY: NVENC guarantees the locked allocation covers `total_rows` rows of stride `self.pitch`.
+        Ok(unsafe { slice::from_raw_parts_mut(self.ptr, byte_len) })
+    }
+
+    /// Borrow `total_rows * (self.pitch() / 2)` writable `u16` words for 10-bit input planes.
+    pub fn words_mut(&mut self, min_pitch: usize, total_rows: usize) -> Result<&mut [u16]> {
+        ensure!(
+            !self.ptr.is_null()
+                && self.pitch >= min_pitch
+                && self.pitch.is_multiple_of(2)
+                && (self.ptr as usize).is_multiple_of(std::mem::align_of::<u16>()),
+            "invalid 10-bit NVENC input surface"
+        );
+        let word_len = (self.pitch / 2)
+            .checked_mul(total_rows)
+            .context("10-bit NVENC input surface size overflow")?;
+        // SAFETY: `self.ptr` is non-null, `u16`-aligned, and spans `word_len` `u16` words while locked.
+        Ok(unsafe { slice::from_raw_parts_mut(self.ptr.cast::<u16>(), word_len) })
+    }
+}
+
+/// RAII-managed driver-allocated CPU input buffer.
+pub struct InputBuffer {
+    session: Arc<SessionInner>,
+    handle: NonNull<c_void>,
+}
+
+// SAFETY: `Session` is externally serialized by its owning encoder; `InputBuffer` is `!Clone`.
+unsafe impl Send for InputBuffer {}
+
+impl InputBuffer {
+    /// Lock the CPU input buffer, run `f`, and always unlock before returning.
+    pub fn with_locked<R>(&mut self, f: impl FnOnce(&mut LockedInput<'_>) -> Result<R>) -> Result<R> {
+        let mut req = NV_ENC_LOCK_INPUT_BUFFER {
+            version: RUST_NV_ENC_LOCK_INPUT_BUFFER_VER,
+            inputBuffer: self.handle.as_ptr(),
+            ..Default::default()
+        };
+        nvenc_call!(self.session, nvEncLockInputBuffer, &mut req);
+
+        struct UnlockOnDrop<'a> {
+            buf: &'a InputBuffer,
+            armed: bool,
+        }
+        impl Drop for UnlockOnDrop<'_> {
+            fn drop(&mut self) {
+                if self.armed
+                    && let Some(unlock) = self.buf.session.api.nvEncUnlockInputBuffer
+                {
+                    unsafe { unlock(self.buf.session.handle, self.buf.handle.as_ptr()) };
+                }
+            }
+        }
+
+        let mut guard = UnlockOnDrop {
+            buf: self,
+            armed: true,
+        };
+        let mut locked = LockedInput {
+            ptr: req.bufferDataPtr.cast::<u8>(),
+            pitch: req.pitch as usize,
+            _marker: PhantomData,
+        };
+        let res = f(&mut locked);
+        guard.armed = false;
+        let unlock_res = self.unlock();
+        match res {
+            Ok(val) => {
+                unlock_res?;
+                Ok(val)
+            }
+            Err(err) => Err(err),
+        }
+    }
+
+    fn unlock(&self) -> Result<()> {
+        nvenc_call!(self.session, nvEncUnlockInputBuffer, self.handle.as_ptr());
+        Ok(())
+    }
+}
+
+impl Drop for InputBuffer {
+    fn drop(&mut self) {
+        if let Some(destroy) = self.session.api.nvEncDestroyInputBuffer {
+            unsafe { destroy(self.session.handle, self.handle.as_ptr()) };
+        }
+    }
+}
+
+/// RAII-managed NVENC output bitstream buffer tracking its lock state.
+pub struct BitstreamBuffer {
+    session: Arc<SessionInner>,
+    handle: NonNull<c_void>,
+    locked: bool,
+}
+
+// SAFETY: `BitstreamBuffer` is `!Clone` and serialized by its owning encoder.
+unsafe impl Send for BitstreamBuffer {}
+
+impl BitstreamBuffer {
+    /// Lock the bitstream buffer and return a slice valid until `unlock` or next `&mut` call.
+    pub fn lock(&mut self) -> Result<&[u8]> {
+        self.unlock()?;
+        let mut bits = NV_ENC_LOCK_BITSTREAM {
+            version: RUST_NV_ENC_LOCK_BITSTREAM_VER,
+            outputBitstream: self.handle.as_ptr(),
+            ..Default::default()
+        };
+        nvenc_call!(self.session, nvEncLockBitstream, &mut bits);
+        if bits.bitstreamBufferPtr.is_null() || bits.bitstreamSizeInBytes == 0 {
+            if let Some(unlock) = self.session.api.nvEncUnlockBitstream {
+                unsafe { unlock(self.session.handle, self.handle.as_ptr()) };
+            }
+            anyhow::bail!("empty NVENC bitstream");
+        }
+        self.locked = true;
+        // SAFETY: NVENC guarantees `bitstreamSizeInBytes` readable bytes at `bitstreamBufferPtr` while locked.
+        Ok(unsafe {
+            slice::from_raw_parts(
+                bits.bitstreamBufferPtr.cast::<u8>(),
+                bits.bitstreamSizeInBytes as usize,
+            )
+        })
+    }
+
+    /// Unlock the bitstream buffer if it is currently locked.
+    pub fn unlock(&mut self) -> Result<()> {
+        if self.locked {
+            nvenc_call!(self.session, nvEncUnlockBitstream, self.handle.as_ptr());
+            self.locked = false;
+        }
+        Ok(())
+    }
+
+    /// Lock the bitstream, run `f` on its encoded bytes, and unlock before returning.
+    pub fn with_locked<R>(&mut self, f: impl FnOnce(&[u8]) -> R) -> Result<R> {
+        let out = {
+            let bytes = self.lock()?;
+            f(bytes)
+        };
+        self.unlock()?;
+        Ok(out)
+    }
+}
+
+impl Drop for BitstreamBuffer {
+    fn drop(&mut self) {
+        unsafe {
+            if self.locked
+                && let Some(unlock) = self.session.api.nvEncUnlockBitstream
+            {
+                unlock(self.session.handle, self.handle.as_ptr());
+            }
+            if let Some(destroy) = self.session.api.nvEncDestroyBitstreamBuffer {
+                destroy(self.session.handle, self.handle.as_ptr());
+            }
+        }
+    }
+}
+
+/// RAII-managed CUDA surface registered with an NVENC session.
+///
+/// Owners must declare any mapped handle (`MappedResource`) BEFORE this value and this
+/// value BEFORE the backing CUDA allocation so Drop runs unmap -> unregister -> cuMemFree.
+pub struct RegisteredResource {
+    session: Arc<SessionInner>,
+    handle: NonNull<c_void>,
+}
+
+// SAFETY: `RegisteredResource` is `!Clone` and serialized by its owning encoder.
+unsafe impl Send for RegisteredResource {}
+
+impl Drop for RegisteredResource {
+    fn drop(&mut self) {
+        if let Some(unreg) = self.session.api.nvEncUnregisterResource {
+            unsafe { unreg(self.session.handle, self.handle.as_ptr()) };
+        }
+    }
+}
+
+/// RAII-managed active NVENC input mapping created from a [`RegisteredResource`].
+pub struct MappedResource {
+    session: Arc<SessionInner>,
+    handle: Option<NonNull<c_void>>,
+    format: NV_ENC_BUFFER_FORMAT,
+}
+
+// SAFETY: `MappedResource` is `!Clone` and serialized by its owning encoder.
+unsafe impl Send for MappedResource {}
+
+impl MappedResource {
+    pub fn format(&self) -> NV_ENC_BUFFER_FORMAT {
+        self.format
+    }
+
+    /// Explicitly unmap this resource and report any NVENC error.
+    pub fn unmap(mut self) -> Result<()> {
+        if let Some(handle) = self.handle.take() {
+            nvenc_call!(self.session, nvEncUnmapInputResource, handle.as_ptr());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for MappedResource {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take()
+            && let Some(unmap) = self.session.api.nvEncUnmapInputResource
+        {
+            unsafe { unmap(self.session.handle, handle.as_ptr()) };
+        }
+    }
 }
 
 impl Session {
@@ -140,7 +431,7 @@ impl Session {
                 "retain CUDA primary context"
             );
         }
-        let mut session = Self {
+        let mut inner = SessionInner {
             handle: ptr::null_mut(),
             api,
             device,
@@ -155,7 +446,7 @@ impl Session {
             device: context,
             ..Default::default()
         };
-        let open = session
+        let open = inner
             .api
             .nvEncOpenEncodeSessionEx
             .context("missing nvEncOpenEncodeSessionEx")?;
@@ -165,16 +456,10 @@ impl Session {
             status == NV_ENC_SUCCESS,
             "nvEncOpenEncodeSessionEx returned {status}"
         );
-        session.handle = handle;
-        Ok(session)
-    }
-
-    pub fn handle(&self) -> Handle {
-        self.handle
-    }
-
-    pub fn api(&self) -> &NV_ENCODE_API_FUNCTION_LIST {
-        &self.api
+        inner.handle = handle;
+        Ok(Self {
+            inner: Arc::new(inner),
+        })
     }
 
     /// Query an encoder capability value for `codec`.
@@ -185,7 +470,7 @@ impl Session {
             ..Default::default()
         };
         let mut val: std::os::raw::c_int = 0;
-        nvenc_call!(self, nvEncGetEncodeCaps, codec, &mut param, &mut val);
+        nvenc_call!(self.inner, nvEncGetEncodeCaps, codec, &mut param, &mut val);
         Ok(val)
     }
 
@@ -206,7 +491,7 @@ impl Session {
             ..Default::default()
         };
         cfg.presetCfg.version = RUST_NV_ENC_CONFIG_VER;
-        nvenc_call!(self, nvEncGetEncodePresetConfigEx, codec, preset, tuning, &mut cfg);
+        nvenc_call!(self.inner, nvEncGetEncodePresetConfigEx, codec, preset, tuning, &mut cfg);
         Ok(cfg.presetCfg)
     }
 
@@ -218,7 +503,7 @@ impl Session {
     ) -> Result<()> {
         let mut local = *params;
         local.encodeConfig = config;
-        nvenc_call!(self, nvEncInitializeEncoder, &mut local);
+        nvenc_call!(self.inner, nvEncInitializeEncoder, &mut local);
         Ok(())
     }
 
@@ -234,7 +519,7 @@ impl Session {
             ..Default::default()
         };
         req.reInitEncodeParams.encodeConfig = config;
-        nvenc_call!(self, nvEncReconfigureEncoder, &mut req);
+        nvenc_call!(self.inner, nvEncReconfigureEncoder, &mut req);
         Ok(())
     }
 
@@ -243,7 +528,7 @@ impl Session {
         width: u32,
         height: u32,
         format: NV_ENC_BUFFER_FORMAT,
-    ) -> Result<Handle> {
+    ) -> Result<InputBuffer> {
         let mut req = NV_ENC_CREATE_INPUT_BUFFER {
             version: RUST_NV_ENC_CREATE_INPUT_BUFFER_VER,
             width,
@@ -251,32 +536,27 @@ impl Session {
             bufferFmt: format,
             ..Default::default()
         };
-        nvenc_call!(self, nvEncCreateInputBuffer, &mut req);
-        Ok(req.inputBuffer)
+        nvenc_call!(self.inner, nvEncCreateInputBuffer, &mut req);
+        let handle = NonNull::new(req.inputBuffer).context("nvEncCreateInputBuffer returned null")?;
+        Ok(InputBuffer {
+            session: Arc::clone(&self.inner),
+            handle,
+        })
     }
 
-    pub fn create_bitstream_buffer(&self) -> Result<Handle> {
+    pub fn create_bitstream_buffer(&self) -> Result<BitstreamBuffer> {
         let mut req = NV_ENC_CREATE_BITSTREAM_BUFFER {
             version: RUST_NV_ENC_CREATE_BITSTREAM_BUFFER_VER,
             ..Default::default()
         };
-        nvenc_call!(self, nvEncCreateBitstreamBuffer, &mut req);
-        Ok(req.bitstreamBuffer)
-    }
-
-    pub fn lock_input_buffer(&self, input: Handle) -> Result<NV_ENC_LOCK_INPUT_BUFFER> {
-        let mut lock = NV_ENC_LOCK_INPUT_BUFFER {
-            version: RUST_NV_ENC_LOCK_INPUT_BUFFER_VER,
-            inputBuffer: input,
-            ..Default::default()
-        };
-        nvenc_call!(self, nvEncLockInputBuffer, &mut lock);
-        Ok(lock)
-    }
-
-    pub fn unlock_input_buffer(&self, input: Handle) -> Result<()> {
-        nvenc_call!(self, nvEncUnlockInputBuffer, input);
-        Ok(())
+        nvenc_call!(self.inner, nvEncCreateBitstreamBuffer, &mut req);
+        let handle =
+            NonNull::new(req.bitstreamBuffer).context("nvEncCreateBitstreamBuffer returned null")?;
+        Ok(BitstreamBuffer {
+            session: Arc::clone(&self.inner),
+            handle,
+            locked: false,
+        })
     }
 
     pub fn register_cuda_nv12(
@@ -285,7 +565,7 @@ impl Session {
         width: u32,
         height: u32,
         pitch: u32,
-    ) -> Result<Handle> {
+    ) -> Result<RegisteredResource> {
         self.register_cuda_surface(device_ptr, width, height, pitch, NV_ENC_BUFFER_FORMAT_NV12)
     }
 
@@ -295,7 +575,7 @@ impl Session {
         width: u32,
         height: u32,
         pitch: u32,
-    ) -> Result<Handle> {
+    ) -> Result<RegisteredResource> {
         self.register_cuda_surface(device_ptr, width, height, pitch, NV_ENC_BUFFER_FORMAT_YUV444)
     }
 
@@ -306,7 +586,7 @@ impl Session {
         height: u32,
         pitch: u32,
         buffer_format: NV_ENC_BUFFER_FORMAT,
-    ) -> Result<Handle> {
+    ) -> Result<RegisteredResource> {
         let mut reg = NV_ENC_REGISTER_RESOURCE {
             version: RUST_NV_ENC_REGISTER_RESOURCE_VER,
             resourceType: NV_ENC_INPUT_RESOURCE_TYPE_CUDADEVICEPTR,
@@ -317,85 +597,51 @@ impl Session {
             bufferFormat: buffer_format,
             ..Default::default()
         };
-        nvenc_call!(self, nvEncRegisterResource, &mut reg);
-        Ok(reg.registeredResource)
+        nvenc_call!(self.inner, nvEncRegisterResource, &mut reg);
+        let handle =
+            NonNull::new(reg.registeredResource).context("nvEncRegisterResource returned null")?;
+        Ok(RegisteredResource {
+            session: Arc::clone(&self.inner),
+            handle,
+        })
     }
 
-    pub fn map_input_resource(&self, registered: Handle) -> Result<(Handle, NV_ENC_BUFFER_FORMAT)> {
+    pub fn map_input_resource(&self, registered: &RegisteredResource) -> Result<MappedResource> {
         let mut map = NV_ENC_MAP_INPUT_RESOURCE {
             version: RUST_NV_ENC_MAP_INPUT_RESOURCE_VER,
-            registeredResource: registered,
+            registeredResource: registered.handle.as_ptr(),
             ..Default::default()
         };
-        nvenc_call!(self, nvEncMapInputResource, &mut map);
-        Ok((map.mappedResource, map.mappedBufferFmt))
+        nvenc_call!(self.inner, nvEncMapInputResource, &mut map);
+        let handle =
+            NonNull::new(map.mappedResource).context("nvEncMapInputResource returned null")?;
+        Ok(MappedResource {
+            session: Arc::clone(&self.inner),
+            handle: Some(handle),
+            format: map.mappedBufferFmt,
+        })
     }
 
-    pub fn unmap_input_resource(&self, mapped: Handle) -> Result<()> {
-        nvenc_call!(self, nvEncUnmapInputResource, mapped);
-        Ok(())
-    }
-
-    pub fn encode_picture(&self, pic: &mut NV_ENC_PIC_PARAMS) -> Result<()> {
-        nvenc_call!(self, nvEncEncodePicture, pic);
-        Ok(())
-    }
-
-    pub fn lock_bitstream(&self, bitstream: Handle) -> Result<NV_ENC_LOCK_BITSTREAM> {
-        let mut bits = NV_ENC_LOCK_BITSTREAM {
-            version: RUST_NV_ENC_LOCK_BITSTREAM_VER,
-            outputBitstream: bitstream,
+    pub fn encode_picture(
+        &self,
+        input: EncodeInput<'_>,
+        output: &BitstreamBuffer,
+        params: PictureParams,
+    ) -> Result<()> {
+        let mut pic = NV_ENC_PIC_PARAMS {
+            version: RUST_NV_ENC_PIC_PARAMS_VER,
+            inputWidth: params.width,
+            inputHeight: params.height,
+            inputBuffer: input.raw_handle(),
+            inputPitch: params.pitch,
+            outputBitstream: output.handle.as_ptr(),
+            bufferFmt: params.format,
+            pictureStruct: NV_ENC_PIC_STRUCT_FRAME,
+            encodePicFlags: params.flags,
+            inputTimeStamp: params.timestamp,
             ..Default::default()
         };
-        nvenc_call!(self, nvEncLockBitstream, &mut bits);
-        Ok(bits)
-    }
-
-    pub fn unlock_bitstream(&self, bitstream: Handle) -> Result<()> {
-        nvenc_call!(self, nvEncUnlockBitstream, bitstream);
+        nvenc_call!(self.inner, nvEncEncodePicture, &mut pic);
         Ok(())
-    }
-
-    /// # Safety
-    /// A non-null handle must be a registered resource owned by this session with no active map.
-    pub unsafe fn unregister_resource(&self, registered: Handle) {
-        if !registered.is_null()
-            && let Some(f) = self.api.nvEncUnregisterResource
-        {
-            unsafe { f(self.handle, registered) };
-        }
-    }
-
-    /// # Safety
-    /// A non-null buffer must be an unlocked, live input buffer owned by this session.
-    pub unsafe fn destroy_input(&self, buffer: Handle) {
-        if !buffer.is_null()
-            && let Some(destroy) = self.api.nvEncDestroyInputBuffer
-        {
-            unsafe { destroy(self.handle, buffer) };
-        }
-    }
-
-    /// # Safety
-    /// A non-null buffer must be an unlocked, live bitstream buffer owned by this session.
-    pub unsafe fn destroy_bitstream(&self, buffer: Handle) {
-        if !buffer.is_null()
-            && let Some(destroy) = self.api.nvEncDestroyBitstreamBuffer
-        {
-            unsafe { destroy(self.handle, buffer) };
-        }
-    }
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        unsafe {
-            if !self.handle.is_null()
-                && let Some(destroy) = self.api.nvEncDestroyEncoder
-            {
-                destroy(self.handle);
-            }
-            (self.release)(self.device);
-        }
     }
 }

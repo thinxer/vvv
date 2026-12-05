@@ -1,15 +1,17 @@
 //! NVIDIA API 13 H.264 encoder. The driver owns the buffers; each session is used serially.
 use anyhow::{Result, ensure};
-use std::{ptr, slice};
 
-use vvv_nvenc_driver::{Handle, Session, guid, sys::*};
+use vvv_nvenc_driver::{
+    BitstreamBuffer, EncodeInput, InputBuffer, PictureParams, RegisteredResource, Session, guid,
+    sys::*,
+};
 
 pub struct Nvenc {
-    input: Handle,
-    output: Handle,
+    input: Option<InputBuffer>,
+    output: BitstreamBuffer,
+    // Declare `gpu_registered` BEFORE `gpu_surface` so Drop runs unregister -> cuMemFree.
+    gpu_registered: Option<RegisteredResource>,
     gpu_surface: Option<cuda_scanout::Nv12Surface>,
-    gpu_registered: Handle,
-    locked: bool,
     visible: (usize, usize),
     coded: (u32, u32),
     pts: u64,
@@ -33,31 +35,35 @@ impl Nvenc {
             width > 0 && height > 0 && width % 2 == 0 && height % 2 == 0,
             "NV12 requires even dimensions"
         );
-        let mut enc = Self {
-            driver: Session::open()?,
-            input: ptr::null_mut(),
-            output: ptr::null_mut(),
+        let coded = (
+            u32::from(width).next_multiple_of(16),
+            u32::from(height).next_multiple_of(16),
+        );
+        let fps = fps.clamp(1, 240);
+        let driver = Session::open()?;
+        let (params, config, output) = Self::initialize(&driver, coded, avg_bitrate.get(), fps)?;
+        Ok(Self {
+            driver,
+            input: None,
+            output,
             gpu_surface: None,
-            gpu_registered: ptr::null_mut(),
-            locked: false,
+            gpu_registered: None,
             visible: (width.into(), height.into()),
-            coded: (
-                u32::from(width).next_multiple_of(16),
-                u32::from(height).next_multiple_of(16),
-            ),
+            coded,
             pts: 0,
-            config: Default::default(),
-            params: Default::default(),
+            config,
+            params,
             attempted_rate: avg_bitrate.get(),
-        };
-        enc.initialize(avg_bitrate.get(), fps)?;
-        Ok(enc)
+        })
     }
 
-    fn initialize(&mut self, avg_bitrate: u32, fps: u32) -> Result<()> {
-        let fps = fps.clamp(1, 240);
-        let (w, h) = self.coded;
-        let mut cfg = self.driver.preset_config(
+    fn initialize(
+        driver: &Session,
+        (w, h): (u32, u32),
+        avg_bitrate: u32,
+        fps: u32,
+    ) -> Result<(NV_ENC_INITIALIZE_PARAMS, NV_ENC_CONFIG, BitstreamBuffer)> {
+        let mut cfg = driver.preset_config(
             guid::CODEC_H264,
             guid::PRESET_P4,
             NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY,
@@ -90,29 +96,9 @@ impl Nvenc {
             enablePTD: 1,
             ..Default::default()
         };
-        self.driver.initialize_encoder(&params, &mut cfg)?;
-        self.params = params;
-        self.config = cfg;
-        self.output = self.driver.create_bitstream_buffer()?;
-        Ok(())
-    }
-
-    fn unlock_if_locked(&mut self) -> Result<()> {
-        if self.locked {
-            self.driver.unlock_bitstream(self.output)?;
-            self.locked = false;
-        }
-        Ok(())
-    }
-
-    fn ensure_cpu_input(&mut self) -> Result<Handle> {
-        if self.input.is_null() {
-            let (w, h) = self.coded;
-            self.input = self
-                .driver
-                .create_input_buffer(w, h, NV_ENC_BUFFER_FORMAT_NV12)?;
-        }
-        Ok(self.input)
+        driver.initialize_encoder(&params, &mut cfg)?;
+        let output = driver.create_bitstream_buffer()?;
+        Ok((params, cfg, output))
     }
 
     pub fn set_bitrate(&mut self, target: u32) {
@@ -126,7 +112,7 @@ impl Nvenc {
     }
 
     fn reconfigure(&mut self, target: u32) -> Result<()> {
-        self.unlock_if_locked()?;
+        self.output.unlock()?;
         let mut config = self.config;
         config.rcParams.averageBitRate = target;
         config.rcParams.vbvBufferSize = target.div_ceil(self.params.frameRateNum);
@@ -147,7 +133,7 @@ impl Nvenc {
         if fps == self.params.frameRateNum {
             return Ok(());
         }
-        self.unlock_if_locked()?;
+        self.output.unlock()?;
         let mut params = self.params;
         let mut config = self.config;
         params.frameRateNum = fps;
@@ -168,28 +154,38 @@ impl Nvenc {
             y.len() >= w * h && uv.len() >= w * h / 2,
             "invalid NV12 planes"
         );
-        self.unlock_if_locked()?;
-        let input = self.ensure_cpu_input()?;
-        let lock = self.driver.lock_input_buffer(input)?;
-        let pitch = lock.pitch as usize;
-        let valid = !lock.bufferDataPtr.is_null() && lock.pitch >= cw;
-        if valid {
-            // The driver's locked NV12 allocation has ch Y rows and ch/2 UV rows.
-            let rows = unsafe {
-                slice::from_raw_parts_mut(
-                    lock.bufferDataPtr.cast::<u8>(),
-                    pitch * ch as usize * 3 / 2,
-                )
-            };
+        self.output.unlock()?;
+        if self.input.is_none() {
+            self.input = Some(
+                self.driver
+                    .create_input_buffer(cw, ch, NV_ENC_BUFFER_FORMAT_NV12)?,
+            );
+        }
+        let input = self.input.as_mut().unwrap();
+        input.with_locked(|lock| {
+            let pitch = lock.pitch();
+            let rows = lock.bytes_mut(cw as usize, (ch as usize) * 3 / 2)?;
             let (luma, chroma) = rows.split_at_mut(pitch * ch as usize);
             upload(luma, pitch, y, w, h, cw as usize, 1);
             upload(chroma, pitch, uv, w, h / 2, cw as usize, 2);
-        }
-        self.driver.unlock_input_buffer(input)?;
-        ensure!(valid, "invalid NVENC input buffer");
-        self.picture(input, NV_ENC_BUFFER_FORMAT_NV12, 0)?;
-        let bits = self.lock_packet()?;
-        self.bitstream(bits)
+            Ok(())
+        })?;
+        let ts = self.pts;
+        self.pts += 1;
+        let input = self.input.as_ref().unwrap();
+        self.driver.encode_picture(
+            EncodeInput::Cpu(input),
+            &self.output,
+            PictureParams {
+                width: cw,
+                height: ch,
+                pitch: 0,
+                format: NV_ENC_BUFFER_FORMAT_NV12,
+                flags: 0,
+                timestamp: ts,
+            },
+        )?;
+        self.output.lock()
     }
 
     pub fn encode_gpu(
@@ -198,62 +194,45 @@ impl Nvenc {
         badge: Option<&cuda_scanout::overlay::Stamp>,
     ) -> Result<&[u8]> {
         let (w, h) = self.coded;
-        self.unlock_if_locked()?;
+        self.output.unlock()?;
         if self.gpu_surface.is_none() {
             let surface = cuda_scanout::Nv12Surface::new(w, h)?;
-            self.gpu_registered =
-                self.driver
-                    .register_cuda_nv12(surface.device_ptr(), w, h, surface.pitch())?;
+            self.gpu_registered = Some(self.driver.register_cuda_nv12(
+                surface.device_ptr(),
+                w,
+                h,
+                surface.pitch(),
+            )?);
             self.gpu_surface = Some(surface);
         }
         let surface = self.gpu_surface.as_mut().unwrap();
         surface.convert(src, 0, cuda_scanout::ColorSpace::Bt601Limited, badge)?;
         let pitch = surface.pitch();
-        let (mapped, mapped_fmt) = self.driver.map_input_resource(self.gpu_registered)?;
-        let encoded = self
-            .picture(mapped, mapped_fmt, pitch)
-            .and_then(|_| self.lock_packet());
-        self.driver.unmap_input_resource(mapped)?;
-        let bits = encoded?;
-        self.bitstream(bits)
-    }
-
-    fn picture(&mut self, input: Handle, format: NV_ENC_BUFFER_FORMAT, pitch: u32) -> Result<()> {
-        let (cw, ch) = self.coded;
-        let mut pic = NV_ENC_PIC_PARAMS {
-            version: RUST_NV_ENC_PIC_PARAMS_VER,
-            inputWidth: cw,
-            inputHeight: ch,
-            inputBuffer: input,
-            inputPitch: pitch,
-            outputBitstream: self.output,
-            bufferFmt: format,
-            pictureStruct: NV_ENC_PIC_STRUCT_FRAME,
-            inputTimeStamp: self.pts,
-            ..Default::default()
-        };
+        let mapped = self
+            .driver
+            .map_input_resource(self.gpu_registered.as_ref().unwrap())?;
+        let ts = self.pts;
         self.pts += 1;
-        self.driver.encode_picture(&mut pic)
-    }
-
-    fn lock_packet(&mut self) -> Result<NV_ENC_LOCK_BITSTREAM> {
-        let bits = self.driver.lock_bitstream(self.output)?;
-        self.locked = true;
-        ensure!(
-            !bits.bitstreamBufferPtr.is_null() && bits.bitstreamSizeInBytes > 0,
-            "empty NVENC bitstream"
-        );
+        if let Err(err) = self.driver.encode_picture(
+            EncodeInput::Mapped(&mapped),
+            &self.output,
+            PictureParams {
+                width: w,
+                height: h,
+                pitch,
+                format: mapped.format(),
+                flags: 0,
+                timestamp: ts,
+            },
+        ) {
+            let _ = mapped.unmap();
+            return Err(err);
+        }
+        let bits_res = self.output.lock();
+        let unmap_res = mapped.unmap();
+        let bits = bits_res?;
+        unmap_res?;
         Ok(bits)
-    }
-
-    fn bitstream(&self, bits: NV_ENC_LOCK_BITSTREAM) -> Result<&[u8]> {
-        // Borrowing self keeps the bitstream locked until the caller is done.
-        Ok(unsafe {
-            slice::from_raw_parts(
-                bits.bitstreamBufferPtr.cast(),
-                bits.bitstreamSizeInBytes as usize,
-            )
-        })
     }
 }
 
@@ -272,19 +251,6 @@ fn upload(
         out[..w].copy_from_slice(row);
         for pad in out[w..coded].chunks_exact_mut(pixel) {
             pad.copy_from_slice(&row[w - pixel..]);
-        }
-    }
-}
-
-impl Drop for Nvenc {
-    fn drop(&mut self) {
-        unsafe {
-            if self.locked {
-                let _ = self.driver.unlock_bitstream(self.output);
-            }
-            self.driver.unregister_resource(self.gpu_registered);
-            self.driver.destroy_bitstream(self.output);
-            self.driver.destroy_input(self.input);
         }
     }
 }
