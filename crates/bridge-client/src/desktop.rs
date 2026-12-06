@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 use vvv_desktop::{CursorImage, Frame, Rect, monotonic_now};
-use vvv_session::{ViewerSeat, Views};
+use crate::session::{ViewerSeat, Views};
 
 type Badge = ((&'static str, usize), Arc<cuda_scanout::overlay::Stamp>);
 

@@ -15,7 +15,7 @@ use std::{
 };
 use tokio::sync::watch;
 use vvv_desktop::DisplayLayout;
-use vvv_session::{Viewer, ViewerSeat};
+use vvv_bridge_client::{Viewer, ViewerSeat};
 
 /// Typed input and display events emitted by an RDP session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -2327,7 +2327,6 @@ dependencies = [
  "tracing",
  "vvv-bridge-proto",
  "vvv-desktop",
- "vvv-session",
 ]
 
 [[package]]
@@ -2380,17 +2379,7 @@ dependencies = [
  "vvv-bridge-client",
  "vvv-desktop",
  "vvv-nvenc-driver",
- "vvv-session",
  "yuv",
-]
-
-[[package]]
-name = "vvv-session"
-version = "0.1.0"
-dependencies = [
- "tokio",
- "tracing",
- "vvv-desktop",
 ]
 
 [[package]]
@@ -2409,7 +2398,6 @@ dependencies = [
  "vvv-bridge-proto",
  "vvv-desktop",
  "vvv-nvenc-driver",
- "vvv-session",
 ]
 
 [[package]]

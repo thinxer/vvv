@@ -10,14 +10,13 @@ use std::{
 };
 use vvv_bridge_client::{
     Capture, DesktopOutput, GuestDisplay, InputDevice as BridgeInputDevice, InputSender, Screen,
-    VirtioInput, VirtioInputEvent, start_view_updates,
+    ViewerSeat, VirtioInput, VirtioInputEvent, start_view_updates,
 };
 use vvv_desktop::CursorImage;
 use crate::{
     Encoder, RdpEvent, Receiver,
     input::{Input, InputDevice as RdpInputDevice},
 };
-use vvv_session::ViewerSeat;
 
 pub const DEFAULT_RDP_LISTEN: SocketAddr =
     SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 3389));

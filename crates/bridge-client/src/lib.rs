@@ -4,12 +4,14 @@ pub mod client;
 pub mod cursor;
 pub mod desktop;
 pub mod resize;
+pub mod session;
 pub mod virtio_input;
 
 pub use capture::Capture;
 pub use client::{BridgeClient, BridgeEvent, InputSender};
 pub use desktop::{DesktopOutput, Screen, start_view_updates};
 pub use resize::GuestDisplay;
+pub use session::{Viewer, ViewerSeat, Views};
 pub use virtio_input::VirtioInput;
 pub use vvv_bridge_proto::{
     InputDevice, VirtioInputEvent,

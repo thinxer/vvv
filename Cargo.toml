@@ -15,7 +15,7 @@ tracing-subscriber = { workspace = true }
 
 [workspace]
 resolver = "3"
-members = ["crates/desktop", "crates/bridge-client", "crates/vnc", "crates/rdp", "crates/apple-screen-sharing", "crates/nvenc-driver", "crates/session", "crates/rdp-server", "crates/cuda-scanout", "crates/bridge-proto", "crates/bridge", "crates/venus-backend", "crates/vhost-core", "crates/vhost-gpu", "crates/vhost-rtc", "crates/vhost-snd", "crates/venus-renderer"]
+members = ["crates/desktop", "crates/bridge-client", "crates/vnc", "crates/rdp", "crates/apple-screen-sharing", "crates/nvenc-driver", "crates/rdp-server", "crates/cuda-scanout", "crates/bridge-proto", "crates/bridge", "crates/venus-backend", "crates/vhost-core", "crates/vhost-gpu", "crates/vhost-rtc", "crates/vhost-snd", "crates/venus-renderer"]
 exclude = [".cache", ".local", "crosvm"]
 
 [workspace.dependencies]

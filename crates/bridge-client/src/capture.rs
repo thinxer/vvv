@@ -14,7 +14,7 @@ use std::{
 };
 use vvv_bridge_proto::{SeatLayoutWire, SeatProtocol};
 use vvv_desktop::DisplayLayout;
-use vvv_session::{RemoteMember, SeatRemote, ViewerSeat};
+use crate::session::{RemoteMember, SeatRemote, ViewerSeat};
 
 pub struct Capture {
     stop: Arc<AtomicBool>,

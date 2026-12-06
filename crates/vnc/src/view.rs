@@ -7,9 +7,8 @@ use apple_screen_sharing::{
 };
 use cuda_scanout::buffer::DmabufBuffer;
 use std::sync::{Arc, Mutex, Weak};
-use vvv_bridge_client::{GuestDisplay, Screen};
+use vvv_bridge_client::{GuestDisplay, Screen, Viewer, ViewerSeat};
 use vvv_desktop::DisplayLayout;
-use vvv_session::{Viewer, ViewerSeat};
 
 #[derive(Default)]
 pub struct AppleDisplayState {

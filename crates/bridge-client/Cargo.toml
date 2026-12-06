@@ -13,4 +13,3 @@ tokio = { workspace = true, features = ["rt", "sync", "time"] }
 tracing = { workspace = true }
 vvv-bridge-proto = { path = "../bridge-proto" }
 vvv-desktop = { path = "../desktop" }
-vvv-session = { path = "../session" }

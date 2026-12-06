@@ -21,9 +21,9 @@ use apple_screen_sharing::{
 use cuda_scanout::buffer::DmabufBuffer;
 use std::sync::Arc;
 use vvv_bridge_client::{
-    Capture, GuestDisplay, InputDevice, InputSender, Screen, VirtioInput, start_view_updates,
+    Capture, GuestDisplay, InputDevice, InputSender, Screen, ViewerSeat, VirtioInput,
+    start_view_updates,
 };
-use vvv_session::ViewerSeat;
 
 const DEV_LOGIN_USER: &str = "user";
 const DEV_LOGIN_PASS: &str = "pass";

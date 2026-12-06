@@ -36,7 +36,7 @@ use tokio::{
 };
 use tokio_rustls::TlsAcceptor;
 use vvv_desktop::CursorImage;
-use vvv_session::ViewerSeat;
+use vvv_bridge_client::ViewerSeat;
 
 pub struct Receiver {
     frames: watch::Sender<Option<Frame>>,

@@ -41,12 +41,11 @@ Inspect and manage running sessions, boot persistence (`loginctl enable-linger`)
 | `vvv` (`src/`) | `SessionSpec`, pure-Rust `FICLONE` / `copy_file_range` + `cpio` guest provisioner, `systemd --user` (`vvv@.service` + `sd_notify`) unit manager, `run_supervisor`, and `control.sock` client/server managing `crosvm`, `vvv-bridge`, `passt`, `vvv-vnc`, and `vvv-rdp`. |
 | `vvv-vnc` (`crates/vnc`) | Standalone VNC / Apple Screen Sharing binary and embeddable `serve(VncConfig, shutdown)` service connected directly to `vvv-bridge` (`streamer.sock`). |
 | `vvv-rdp` (`crates/rdp`, bin `vvv-rdp`) | Standalone RDP binary, embeddable `serve(RdpConfig, shutdown)` service connected to `vvv-bridge`, and `start_on` / `start_on_with_tls` / `Receiver` / `RdpEvent` runtime API. |
-| `vvv-bridge-client` (`crates/bridge-client`) | Shared protocol-agnostic `streamer.sock` client, auto-reconnecting capture loop, cursor decoder, `VirtioInput`, `GuestDisplay`, and cross-process seat sync. |
+| `vvv-bridge-client` (`crates/bridge-client`) | Shared protocol-agnostic `streamer.sock` client, auto-reconnecting capture loop, cursor decoder, `VirtioInput`, `GuestDisplay`, and `ViewerSeat` cross-process seat arbitration. |
 | `apple-screen-sharing` | `Config` and `serve` provide the RFB server. Attach `HpServer` with your own `ExternalScreen` and `EncoderFactory` for High Performance. |
 | `vvv-nvenc-driver` | Shared NVENC API 13 bindings, codec/preset GUIDs, CUDA primary-context retention and safe encoder session helpers for HEVC and H.264. |
 | `rdp-server` (`crates/rdp-server`) | Standalone pure-Rust TLS-only RDP server crate over IronRDP's sans-IO PDU/SVC/DVC/graphics crates with pluggable `SvcServerProcessor`/`DvcServerProcessor` channels. |
 | `vvv-desktop` | Shared frame, cursor, display layout, and takeover geometry types for producers and protocol adapters. |
-| `vvv-session` | `ViewerSeat` coordinates control, resize preferences, observer views and ownership changes locally and across `streamer.sock`. |
 | `vvv-bridge-proto` | Dependency-free wire protocol, seat arbitration messages, and shared `Dmabuf`/`VirtioInputEvent` types for `streamer.sock`. |
 | `vvv-bridge` | Session-lifetime `vhost-user-gpu`, `vhost-user-snd`, `vhost-user-rtc`, `virtio-input`, and multi-streamer seat daemon over `streamer.sock`. |
 | `venus-backend` | Minimal `VenusBackend` trait and fence channel decoupling `venus-renderer` from `vhost-gpu`. |

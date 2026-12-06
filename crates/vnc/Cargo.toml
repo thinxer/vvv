@@ -25,7 +25,6 @@ tracing-subscriber = { workspace = true }
 vvv-bridge-client = { path = "../bridge-client" }
 vvv-desktop = { path = "../desktop" }
 vvv-nvenc-driver = { path = "../nvenc-driver" }
-vvv-session = { path = "../session" }
 
 [dev-dependencies]
 vvv-bridge-proto = { path = "../bridge-proto" }
