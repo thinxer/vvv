@@ -2296,6 +2296,16 @@ dependencies = [
 [[package]]
 name = "vvv"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "libc",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "vvv-desktop",
+ "vvv-vmm",
+]
 
 [[package]]
 name = "vvv-apple"
@@ -2318,6 +2328,19 @@ dependencies = [
  "vhost-rtc",
  "vhost-snd",
  "vvv-bridge-proto",
+]
+
+[[package]]
+name = "vvv-bridge-client"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cuda-scanout",
+ "tokio",
+ "tracing",
+ "vvv-bridge-proto",
+ "vvv-desktop",
+ "vvv-session",
 ]
 
 [[package]]
@@ -2384,19 +2407,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "vvv-remote"
+name = "vvv-rdp-streamer"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "apple-screen-sharing",
  "bytes",
  "clap",
  "cuda-scanout",
- "demand",
  "tokio",
  "tracing",
  "tracing-subscriber",
- "vvv-apple",
+ "vvv-bridge-client",
  "vvv-bridge-proto",
  "vvv-desktop",
  "vvv-rdp",
@@ -2410,6 +2431,36 @@ dependencies = [
  "tokio",
  "tracing",
  "vvv-desktop",
+]
+
+[[package]]
+name = "vvv-vmm"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "tokio",
+ "tracing",
+ "vvv-desktop",
+]
+
+[[package]]
+name = "vvv-vnc"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "apple-screen-sharing",
+ "clap",
+ "cuda-scanout",
+ "demand",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "vvv-apple",
+ "vvv-bridge-client",
+ "vvv-bridge-proto",
+ "vvv-desktop",
+ "vvv-session",
 ]
 
 [[package]]

@@ -1,0 +1,501 @@
+//! Typed VM & streamer session configuration persisted in `session.conf`.
+use anyhow::{Context, Result, bail, ensure};
+use std::{
+    fmt::Write as _,
+    fs,
+    net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+    path::{Path, PathBuf},
+    str::FromStr,
+};
+
+pub const DEFAULT_VNC_LISTEN: SocketAddr =
+    SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 5990));
+pub const DEFAULT_VNC_MEDIA_PORT: u16 = 5992;
+pub const DEFAULT_RDP_LISTEN: SocketAddr =
+    SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 3389));
+pub const DEFAULT_CMDLINE: &str = "console=ttyS0 root=/dev/vda rw";
+pub const MACOS_DEFAULT_CMDLINE: &str =
+    "console=ttyS0 root=/dev/vda rw mem=8G nokaslr log_buf_len=64M";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProfileKind {
+    Kde,
+    Debian,
+    Macos,
+}
+
+impl ProfileKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Kde => "kde",
+            Self::Debian => "debian",
+            Self::Macos => "macos",
+        }
+    }
+}
+
+impl FromStr for ProfileKind {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Self> {
+        match s {
+            "kde" => Ok(Self::Kde),
+            "debian" => Ok(Self::Debian),
+            "macos" => Ok(Self::Macos),
+            other => bail!("unsupported profile {other:?} (expected kde, debian, or macos)"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutoBool {
+    Auto,
+    On,
+    Off,
+}
+
+impl AutoBool {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::On => "on",
+            Self::Off => "off",
+        }
+    }
+}
+
+impl FromStr for AutoBool {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Self> {
+        match s {
+            "auto" => Ok(Self::Auto),
+            "1" | "true" | "on" | "yes" => Ok(Self::On),
+            "0" | "false" | "off" | "no" => Ok(Self::Off),
+            other => bail!("invalid mode {other:?} (expected auto, on, or off)"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StreamerSelection {
+    Both,
+    Vnc,
+    Rdp,
+    None,
+}
+
+impl FromStr for StreamerSelection {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Self> {
+        match s {
+            "both" | "vnc,rdp" | "rdp,vnc" | "apple,rdp" | "rdp,apple" => Ok(Self::Both),
+            "vnc" | "apple" => Ok(Self::Vnc),
+            "rdp" => Ok(Self::Rdp),
+            "none" | "off" => Ok(Self::None),
+            other => bail!("invalid streamers {other:?} (expected both, vnc, rdp, or none)"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiskSpec {
+    pub path: PathBuf,
+    pub read_only: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NetSpec {
+    pub mode: AutoBool,
+    pub tcp_ports: Option<String>,
+    pub udp_ports: Option<String>,
+}
+
+impl Default for NetSpec {
+    fn default() -> Self {
+        Self {
+            mode: AutoBool::Auto,
+            tcp_ports: None,
+            udp_ports: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VncSpec {
+    pub enabled: bool,
+    pub listen: SocketAddr,
+    pub media_port: u16,
+    pub dev_login: bool,
+    pub apple_420: bool,
+    pub apple_hdr: bool,
+}
+
+impl Default for VncSpec {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            listen: DEFAULT_VNC_LISTEN,
+            media_port: DEFAULT_VNC_MEDIA_PORT,
+            dev_login: false,
+            apple_420: false,
+            apple_hdr: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RdpSpec {
+    pub enabled: bool,
+    pub listen: SocketAddr,
+    pub rdp_444: bool,
+    pub software: bool,
+}
+
+impl Default for RdpSpec {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            listen: DEFAULT_RDP_LISTEN,
+            rdp_444: false,
+            software: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionSpec {
+    pub name: String,
+    pub profile: Option<ProfileKind>,
+    pub cpus: u32,
+    pub mem_mib: u32,
+    pub homogeneous_cpus: bool,
+    pub cpu_affinity: Option<Vec<usize>>,
+    pub kernel: Option<PathBuf>,
+    pub disk: Option<PathBuf>,
+    pub initrd: Option<PathBuf>,
+    pub extra_disks: Vec<DiskSpec>,
+    pub cmdline: String,
+    pub zink_env: bool,
+    pub shm: bool,
+    pub audio: bool,
+    pub rtc: AutoBool,
+    pub gamepad: bool,
+    pub max_fps: u32,
+    pub net: NetSpec,
+    pub vnc: VncSpec,
+    pub rdp: RdpSpec,
+}
+
+impl SessionSpec {
+    pub fn for_profile(name: impl Into<String>, profile: ProfileKind) -> Self {
+        let (mem_mib, homogeneous_cpus, cmdline, zink_env) = match profile {
+            ProfileKind::Macos => (24_576, true, MACOS_DEFAULT_CMDLINE.to_owned(), false),
+            ProfileKind::Kde | ProfileKind::Debian => {
+                (16_384, false, DEFAULT_CMDLINE.to_owned(), true)
+            }
+        };
+        Self {
+            name: name.into(),
+            profile: Some(profile),
+            cpus: 8,
+            mem_mib,
+            homogeneous_cpus,
+            cpu_affinity: None,
+            kernel: None,
+            disk: None,
+            initrd: None,
+            extra_disks: Vec::new(),
+            cmdline,
+            zink_env,
+            shm: false,
+            audio: true,
+            rtc: AutoBool::Auto,
+            gamepad: true,
+            max_fps: vvv_desktop::MAX_REFRESH_HZ,
+            net: NetSpec::default(),
+            vnc: VncSpec::default(),
+            rdp: RdpSpec::default(),
+        }
+    }
+
+    pub fn for_custom(
+        name: impl Into<String>,
+        kernel: PathBuf,
+        disk: PathBuf,
+        initrd: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            profile: None,
+            cpus: 8,
+            mem_mib: 16_384,
+            homogeneous_cpus: false,
+            cpu_affinity: None,
+            kernel: Some(kernel),
+            disk: Some(disk),
+            initrd,
+            extra_disks: Vec::new(),
+            cmdline: DEFAULT_CMDLINE.to_owned(),
+            zink_env: true,
+            shm: false,
+            audio: true,
+            rtc: AutoBool::Auto,
+            gamepad: true,
+            max_fps: vvv_desktop::MAX_REFRESH_HZ,
+            net: NetSpec::default(),
+            vnc: VncSpec::default(),
+            rdp: RdpSpec::default(),
+        }
+    }
+
+    pub fn apply_streamers(&mut self, selection: StreamerSelection) {
+        match selection {
+            StreamerSelection::Both => {
+                self.vnc.enabled = true;
+                self.rdp.enabled = true;
+            }
+            StreamerSelection::Vnc => {
+                self.vnc.enabled = true;
+                self.rdp.enabled = false;
+            }
+            StreamerSelection::Rdp => {
+                self.vnc.enabled = false;
+                self.rdp.enabled = true;
+            }
+            StreamerSelection::None => {
+                self.vnc.enabled = false;
+                self.rdp.enabled = false;
+            }
+        }
+    }
+
+    pub fn serialize(&self) -> String {
+        let mut out = String::new();
+        let _ = writeln!(out, "# vvv session configuration");
+        write_kv(&mut out, "name", &self.name);
+        if let Some(p) = self.profile {
+            write_kv(&mut out, "profile", p.as_str());
+        }
+        let _ = writeln!(out, "cpus = {}", self.cpus);
+        let _ = writeln!(out, "mem_mib = {}", self.mem_mib);
+        let _ = writeln!(out, "homogeneous_cpus = {}", self.homogeneous_cpus);
+        if let Some(aff) = &self.cpu_affinity {
+            let csv: Vec<String> = aff.iter().map(ToString::to_string).collect();
+            write_kv(&mut out, "cpu_affinity", &csv.join(","));
+        }
+        if let Some(p) = &self.kernel {
+            write_kv(&mut out, "kernel", &p.to_string_lossy());
+        }
+        if let Some(p) = &self.disk {
+            write_kv(&mut out, "disk", &p.to_string_lossy());
+        }
+        if let Some(p) = &self.initrd {
+            write_kv(&mut out, "initrd", &p.to_string_lossy());
+        }
+        for disk in &self.extra_disks {
+            let tag = if disk.read_only { "ro:" } else { "rw:" };
+            write_kv(
+                &mut out,
+                "extra_disk",
+                &format!("{tag}{}", disk.path.to_string_lossy()),
+            );
+        }
+        write_kv(&mut out, "cmdline", &self.cmdline);
+        let _ = writeln!(out, "zink_env = {}", self.zink_env);
+        let _ = writeln!(out, "shm = {}", self.shm);
+        let _ = writeln!(out, "audio = {}", self.audio);
+        write_kv(&mut out, "rtc", self.rtc.as_str());
+        let _ = writeln!(out, "gamepad = {}", self.gamepad);
+        let _ = writeln!(out, "max_fps = {}", self.max_fps);
+        write_kv(&mut out, "net.mode", self.net.mode.as_str());
+        if let Some(tcp) = &self.net.tcp_ports {
+            write_kv(&mut out, "net.tcp_ports", tcp);
+        }
+        if let Some(udp) = &self.net.udp_ports {
+            write_kv(&mut out, "net.udp_ports", udp);
+        }
+        let _ = writeln!(out, "vnc.enabled = {}", self.vnc.enabled);
+        write_kv(&mut out, "vnc.listen", &self.vnc.listen.to_string());
+        let _ = writeln!(out, "vnc.media_port = {}", self.vnc.media_port);
+        let _ = writeln!(out, "vnc.dev_login = {}", self.vnc.dev_login);
+        let _ = writeln!(out, "vnc.apple_420 = {}", self.vnc.apple_420);
+        let _ = writeln!(out, "vnc.apple_hdr = {}", self.vnc.apple_hdr);
+        let _ = writeln!(out, "rdp.enabled = {}", self.rdp.enabled);
+        write_kv(&mut out, "rdp.listen", &self.rdp.listen.to_string());
+        let _ = writeln!(out, "rdp.rdp_444 = {}", self.rdp.rdp_444);
+        let _ = writeln!(out, "rdp.software = {}", self.rdp.software);
+        out
+    }
+
+    pub fn parse(input: &str) -> Result<Self> {
+        let mut spec = Self::for_profile("default", ProfileKind::Kde);
+        spec.profile = None;
+        let mut saw_name = false;
+        for (lineno, raw_line) in input.lines().enumerate() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some((k, v)) = line.split_once('=') else {
+                bail!("line {}: expected key = value", lineno + 1);
+            };
+            let key = k.trim();
+            let val = unescape_val(v.trim())?;
+            match key {
+                "name" => {
+                    spec.name = val;
+                    saw_name = true;
+                }
+                "profile" => spec.profile = Some(val.parse()?),
+                "cpus" => spec.cpus = val.parse().context("invalid cpus")?,
+                "mem_mib" => spec.mem_mib = val.parse().context("invalid mem_mib")?,
+                "homogeneous_cpus" => spec.homogeneous_cpus = val.parse()?,
+                "cpu_affinity" => {
+                    if val.is_empty() {
+                        spec.cpu_affinity = None;
+                    } else {
+                        let parsed: Result<Vec<usize>, _> =
+                            val.split(',').map(|s| s.trim().parse::<usize>()).collect();
+                        spec.cpu_affinity = Some(parsed.context("invalid cpu_affinity")?);
+                    }
+                }
+                "kernel" => spec.kernel = Some(PathBuf::from(val)),
+                "disk" => spec.disk = Some(PathBuf::from(val)),
+                "initrd" => spec.initrd = Some(PathBuf::from(val)),
+                "extra_disk" => {
+                    if let Some(rest) = val.strip_prefix("ro:") {
+                        spec.extra_disks.push(DiskSpec {
+                            path: PathBuf::from(rest),
+                            read_only: true,
+                        });
+                    } else if let Some(rest) = val.strip_prefix("rw:") {
+                        spec.extra_disks.push(DiskSpec {
+                            path: PathBuf::from(rest),
+                            read_only: false,
+                        });
+                    } else {
+                        spec.extra_disks.push(DiskSpec {
+                            path: PathBuf::from(val),
+                            read_only: false,
+                        });
+                    }
+                }
+                "cmdline" => spec.cmdline = val,
+                "zink_env" => spec.zink_env = val.parse()?,
+                "shm" => spec.shm = val.parse()?,
+                "audio" => spec.audio = val.parse()?,
+                "rtc" => spec.rtc = val.parse()?,
+                "gamepad" => spec.gamepad = val.parse()?,
+                "max_fps" => spec.max_fps = val.parse()?,
+                "net.mode" => spec.net.mode = val.parse()?,
+                "net.tcp_ports" => spec.net.tcp_ports = Some(val),
+                "net.udp_ports" => spec.net.udp_ports = Some(val),
+                "vnc.enabled" => spec.vnc.enabled = val.parse()?,
+                "vnc.listen" => spec.vnc.listen = val.parse().context("invalid vnc.listen")?,
+                "vnc.media_port" => spec.vnc.media_port = val.parse()?,
+                "vnc.dev_login" => spec.vnc.dev_login = val.parse()?,
+                "vnc.apple_420" => spec.vnc.apple_420 = val.parse()?,
+                "vnc.apple_hdr" => spec.vnc.apple_hdr = val.parse()?,
+                "rdp.enabled" => spec.rdp.enabled = val.parse()?,
+                "rdp.listen" => spec.rdp.listen = val.parse().context("invalid rdp.listen")?,
+                "rdp.rdp_444" => spec.rdp.rdp_444 = val.parse()?,
+                "rdp.software" => spec.rdp.software = val.parse()?,
+                other => bail!("line {}: unknown session key {other:?}", lineno + 1),
+            }
+        }
+        ensure!(saw_name, "missing 'name' in session.conf");
+        ensure!(spec.cpus > 0, "cpus must be >= 1");
+        ensure!(spec.mem_mib >= 128, "mem_mib must be >= 128");
+        ensure!(
+            (24..=120).contains(&spec.max_fps),
+            "max_fps must be between 24 and 120"
+        );
+        Ok(spec)
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        let tmp = path.with_extension("conf.tmp");
+        fs::write(&tmp, self.serialize())
+            .with_context(|| format!("writing {}", tmp.display()))?;
+        fs::rename(&tmp, path).with_context(|| format!("renaming {}", path.display()))
+    }
+
+    pub fn load(path: &Path) -> Result<Self> {
+        let text =
+            fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+        Self::parse(&text)
+    }
+}
+
+fn write_kv(out: &mut String, key: &str, val: &str) {
+    let mut escaped = String::with_capacity(val.len() + 2);
+    escaped.push('"');
+    for ch in val.chars() {
+        match ch {
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            c => escaped.push(c),
+        }
+    }
+    escaped.push('"');
+    let _ = writeln!(out, "{key} = {escaped}");
+}
+
+fn unescape_val(raw: &str) -> Result<String> {
+    if !(raw.starts_with('"') && raw.ends_with('"') && raw.len() >= 2) {
+        return Ok(raw.to_owned());
+    }
+    let inner = &raw[1..raw.len() - 1];
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('\\') => out.push('\\'),
+                Some('"') => out.push('"'),
+                Some('n') => out.push('\n'),
+                Some('r') => out.push('\r'),
+                Some(other) => bail!("unsupported escape \\{other}"),
+                None => bail!("dangling backslash in quoted string"),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_spec_roundtrips_all_fields() {
+        let mut spec = SessionSpec::for_custom(
+            "demo_1",
+            "/boot/vmlinux".into(),
+            "/disks/root.img".into(),
+            Some("/boot/initrd.img".into()),
+        );
+        spec.cpus = 6;
+        spec.mem_mib = 8192;
+        spec.homogeneous_cpus = true;
+        spec.cpu_affinity = Some(vec![4, 5, 6, 7]);
+        spec.extra_disks.push(DiskSpec {
+            path: "/disks/data:with:colons.img".into(),
+            read_only: true,
+        });
+        spec.cmdline = "console=ttyS0 root=/dev/vda rw quiet".into();
+        spec.shm = true;
+        spec.net.mode = AutoBool::On;
+        spec.net.tcp_ports = Some("127.0.0.1/2222:22".into());
+        spec.vnc.dev_login = true;
+        spec.vnc.apple_hdr = true;
+        spec.rdp.rdp_444 = true;
+
+        let encoded = spec.serialize();
+        let decoded = SessionSpec::parse(&encoded).unwrap();
+        assert_eq!(decoded, spec);
+    }
+}

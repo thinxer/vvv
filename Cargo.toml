@@ -5,9 +5,19 @@ edition = "2024"
 license = "MIT"
 publish = false
 
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+libc = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+vvv-desktop = { path = "crates/desktop" }
+vvv-vmm = { path = "crates/vmm" }
+
 [workspace]
 resolver = "3"
-members = ["crates/desktop", "crates/apple", "crates/combined", "crates/apple-screen-sharing", "crates/nvenc", "crates/nvenc-driver", "crates/session", "crates/rdp-server", "crates/ironrdp", "crates/cuda-scanout", "crates/bridge-proto", "crates/bridge", "crates/venus-backend", "crates/vhost-core", "crates/vhost-gpu", "crates/vhost-rtc", "crates/vhost-snd", "crates/venus-renderer", "crates/xnu-presenter"]
+members = ["crates/desktop", "crates/apple", "crates/bridge-client", "crates/vnc", "crates/rdp", "crates/vmm", "crates/apple-screen-sharing", "crates/nvenc", "crates/nvenc-driver", "crates/session", "crates/rdp-server", "crates/ironrdp", "crates/cuda-scanout", "crates/bridge-proto", "crates/bridge", "crates/venus-backend", "crates/vhost-core", "crates/vhost-gpu", "crates/vhost-rtc", "crates/vhost-snd", "crates/venus-renderer", "crates/xnu-presenter"]
 exclude = [".cache", ".local", "crosvm"]
 
 [workspace.dependencies]

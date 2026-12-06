@@ -3,7 +3,15 @@ set -euo pipefail
 python3 -B crates/venus-renderer/gen/gen_venus.py --check
 ./build.sh
 cargo test --locked --workspace --release
-cargo check --locked -p vvv-remote --no-default-features --example embed
+cargo check --locked -p vvv-vnc --example embed
+if cargo tree --offline -p vvv-vnc --prefix none | grep -Eq '^(ironrdp[^ ]*|rdp-server|vvv-rdp) v'; then
+    echo "vvv-vnc pulled in an RDP dependency" >&2
+    exit 1
+fi
+if cargo tree --offline -p vvv-rdp-streamer --prefix none | grep -Eq '^(apple-screen-sharing|vvv-apple|vvv-nvenc) v'; then
+    echo "vvv-rdp pulled in an Apple/VNC dependency" >&2
+    exit 1
+fi
 # Resolve the consumer as a separate workspace using the versions tested above.
 mkdir -p .cache/verify
 consumer=$(mktemp -d .cache/verify/sdk-XXXXXX)

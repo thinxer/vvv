@@ -24,10 +24,10 @@ For host-side NVIDIA/Venus Vulkan quirks and [`patches/mesa/`](../patches/mesa/)
 - **Standalone Venus ICD (`26.2.7`):** Build `libvulkan_virtio.so` via [`tools/build-guest-venus-icd.sh`](../tools/build-guest-venus-icd.sh) from [`patches/mesa/venus-26.2.7/`](../patches/mesa/venus-26.2.7/) for guest Vulkan Video decode (`VK_VVV_venus_video_decode`). On Debian 13, install under `/usr/lib/aarch64-linux-gnu/vvv/libvulkan_virtio.so` (inside `/usr/lib/` so Firefox's RDD seccomp policy permits `dlopen()`) and divert `/usr/share/vulkan/icd.d/virtio_icd.json` with `dpkg-divert --local --rename --add` so `apt upgrade mesa-vulkan-drivers` does not overwrite it.
 - See [`docs/venus-host-workarounds.md`](venus-host-workarounds.md#guest-mesa-patches-patchesmesa) for the full patch table and drop conditions.
 
-### 3. AArch64 `crosvm` Binary & GICv3 ITS (`guest/run-crosvm.sh`)
+### 3. AArch64 `crosvm` Binary & GICv3 ITS (`crates/vmm`)
 
-- [`guest/run-crosvm.sh`](../guest/run-crosvm.sh) and [`guest/start-session.sh`](../guest/start-session.sh) prefer `crosvm/target/release/crosvm` over `target/debug/crosvm` when `CROSVM_BIN` is unset.
-- On `aarch64`, [`guest/run-crosvm.sh`](../guest/run-crosvm.sh) defaults `CROSVM_IRQCHIP="kernel[allow-vgic-its]"` (overridable via `CROSVM_IRQCHIP`). GICv3 ITS switches virtio PCI devices from legacy level-triggered `INTx` to edge-triggered `ITS-PCI-MSIX-*` interrupts and allows routing individual MSI-X vectors via `/proc/irq/<n>/smp_affinity_list`.
+- [`crates/vmm`](../crates/vmm/src/provision.rs) prefers `crosvm/target/release/crosvm` over `target/debug/crosvm` when `CROSVM_BIN` is unset.
+- On `aarch64`, [`crates/vmm`](../crates/vmm/src/supervisor.rs) defaults `--irqchip kernel[allow-vgic-its]` (overridable via `CROSVM_IRQCHIP`). GICv3 ITS switches virtio PCI devices from legacy level-triggered `INTx` to edge-triggered `ITS-PCI-MSIX-*` interrupts and allows routing individual MSI-X vectors via `/proc/irq/<n>/smp_affinity_list`.
 
 ### 4. Custom Guest Kernel Build Pitfalls (`7.3.7-vvv-virt`)
 

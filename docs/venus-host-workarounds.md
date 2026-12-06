@@ -25,14 +25,14 @@ Every host-side change sits at a contract mismatch between adjacent layers. They
 
 | # | Fix & Location | Category | Root Cause Owner | NVIDIA-only? | Current Status |
 | --- | --- | --- | --- | --- | --- |
-| 1 | `systemd.setenv=MESA_LOADER_DRIVER_OVERRIDE=zink` ([`guest/run-crosvm.sh`](../guest/run-crosvm.sh)) | **Necessary** (config) | Upstream Mesa loader | No (all GPUs) | Active |
+| 1 | `systemd.setenv=MESA_LOADER_DRIVER_OVERRIDE=zink` ([`crates/vmm/src/supervisor.rs`](../crates/vmm/src/supervisor.rs)) | **Necessary** (config) | Upstream Mesa loader | No (all GPUs) | Active |
 | 2 | `XR24`/`XB24` -> `AR24`/`AB24` in CUDA EGL interop | **Eliminated** | NVIDIA CUDA EGL interop | Yes | Direct CUDA external memory import (`DMABUF_FD` + `OPAQUE_FD`) replaced `libEGL` completely |
 | 3 | `vendorID` `0x10de` -> `0x1af4` (`remap_vendor_id` in `nvidia_quirks.rs` / `physical_device.rs`) | **Workaround** (upstream policy) | Upstream Mesa Venus | Yes | Active |
 | 4 | Canonical `VK_IMAGE_TILING_OPTIMAL` + dedicated `OPAQUE_FD` redirect for guest `LINEAR` / `mod 0` `COLOR_ATTACHMENT` scanouts (`nvidia_quirks.rs`, `physical_device.rs`, `device.rs`, `memory.rs`, `cuda-scanout`) | **Capability shim** | `virtio-gpu` linear scanout + Venus + NVIDIA Vulkan | Yes | Active (replaces `#4a`, `#4b`, `#5` and eliminates Blackwell `Xid 69`) |
 | 4a | Enable & promote `VK_NV_linear_color_attachment` | **Eliminated** | NVIDIA linear color attachment + Blackwell `Xid 69` | Yes | Removed — replaced by `#4` |
 | 4b | Strip `INPUT_ATTACHMENT` / `ATTACHMENT_FEEDBACK_LOOP` on linear color attachments | **Eliminated** | NVIDIA linear usage limits | Yes | Removed — `OPTIMAL` supports all usages natively |
 | 5 | Probe `LINEAR` pitch & splice 128B-aligned `MOD_0` explicit layout | **Eliminated** | NVIDIA driver `580.178.04` | Yes | Removed — `OPTIMAL` has no linear pitch bug |
-| 6 | `systemd.setenv=LIBGL_KOPPER_DISABLE=1` ([`guest/run-crosvm.sh`](../guest/run-crosvm.sh)) | **Workaround** (upstream bug) | Upstream Mesa Zink Kopper Wayland WSI + Qt6/KWin | No (all GPUs) | Active |
+| 6 | `systemd.setenv=LIBGL_KOPPER_DISABLE=1` ([`crates/vmm/src/supervisor.rs`](../crates/vmm/src/supervisor.rs)) | **Workaround** (upstream bug) | Upstream Mesa Zink Kopper Wayland WSI + Qt6/KWin | No (all GPUs) | Active |
 | 7 | Floor NVIDIA `driverVersion` to `590.48.01` (`0x938c0040`) (`floor_driver_version_for_dmabuf_wsi`) | **Workaround** (upstream policy) | Upstream Mesa Venus `vn_wsi_init()` | Yes (`<= 590.48.0.63`) | Active |
 | 8 | Non-exportable internal timeline fences (`alloc_sync_fence` in [`device.rs`](../crates/venus-renderer/src/device.rs)) | **Workaround** (driver bug) | NVIDIA driver `580.178.04` | Yes (faster everywhere) | Active |
 | 9 | Explicit linear plane-0 offset shift (`find_explicit_linear_plane0_layout_mut` in `nvidia_quirks.rs`, `device.rs`, `memory.rs`) | **Workaround** (driver bug) | NVIDIA driver `580.178.04` | Yes | Active |
@@ -45,11 +45,11 @@ Every host-side change sits at a contract mismatch between adjacent layers. They
 
 ### 1. Structurally Necessary Contracts
 
-#### #1: Kernel-cmdline Zink Selection (`guest/run-crosvm.sh`)
+#### #1: Kernel-cmdline Zink Selection (`crates/vmm/src/supervisor.rs`)
 
 Disabling `vrend` leaves only `CAPSET_VENUS` (Vulkan) without `CAPSET_VIRGL` (`virgl2`). Guest Wayland/GBM compositors (KWin, EGL/GBM) still open `/dev/dri/renderD128` expecting a Gallium/OpenGL driver. Upstream Mesa `26.2.7` has no automatic fallback from `virgl` to `zink` when a DRM render node lacks `CAPSET_VIRGL`.
 
-When `CROSVM_VHOST_GPU_SOCK` is set, [`guest/run-crosvm.sh`](../guest/run-crosvm.sh) appends `systemd.setenv=MESA_LOADER_DRIVER_OVERRIDE=zink` to the kernel command line (unless `MESA_LOADER_DRIVER_OVERRIDE=` is already specified). Using a standard kernel/systemd mechanism propagates the override cleanly into `user@*.service` and Plasma Wayland while keeping the guest disk image unmodified, and is vendor-independent (required for NVIDIA, AMD, and Intel hosts alike).
+When building the `crosvm` command line, [`crates/vmm/src/supervisor.rs`](../crates/vmm/src/supervisor.rs) (`effective_cmdline`) appends `systemd.setenv=MESA_LOADER_DRIVER_OVERRIDE=zink` to the kernel command line (unless `MESA_LOADER_DRIVER_OVERRIDE=` is already specified). Using a standard kernel/systemd mechanism propagates the override cleanly into `user@*.service` and Plasma Wayland while keeping the guest disk image unmodified, and is vendor-independent (required for NVIDIA, AMD, and Intel hosts alike).
 
 #### #2: CUDA EGL Fourcc Remap (Eliminated)
 
@@ -87,7 +87,7 @@ Upstream Mesa Venus `vn_wsi_init()` strips `VK_EXT_physical_device_drm` for non-
 
 **Side effect:** Any guest Vulkan code checking `vendorID == 0x10de` for NVIDIA-specific application workarounds sees `0x1af4` instead (though Venus continues to report `VK_DRIVER_ID_MESA_VENUS`).
 
-#### #6: Disabling Zink Kopper (`systemd.setenv=LIBGL_KOPPER_DISABLE=1` in [`guest/run-crosvm.sh`](../guest/run-crosvm.sh))
+#### #6: Disabling Zink Kopper (`systemd.setenv=LIBGL_KOPPER_DISABLE=1` in [`crates/vmm/src/supervisor.rs`](../crates/vmm/src/supervisor.rs))
 
 On Mesa `26.2.7` + Qt `6.12.0` + KWin `6.8.3`, Zink's default Kopper path routes OpenGL/EGL Wayland presentation through `libvulkan_virtio.so`'s Wayland `VkSwapchainKHR` (`wp_fifo_v1`). During initial window map of Qt/QML apps such as KDE `systemsettings`, KWin's configure/resize sequence (`640x480 -> 930x646`) races with Kopper's async swapchain recreation: `{mesa vk display queue}` destroys `wp_fifo_v1` and recreates the `930x646` swapchain without ever calling `wl_surface.attach` / `commit()`, so Qt's `wl_surface.frame` callback never fires, the window is marked inexposed, and it never maps (~50% of launches on both `virglrenderer` and `venus-renderer`, and with both `wl_shm` and `zwp_linux_dmabuf_v1` WSI).
 

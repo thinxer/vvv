@@ -1,579 +1,965 @@
-//! Workspace entry point for the crosvm-backed receivers.
-use std::env;
-use std::error::Error;
-use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
-use std::io::{self, Seek, SeekFrom, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::{fs::DirBuilderExt, process::CommandExt};
-use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::thread;
-use std::time::{Duration, Instant};
+//! Unified rootless `vvv` VMM & streamer supervisor CLI.
+use anyhow::{Context, Result, bail, ensure};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use std::{
+    env,
+    fs::{self, File, OpenOptions},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
+    net::{IpAddr, SocketAddr},
+    os::{
+        fd::{FromRawFd, OwnedFd, RawFd},
+        unix::process::CommandExt,
+    },
+    path::{Path, PathBuf},
+    process::{Command as StdCommand, Stdio},
+    thread,
+    time::Duration,
+};
+use vvv_vmm::{
+    AutoBool, ControlCommand, DiskSpec, ProfileKind, SessionSpec, StreamerAction, StreamerName,
+    StreamerSelection,
+    control::probe_locked_supervisor_pid,
+    find_workspace, list_sessions,
+    provision::{ensure_private_dir, find_vnc},
+    remove_session, run_supervisor, send_control, session_dir_for,
+};
 
-const F_SETFD: i32 = 2;
-const SIGTERM: i32 = 15;
-const ESRCH: i32 = 3;
-const DEFAULT_STOP_TIMEOUT_SECS: u64 = 25;
-
-unsafe extern "C" {
-    fn fcntl(fd: i32, cmd: i32, ...) -> i32;
-    fn kill(pid: i32, sig: i32) -> i32;
+#[derive(Parser)]
+#[command(name = "vvv", about = "Rootless VMM and streamer supervisor")]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
 }
 
-const USAGE: &str =
-    "vvv serve --protocol rdp|apple|both --session NAME [--dev-login] [--shm] [--max-fps HZ] [-- RECEIVER_OPTIONS...]
-vvv guest --session NAME [--shm] [--no-net | --tcp-ports SPEC | --udp-ports SPEC] [--kernel PATH --disk PATH [--initrd PATH] | --example kde|debian|macos]
-vvv set-password --session NAME -- --user USER [--password-file PATH]
-vvv stop --session NAME [--guest | --receiver | --all] [--timeout SECS]";
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum StopTarget {
-    Guest,
-    Receiver,
-    All,
+#[derive(Subcommand)]
+enum Commands {
+    /// Provision and run a VM session alongside its supervised `vvv-vnc` and `vvv-rdp` streamers.
+    Up(UpArgs),
+    /// List sessions in a compact status table.
+    Ps {
+        /// Show only running sessions.
+        #[arg(long)]
+        running: bool,
+    },
+    /// Show detailed PIDs, ports, and configuration for a session.
+    Status {
+        /// Session name.
+        session: String,
+    },
+    /// View or follow logs (`session`, `vm`, `bridge`, `vnc`, `rdp`, `passt`).
+    Logs(LogsArgs),
+    /// View or follow the guest serial console (`ttyS0`).
+    Console {
+        /// Session name.
+        session: String,
+        #[arg(short, long)]
+        follow: bool,
+        #[arg(short = 'n', long, default_value_t = 100)]
+        lines: usize,
+    },
+    /// Inspect or control the supervised `vvv-vnc` and `vvv-rdp` streamers of a running session.
+    Streamer {
+        /// Session name.
+        session: String,
+        /// Action (`status`, `start`, `stop`, or `restart`; defaults to `status`).
+        #[arg(default_value = "status")]
+        action: StreamerAction,
+        /// Optional streamer target (`vnc` or `rdp`; omit for both).
+        target: Option<StreamerName>,
+    },
+    /// Connect over SSH using the session's forwarded `:22` port (`vvv ssh [user@]<session> [-- args...]`).
+    Ssh {
+        /// `<session>` or `<user>@<session>`.
+        target: String,
+        /// Extra arguments passed directly to `ssh`.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        ssh_args: Vec<String>,
+    },
+    /// Create or update the Apple Screen Sharing SRP verifier for a session.
+    SetPassword {
+        /// Session name.
+        session: String,
+        #[arg(short, long)]
+        user: Option<String>,
+        #[arg(long)]
+        password_file: Option<PathBuf>,
+        #[arg(long)]
+        iterations: Option<u32>,
+    },
+    /// Gracefully shut down one or more running sessions (VM + streamers + bridge).
+    Stop {
+        /// Session name(s) to stop.
+        #[arg(required = true, num_args = 1..)]
+        sessions: Vec<String>,
+        #[arg(short = 't', long, default_value_t = 25)]
+        timeout: u64,
+    },
+    /// Restart one or more sessions in the background using their saved `session.conf`.
+    Restart {
+        /// Session name(s) to restart.
+        #[arg(required = true, num_args = 1..)]
+        sessions: Vec<String>,
+        #[arg(short = 't', long, default_value_t = 25)]
+        timeout: u64,
+    },
+    /// Remove one or more session directories (pass `-f` to stop running sessions first).
+    Rm {
+        /// Session name(s) to remove.
+        #[arg(required = true, num_args = 1..)]
+        sessions: Vec<String>,
+        /// Stop running session(s) before removing.
+        #[arg(short, long)]
+        force: bool,
+        #[arg(short = 't', long, default_value_t = 15)]
+        timeout: u64,
+    },
+    #[command(hide = true, name = "__supervise")]
+    InternalSupervise {
+        #[arg(long)]
+        session: String,
+        #[arg(long)]
+        ready_fd: Option<RawFd>,
+    },
 }
 
-fn set_stop_target(
-    slot: &mut Option<StopTarget>,
-    target: StopTarget,
-) -> Result<(), Box<dyn Error>> {
-    if let Some(prev) = *slot
-        && prev != target
-    {
-        return Err("specify at most one of --guest, --receiver, or --all".into());
+#[derive(Args)]
+struct UpArgs {
+    /// Session name (letters, digits, `-`, `_`).
+    session: String,
+    /// Built-in guest profile (`kde`, `debian`, or `macos`).
+    #[arg(short = 'P', long)]
+    profile: Option<ProfileKind>,
+    /// Custom guest kernel path (when not using `--profile`).
+    #[arg(long)]
+    kernel: Option<PathBuf>,
+    /// Custom writable guest root disk path (when not using `--profile`).
+    #[arg(long)]
+    disk: Option<PathBuf>,
+    /// Optional custom initramfs path.
+    #[arg(long)]
+    initrd: Option<PathBuf>,
+    /// Additional block devices (`PATH` or `ro:PATH`).
+    #[arg(long = "extra-disk")]
+    extra_disks: Vec<String>,
+    /// Run the session supervisor detached in the background.
+    #[arg(short = 'd', long)]
+    detach: bool,
+    /// Which streamers `vvv` should start and supervise (`both`, `vnc`, `rdp`, or `none`).
+    #[arg(long)]
+    streamers: Option<StreamerSelection>,
+    /// Accept development credentials (`user` / `pass`) on `vvv-vnc`.
+    #[arg(long)]
+    dev_login: bool,
+    /// Use CPU-copied SHM scanouts instead of zero-copy GPU DMA-BUF capture.
+    #[arg(long)]
+    shm: bool,
+    /// Guest vCPU count.
+    #[arg(short = 'c', long)]
+    cpus: Option<u32>,
+    /// Guest memory (`16384`, `16G`, `24G`, `8192M`).
+    #[arg(short = 'm', long, value_parser = parse_mem_mib)]
+    mem: Option<u32>,
+    /// Maximum virtual display refresh rate in Hz (`24..=120`).
+    #[arg(long, value_parser = clap::value_parser!(u32).range(24..=120))]
+    max_fps: Option<u32>,
+    /// Disable guest networking (`passt`).
+    #[arg(long)]
+    no_net: bool,
+    /// Publish host-to-guest ports (`[IP:]HOST:GUEST[/tcp|/udp]`, e.g. `-p 2222:22`).
+    #[arg(short = 'p', long = "publish")]
+    publish: Vec<String>,
+    /// Raw `passt -t` TCP forwarding spec (e.g. `127.0.0.1/2222:22`).
+    #[arg(long)]
+    tcp_ports: Option<String>,
+    /// Raw `passt -u` UDP forwarding spec.
+    #[arg(long)]
+    udp_ports: Option<String>,
+    /// Bind IP applied to both VNC (`:5990`) and RDP (`:3389`), e.g. `--bind ::` or `--bind 0.0.0.0`.
+    #[arg(long)]
+    bind: Option<IpAddr>,
+    /// Explicit `vvv-vnc` TCP listen address (default `127.0.0.1:5990`).
+    #[arg(long)]
+    vnc_listen: Option<SocketAddr>,
+    /// `vvv-vnc` UDP media base port (default `5992`).
+    #[arg(long)]
+    media_port: Option<u16>,
+    /// Force HEVC 4:2:0 on `vvv-vnc` instead of 4:4:4.
+    #[arg(long)]
+    apple_420: bool,
+    /// Offer 10-bit P3/PQ HDR modes on `vvv-vnc`.
+    #[arg(long)]
+    apple_hdr: bool,
+    /// Explicit `vvv-rdp` TCP listen address (default `127.0.0.1:3389`).
+    #[arg(long)]
+    rdp_listen: Option<SocketAddr>,
+    /// Enable experimental two-picture RDP AVC444/AVC444v2 on `vvv-rdp`.
+    #[arg(long)]
+    rdp_444: bool,
+    /// Force ClearCodec software encoding on `vvv-rdp`.
+    #[arg(long)]
+    rdp_software: bool,
+    /// Override guest kernel command line.
+    #[arg(long)]
+    cmdline: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum LogComponent {
+    Session,
+    Vm,
+    Bridge,
+    Vnc,
+    Rdp,
+    Passt,
+}
+
+impl LogComponent {
+    fn filename(self) -> &'static str {
+        match self {
+            Self::Session => "session.log",
+            Self::Vm => "vm.log",
+            Self::Bridge => "bridge.log",
+            Self::Vnc => "vnc.log",
+            Self::Rdp => "rdp.log",
+            Self::Passt => "passt.log",
+        }
     }
-    *slot = Some(target);
+}
+
+#[derive(Args)]
+struct LogsArgs {
+    /// Session name.
+    session: String,
+    /// Optional component (`session`, `vm`, `bridge`, `vnc`, `rdp`, or `passt`).
+    #[arg(value_enum)]
+    component: Option<LogComponent>,
+    /// Explicit component flag (alias for the positional `[COMPONENT]`).
+    #[arg(short = 'c', long = "component", value_enum, conflicts_with = "component")]
+    component_flag: Option<LogComponent>,
+    #[arg(short, long)]
+    follow: bool,
+    #[arg(short = 'n', long, default_value_t = 100)]
+    lines: usize,
+}
+
+fn parse_mem_mib(raw: &str) -> Result<u32, String> {
+    let s = raw.trim();
+    if s.is_empty() {
+        return Err("empty memory size".into());
+    }
+    let lower = s.to_ascii_lowercase();
+    let (num_str, mult) = if let Some(n) = lower.strip_suffix("gib").or_else(|| lower.strip_suffix('g')) {
+        (n, 1024u64)
+    } else if let Some(n) = lower.strip_suffix("mib").or_else(|| lower.strip_suffix('m')) {
+        (n, 1u64)
+    } else {
+        (lower.as_str(), 1u64)
+    };
+    let val: u64 = num_str
+        .trim()
+        .parse()
+        .map_err(|_| format!("invalid memory size {raw:?} (examples: 16384, 16G, 8192M)"))?;
+    let mib = val
+        .checked_mul(mult)
+        .and_then(|v| u32::try_from(v).ok())
+        .filter(|&v| v >= 128)
+        .ok_or_else(|| format!("memory size {raw:?} out of range (minimum 128M)"))?;
+    Ok(mib)
+}
+
+/// Convert Docker/Podman `-p [IP:]HOST:GUEST[/tcp|/udp]` into `(is_udp, passt_spec)`.
+fn parse_publish_spec(raw: &str) -> Result<(bool, String)> {
+    let (body, is_udp) = if let Some(b) = raw.strip_suffix("/udp") {
+        (b, true)
+    } else if let Some(b) = raw.strip_suffix("/tcp") {
+        (b, false)
+    } else {
+        (raw, false)
+    };
+
+    // Handle bracketed IPv6 `[::1]:2222:22` or IPv4 `127.0.0.1:2222:22` or bare `2222:22`.
+    let (ip_part, ports_part) = if let Some(rest) = body.strip_prefix('[') {
+        let Some((ipv6, after)) = rest.split_once("]:") else {
+            bail!("invalid IPv6 publish spec {raw:?} (expected [IPv6]:HOST:GUEST)");
+        };
+        (Some(ipv6), after)
+    } else {
+        let segments: Vec<&str> = body.split(':').collect();
+        match segments.as_slice() {
+            [_, _] => (None, body),
+            [ip, _, _] => {
+                let prefix_len = ip.len() + 1;
+                (Some(*ip), &body[prefix_len..])
+            }
+            _ => bail!("invalid publish spec {raw:?} (expected [IP:]HOST_PORT:GUEST_PORT[/tcp|/udp])"),
+        }
+    };
+
+    let Some((h_str, g_str)) = ports_part.split_once(':') else {
+        bail!("invalid publish ports in {raw:?}");
+    };
+    let h_port: u16 = h_str
+        .parse()
+        .with_context(|| format!("invalid host port in {raw:?}"))?;
+    let g_port: u16 = g_str
+        .parse()
+        .with_context(|| format!("invalid guest port in {raw:?}"))?;
+    ensure!(h_port > 0 && g_port > 0, "port must be > 0 in {raw:?}");
+
+    let passt_spec = match ip_part {
+        Some(ip) => {
+            let parsed_ip: IpAddr = ip
+                .parse()
+                .with_context(|| format!("invalid bind IP {ip:?} in {raw:?}"))?;
+            format!("{parsed_ip}/{h_port}:{g_port}")
+        }
+        None => format!("{h_port}:{g_port}"),
+    };
+    Ok((is_udp, passt_spec))
+}
+
+/// Extract `(bind_host, host_port)` mapped to guest port 22 from `net.tcp_ports`.
+fn find_ssh_endpoint(spec: &SessionSpec) -> Option<(String, u16)> {
+    let tcp = spec.net.tcp_ports.as_deref()?;
+    for entry in tcp.split(',').map(str::trim).filter(|s| !s.is_empty() && *s != "none") {
+        let (addr_opt, ports) = match entry.split_once('/') {
+            Some((addr, p)) => (Some(addr), p),
+            None => (None, entry),
+        };
+        if let Some((host_p, guest_p)) = ports.split_once(':')
+            && guest_p.parse::<u16>().ok() == Some(22)
+            && let Ok(hp) = host_p.parse::<u16>()
+        {
+            let connect_host = match addr_opt {
+                None | Some("") | Some("0.0.0.0") => "127.0.0.1".to_owned(),
+                Some("::") => "::1".to_owned(),
+                Some(ip) => ip.trim_matches(['[', ']']).to_owned(),
+            };
+            return Some((connect_host, hp));
+        }
+    }
+    None
+}
+
+fn build_session_spec(session_dir: &Path, args: &UpArgs) -> Result<SessionSpec> {
+    ensure!(
+        !(args.no_net
+            && (!args.publish.is_empty() || args.tcp_ports.is_some() || args.udp_ports.is_some())),
+        "--no-net cannot be combined with -p/--publish, --tcp-ports, or --udp-ports"
+    );
+    ensure!(
+        !(args.profile.is_some() && (args.kernel.is_some() || args.disk.is_some())),
+        "specify either -P/--profile or --kernel/--disk, not both"
+    );
+
+    let conf_path = session_dir.join("session.conf");
+    let mut spec = if let Some(profile) = args.profile {
+        SessionSpec::for_profile(&args.session, profile)
+    } else if args.kernel.is_some() || args.disk.is_some() {
+        let kernel = args
+            .kernel
+            .clone()
+            .context("supply both --kernel and --disk for a custom guest")?;
+        let disk = args
+            .disk
+            .clone()
+            .context("supply both --kernel and --disk for a custom guest")?;
+        SessionSpec::for_custom(&args.session, kernel, disk, args.initrd.clone())
+    } else if conf_path.is_file() {
+        SessionSpec::load(&conf_path)?
+    } else if session_dir.join("kde.img").is_file() {
+        SessionSpec::for_profile(&args.session, ProfileKind::Kde)
+    } else if session_dir.join("debian.img").is_file() {
+        SessionSpec::for_profile(&args.session, ProfileKind::Debian)
+    } else if session_dir.join("macos-host.img").is_file() {
+        SessionSpec::for_profile(&args.session, ProfileKind::Macos)
+    } else {
+        bail!(
+            "new session {:?}: specify `-P kde|debian|macos` or `--kernel PATH --disk PATH`",
+            args.session
+        );
+    };
+
+    if let Some(initrd) = &args.initrd {
+        spec.initrd = Some(initrd.clone());
+    }
+    if !args.extra_disks.is_empty() {
+        spec.extra_disks = args
+            .extra_disks
+            .iter()
+            .map(|raw| {
+                if let Some(rest) = raw.strip_prefix("ro:") {
+                    DiskSpec {
+                        path: PathBuf::from(rest),
+                        read_only: true,
+                    }
+                } else if let Some(rest) = raw.strip_prefix("rw:") {
+                    DiskSpec {
+                        path: PathBuf::from(rest),
+                        read_only: false,
+                    }
+                } else {
+                    DiskSpec {
+                        path: PathBuf::from(raw),
+                        read_only: false,
+                    }
+                }
+            })
+            .collect();
+    }
+    if let Some(streamers) = args.streamers {
+        spec.apply_streamers(streamers);
+    }
+    if args.dev_login {
+        spec.vnc.dev_login = true;
+    }
+    if args.shm {
+        spec.shm = true;
+    }
+    if let Some(cpus) = args.cpus {
+        spec.cpus = cpus;
+    }
+    if let Some(mem) = args.mem {
+        spec.mem_mib = mem;
+    }
+    if let Some(fps) = args.max_fps {
+        spec.max_fps = fps;
+    }
+
+    if args.no_net {
+        spec.net.mode = AutoBool::Off;
+        spec.net.tcp_ports = None;
+        spec.net.udp_ports = None;
+    } else {
+        let mut tcp_list = Vec::new();
+        let mut udp_list = Vec::new();
+        if let Some(tcp) = &args.tcp_ports {
+            tcp_list.push(tcp.clone());
+        }
+        if let Some(udp) = &args.udp_ports {
+            udp_list.push(udp.clone());
+        }
+        for pub_spec in &args.publish {
+            let (is_udp, passt_str) = parse_publish_spec(pub_spec)?;
+            if is_udp {
+                udp_list.push(passt_str);
+            } else {
+                tcp_list.push(passt_str);
+            }
+        }
+        if !tcp_list.is_empty() {
+            spec.net.mode = AutoBool::On;
+            spec.net.tcp_ports = Some(tcp_list.join(","));
+        }
+        if !udp_list.is_empty() {
+            spec.net.mode = AutoBool::On;
+            spec.net.udp_ports = Some(udp_list.join(","));
+        }
+    }
+
+    if let Some(bind_ip) = args.bind {
+        spec.vnc.listen = SocketAddr::new(bind_ip, spec.vnc.listen.port());
+        spec.rdp.listen = SocketAddr::new(bind_ip, spec.rdp.listen.port());
+    }
+    if let Some(addr) = args.vnc_listen {
+        spec.vnc.listen = addr;
+    }
+    if let Some(port) = args.media_port {
+        spec.vnc.media_port = port;
+    }
+    if args.apple_420 {
+        spec.vnc.apple_420 = true;
+    }
+    if args.apple_hdr {
+        spec.vnc.apple_hdr = true;
+    }
+    if let Some(addr) = args.rdp_listen {
+        spec.rdp.listen = addr;
+    }
+    if args.rdp_444 {
+        spec.rdp.rdp_444 = true;
+    }
+    if args.rdp_software {
+        spec.rdp.software = true;
+    }
+    if let Some(cmd) = &args.cmdline {
+        spec.cmdline = cmd.clone();
+    }
+    Ok(spec)
+}
+
+fn spawn_detached_supervisor(
+    workspace: &Path,
+    session_dir: &Path,
+    spec: &SessionSpec,
+) -> Result<()> {
+    if let Some(pid) = probe_locked_supervisor_pid(session_dir)? {
+        bail!("session {:?} is already running (pid {pid})", spec.name);
+    }
+    ensure_private_dir(session_dir)?;
+    spec.save(&session_dir.join("session.conf"))?;
+
+    let mut fds = [0i32; 2];
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } < 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    unsafe {
+        libc::fcntl(fds[0], libc::F_SETFD, libc::FD_CLOEXEC);
+    }
+    let read_fd = unsafe { OwnedFd::from_raw_fd(fds[0]) };
+    let write_raw = fds[1];
+
+    let boot_log = session_dir.join("supervisor-boot.log");
+    let log_file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open(&boot_log)?;
+    let log_err = log_file.try_clone()?;
+
+    let exe = env::current_exe().context("resolving current vvv executable")?;
+    let mut cmd = StdCommand::new(exe);
+    cmd.current_dir(workspace)
+        .arg("__supervise")
+        .arg("--session")
+        .arg(&spec.name)
+        .arg("--ready-fd")
+        .arg(write_raw.to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(log_file))
+        .stderr(Stdio::from(log_err));
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = cmd.spawn().context("spawning detached vvv supervisor")?;
+    unsafe {
+        libc::close(write_raw);
+    }
+
+    let mut reader = BufReader::new(File::from(read_fd));
+    let mut buf = String::new();
+    reader.read_line(&mut buf)?;
+    if !buf.contains("READY") {
+        let status = child.wait().ok();
+        let err_text = fs::read_to_string(&boot_log).unwrap_or_default();
+        bail!(
+            "detached session {:?} failed to start (status={status:?}): {}",
+            spec.name,
+            err_text.trim()
+        );
+    }
+    println!(
+        "Started session {:?} (supervisor pid {})",
+        spec.name,
+        child.id()
+    );
+    if let Ok(rep) = send_control(session_dir, &ControlCommand::Status, Duration::from_secs(2)) {
+        for line in rep.lines {
+            println!("  {line}");
+        }
+    }
     Ok(())
 }
 
-fn workspace() -> Result<PathBuf, Box<dyn Error>> {
-    if let Some(path) = env::var_os("VVV_ROOT") {
-        return Ok(fs::canonicalize(path)?);
+fn stop_one_session(session_dir: &Path, name: &str, timeout: u64) -> Result<bool> {
+    if probe_locked_supervisor_pid(session_dir)?.is_none() {
+        return Ok(false);
     }
-    for start in [env::current_exe()?, env::current_dir()?] {
-        for dir in start.ancestors() {
-            if dir.join("guest/start-session.sh").is_file()
-                && dir.join("crates/combined/Cargo.toml").is_file()
-            {
-                return Ok(dir.to_owned());
-            }
-        }
-    }
-    Err("cannot find workspace; set VVV_ROOT".into())
+    let reply = send_control(
+        session_dir,
+        &ControlCommand::Stop {
+            timeout_secs: timeout,
+        },
+        Duration::from_secs(timeout.saturating_add(15)),
+    )?;
+    ensure!(reply.ok, "stopping {name}: {}", reply.lines.join("\n"));
+    Ok(true)
 }
 
-fn main() -> Result<(), Box<dyn Error>> {
-    let mut args = env::args().skip(1);
-    let action = args.next().unwrap_or_else(|| "--help".into());
-    if matches!(action.as_str(), "-h" | "--help" | "help") {
-        println!("{USAGE}");
+fn tail_file(path: &Path, last_lines: usize, follow: bool) -> Result<()> {
+    let raw = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let content = String::from_utf8_lossy(&raw);
+    let all: Vec<&str> = content.lines().collect();
+    let start = all.len().saturating_sub(last_lines);
+    for line in &all[start..] {
+        println!("{line}");
+    }
+    if !follow {
         return Ok(());
     }
-    let mut protocol = None;
-    let mut session = None;
-    let mut dev = false;
-    let mut shm = false;
-    let mut no_net = false;
-    let mut tcp_ports: Option<String> = None;
-    let mut udp_ports: Option<String> = None;
-    let mut stop_target = None;
-    let mut stop_timeout = Duration::from_secs(DEFAULT_STOP_TIMEOUT_SECS);
-    let (mut kernel, mut disk, mut initrd, mut example) = (None, None, None, None);
-    let mut options = Vec::new();
-    while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--protocol" if action == "serve" => {
-                protocol = Some(args.next().ok_or("missing protocol")?)
-            }
-            "--kernel" if action == "guest" => {
-                kernel = Some(PathBuf::from(args.next().ok_or("missing kernel path")?))
-            }
-            "--disk" if action == "guest" => {
-                disk = Some(PathBuf::from(args.next().ok_or("missing disk path")?))
-            }
-            "--initrd" if action == "guest" => {
-                initrd = Some(PathBuf::from(args.next().ok_or("missing initrd path")?))
-            }
-            "--example" if action == "guest" => {
-                example = Some(args.next().ok_or("missing example name")?)
-            }
-            "--session" => session = Some(args.next().ok_or("missing session name")?),
-            "--shm" if matches!(action.as_str(), "serve" | "guest") => shm = true,
-            "--no-net" if action == "guest" => no_net = true,
-            "--tcp-ports" if action == "guest" => {
-                tcp_ports = Some(args.next().ok_or("missing TCP port forwarding spec")?)
-            }
-            "--udp-ports" if action == "guest" => {
-                udp_ports = Some(args.next().ok_or("missing UDP port forwarding spec")?)
-            }
-            "--guest" if action == "stop" => set_stop_target(&mut stop_target, StopTarget::Guest)?,
-            "--receiver" if action == "stop" => {
-                set_stop_target(&mut stop_target, StopTarget::Receiver)?
-            }
-            "--all" if action == "stop" => set_stop_target(&mut stop_target, StopTarget::All)?,
-            "--timeout" if action == "stop" => {
-                let secs: u64 = args
-                    .next()
-                    .ok_or("missing timeout in seconds")?
-                    .parse()?;
-                stop_timeout = Duration::from_secs(secs);
-            }
-            "--max-fps" if action == "serve" => {
-                let fps = args
-                    .next()
-                    .ok_or("missing maximum refresh rate in Hz")?
-                    .parse::<u32>()?;
-                if !(24..=120).contains(&fps) {
-                    return Err("max fps must be between 24 and 120".into());
-                }
-                options.extend([arg, fps.to_string()]);
-            }
-            "--dev-login" if action == "serve" => dev = true,
-            "--" => {
-                options.extend(args);
-                break;
-            }
-            _ => return Err(format!("unexpected option {arg}\n{USAGE}").into()),
+    let mut file = File::open(path)?;
+    let mut pos = file.seek(SeekFrom::End(0))?;
+    let mut buf = Vec::new();
+    loop {
+        file.seek(SeekFrom::Start(pos))?;
+        buf.clear();
+        let n = file.read_to_end(&mut buf)?;
+        if n > 0 {
+            print!("{}", String::from_utf8_lossy(&buf));
+            pos += n as u64;
+        } else {
+            thread::sleep(Duration::from_millis(100));
         }
     }
-    let name = session.ok_or("specify --session NAME")?;
-    if name.is_empty()
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-    {
-        return Err("session names accept letters, digits, hyphens and underscores".into());
-    }
-    let root = workspace()?;
-    let state = root.join(".local/sessions").join(&name);
-    let receiver = root.join("target/release/vvv-combined");
-    let mut receiver_lock: Option<File> = None;
-    let mut cmd = match (action.as_str(), protocol.as_deref()) {
-        ("stop", None) if options.is_empty() => {
-            return stop_session(
-                &state,
-                &name,
-                stop_target.unwrap_or(StopTarget::All),
-                stop_timeout,
-            );
+}
+
+fn print_ps_table(rows: &[vvv_vmm::SessionSummary]) {
+    let headers = ["NAME", "STATE", "PROFILE", "UPTIME", "VNC", "RDP", "PORTS"];
+    let mut widths = headers.map(str::len);
+    for r in rows {
+        let cols = [
+            r.name.as_str(),
+            r.state.as_str(),
+            r.profile.as_str(),
+            r.uptime.as_str(),
+            r.vnc.as_str(),
+            r.rdp.as_str(),
+            r.ports.as_str(),
+        ];
+        for (w, c) in widths.iter_mut().zip(cols) {
+            *w = (*w).max(c.len());
         }
-        ("guest", None) if options.is_empty() => {
-            ensure_state_dir(&state)?;
-            let mut cmd = match (example.as_deref(), kernel, disk, initrd) {
-                (None, Some(kernel), Some(disk), initrd) => vvv::GuestConfig {
-                    kernel,
-                    disk,
-                    initrd,
-                }
-                .command(&root, &state)?,
-                (Some(profile @ ("kde" | "debian" | "macos")), None, None, None) => {
-                    let mut cmd = Command::new(root.join("guest/start-session.sh"));
-                    cmd.arg(&state)
-                        .env("VVV_EXAMPLE", profile)
-                        .env_remove("VVV_GUEST_DISK")
-                        .env_remove("VVV_GUEST_KERNEL");
-                    cmd
-                }
-                (None, None, None, None) if state.join("kde.img").is_file() => {
-                    let mut cmd = Command::new(root.join("guest/start-session.sh"));
-                    cmd.arg(&state)
-                        .env("VVV_EXAMPLE", "kde")
-                        .env_remove("VVV_GUEST_DISK")
-                        .env_remove("VVV_GUEST_KERNEL");
-                    cmd
-                }
-                (None, None, None, None) if state.join("debian.img").is_file() => {
-                    let mut cmd = Command::new(root.join("guest/start-session.sh"));
-                    cmd.arg(&state)
-                        .env("VVV_EXAMPLE", "debian")
-                        .env_remove("VVV_GUEST_DISK")
-                        .env_remove("VVV_GUEST_KERNEL");
-                    cmd
-                }
-                (None, None, None, None) if state.join("macos-host.img").is_file() => {
-                    let mut cmd = Command::new(root.join("guest/start-session.sh"));
-                    cmd.arg(&state)
-                        .env("VVV_EXAMPLE", "macos")
-                        .env_remove("VVV_GUEST_DISK")
-                        .env_remove("VVV_GUEST_KERNEL");
-                    cmd
-                }
-                _ => {
-                    return Err(
-                        "supply --kernel and --disk (optional --initrd), or --example kde|debian|macos"
-                            .into(),
-                    );
-                }
-            };
-            if no_net && (tcp_ports.is_some() || udp_ports.is_some()) {
-                return Err("--no-net cannot be combined with --tcp-ports or --udp-ports".into());
-            }
-            if shm {
-                cmd.env("VVV_BRIDGE_SHM", "1");
-            }
-            if no_net {
-                cmd.env("VVV_NET", "0");
+    }
+    println!(
+        "{:<w0$}  {:<w1$}  {:<w2$}  {:<w3$}  {:<w4$}  {:<w5$}  {}",
+        headers[0],
+        headers[1],
+        headers[2],
+        headers[3],
+        headers[4],
+        headers[5],
+        headers[6],
+        w0 = widths[0],
+        w1 = widths[1],
+        w2 = widths[2],
+        w3 = widths[3],
+        w4 = widths[4],
+        w5 = widths[5],
+    );
+    for r in rows {
+        println!(
+            "{:<w0$}  {:<w1$}  {:<w2$}  {:<w3$}  {:<w4$}  {:<w5$}  {}",
+            r.name,
+            r.state,
+            r.profile,
+            r.uptime,
+            r.vnc,
+            r.rdp,
+            r.ports,
+            w0 = widths[0],
+            w1 = widths[1],
+            w2 = widths[2],
+            w3 = widths[3],
+            w4 = widths[4],
+            w5 = widths[5],
+        );
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+        )
+        .init();
+
+    let cli = Cli::parse();
+    let workspace = find_workspace()?;
+
+    match cli.command {
+        Commands::Up(args) => {
+            let session_dir = session_dir_for(&workspace, &args.session)?;
+            let spec = build_session_spec(&session_dir, &args)?;
+            if args.detach {
+                spawn_detached_supervisor(&workspace, &session_dir, &spec)
             } else {
-                if let Some(spec) = tcp_ports {
-                    cmd.env("VVV_NET", "1").env("VVV_NET_TCP_PORTS", spec);
-                }
-                if let Some(spec) = udp_ports {
-                    cmd.env("VVV_NET", "1").env("VVV_NET_UDP_PORTS", spec);
-                }
+                run_supervisor(&workspace, &session_dir, spec, true, None).await
             }
-            cmd
         }
-        ("serve", Some(mode @ ("rdp" | "apple" | "both"))) => {
-            if !receiver.is_file() {
-                return Err("missing combined receiver; run ./build.sh".into());
-            }
-            ensure_state_dir(&state)?;
-            let busy = format!("Receiver already running in {}", state.display());
-            receiver_lock = Some(acquire_pid_lock(&state.join("receiver.lock"), &busy)?);
-            let mut cmd = Command::new(receiver);
-            cmd.arg("--protocol")
-                .arg(mode)
-                .arg("--socket")
-                .arg(state.join("streamer.sock"));
-            if mode == "rdp"
-                && !options
-                    .iter()
-                    .any(|arg| arg == "--listen" || arg.starts_with("--listen="))
-            {
-                cmd.args(["--listen", "0.0.0.0:5990"]);
-            }
-            if mode != "rdp" {
-                if dev {
-                    cmd.arg("--dev-login");
-                } else {
-                    cmd.arg("--srp-file").arg(state.join("verifier"));
-                }
-            }
-            if shm {
-                cmd.arg("--shm");
-            }
-            cmd
+        Commands::InternalSupervise { session, ready_fd } => {
+            let notify = ready_fd.map(|raw| unsafe {
+                libc::fcntl(raw, libc::F_SETFD, libc::FD_CLOEXEC);
+                OwnedFd::from_raw_fd(raw)
+            });
+            let session_dir = session_dir_for(&workspace, &session)?;
+            let spec = SessionSpec::load(&session_dir.join("session.conf"))?;
+            run_supervisor(&workspace, &session_dir, spec, false, notify).await
         }
-        ("set-password", None) => {
-            ensure_state_dir(&state)?;
-            let mut cmd = Command::new(receiver);
+        Commands::Ps { running } => {
+            let mut sessions = list_sessions(&workspace)?;
+            if running {
+                sessions.retain(|s| s.running);
+            }
+            if sessions.is_empty() {
+                println!(
+                    "No sessions found in {}",
+                    workspace.join(".local/sessions").display()
+                );
+                return Ok(());
+            }
+            print_ps_table(&sessions);
+            Ok(())
+        }
+        Commands::Status { session } => {
+            let session_dir = session_dir_for(&workspace, &session)?;
+            let Some(sup_pid) = probe_locked_supervisor_pid(&session_dir)? else {
+                println!("session {session}: stopped");
+                return Ok(());
+            };
+            println!("supervisor_pid={sup_pid} dir={}", session_dir.display());
+            let reply = send_control(
+                &session_dir,
+                &ControlCommand::Status,
+                Duration::from_secs(3),
+            )?;
+            ensure!(reply.ok, "{}", reply.lines.join("\n"));
+            for line in reply.lines {
+                println!("{line}");
+            }
+            Ok(())
+        }
+        Commands::Logs(args) => {
+            let session_dir = session_dir_for(&workspace, &args.session)?;
+            let comp = args
+                .component
+                .or(args.component_flag)
+                .unwrap_or(LogComponent::Session);
+            let log_path = session_dir.join("logs").join(comp.filename());
+            tail_file(&log_path, args.lines, args.follow)
+        }
+        Commands::Console {
+            session,
+            follow,
+            lines,
+        } => {
+            let session_dir = session_dir_for(&workspace, &session)?;
+            let log_path = session_dir.join("logs/vm.log");
+            tail_file(&log_path, lines, follow)
+        }
+        Commands::Streamer {
+            session,
+            action,
+            target,
+        } => {
+            let session_dir = session_dir_for(&workspace, &session)?;
+            let reply = send_control(
+                &session_dir,
+                &ControlCommand::Streamer { action, target },
+                Duration::from_secs(10),
+            )?;
+            ensure!(reply.ok, "{}", reply.lines.join("\n"));
+            for line in reply.lines {
+                println!("{line}");
+            }
+            Ok(())
+        }
+        Commands::Ssh { target, ssh_args } => {
+            let (user_opt, session) = match target.split_once('@') {
+                Some((u, s)) if !u.is_empty() => (Some(u), s),
+                _ => (None, target.as_str()),
+            };
+            let session_dir = session_dir_for(&workspace, session)?;
+            ensure!(
+                probe_locked_supervisor_pid(&session_dir)?.is_some(),
+                "session {session:?} is not running"
+            );
+            let spec = SessionSpec::load(&session_dir.join("session.conf"))?;
+            let (host, port) = find_ssh_endpoint(&spec).with_context(|| {
+                format!(
+                    "session {session:?} has no TCP port forwarded to guest :22 (start with `-p 2222:22`)"
+                )
+            })?;
+            let dest = match user_opt {
+                Some(u) => format!("{u}@{host}"),
+                None => host,
+            };
+            let err = StdCommand::new("ssh")
+                .arg("-p")
+                .arg(port.to_string())
+                .arg(dest)
+                .args(ssh_args)
+                .exec();
+            Err(err.into())
+        }
+        Commands::SetPassword {
+            session,
+            user,
+            password_file,
+            iterations,
+        } => {
+            let session_dir = session_dir_for(&workspace, &session)?;
+            ensure_private_dir(&session_dir)?;
+            let vnc_bin = find_vnc(&workspace)?;
+            let mut cmd = StdCommand::new(vnc_bin);
             cmd.arg("set-password")
                 .arg("--srp-file")
-                .arg(state.join("verifier"));
-            cmd
-        }
-        _ => return Err(USAGE.into()),
-    };
-    if let Some(lock) = receiver_lock {
-        clear_cloexec(&lock)?;
-        std::mem::forget(lock);
-    }
-    let error = cmd.current_dir(root).args(options).exec();
-    Err(error.into())
-}
-
-fn ensure_state_dir(state: &Path) -> io::Result<()> {
-    DirBuilder::new().recursive(true).mode(0o700).create(state)
-}
-
-fn acquire_pid_lock(lock_path: &Path, busy_message: &str) -> Result<File, Box<dyn Error>> {
-    let mut file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(lock_path)?;
-    match file.try_lock() {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => return Err(busy_message.into()),
-        Err(TryLockError::Error(err)) => return Err(err.into()),
-    }
-    file.set_len(0)?;
-    file.seek(SeekFrom::Start(0))?;
-    writeln!(file, "{}", std::process::id())?;
-    file.flush()?;
-    Ok(file)
-}
-
-fn clear_cloexec(file: &File) -> io::Result<()> {
-    if unsafe { fcntl(file.as_raw_fd(), F_SETFD, 0) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-struct PendingStop {
-    label: &'static str,
-    lock_path: PathBuf,
-    file: File,
-    pid: i32,
-}
-
-fn read_locked_pid_with_retry(file: &File, lock_path: &Path) -> Result<Option<i32>, Box<dyn Error>> {
-    for attempt in 0..10 {
-        let raw = fs::read_to_string(lock_path)?;
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() {
-            let pid = trimmed.parse::<i32>().map_err(|_| {
-                format!("invalid PID in locked {}: {:?}", lock_path.display(), trimmed)
-            })?;
-            if pid <= 1 {
-                return Err(format!(
-                    "invalid PID {pid} in locked {}",
-                    lock_path.display()
-                )
-                .into());
+                .arg(session_dir.join("verifier"));
+            if let Some(u) = user {
+                cmd.arg("--user").arg(u);
             }
-            return Ok(Some(pid));
-        }
-        match file.try_lock() {
-            Ok(()) => {
-                let _ = file.unlock();
-                return Ok(None);
+            if let Some(pf) = password_file {
+                cmd.arg("--password-file").arg(pf);
             }
-            Err(TryLockError::WouldBlock) => {}
-            Err(TryLockError::Error(err)) => return Err(err.into()),
-        }
-        if attempt < 9 {
-            thread::sleep(Duration::from_millis(20));
-        }
-    }
-    Err(format!(
-        "{} is locked without a PID; stop it manually",
-        lock_path.display()
-    )
-    .into())
-}
-
-fn probe_and_signal(
-    lock_path: &Path,
-    label: &'static str,
-) -> Result<Option<PendingStop>, Box<dyn Error>> {
-    let file = match OpenOptions::new().read(true).open(lock_path) {
-        Ok(file) => file,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(err.into()),
-    };
-    match file.try_lock() {
-        Ok(()) => {
-            let _ = file.unlock();
-            return Ok(None);
-        }
-        Err(TryLockError::WouldBlock) => {}
-        Err(TryLockError::Error(err)) => return Err(err.into()),
-    }
-    let Some(pid) = read_locked_pid_with_retry(&file, lock_path)? else {
-        return Ok(None);
-    };
-    let rc = unsafe { kill(pid, SIGTERM) };
-    if rc < 0 {
-        let err = io::Error::last_os_error();
-        if err.raw_os_error() != Some(ESRCH) {
-            return Err(format!("failed to signal {label} (pid {pid}): {err}").into());
-        }
-        match file.try_lock() {
-            Ok(()) => {
-                let _ = file.unlock();
-                return Ok(None);
+            if let Some(it) = iterations {
+                cmd.arg("--iterations").arg(it.to_string());
             }
-            Err(TryLockError::WouldBlock) => {}
-            Err(TryLockError::Error(err)) => return Err(err.into()),
+            let status = cmd.status().context("running vvv-vnc set-password")?;
+            if !status.success() {
+                bail!("set-password failed with {status}");
+            }
+            Ok(())
         }
-    }
-    Ok(Some(PendingStop {
-        label,
-        lock_path: lock_path.to_path_buf(),
-        file,
-        pid,
-    }))
-}
-
-fn wait_for_stops(
-    mut pending: Vec<PendingStop>,
-    timeout: Duration,
-) -> Result<Vec<(&'static str, i32)>, Box<dyn Error>> {
-    let mut stopped = Vec::with_capacity(pending.len());
-    let deadline = Instant::now() + timeout;
-    loop {
-        let mut next = Vec::with_capacity(pending.len());
-        for entry in pending {
-            match entry.file.try_lock() {
-                Ok(()) => {
-                    let _ = entry.file.unlock();
-                    stopped.push((entry.label, entry.pid));
+        Commands::Stop { sessions, timeout } => {
+            for session in sessions {
+                let session_dir = session_dir_for(&workspace, &session)?;
+                if stop_one_session(&session_dir, &session, timeout)? {
+                    println!("stopped {session}");
+                } else {
+                    println!("{session}: not running");
                 }
-                Err(TryLockError::WouldBlock) => next.push(entry),
-                Err(TryLockError::Error(err)) => return Err(err.into()),
             }
+            Ok(())
         }
-        pending = next;
-        if pending.is_empty() {
-            return Ok(stopped);
+        Commands::Restart { sessions, timeout } => {
+            for session in sessions {
+                let session_dir = session_dir_for(&workspace, &session)?;
+                let conf = session_dir.join("session.conf");
+                let spec = SessionSpec::load(&conf).with_context(|| {
+                    format!(
+                        "session {session:?} has no saved configuration; run `vvv up {session} ...` first"
+                    )
+                })?;
+                if stop_one_session(&session_dir, &session, timeout)? {
+                    println!("stopped {session}");
+                }
+                spawn_detached_supervisor(&workspace, &session_dir, &spec)?;
+            }
+            Ok(())
         }
-        let now = Instant::now();
-        if now >= deadline {
-            let details: Vec<String> = pending
-                .into_iter()
-                .map(|p| format!("{} (pid {}, lock {})", p.label, p.pid, p.lock_path.display()))
-                .collect();
-            return Err(format!(
-                "timed out after {}s waiting for {}",
-                timeout.as_secs(),
-                details.join(", ")
-            )
-            .into());
+        Commands::Rm {
+            sessions,
+            force,
+            timeout,
+        } => {
+            for session in sessions {
+                let session_dir = session_dir_for(&workspace, &session)?;
+                if force && stop_one_session(&session_dir, &session, timeout)? {
+                    println!("stopped {session}");
+                }
+                remove_session(&session_dir)?;
+                println!("removed {session}");
+            }
+            Ok(())
         }
-        thread::sleep((deadline - now).min(Duration::from_millis(50)));
     }
-}
-
-fn stop_session(
-    state: &Path,
-    name: &str,
-    target: StopTarget,
-    timeout: Duration,
-) -> Result<(), Box<dyn Error>> {
-    let mut pending = Vec::new();
-    if matches!(target, StopTarget::Guest | StopTarget::All)
-        && let Some(entry) = probe_and_signal(&state.join("guest.lock"), "guest")?
-    {
-        pending.push(entry);
-    }
-    if matches!(target, StopTarget::Receiver | StopTarget::All)
-        && let Some(entry) = probe_and_signal(&state.join("receiver.lock"), "receiver")?
-    {
-        pending.push(entry);
-    }
-    if pending.is_empty() {
-        println!("session {name}: not running");
-        return Ok(());
-    }
-    for (label, pid) in wait_for_stops(pending, timeout)? {
-        println!("stopped {label} (pid {pid})");
-    }
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    struct TempDir(PathBuf);
-
-    impl TempDir {
-        fn new(label: &str) -> Self {
-            static SEQ: AtomicUsize = AtomicUsize::new(0);
-            let n = SEQ.fetch_add(1, Ordering::Relaxed);
-            let dir = env::temp_dir().join(format!("vvv-test-{label}-{}-{n}", std::process::id()));
-            fs::create_dir_all(&dir).unwrap();
-            Self(dir)
-        }
-    }
-
-    impl Drop for TempDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
 
     #[test]
-    fn acquire_pid_lock_writes_pid_and_preserves_on_contention() {
-        let dir = TempDir::new("lock");
-        let lock_path = dir.0.join("receiver.lock");
-        let first = acquire_pid_lock(&lock_path, "busy").unwrap();
-        let expected = format!("{}\n", std::process::id());
-        assert_eq!(fs::read_to_string(&lock_path).unwrap(), expected);
-
-        let err = acquire_pid_lock(&lock_path, "already running").unwrap_err();
-        assert_eq!(err.to_string(), "already running");
-        assert_eq!(fs::read_to_string(&lock_path).unwrap(), expected);
-
-        first.unlock().unwrap();
-        drop(first);
-        let second = acquire_pid_lock(&lock_path, "busy").unwrap();
-        assert_eq!(fs::read_to_string(&lock_path).unwrap(), expected);
-        second.unlock().unwrap();
-        drop(second);
-    }
-
-    #[test]
-    fn probe_and_signal_handles_missing_unlocked_and_invalid_pids() {
-        let dir = TempDir::new("probe");
-        assert!(
-            probe_and_signal(&dir.0.join("missing.lock"), "guest")
-                .unwrap()
-                .is_none()
-        );
-
-        let stale = dir.0.join("stale.lock");
-        fs::write(&stale, "999999\n").unwrap();
-        assert!(probe_and_signal(&stale, "guest").unwrap().is_none());
-
-        let zero_lock = dir.0.join("zero.lock");
-        let mut held = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&zero_lock)
-            .unwrap();
-        held.try_lock().unwrap();
-        writeln!(held, "0").unwrap();
-        held.flush().unwrap();
-        let err = match probe_and_signal(&zero_lock, "guest") {
-            Ok(_) => panic!("expected invalid PID error"),
-            Err(err) => err,
+    fn positional_cli_publish_bind_and_mem_suffix_work() -> Result<()> {
+        let cli = Cli::try_parse_from([
+            "vvv",
+            "up",
+            "demo",
+            "-P",
+            "kde",
+            "--dev-login",
+            "-m",
+            "20G",
+            "-c",
+            "6",
+            "--bind",
+            "::",
+            "-p",
+            "2222:22",
+            "-p",
+            "127.0.0.1:8080:80/tcp",
+            "-p",
+            "5353:53/udp",
+            "--max-fps",
+            "90",
+            "-d",
+        ])?;
+        let Commands::Up(args) = cli.command else {
+            panic!("expected Up");
         };
-        assert!(err.to_string().contains("invalid PID 0"), "got: {err}");
-        drop(held);
+        let dir = env::temp_dir().join(format!("vvv-cli-test-{}", std::process::id()));
+        let spec = build_session_spec(&dir, &args)?;
+        assert_eq!(spec.profile, Some(ProfileKind::Kde));
+        assert_eq!(spec.mem_mib, 20 * 1024);
+        assert_eq!(spec.cpus, 6);
+        assert_eq!(spec.vnc.listen, "[::]:5990".parse().unwrap());
+        assert_eq!(spec.rdp.listen, "[::]:3389".parse().unwrap());
+        assert_eq!(
+            spec.net.tcp_ports.as_deref(),
+            Some("2222:22,127.0.0.1/8080:80")
+        );
+        assert_eq!(spec.net.udp_ports.as_deref(), Some("5353:53"));
+        assert_eq!(
+            find_ssh_endpoint(&spec),
+            Some(("127.0.0.1".to_owned(), 2222))
+        );
+        Ok(())
     }
 
     #[test]
-    fn stop_session_stops_bash_locked_child_and_reports_stopped() {
-        let dir = TempDir::new("stop");
-        let state = dir.0.join("demo");
-        fs::create_dir_all(&state).unwrap();
-        let lock_path = state.join("guest.lock");
-
-        let mut child = Command::new("bash")
-            .arg("-c")
-            .arg(
-                "exec 9<>\"$1\"; flock -n 9 || exit 2; truncate -s 0 \"$1\"; printf '%d\\n' \"$$\" >&9; exec sleep 30",
-            )
-            .arg("_")
-            .arg(&lock_path)
-            .spawn()
-            .unwrap();
-
-        let probe = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&lock_path)
-            .unwrap();
-        let wait_start = Instant::now();
-        loop {
-            match probe.try_lock() {
-                Ok(()) => probe.unlock().unwrap(),
-                Err(TryLockError::WouldBlock) => break,
-                Err(TryLockError::Error(err)) => panic!("unexpected lock error: {err}"),
+    fn streamer_logs_stop_rm_and_ssh_parse_positionally() -> Result<()> {
+        let s1 = Cli::try_parse_from(["vvv", "streamer", "debian-gnome"])?;
+        assert!(matches!(
+            s1.command,
+            Commands::Streamer {
+                action: StreamerAction::Status,
+                target: None,
+                ..
             }
-            assert!(
-                child.try_wait().unwrap().is_none(),
-                "child exited unexpectedly before holding lock"
-            );
-            assert!(wait_start.elapsed() < Duration::from_secs(5));
-            thread::sleep(Duration::from_millis(10));
+        ));
+
+        let s2 = Cli::try_parse_from(["vvv", "streamer", "debian-gnome", "restart", "rdp"])?;
+        assert!(matches!(
+            s2.command,
+            Commands::Streamer {
+                action: StreamerAction::Restart,
+                target: Some(StreamerName::Rdp),
+                ..
+            }
+        ));
+
+        let l1 = Cli::try_parse_from(["vvv", "logs", "-f", "debian-gnome", "vnc"])?;
+        if let Commands::Logs(a) = l1.command {
+            assert_eq!(a.session, "debian-gnome");
+            assert_eq!(a.component, Some(LogComponent::Vnc));
+            assert!(a.follow);
+        } else {
+            panic!("expected Logs");
         }
-        drop(probe);
 
-        stop_session(&state, "demo", StopTarget::Guest, Duration::from_secs(5)).unwrap();
-        let status = child.wait().unwrap();
-        assert!(!status.success());
+        let rm = Cli::try_parse_from(["vvv", "rm", "-f", "s1", "s2"])?;
+        if let Commands::Rm {
+            sessions, force, ..
+        } = rm.command
+        {
+            assert!(force);
+            assert_eq!(sessions, vec!["s1", "s2"]);
+        } else {
+            panic!("expected Rm");
+        }
 
-        // Stopping again is a clean no-op.
-        stop_session(&state, "demo", StopTarget::All, Duration::from_secs(1)).unwrap();
+        let ssh = Cli::try_parse_from(["vvv", "ssh", "root@debian-gnome", "--", "uname", "-a"])?;
+        if let Commands::Ssh { target, ssh_args } = ssh.command {
+            assert_eq!(target, "root@debian-gnome");
+            assert_eq!(ssh_args, vec!["uname", "-a"]);
+        } else {
+            panic!("expected Ssh");
+        }
+        Ok(())
     }
 }
