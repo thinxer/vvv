@@ -130,7 +130,7 @@ enum Commands {
 struct UpArgs {
     /// Session name (letters, digits, `-`, `_`).
     session: String,
-    /// Built-in guest profile (`kde`, `debian`, or `macos`).
+    /// Built-in guest profile (`kde` or `debian`).
     #[arg(short = 'P', long)]
     profile: Option<ProfileKind>,
     /// Custom guest kernel path (when not using `--profile`).
@@ -378,11 +378,9 @@ fn build_session_spec(session_dir: &Path, args: &UpArgs) -> Result<SessionSpec> 
         SessionSpec::for_profile(&args.session, ProfileKind::Kde)
     } else if session_dir.join("debian.img").is_file() {
         SessionSpec::for_profile(&args.session, ProfileKind::Debian)
-    } else if session_dir.join("macos-host.img").is_file() {
-        SessionSpec::for_profile(&args.session, ProfileKind::Macos)
     } else {
         bail!(
-            "new session {:?}: specify `-P kde|debian|macos` or `--kernel PATH --disk PATH`",
+            "new session {:?}: specify `-P kde|debian` or `--kernel PATH --disk PATH`",
             args.session
         );
     };

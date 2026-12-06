@@ -14,14 +14,11 @@ pub const DEFAULT_VNC_MEDIA_PORT: u16 = 5992;
 pub const DEFAULT_RDP_LISTEN: SocketAddr =
     SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 3389));
 pub const DEFAULT_CMDLINE: &str = "console=ttyS0 root=/dev/vda rw";
-pub const MACOS_DEFAULT_CMDLINE: &str =
-    "console=ttyS0 root=/dev/vda rw mem=8G nokaslr log_buf_len=64M";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProfileKind {
     Kde,
     Debian,
-    Macos,
 }
 
 impl ProfileKind {
@@ -29,7 +26,6 @@ impl ProfileKind {
         match self {
             Self::Kde => "kde",
             Self::Debian => "debian",
-            Self::Macos => "macos",
         }
     }
 }
@@ -40,8 +36,7 @@ impl FromStr for ProfileKind {
         match s {
             "kde" => Ok(Self::Kde),
             "debian" => Ok(Self::Debian),
-            "macos" => Ok(Self::Macos),
-            other => bail!("unsupported profile {other:?} (expected kde, debian, or macos)"),
+            other => bail!("unsupported profile {other:?} (expected kde or debian)"),
         }
     }
 }
@@ -187,25 +182,19 @@ pub struct SessionSpec {
 
 impl SessionSpec {
     pub fn for_profile(name: impl Into<String>, profile: ProfileKind) -> Self {
-        let (mem_mib, homogeneous_cpus, cmdline, zink_env) = match profile {
-            ProfileKind::Macos => (24_576, true, MACOS_DEFAULT_CMDLINE.to_owned(), false),
-            ProfileKind::Kde | ProfileKind::Debian => {
-                (16_384, false, DEFAULT_CMDLINE.to_owned(), true)
-            }
-        };
         Self {
             name: name.into(),
             profile: Some(profile),
             cpus: 8,
-            mem_mib,
-            homogeneous_cpus,
+            mem_mib: 16_384,
+            homogeneous_cpus: false,
             cpu_affinity: None,
             kernel: None,
             disk: None,
             initrd: None,
             extra_disks: Vec::new(),
-            cmdline,
-            zink_env,
+            cmdline: DEFAULT_CMDLINE.to_owned(),
+            zink_env: true,
             shm: false,
             audio: true,
             rtc: AutoBool::Auto,

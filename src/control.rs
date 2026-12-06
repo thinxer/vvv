@@ -237,8 +237,6 @@ fn infer_profile_label(session_dir: &Path, spec: Option<&SessionSpec>) -> String
         ProfileKind::Kde.as_str().to_owned()
     } else if session_dir.join("debian.img").is_file() {
         ProfileKind::Debian.as_str().to_owned()
-    } else if session_dir.join("macos-host.img").is_file() {
-        ProfileKind::Macos.as_str().to_owned()
     } else {
         "custom".to_owned()
     }
@@ -289,7 +287,6 @@ fn is_session_dir(dir: &Path, running: bool) -> bool {
         || dir.join("supervisor.lock").is_file()
         || dir.join("kde.img").is_file()
         || dir.join("debian.img").is_file()
-        || dir.join("macos-host.img").is_file()
 }
 
 pub fn list_sessions(workspace: &Path) -> Result<Vec<SessionSummary>> {

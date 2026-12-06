@@ -11,4 +11,3 @@ cargo build --locked -p vvv
 cargo build --locked --release -p vvv-bridge
 cargo build --locked --release -p vvv-vnc
 cargo build --locked --release -p vvv-rdp
-cargo build --locked --release -p vvv-xnu-presenter
