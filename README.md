@@ -38,21 +38,20 @@ Inspect and manage running sessions, boot persistence (`loginctl enable-linger`)
 
 | Cargo package | Integration point |
 | --- | --- |
-| `vvv` / `vvv-vmm` (`crates/vmm`) | `SessionSpec`, pure-Rust `FICLONE` / `copy_file_range` + `cpio` guest provisioner, `systemd --user` (`vvv@.service` + `sd_notify`) unit manager, `run_supervisor`, and `control.sock` client/server managing `crosvm`, `vvv-bridge`, `passt`, `vvv-vnc`, and `vvv-rdp`. |
+| `vvv` (`src/`) | `SessionSpec`, pure-Rust `FICLONE` / `copy_file_range` + `cpio` guest provisioner, `systemd --user` (`vvv@.service` + `sd_notify`) unit manager, `run_supervisor`, and `control.sock` client/server managing `crosvm`, `vvv-bridge`, `passt`, `vvv-vnc`, and `vvv-rdp`. |
 | `vvv-vnc` (`crates/vnc`) | Standalone VNC / Apple Screen Sharing binary and embeddable `serve(VncConfig, shutdown)` service connected directly to `vvv-bridge` (`streamer.sock`). |
-| `vvv-rdp-streamer` (`crates/rdp`, bin `vvv-rdp`) | Standalone RDP binary and embeddable `serve(RdpConfig, shutdown)` service connected directly to `vvv-bridge` (`streamer.sock`). |
+| `vvv-rdp` (`crates/rdp`, bin `vvv-rdp`) | Standalone RDP binary, embeddable `serve(RdpConfig, shutdown)` service connected to `vvv-bridge`, and `start_on` / `start_on_with_tls` / `Receiver` / `RdpEvent` runtime API. |
 | `vvv-bridge-client` (`crates/bridge-client`) | Shared protocol-agnostic `streamer.sock` client, auto-reconnecting capture loop, cursor decoder, `VirtioInput`, `GuestDisplay`, and cross-process seat sync. |
 | `apple-screen-sharing` | `Config` and `serve` provide the RFB server. Attach `HpServer` with your own `ExternalScreen` and `EncoderFactory` for High Performance. |
-| `vvv-apple` and `vvv-nvenc` | `configure_video_modes_with_audio` connects a host framebuffer to standard and NVENC High Performance video. |
+| `vvv-nvenc` | NVENC HEVC strip encoder implementing `apple-screen-sharing`'s `EncoderFactory` / `VideoEncoder`. |
 | `vvv-nvenc-driver` | Shared NVENC API 13 bindings, codec/preset GUIDs, CUDA primary-context retention and safe encoder session helpers for HEVC and H.264. |
 | `rdp-server` (`crates/rdp-server`) | Standalone pure-Rust TLS-only RDP server crate over IronRDP's sans-IO PDU/SVC/DVC/graphics crates with pluggable `SvcServerProcessor`/`DvcServerProcessor` channels. |
-| `vvv-rdp` (`crates/ironrdp`) | `start_on` / `start_on_with_tls`, `Receiver`, and typed `RdpEvent` callbacks embed an RDP endpoint directly on the caller's Tokio runtime. |
 | `vvv-desktop` | Shared frame, cursor, display layout, and takeover geometry types for producers and protocol adapters. |
 | `vvv-session` | `ViewerSeat` coordinates control, resize preferences, observer views and ownership changes locally and across `streamer.sock`. |
-| `vvv-bridge-proto` | Dependency-free wire protocol, client, seat arbitration messages, and shared `Dmabuf`/`VirtioInputEvent` types for `streamer.sock`. |
+| `vvv-bridge-proto` | Dependency-free wire protocol, seat arbitration messages, and shared `Dmabuf`/`VirtioInputEvent` types for `streamer.sock`. |
 | `vvv-bridge` | Session-lifetime `vhost-user-gpu`, `vhost-user-snd`, `vhost-user-rtc`, `virtio-input`, and multi-streamer seat daemon over `streamer.sock`. |
-| `venus-backend` | Minimal `VenusBackend` trait, fence channel, and mapped-backing primitives decoupling `venus-renderer` from `vhost-gpu`. |
-| `vhost-core` | Shared pure-Rust `vhost-user` transport, guest memory mapping, split virtqueues, and POD helpers. |
+| `venus-backend` | Minimal `VenusBackend` trait and fence channel decoupling `venus-renderer` from `vhost-gpu`. |
+| `vhost-core` | Shared pure-Rust `vhost-user` transport, server lifecycle, guest memory mapping, split virtqueues, and POD helpers. |
 | `vhost-gpu` | Embedded `vhost-user-gpu` device server behind `VenusBackend` (plus feature-gated `virgl` fallback). |
 | `vhost-snd` | Pure-Rust `vhost-user-snd` 48 kHz stereo PCM playback device server running on its own bridge worker thread. |
 | `vhost-rtc` | Pure-Rust `vhost-user-rtc` device server exposing smeared UTC wall-clock reads and ARM64 `CNTVCT_EL0` cross-timestamps. |
@@ -69,7 +68,7 @@ Both NVENC encoders configure/reconfigure encoder frame rate (`frameRateNum`, VB
 
 `vvv-vnc` and `vvv-rdp` default to loopback (`127.0.0.1:5990` with UDP `5992`/`5994` for Apple, and `127.0.0.1:3389` for RDP). To test over a trusted LAN, pass `--bind HOST_IP` (e.g. `--bind ::` or `--bind 0.0.0.0`), or override individual listeners with `--vnc-listen HOST_IP:5990` and `--rdp-listen HOST_IP:3389` on `vvv up`. With `--dev-login`, `vvv-vnc` offers SRP (security type 36) with DH (30) fallback using fixed credentials `user` / `pass`. Configure a custom SRP verifier with `vvv set-password NAME --user USER`.
 
-Protocol details are in the [RDP notes](crates/ironrdp/README.md) and [Apple notes](crates/apple/README.md).
+Protocol details are in the [RDP notes](crates/rdp/README.md).
 
 ## License
 
