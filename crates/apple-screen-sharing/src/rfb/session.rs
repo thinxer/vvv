@@ -416,7 +416,7 @@ impl Session {
             auto: None,
             auto_uses_flags: false,
             last_frame_sent: None,
-            target_fps: vvv_desktop::DEFAULT_REFRESH_HZ,
+            target_fps: crate::server::DEFAULT_REFRESH_HZ,
             fb_size,
             cursor_ids: HashMap::new(),
             next_cursor_id: pseudo::FIRST_CURSOR_ID,
@@ -586,9 +586,6 @@ impl Session {
                     None => warn!(len = payload.len(), "SetKeyboardInputSource not decoded"),
                 }
             }
-            ClientMessage::ClientCutText(text) => {
-                debug!(len = text.len(), "ignored ClientCutText");
-            }
             ClientMessage::ViewerInfo(v) => {
                 self.keycode_needs_bit1 = v.app_version[0] > 10;
                 info!(
@@ -615,8 +612,10 @@ impl Session {
                     Ok(req) => {
                         let pref = req.displays.first().and_then(|d| d.preferred());
                         if let Some(m) = pref {
-                            self.target_fps =
-                                vvv_desktop::clamp_refresh_hz(m.refresh_hz, vvv_desktop::MAX_REFRESH_HZ);
+                            self.target_fps = crate::server::clamp_refresh_hz(
+                                m.refresh_hz,
+                                crate::server::MAX_REFRESH_HZ,
+                            );
                         }
                         info!(
                             displays = req.displays.len(),
@@ -664,26 +663,6 @@ impl Session {
                     None => self.send_display_info(self.display_at(self.fb_size)),
                 }
                 self.reoffer_hp(now);
-            }
-            ClientMessage::ClipboardRequest { flags, opaque } => {
-                debug!(flags, opaque, "ignored ViewerClipboardRequest");
-            }
-            ClientMessage::AutoPasteboard { cmd } => {
-                debug!(cmd, "ignored AutoPasteboardCommand");
-            }
-            ClientMessage::ClipboardSend {
-                flags,
-                session,
-                uncompressed_len,
-                data,
-            } => {
-                debug!(
-                    flags,
-                    session,
-                    uncompressed_len,
-                    len = data.len(),
-                    "ignored ViewerClipboardSend"
-                );
             }
             ClientMessage::Ignored { kind, len } => debug!(kind, len, "ignored client message"),
         }

@@ -10,11 +10,11 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use tracing::{debug, info, warn};
 
+use super::AudioSource;
 use super::fdk::{AacEldEncoder, EncoderConfig};
 use super::rtp::{AudioPacketizer, CHANNELS, SAMPLES_PER_FRAME};
 use crate::hp::rtcp::{self, RtcpEvent};
 use crate::hp::srtp::{MASTER_LEN, SrtpContext, is_rtcp};
-use vvv_desktop::AudioHub;
 
 pub struct AudioParams {
     /// Viewer address and its audio port (the port we advertised in the 1010 type-1 message).
@@ -60,11 +60,15 @@ impl AudioSender {
         Self::start_inner(p, bind, None)
     }
 
-    pub fn start_live(p: AudioParams, bind: SocketAddr, hub: AudioHub) -> Result<Self> {
-        Self::start_inner(p, bind, Some(hub))
+    pub fn start_live(p: AudioParams, bind: SocketAddr, source: Arc<dyn AudioSource>) -> Result<Self> {
+        Self::start_inner(p, bind, Some(source))
     }
 
-    fn start_inner(p: AudioParams, bind: SocketAddr, hub: Option<AudioHub>) -> Result<Self> {
+    fn start_inner(
+        p: AudioParams,
+        bind: SocketAddr,
+        source: Option<Arc<dyn AudioSource>>,
+    ) -> Result<Self> {
         let mut bind = bind;
         bind.set_port(p.local_port);
         let sock = UdpSocket::bind(bind)
@@ -76,7 +80,7 @@ impl AudioSender {
         let thread = std::thread::Builder::new()
             .name("hp-audio".into())
             .spawn(move || {
-                if let Err(e) = run(p, sock, &s, hub) {
+                if let Err(e) = run(p, sock, &s, source) {
                     warn!("HP audio stopped, continuing with video only: {e:#}");
                 }
             })?;
@@ -153,7 +157,12 @@ fn wait_for_receiver(
     Ok(false)
 }
 
-fn run(p: AudioParams, sock: UdpSocket, control: &Control, hub: Option<AudioHub>) -> Result<()> {
+fn run(
+    p: AudioParams,
+    sock: UdpSocket,
+    control: &Control,
+    source: Option<Arc<dyn AudioSource>>,
+) -> Result<()> {
     const SILENT_AU: &[u8] = include_bytes!("silent-48k-stereo.eld");
     let stop = &control.stop;
     while !control.activated.load(Ordering::Acquire) {
@@ -175,8 +184,8 @@ fn run(p: AudioParams, sock: UdpSocket, control: &Control, hub: Option<AudioHub>
         return Ok(());
     }
     info!("HP audio readiness wait complete");
-    let mut sub = hub.as_ref().map(AudioHub::subscribe);
-    let mut enc = if hub.is_some() {
+    let mut sub = source.as_deref().map(AudioSource::subscribe);
+    let mut enc = if source.is_some() {
         match AacEldEncoder::new(&EncoderConfig::default()) {
             Ok(enc) => {
                 info!("HP live AAC-ELD audio encoder enabled");
@@ -423,8 +432,20 @@ mod tests {
 
     #[test]
     fn live_sender_falls_back_cleanly_or_encodes_pcm() {
+        struct ConstAudio;
+        struct ConstStream;
+        impl super::super::AudioStream for ConstStream {
+            fn read_frame(&mut self, out: &mut [i16], _: Duration) {
+                out.fill(100);
+            }
+        }
+        impl AudioSource for ConstAudio {
+            fn subscribe(&self) -> Box<dyn super::super::AudioStream> {
+                Box::new(ConstStream)
+            }
+        }
+
         let viewer = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let hub = AudioHub::new();
         let mut sender = AudioSender::start_live(
             AudioParams {
                 peer: viewer.local_addr().unwrap(),
@@ -436,16 +457,10 @@ mod tests {
                 recv_key: [8; MASTER_LEN],
             },
             (std::net::Ipv4Addr::LOCALHOST, 0).into(),
-            hub.clone(),
+            Arc::new(ConstAudio),
         )
         .unwrap();
         sender.activate();
-        let pcm = [100i16; (SAMPLES_PER_FRAME * CHANNELS) as usize];
-        let mut bytes = Vec::with_capacity(pcm.len() * 2);
-        for s in pcm {
-            bytes.extend_from_slice(&s.to_le_bytes());
-        }
-        hub.push_s16le(48_000, 2, &bytes);
         sender.stop();
         assert!(!sender.running());
     }

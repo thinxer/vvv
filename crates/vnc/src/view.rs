@@ -1,11 +1,13 @@
+use crate::video::ScanoutBuffer;
 use anyhow::{Context, Result, ensure};
 use apple_screen_sharing::{
+    capture::Frame as AppleFrame,
     display::apple::DisplayRequest,
+    encode::Rect as AppleRect,
     input::{InputSink, ScrollEvent},
     rfb::{AppliedDisplay, Config, DisplayControl, SessionId},
     server::ExternalScreen,
 };
-use cuda_scanout::buffer::DmabufBuffer;
 use std::sync::{Arc, Mutex, Weak};
 use vvv_bridge_client::{GuestDisplay, Screen, Viewer, ViewerSeat};
 use vvv_desktop::DisplayLayout;
@@ -100,10 +102,6 @@ impl InputSink for AppleInput {
 
     fn set_extent(&mut self, w: u32, h: u32) {
         self.sink.lock().unwrap().set_extent(w, h);
-    }
-
-    fn set_input_source(&mut self, _: &str) -> Result<()> {
-        Ok(())
     }
 
     fn release_all(&mut self) -> Result<()> {
@@ -202,7 +200,7 @@ impl AppleView {
     }
 }
 
-impl ExternalScreen<DmabufBuffer> for AppleView {
+impl ExternalScreen<ScanoutBuffer> for AppleView {
     fn display(&self) -> AppliedDisplay {
         apple_display(&self.state, self.size())
     }
@@ -228,37 +226,58 @@ impl ExternalScreen<DmabufBuffer> for AppleView {
         &self,
         after: u64,
         timeout: std::time::Duration,
-    ) -> Option<vvv_desktop::Frame<DmabufBuffer>> {
-        let mut frame = self.screen.next_frame(after, timeout)?;
+    ) -> Option<AppleFrame<ScanoutBuffer>> {
+        let frame = self.screen.next_frame(after, timeout)?;
         let mut cache = self.cache.lock().unwrap();
-        let Some(canvas_size) =
+        let (buffer, damage) = if let Some(canvas_size) =
             self.canvas((frame.buffer.width as u16, frame.buffer.height as u16))
-        else {
+        {
+            let cursor = self
+                .screen
+                .views
+                .get()
+                .filter(|v| v.borrow().observing_protocol("Apple"))
+                .and_then(|_| self.screen.seat.get())
+                .and_then(|seat| seat.observer_cursor.lock().unwrap().clone());
+            let fitted =
+                match cache.fit_buffer(frame.seq, &frame.buffer, canvas_size, cursor.as_ref()) {
+                    Ok(buffer) => buffer,
+                    Err(e) => {
+                        tracing::warn!("fitting Apple view: {e:#}");
+                        return None;
+                    }
+                };
+            (
+                fitted,
+                vec![AppleRect {
+                    x: 0,
+                    y: 0,
+                    width: canvas_size.0.into(),
+                    height: canvas_size.1.into(),
+                }],
+            )
+        } else {
             cache.clear();
-            return Some(frame);
+            let damage = frame
+                .damage
+                .into_iter()
+                .map(|r| AppleRect {
+                    x: r.x,
+                    y: r.y,
+                    width: r.width,
+                    height: r.height,
+                })
+                .collect();
+            (frame.buffer, damage)
         };
-        let cursor = self
-            .screen
-            .views
-            .get()
-            .filter(|v| v.borrow().observing_protocol("Apple"))
-            .and_then(|_| self.screen.seat.get())
-            .and_then(|seat| seat.observer_cursor.lock().unwrap().clone());
-        frame.buffer =
-            match cache.fit_buffer(frame.seq, &frame.buffer, canvas_size, cursor.as_ref()) {
-                Ok(buffer) => buffer,
-                Err(e) => {
-                    tracing::warn!("fitting Apple view: {e:#}");
-                    return None;
-                }
-            };
-        frame.damage = vec![apple_screen_sharing::encode::Rect {
-            x: 0,
-            y: 0,
-            width: canvas_size.0.into(),
-            height: canvas_size.1.into(),
-        }];
-        Some(frame)
+        Some(AppleFrame {
+            seq: frame.seq,
+            buffer: Arc::new(ScanoutBuffer(buffer)),
+            damage,
+            presented: frame.presented,
+            requested_at: frame.requested_at,
+            ready_at: frame.ready_at,
+        })
     }
 }
 
@@ -266,9 +285,10 @@ impl ExternalScreen<DmabufBuffer> for AppleView {
 mod tests {
     use super::*;
     use anyhow::Result;
-    use apple_screen_sharing::source::CursorImage;
+    use cuda_scanout::buffer::DmabufBuffer;
     use std::time::Duration;
     use vvv_bridge_client::start_view_updates;
+    use vvv_desktop::CursorImage;
 
     #[tokio::test]
     async fn idle_observer_cursor_moves_and_clears_on_handoff() -> Result<()> {

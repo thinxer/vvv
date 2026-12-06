@@ -1,14 +1,24 @@
-use apple_screen_sharing::source::CursorSource;
+use apple_screen_sharing::source::{CursorImage as AppleCursorImage, CursorSource};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 use vvv_bridge_client::{GuestDisplay, Screen};
 use vvv_desktop::CursorImage;
 
+fn to_apple_cursor(c: &CursorImage) -> AppleCursorImage {
+    AppleCursorImage {
+        serial: c.serial,
+        width: c.width,
+        height: c.height,
+        hotspot: c.hotspot,
+        pixels: c.pixels.clone(),
+    }
+}
+
 pub struct GuestCursor {
     screen: Arc<Screen>,
     display: Arc<GuestDisplay>,
     last: Option<(u64, u16)>,
-    current: Option<Arc<CursorImage>>,
+    current: Option<AppleCursorImage>,
 }
 
 impl GuestCursor {
@@ -33,8 +43,7 @@ impl CursorSource for GuestCursor {
             if self.last.take().is_some() || self.current.is_none() {
                 self.current = apple_screen_sharing::source::TestCursor::default()
                     .image()
-                    .cloned()
-                    .map(Arc::new);
+                    .cloned();
             }
             return;
         }
@@ -47,16 +56,16 @@ impl CursorSource for GuestCursor {
         let key = (source.serial, scale);
         if self.last != Some(key) {
             self.current = Some(if scale == 8 {
-                source
+                to_apple_cursor(&source)
             } else {
-                Arc::new(logical_cursor(&source, scale))
+                to_apple_cursor(&logical_cursor(&source, scale))
             });
             self.last = Some(key);
         }
     }
 
-    fn image(&self) -> Option<&CursorImage> {
-        self.current.as_deref()
+    fn image(&self) -> Option<&AppleCursorImage> {
+        self.current.as_ref()
     }
 
     fn position(&self) -> Option<(u16, u16)> {

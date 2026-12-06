@@ -16,7 +16,7 @@ pub use display::{
     MIN_DISPLAY_HEIGHT, MIN_DISPLAY_WIDTH, MIN_REFRESH_HZ, clamp_refresh_hz,
     is_valid_display_size,
 };
-pub use frame::{Frame, FrameBuffer, monotonic_now};
+pub use frame::{Frame, monotonic_now};
 pub use pixels::{CursorImage, Rect};
 
 /// Geometry shared by the takeover button renderer and pointer input handling.

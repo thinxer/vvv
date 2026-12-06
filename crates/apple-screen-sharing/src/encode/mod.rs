@@ -3,7 +3,13 @@
 
 pub const TILE_COUNT: usize = 4;
 
-pub use vvv_desktop::Rect;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
 
 /// Frame of `width x height` split into `TILE_COUNT` strips of `tile_height` coded rows each.
 /// The last strip is padded below the frame when `height` doesn't divide evenly.

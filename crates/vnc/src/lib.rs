@@ -18,7 +18,6 @@ use apple_screen_sharing::{
     },
     server::ExternalScreen,
 };
-use cuda_scanout::buffer::DmabufBuffer;
 use std::sync::Arc;
 use vvv_bridge_client::{
     Capture, GuestDisplay, InputDevice, InputSender, Screen, ViewerSeat, VirtioInput,
@@ -76,7 +75,7 @@ fn configure(
     let (w, h) = screen.size_or_configured();
     let mut cfg = Config::new("vvv", w, h, auth_cfg);
     let apple_state = Arc::new(view::AppleDisplayState::default());
-    let output: Arc<dyn ExternalScreen<DmabufBuffer>> =
+    let output: Arc<dyn ExternalScreen<video::ScanoutBuffer>> =
         Arc::new(view::AppleView::new(screen.clone(), apple_state.clone()));
     video::configure_video_modes(
         &mut cfg,

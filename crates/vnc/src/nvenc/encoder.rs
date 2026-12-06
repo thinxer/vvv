@@ -4,9 +4,9 @@ use super::{
     Chroma, EncodeTimings, EncodedFrame, EncodedTile, EncoderConfig, Primaries, StripPart,
     TileLayout, Transfer, VideoEncoder,
 };
+use crate::video::ScanoutBuffer;
 use anyhow::{Result, bail, ensure};
 use apple_screen_sharing::{capture::Frame, hp::packetizer};
-use cuda_scanout::buffer::DmabufBuffer;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -141,7 +141,7 @@ impl NvencEncoder {
 
     fn encode_frame(
         &mut self,
-        frame: &Frame<DmabufBuffer>,
+        frame: &Frame<ScanoutBuffer>,
         pics: &[TilePic],
         mut meta: EncodedFrame,
     ) -> Result<()> {
@@ -252,7 +252,7 @@ impl NvencEncoder {
 }
 
 impl VideoEncoder for NvencEncoder {
-    type Frame = Frame<DmabufBuffer>;
+    type Frame = Frame<ScanoutBuffer>;
 
     fn layout(&self) -> TileLayout {
         self.layout

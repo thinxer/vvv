@@ -17,6 +17,19 @@ use crate::hp::negotiation::{self, AnswerParams, Offer};
 use crate::rfb::SessionId;
 use crate::rfb::media::{HpBackend, MediaAnswer, MediaPorts, MediaStreamConfig, OutputResize};
 use crate::rfb::session::canonical_ip;
+pub const DEFAULT_REFRESH_HZ: u32 = 60;
+pub const MIN_REFRESH_HZ: u32 = 24;
+pub const MAX_REFRESH_HZ: u32 = 120;
+
+pub fn clamp_refresh_hz(hz: f64, max_hz: u32) -> u32 {
+    let cap = max_hz.clamp(MIN_REFRESH_HZ, MAX_REFRESH_HZ);
+    if !hz.is_finite() || hz <= 0.0 {
+        DEFAULT_REFRESH_HZ.min(cap)
+    } else {
+        (hz.round() as u32).clamp(MIN_REFRESH_HZ, cap)
+    }
+}
+
 /// Guest display and frame source supplied by the host application.
 pub trait ExternalScreen<B: FrameBuffer>: Send + Sync {
     fn size(&self) -> (u16, u16);
@@ -29,7 +42,7 @@ pub trait ExternalScreen<B: FrameBuffer>: Send + Sync {
         }
     }
     fn refresh_hz(&self) -> u32 {
-        vvv_desktop::DEFAULT_REFRESH_HZ
+        DEFAULT_REFRESH_HZ
     }
     fn frame_updates(&self) -> Option<crate::source::FrameUpdates> {
         None
@@ -52,7 +65,7 @@ pub struct HpServer<B: FrameBuffer> {
     hdr_encoder: Option<Arc<dyn EncoderFactory<B>>>,
     bitrate_cap: Option<u64>,
     audio: bool,
-    audio_hub: Option<vvv_desktop::AudioHub>,
+    audio_source: Option<Arc<dyn crate::audio::AudioSource>>,
     media: Mutex<Option<Media>>,
 }
 
@@ -91,8 +104,8 @@ impl<B: FrameBuffer> HpServer<B> {
         self
     }
 
-    pub fn with_audio_hub(mut self, hub: vvv_desktop::AudioHub) -> Self {
-        self.audio_hub = Some(hub);
+    pub fn with_audio_source(mut self, source: Arc<dyn crate::audio::AudioSource>) -> Self {
+        self.audio_source = Some(source);
         self
     }
 
@@ -114,7 +127,7 @@ impl<B: FrameBuffer> HpServer<B> {
             hdr_encoder: None,
             bitrate_cap,
             audio,
-            audio_hub: None,
+            audio_source: None,
             media: Mutex::new(None),
         }
     }
@@ -217,7 +230,7 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
         let fps = self
             .external
             .refresh_hz()
-            .clamp(vvv_desktop::MIN_REFRESH_HZ, vvv_desktop::MAX_REFRESH_HZ);
+            .clamp(MIN_REFRESH_HZ, MAX_REFRESH_HZ);
         info!(
             video_mode = video.mode,
             audio_mode = audio.mode,
@@ -296,8 +309,8 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
                 send_key: a_send,
                 recv_key: a_recv,
             };
-            let sender = if let Some(hub) = &self.audio_hub {
-                crate::audio::sender::AudioSender::start_live(params, bind, hub.clone())
+            let sender = if let Some(source) = &self.audio_source {
+                crate::audio::sender::AudioSender::start_live(params, bind, source.clone())
             } else {
                 crate::audio::sender::AudioSender::start_silent(params, bind)
             };

@@ -246,15 +246,6 @@ impl AacEldEncoder {
         Ok(enc)
     }
 
-    /// AudioSpecificConfig the encoder produced (for comparison with Apple's).
-    pub fn audio_specific_config(&self) -> &[u8] {
-        &self.asc
-    }
-
-    pub fn frame_length(&self) -> u32 {
-        self.frame_length
-    }
-
     /// Encodes one 10 ms frame of interleaved stereo i16 (960 values). Returns an AU once the
     /// encoder's look-ahead is filled (the first few calls return `None`).
     pub fn encode(&mut self, pcm: &[i16]) -> Result<Option<Vec<u8>>> {

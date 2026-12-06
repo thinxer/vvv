@@ -1,19 +1,52 @@
 //! Framebuffer adapter connecting `DmabufBuffer` screens to standard RFB and NVENC High Performance video.
+use crate::nvenc::{Chroma, ColorTags, EncoderConfig, Primaries, Transfer};
 use apple_screen_sharing::{
-    audio::AudioHub,
+    audio::{AudioSource, AudioStream},
+    capture::FrameBuffer,
     rfb::Config,
     server::{ExternalScreen, HpServer},
     source::{self, FrameSource},
 };
 use cuda_scanout::buffer::DmabufBuffer;
-use std::{net::SocketAddr, sync::Arc, time::Duration};
-use crate::nvenc::{Chroma, ColorTags, EncoderConfig, Primaries, Transfer};
+use std::{net::SocketAddr, ops::Deref, sync::Arc, time::Duration};
+use vvv_desktop::{AudioHub, AudioSubscriber};
+
+/// Adapter wrapping [`DmabufBuffer`] to implement [`apple_screen_sharing::capture::FrameBuffer`].
+pub struct ScanoutBuffer(pub Arc<DmabufBuffer>);
+
+impl Deref for ScanoutBuffer {
+    type Target = DmabufBuffer;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl FrameBuffer for ScanoutBuffer {
+    fn size(&self) -> (u32, u32) {
+        (self.0.width, self.0.height)
+    }
+}
+
+struct DesktopAudioSource(AudioHub);
+struct DesktopAudioStream(AudioSubscriber);
+
+impl AudioStream for DesktopAudioStream {
+    fn read_frame(&mut self, out: &mut [i16], timeout: Duration) {
+        self.0.read_frame(out, timeout);
+    }
+}
+
+impl AudioSource for DesktopAudioSource {
+    fn subscribe(&self) -> Box<dyn AudioStream> {
+        Box::new(DesktopAudioStream(self.0.subscribe()))
+    }
+}
 
 /// Attach standard framebuffer reads, High Performance video, and an optional live [`AudioHub`].
 #[allow(clippy::too_many_arguments)]
 pub fn configure_video_modes(
     cfg: &mut Config,
-    output: Arc<dyn ExternalScreen<DmabufBuffer>>,
+    output: Arc<dyn ExternalScreen<ScanoutBuffer>>,
     listen: SocketAddr,
     media_port: u16,
     chroma: Chroma,
@@ -47,7 +80,7 @@ pub fn configure_video_modes(
     });
     let mut hp = HpServer::new(output, listen, media_port, Arc::new(encoder), None, true);
     if let Some(hub) = audio {
-        hp = hp.with_audio_hub(hub);
+        hp = hp.with_audio_source(Arc::new(DesktopAudioSource(hub)));
     }
     if let Some(cfg) = hdr_encoder {
         hp = hp.with_hdr_encoder(Arc::new(cfg));
@@ -57,9 +90,9 @@ pub fn configure_video_modes(
 }
 
 struct Standard {
-    screen: Arc<dyn ExternalScreen<DmabufBuffer>>,
+    screen: Arc<dyn ExternalScreen<ScanoutBuffer>>,
     seq: u64,
-    buffer: Arc<DmabufBuffer>,
+    buffer: Arc<ScanoutBuffer>,
     pixels: std::cell::OnceCell<source::Frame>,
 }
 

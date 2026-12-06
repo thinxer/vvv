@@ -167,9 +167,3 @@ impl DmabufBuffer {
         }))
     }
 }
-
-impl vvv_desktop::FrameBuffer for DmabufBuffer {
-    fn size(&self) -> (u32, u32) {
-        (self.width, self.height)
-    }
-}

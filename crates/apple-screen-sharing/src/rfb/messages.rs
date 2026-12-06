@@ -51,7 +51,6 @@ pub enum ClientMessage {
         x: u16,
         y: u16,
     },
-    ClientCutText(Vec<u8>),
     EncryptedEvent {
         flags: u8,
         block: [u8; 16],
@@ -78,19 +77,6 @@ pub enum ClientMessage {
     /// Msg 26 payload after the u16 size field.
     SetKeyboardInputSource(Vec<u8>),
     ViewerInfo(ViewerInfo),
-    ClipboardRequest {
-        flags: u8,
-        opaque: u32,
-    },
-    AutoPasteboard {
-        cmd: u16,
-    },
-    ClipboardSend {
-        flags: u8,
-        session: u32,
-        uncompressed_len: u32,
-        data: Vec<u8>,
-    },
     Ignored {
         kind: u8,
         len: u64,
@@ -191,7 +177,13 @@ pub fn decode(buf: &[u8]) -> Result<DecodeResult> {
             if buf.len() < total {
                 return Ok(DecodeResult::Incomplete);
             }
-            (ClientMessage::ClientCutText(buf[8..total].to_vec()), total)
+            (
+                ClientMessage::Ignored {
+                    kind: 6,
+                    len: len as u64,
+                },
+                total,
+            )
         }
         9 => {
             if buf.len() < 16 {
@@ -243,13 +235,7 @@ pub fn decode(buf: &[u8]) -> Result<DecodeResult> {
             if buf.len() < 8 {
                 return Ok(DecodeResult::Incomplete);
             }
-            (
-                ClientMessage::ClipboardRequest {
-                    flags: buf[1],
-                    opaque: be_u32(buf, 4),
-                },
-                8,
-            )
+            (ClientMessage::Ignored { kind: 11, len: 7 }, 8)
         }
         18 => {
             if buf.len() < 8 {
@@ -277,12 +263,7 @@ pub fn decode(buf: &[u8]) -> Result<DecodeResult> {
             if buf.len() < 8 {
                 return Ok(DecodeResult::Incomplete);
             }
-            (
-                ClientMessage::AutoPasteboard {
-                    cmd: be_u16(buf, 2),
-                },
-                8,
-            )
+            (ClientMessage::Ignored { kind: 21, len: 7 }, 8)
         }
         28 => {
             if buf.len() < 4 {
@@ -331,7 +312,6 @@ pub fn decode(buf: &[u8]) -> Result<DecodeResult> {
             if buf.len() < 16 {
                 return Ok(DecodeResult::Incomplete);
             }
-            let uncompressed_len = be_u32(buf, 8);
             let len = be_u32(buf, 12) as usize;
             ensure!(len <= MAX_CUT_TEXT, "ClipboardSend length {len} too large");
             let total = 16 + len;
@@ -339,11 +319,9 @@ pub fn decode(buf: &[u8]) -> Result<DecodeResult> {
                 return Ok(DecodeResult::Incomplete);
             }
             (
-                ClientMessage::ClipboardSend {
-                    flags: buf[2],
-                    session: be_u32(buf, 4),
-                    uncompressed_len,
-                    data: buf[16..total].to_vec(),
+                ClientMessage::Ignored {
+                    kind: 31,
+                    len: (15 + len) as u64,
                 },
                 total,
             )
@@ -821,20 +799,13 @@ mod tests {
     #[test]
     fn clipboard_messages() {
         let (m, n) = parse(&[11, 1, 0, 0, 0, 0, 0, 9]);
-        assert!(matches!(
-            m,
-            ClientMessage::ClipboardRequest {
-                flags: 1,
-                opaque: 9
-            }
-        ));
+        assert!(matches!(m, ClientMessage::Ignored { kind: 11, .. }));
         assert_eq!(n, 8);
-        let (m, _) = parse(&[21, 0, 0, 2, 0, 0, 0, 0]);
-        assert!(matches!(m, ClientMessage::AutoPasteboard { cmd: 2 }));
+        let (m, n) = parse(&[21, 0, 0, 2, 0, 0, 0, 0]);
+        assert!(matches!(m, ClientMessage::Ignored { kind: 21, .. }));
+        assert_eq!(n, 8);
         let (m, n) = parse(&[31, 0, 1, 0, 0, 0, 0, 5, 0, 0, 0, 3, 0, 0, 0, 2, 7, 8, 0xaa]);
-        assert!(
-            matches!(m, ClientMessage::ClipboardSend { flags: 1, session: 5, uncompressed_len: 3, ref data } if data == &[7, 8])
-        );
+        assert!(matches!(m, ClientMessage::Ignored { kind: 31, .. }));
         assert_eq!(n, 18);
     }
 

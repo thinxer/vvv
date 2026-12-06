@@ -3,8 +3,8 @@
 mod convert;
 mod encoder;
 
+use crate::video::ScanoutBuffer;
 use apple_screen_sharing::encode::*;
-use cuda_scanout::buffer::DmabufBuffer;
 pub use encoder::NvencEncoder;
 
 /// VUI colour description. The matrix is always BT.709 (the GPU conversion uses it).
@@ -65,13 +65,13 @@ impl Default for EncoderConfig {
     }
 }
 
-impl EncoderFactory<DmabufBuffer> for EncoderConfig {
+impl EncoderFactory<ScanoutBuffer> for EncoderConfig {
     fn open_with_config(
         &self,
         layout: TileLayout,
         fps: u32,
         bitrate_bps: Option<u64>,
-    ) -> anyhow::Result<Encoder<DmabufBuffer>> {
+    ) -> anyhow::Result<Encoder<ScanoutBuffer>> {
         let mut cfg = self.clone();
         cfg.fps = fps.max(1);
         if let Some(bps) = bitrate_bps {

@@ -179,10 +179,6 @@ impl InputSink for GuestInput {
         self.pointer.set_extent(w, h);
     }
 
-    fn set_input_source(&mut self, _: &str) -> Result<()> {
-        Ok(())
-    }
-
     fn release_all(&mut self) -> Result<()> {
         self.wheel = Default::default();
         let actions = self.keyboard.release_all();
@@ -249,7 +245,7 @@ mod tests {
     }
 
     #[test]
-    fn dynamic_xkb_slot_codes_are_filtered_out() {
+    fn unmapped_non_ascii_keysyms_are_ignored() {
         let mut kb = KeyboardEngine::new(Default::default());
         let mut shift = ShiftBridge::default();
         let mut sent = Vec::new();
@@ -259,7 +255,7 @@ mod tests {
                 Ok(())
             })
             .unwrap();
-        assert!(sent.is_empty(), "expected slot code filtered, got {sent:?}");
+        assert!(sent.is_empty(), "expected unmapped keysym ignored, got {sent:?}");
     }
 
     #[test]

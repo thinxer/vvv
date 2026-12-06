@@ -58,7 +58,16 @@ impl FrameSource for BlankFrame {
     }
 }
 
-pub use vvv_desktop::CursorImage;
+/// Cursor pixels are `0xAARRGGBB`, straight (not premultiplied) alpha.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CursorImage {
+    /// Changes whenever the image changes.
+    pub serial: u64,
+    pub width: u16,
+    pub height: u16,
+    pub hotspot: (u16, u16),
+    pub pixels: Vec<u32>,
+}
 
 pub trait CursorSource: Send + Sync {
     fn refresh(&mut self) {}

@@ -5,10 +5,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-/// Storage shared by the host display and its encoder.
-pub trait FrameBuffer: Send + Sync + 'static {
-    fn size(&self) -> (u32, u32);
-}
 pub struct Frame<B> {
     pub seq: u64,
     pub buffer: Arc<B>,

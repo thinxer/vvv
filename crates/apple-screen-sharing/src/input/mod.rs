@@ -27,7 +27,9 @@ pub trait InputSink: Send {
     /// Pointer coordinate space; call when the framebuffer is resized.
     fn set_extent(&mut self, width: u32, height: u32);
     /// Client msg 26. Unknown sources are ignored.
-    fn set_input_source(&mut self, id: &str) -> Result<()>;
+    fn set_input_source(&mut self, _id: &str) -> Result<()> {
+        Ok(())
+    }
     /// Lift every held key and button (disconnect, loss of control).
     fn release_all(&mut self) -> Result<()>;
 }
