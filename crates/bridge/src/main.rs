@@ -1,4 +1,7 @@
+mod audio;
+mod core;
 mod daemon;
+mod virtio;
 
 use std::{
     env,

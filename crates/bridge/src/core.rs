@@ -1,0 +1,853 @@
+//! Sans-IO bridge state machine: scanout/cursor fanout, DMA-BUF replay, and seat arbitration.
+use crate::audio::MAX_AUDIO_QUEUE;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::io;
+use vvv_bridge_proto::{
+    Dmabuf, SeatLayoutWire, SeatMemberWire, SeatProtocol, VirtioInputEvent,
+    input::{EV_KEY, encode_report, iter_events},
+    protocol::{
+        self, DecodeFrame, InputDevice, OutMsg, StreamerCommand, decode_streamer_command,
+    },
+};
+
+pub(crate) const MAX_CONTROL_QUEUE: usize = 256;
+const PROMOTION_TIMEOUT_NS: u64 = 4_000_000_000;
+
+struct LiveDmabuf<F> {
+    info: Dmabuf,
+    fd: F,
+}
+
+#[derive(Clone)]
+enum LiveScanout {
+    Dmabuf {
+        buf_id: u64,
+        timestamp_ns: u64,
+    },
+    Shm {
+        width: u32,
+        height: u32,
+        timestamp_ns: u64,
+        pixels: Vec<u8>,
+    },
+}
+
+#[derive(Clone)]
+enum LiveCursor {
+    Dmabuf {
+        buf_id: u64,
+        x: i32,
+        y: i32,
+        hot_x: u32,
+        hot_y: u32,
+    },
+    Shm {
+        width: u32,
+        height: u32,
+        x: i32,
+        y: i32,
+        hot_x: u32,
+        hot_y: u32,
+        pixels: Vec<u8>,
+    },
+    Hidden,
+}
+
+impl LiveCursor {
+    fn to_out_msg<F>(&self) -> OutMsg<F> {
+        match self {
+            Self::Dmabuf {
+                buf_id,
+                x,
+                y,
+                hot_x,
+                hot_y,
+            } => protocol::encode_cursor_dmabuf(*buf_id, *x, *y, *hot_x, *hot_y).cast_no_fd(),
+            Self::Shm {
+                width,
+                height,
+                x,
+                y,
+                hot_x,
+                hot_y,
+                pixels,
+            } => protocol::encode_cursor_shm(*width, *height, *x, *y, *hot_x, *hot_y, pixels)
+                .cast_no_fd(),
+            Self::Hidden => protocol::encode_cursor_hide().cast_no_fd(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct VirtioWrite {
+    pub(crate) device: InputDevice,
+    pub(crate) bytes: Vec<u8>,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct StreamerFeedResult {
+    pub(crate) writes: Vec<VirtioWrite>,
+    pub(crate) resizes: Vec<(u32, u32, u32, u32)>,
+    pub(crate) disconnected: bool,
+}
+
+pub(crate) struct StreamerCore<F> {
+    read_buf: Vec<u8>,
+    out_queue: VecDeque<OutMsg<F>>,
+    pending_presents: BTreeMap<u32, (u64, u64)>,
+    pending_shm: BTreeMap<u32, (u32, u32, u64, Vec<u8>)>,
+    pending_audio: VecDeque<(u32, u16, Vec<u8>)>,
+    pending_cursor: Option<LiveCursor>,
+    pending_pointer: Option<(i32, i32)>,
+    pub(crate) pressed_keys: BTreeSet<u16>,
+    pressed_buttons: BTreeSet<u16>,
+    pressed_mouse_buttons: BTreeSet<u16>,
+    pressed_gamepad_buttons: BTreeSet<u16>,
+}
+
+impl<F> Default for StreamerCore<F> {
+    fn default() -> Self {
+        Self {
+            read_buf: Vec::new(),
+            out_queue: VecDeque::new(),
+            pending_presents: BTreeMap::new(),
+            pending_shm: BTreeMap::new(),
+            pending_audio: VecDeque::new(),
+            pending_cursor: None,
+            pending_pointer: None,
+            pressed_keys: BTreeSet::new(),
+            pressed_buttons: BTreeSet::new(),
+            pressed_mouse_buttons: BTreeSet::new(),
+            pressed_gamepad_buttons: BTreeSet::new(),
+        }
+    }
+}
+
+impl<F> StreamerCore<F> {
+    fn has_pending_output(&self) -> bool {
+        !self.out_queue.is_empty()
+            || !self.pending_presents.is_empty()
+            || !self.pending_shm.is_empty()
+            || !self.pending_audio.is_empty()
+            || self.pending_cursor.is_some()
+            || self.pending_pointer.is_some()
+    }
+
+    fn release_all_inputs(&mut self) -> Vec<VirtioWrite> {
+        let mut writes = Vec::new();
+        for (device, held) in [
+            (InputDevice::Keyboard, &mut self.pressed_keys),
+            (InputDevice::Tablet, &mut self.pressed_buttons),
+            (InputDevice::Mouse, &mut self.pressed_mouse_buttons),
+            (InputDevice::Gamepad, &mut self.pressed_gamepad_buttons),
+        ] {
+            if let Some(pkt) = build_release_packet(held) {
+                writes.push(VirtioWrite { device, bytes: pkt });
+            }
+        }
+        writes
+    }
+}
+
+pub(crate) struct BridgeCore<F> {
+    next_conn_id: u64,
+    next_seat_id: u64,
+    live_dmabufs: BTreeMap<u64, LiveDmabuf<F>>,
+    live_scanouts: BTreeMap<u32, LiveScanout>,
+    live_cursor: Option<LiveCursor>,
+    display_config: (u32, u32, u32, u32),
+    seat_members: Vec<SeatMemberWire>,
+    pub(crate) seat_promoting: Option<(u32, u32, u64)>,
+    primary_pointer: Option<(i32, i32)>,
+    pub(crate) streamers: BTreeMap<u64, StreamerCore<F>>,
+    last_now_ns: u64,
+}
+
+impl<F: Clone> BridgeCore<F> {
+    pub(crate) fn new() -> Self {
+        Self {
+            next_conn_id: 0,
+            next_seat_id: 0,
+            live_dmabufs: BTreeMap::new(),
+            live_scanouts: BTreeMap::new(),
+            live_cursor: None,
+            display_config: (1280, 720, 96, 60),
+            seat_members: Vec::new(),
+            seat_promoting: None,
+            primary_pointer: None,
+            streamers: BTreeMap::new(),
+            last_now_ns: 0,
+        }
+    }
+
+    pub(crate) fn set_initial_display_config(&mut self, cfg: (u32, u32, u32, u32)) {
+        self.display_config = cfg;
+    }
+
+    pub(crate) fn is_connected(&self, conn_id: u64) -> bool {
+        self.streamers.contains_key(&conn_id)
+    }
+
+    pub(crate) fn has_any_pending_output(&self) -> bool {
+        self.streamers.values().any(StreamerCore::has_pending_output)
+    }
+
+    pub(crate) fn has_pending_output(&self, conn_id: u64) -> bool {
+        self.streamers
+            .get(&conn_id)
+            .is_some_and(StreamerCore::has_pending_output)
+    }
+
+    fn is_primary_conn(&self, conn_id: u64) -> bool {
+        self.seat_members
+            .first()
+            .is_none_or(|m| m.conn_id == conn_id)
+    }
+
+    fn current_active_dimensions(&self) -> (u32, u32) {
+        for scanout in self.live_scanouts.values() {
+            match scanout {
+                LiveScanout::Dmabuf { buf_id, .. } => {
+                    if let Some(live) = self.live_dmabufs.get(buf_id) {
+                        return (live.info.width, live.info.height);
+                    }
+                }
+                LiveScanout::Shm { width, height, .. } => return (*width, *height),
+            }
+        }
+        (self.display_config.0, self.display_config.1)
+    }
+
+    fn update_promotion_for_new_primary(&mut self, now_ns: u64) {
+        let Some(primary) = self.seat_members.first() else {
+            self.seat_promoting = None;
+            return;
+        };
+        if let Some(pref) = primary.preferred {
+            let target = (u32::from(pref.backing.0), u32::from(pref.backing.1));
+            if self.current_active_dimensions() != target {
+                self.seat_promoting = Some((
+                    target.0,
+                    target.1,
+                    now_ns.saturating_add(PROMOTION_TIMEOUT_NS),
+                ));
+                return;
+            }
+        }
+        self.seat_promoting = None;
+    }
+
+    fn check_promotion_on_present(&mut self, width: u32, height: u32) -> Vec<VirtioWrite> {
+        if let Some((tw, th, _)) = self.seat_promoting
+            && (tw, th) == (width, height)
+        {
+            self.seat_promoting = None;
+            return self.broadcast_seat_state();
+        }
+        Vec::new()
+    }
+
+    pub(crate) fn expire_seat_promotion(&mut self, now_ns: u64) -> Vec<VirtioWrite> {
+        self.last_now_ns = now_ns;
+        if let Some((_, _, deadline)) = self.seat_promoting
+            && now_ns >= deadline
+        {
+            self.seat_promoting = None;
+            return self.broadcast_seat_state();
+        }
+        Vec::new()
+    }
+
+    fn broadcast_seat_state(&mut self) -> Vec<VirtioWrite> {
+        let promoting = self.seat_promoting.is_some();
+        let ids: Vec<u64> = self.streamers.keys().copied().collect();
+        let mut writes = Vec::new();
+        for conn_id in ids {
+            let msg =
+                protocol::encode_seat_state(conn_id, promoting, &self.seat_members).cast_no_fd();
+            writes.extend(self.enqueue_control_to(conn_id, msg));
+        }
+        writes
+    }
+
+    pub(crate) fn connect_streamer(&mut self) -> u64 {
+        self.next_conn_id += 1;
+        let conn_id = self.next_conn_id;
+        let mut conn = StreamerCore::default();
+        let (w, h, dpi, refresh_hz) = self.display_config;
+        conn.out_queue
+            .push_back(protocol::encode_display_config(w, h, dpi, refresh_hz).cast_no_fd());
+        if !self.seat_members.is_empty() {
+            conn.out_queue.push_back(
+                protocol::encode_seat_state(
+                    conn_id,
+                    self.seat_promoting.is_some(),
+                    &self.seat_members,
+                )
+                .cast_no_fd(),
+            );
+            conn.pending_pointer = self.primary_pointer;
+        }
+        for (&buf_id, live) in &self.live_dmabufs {
+            conn.out_queue.push_back(protocol::encode_import_dmabuf_with_fd(
+                buf_id,
+                &live.info,
+                live.fd.clone(),
+            ));
+        }
+        for (&scanout_id, scanout) in &self.live_scanouts {
+            match scanout {
+                LiveScanout::Dmabuf {
+                    buf_id,
+                    timestamp_ns,
+                } => {
+                    conn.pending_presents
+                        .insert(scanout_id, (*buf_id, *timestamp_ns));
+                }
+                LiveScanout::Shm {
+                    width,
+                    height,
+                    timestamp_ns,
+                    pixels,
+                } => {
+                    conn.pending_shm
+                        .insert(scanout_id, (*width, *height, *timestamp_ns, pixels.clone()));
+                }
+            }
+        }
+        if let Some(cursor) = &self.live_cursor {
+            conn.pending_cursor = Some(cursor.clone());
+        }
+        self.streamers.insert(conn_id, conn);
+        conn_id
+    }
+
+    pub(crate) fn disconnect_streamer(&mut self, conn_id: u64, now_ns: u64) -> Vec<VirtioWrite> {
+        self.last_now_ns = now_ns;
+        let Some(mut removed) = self.streamers.remove(&conn_id) else {
+            return Vec::new();
+        };
+        let mut writes = removed.release_all_inputs();
+        let was_primary = self
+            .seat_members
+            .first()
+            .is_some_and(|m| m.conn_id == conn_id);
+        let prev_len = self.seat_members.len();
+        self.seat_members.retain(|m| m.conn_id != conn_id);
+        if self.seat_members.len() != prev_len {
+            if was_primary {
+                self.update_promotion_for_new_primary(now_ns);
+            }
+            writes.extend(self.broadcast_seat_state());
+        }
+        writes
+    }
+
+    pub(crate) fn enqueue_control_to(&mut self, conn_id: u64, msg: OutMsg<F>) -> Vec<VirtioWrite> {
+        let overflow = match self.streamers.get_mut(&conn_id) {
+            Some(conn) if conn.out_queue.len() >= MAX_CONTROL_QUEUE => true,
+            Some(conn) => {
+                conn.out_queue.push_back(msg);
+                false
+            }
+            None => false,
+        };
+        if overflow {
+            eprintln!("vvv-bridge: streamer {conn_id} control queue stalled, disconnecting");
+            self.disconnect_streamer(conn_id, self.last_now_ns)
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub(crate) fn enqueue_control_all(&mut self, msg: OutMsg<F>) -> Vec<VirtioWrite> {
+        let ids: Vec<u64> = self.streamers.keys().copied().collect();
+        let mut writes = Vec::new();
+        for conn_id in ids {
+            writes.extend(self.enqueue_control_to(conn_id, msg.clone()));
+        }
+        writes
+    }
+
+    pub(crate) fn next_outbound(&mut self, conn_id: u64) -> Option<OutMsg<F>> {
+        let conn = self.streamers.get_mut(&conn_id)?;
+        if let Some(front) = conn.out_queue.pop_front() {
+            return Some(front);
+        }
+        if let Some(&scanout_id) = conn.pending_presents.keys().next() {
+            let (buf_id, timestamp_ns) = conn.pending_presents.remove(&scanout_id).unwrap();
+            return Some(protocol::encode_present(scanout_id, buf_id, timestamp_ns).cast_no_fd());
+        }
+        if let Some(&scanout_id) = conn.pending_shm.keys().next() {
+            let (width, height, timestamp_ns, pixels) =
+                conn.pending_shm.remove(&scanout_id).unwrap();
+            return Some(
+                protocol::encode_shm_frame(scanout_id, width, height, timestamp_ns, &pixels)
+                    .cast_no_fd(),
+            );
+        }
+        if let Some((sample_rate, channels, pcm)) = conn.pending_audio.pop_front() {
+            return Some(protocol::encode_audio_pcm(sample_rate, channels, &pcm).cast_no_fd());
+        }
+        if let Some((x, y)) = conn.pending_pointer.take() {
+            return Some(protocol::encode_primary_pointer(x, y).cast_no_fd());
+        }
+        conn.pending_cursor.take().map(|c| c.to_out_msg())
+    }
+
+    pub(crate) fn requeue_outbound(&mut self, conn_id: u64, msg: OutMsg<F>) {
+        if let Some(conn) = self.streamers.get_mut(&conn_id) {
+            conn.out_queue.push_front(msg);
+        }
+    }
+
+    pub(crate) fn set_display_config(
+        &mut self,
+        width: u32,
+        height: u32,
+        dpi: u32,
+        refresh_hz: u32,
+    ) -> Vec<VirtioWrite> {
+        self.display_config = (width, height, dpi, refresh_hz);
+        self.enqueue_control_all(
+            protocol::encode_display_config(width, height, dpi, refresh_hz).cast_no_fd(),
+        )
+    }
+
+    pub(crate) fn import_dmabuf(&mut self, id: u64, dmabuf: &Dmabuf, fd: F) -> Vec<VirtioWrite> {
+        let writes = if !self.streamers.is_empty() {
+            self.enqueue_control_all(protocol::encode_import_dmabuf_with_fd(id, dmabuf, fd.clone()))
+        } else {
+            Vec::new()
+        };
+        self.live_dmabufs
+            .insert(id, LiveDmabuf { info: *dmabuf, fd });
+        writes
+    }
+
+    pub(crate) fn frame_dmabuf(
+        &mut self,
+        display: u32,
+        id: u64,
+        timestamp_ns: u64,
+    ) -> io::Result<Vec<VirtioWrite>> {
+        self.last_now_ns = timestamp_ns;
+        let Some(live) = self.live_dmabufs.get(&id) else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("unknown DMA-BUF {id} on present"),
+            ));
+        };
+        let (w, h) = (live.info.width, live.info.height);
+        self.live_scanouts.insert(
+            display,
+            LiveScanout::Dmabuf {
+                buf_id: id,
+                timestamp_ns,
+            },
+        );
+        for conn in self.streamers.values_mut() {
+            conn.pending_shm.remove(&display);
+            conn.pending_presents.insert(display, (id, timestamp_ns));
+        }
+        Ok(self.check_promotion_on_present(w, h))
+    }
+
+    pub(crate) fn frame_shm(
+        &mut self,
+        display: u32,
+        width: u32,
+        height: u32,
+        pixels: Vec<u8>,
+        timestamp_ns: u64,
+    ) -> Vec<VirtioWrite> {
+        self.last_now_ns = timestamp_ns;
+        for conn in self.streamers.values_mut() {
+            conn.pending_presents.remove(&display);
+            conn.pending_shm
+                .insert(display, (width, height, timestamp_ns, pixels.clone()));
+        }
+        self.live_scanouts.insert(
+            display,
+            LiveScanout::Shm {
+                width,
+                height,
+                timestamp_ns,
+                pixels,
+            },
+        );
+        self.check_promotion_on_present(width, height)
+    }
+
+    pub(crate) fn audio_pcm(&mut self, sample_rate: u32, channels: u16, pcm: &[u8]) {
+        if pcm.is_empty() {
+            return;
+        }
+        for conn in self.streamers.values_mut() {
+            if conn.pending_audio.len() >= MAX_AUDIO_QUEUE {
+                conn.pending_audio.pop_front();
+            }
+            conn.pending_audio
+                .push_back((sample_rate, channels, pcm.to_vec()));
+        }
+    }
+
+    pub(crate) fn cursor_dmabuf(&mut self, id: u64, x: i32, y: i32, hot_x: u32, hot_y: u32) -> io::Result<()> {
+        if !self.live_dmabufs.contains_key(&id) {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("unknown cursor DMA-BUF {id}"),
+            ));
+        }
+        let cursor = LiveCursor::Dmabuf {
+            buf_id: id,
+            x,
+            y,
+            hot_x,
+            hot_y,
+        };
+        for conn in self.streamers.values_mut() {
+            conn.pending_cursor = Some(cursor.clone());
+        }
+        self.live_cursor = Some(cursor);
+        Ok(())
+    }
+
+    pub(crate) fn cursor_shm(
+        &mut self,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+        x: i32,
+        y: i32,
+        hot_x: u32,
+        hot_y: u32,
+    ) {
+        let cursor = if width == 0 || height == 0 || pixels.is_empty() {
+            LiveCursor::Hidden
+        } else {
+            LiveCursor::Shm {
+                width,
+                height,
+                x,
+                y,
+                hot_x,
+                hot_y,
+                pixels: pixels.to_vec(),
+            }
+        };
+        for conn in self.streamers.values_mut() {
+            conn.pending_cursor = Some(cursor.clone());
+        }
+        self.live_cursor = Some(cursor);
+    }
+
+    pub(crate) fn begin_destroy_dmabuf(&mut self, id: u64) -> Option<OutMsg<F>> {
+        self.live_dmabufs.remove(&id);
+        self.live_scanouts
+            .retain(|_, s| !matches!(s, LiveScanout::Dmabuf { buf_id, .. } if *buf_id == id));
+        if matches!(
+            self.live_cursor,
+            Some(LiveCursor::Dmabuf { buf_id, .. }) if buf_id == id
+        ) {
+            self.live_cursor = Some(LiveCursor::Hidden);
+        }
+        if self.streamers.is_empty() {
+            return None;
+        }
+        for conn in self.streamers.values_mut() {
+            conn.pending_presents.retain(|_, (buf_id, _)| *buf_id != id);
+            if matches!(
+                conn.pending_cursor,
+                Some(LiveCursor::Dmabuf { buf_id, .. }) if buf_id == id
+            ) {
+                conn.pending_cursor = Some(LiveCursor::Hidden);
+            }
+        }
+        Some(protocol::encode_destroy_dmabuf(id).cast_no_fd())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn destroy_dmabuf(&mut self, id: u64) -> Vec<VirtioWrite> {
+        if let Some(msg) = self.begin_destroy_dmabuf(id) {
+            self.enqueue_control_all(msg)
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub(crate) fn begin_scanout_removed(&mut self, display: u32) -> Option<OutMsg<F>> {
+        self.live_scanouts.remove(&display);
+        if self.streamers.is_empty() {
+            return None;
+        }
+        for conn in self.streamers.values_mut() {
+            conn.pending_presents.remove(&display);
+            conn.pending_shm.remove(&display);
+        }
+        Some(protocol::encode_scanout_removed(display).cast_no_fd())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scanout_removed(&mut self, display: u32) -> Vec<VirtioWrite> {
+        if let Some(msg) = self.begin_scanout_removed(display) {
+            self.enqueue_control_all(msg)
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub(crate) fn apply_input(
+        &mut self,
+        conn_id: u64,
+        device: InputDevice,
+        payload: &[u8],
+    ) -> Option<VirtioWrite> {
+        if !self.is_primary_conn(conn_id) {
+            return None;
+        }
+        let conn = self.streamers.get_mut(&conn_id)?;
+        let held = match device {
+            InputDevice::Keyboard => &mut conn.pressed_keys,
+            InputDevice::Tablet => &mut conn.pressed_buttons,
+            InputDevice::Mouse => &mut conn.pressed_mouse_buttons,
+            InputDevice::Gamepad => &mut conn.pressed_gamepad_buttons,
+        };
+        for ev in iter_events(payload) {
+            if ev.kind == EV_KEY {
+                if ev.value != 0 {
+                    held.insert(ev.code);
+                } else {
+                    held.remove(&ev.code);
+                }
+            }
+        }
+        Some(VirtioWrite {
+            device,
+            bytes: payload.to_vec(),
+        })
+    }
+
+    fn seat_join(
+        &mut self,
+        conn_id: u64,
+        client_viewer_id: u64,
+        protocol: SeatProtocol,
+    ) -> Vec<VirtioWrite> {
+        if self
+            .seat_members
+            .iter()
+            .any(|m| m.conn_id == conn_id && m.client_viewer_id == client_viewer_id)
+        {
+            return Vec::new();
+        }
+        if self.seat_members.len() >= protocol::MAX_SEAT_MEMBERS {
+            return Vec::new();
+        }
+        self.next_seat_id += 1;
+        let global_id = self.next_seat_id;
+        self.seat_members.push(SeatMemberWire {
+            global_id,
+            conn_id,
+            client_viewer_id,
+            protocol,
+            preferred: None,
+        });
+        let writes = self.broadcast_seat_state();
+        if self.seat_members.len() > 1
+            && let Some((x, y)) = self.primary_pointer
+        {
+            for (&other_id, other_conn) in &mut self.streamers {
+                if Some(other_id) != self.seat_members.first().map(|m| m.conn_id) {
+                    other_conn.pending_pointer = Some((x, y));
+                }
+            }
+        }
+        writes
+    }
+
+    fn seat_leave(
+        &mut self,
+        conn_id: u64,
+        client_viewer_id: u64,
+        now_ns: u64,
+    ) -> Vec<VirtioWrite> {
+        let Some(idx) = self
+            .seat_members
+            .iter()
+            .position(|m| m.conn_id == conn_id && m.client_viewer_id == client_viewer_id)
+        else {
+            return Vec::new();
+        };
+        self.seat_members.remove(idx);
+        let mut writes = Vec::new();
+        if idx == 0 {
+            if let Some(conn) = self.streamers.get_mut(&conn_id) {
+                writes.extend(conn.release_all_inputs());
+            }
+            self.update_promotion_for_new_primary(now_ns);
+        }
+        writes.extend(self.broadcast_seat_state());
+        writes
+    }
+
+    fn seat_layout(
+        &mut self,
+        conn_id: u64,
+        client_viewer_id: u64,
+        layout: SeatLayoutWire,
+    ) -> Vec<VirtioWrite> {
+        let Some(member) = self
+            .seat_members
+            .iter_mut()
+            .find(|m| m.conn_id == conn_id && m.client_viewer_id == client_viewer_id)
+        else {
+            return Vec::new();
+        };
+        if member.preferred == Some(layout) {
+            return Vec::new();
+        }
+        member.preferred = Some(layout);
+        self.broadcast_seat_state()
+    }
+
+    fn seat_take_control(
+        &mut self,
+        conn_id: u64,
+        client_viewer_id: u64,
+        now_ns: u64,
+    ) -> Vec<VirtioWrite> {
+        let Some(idx) = self
+            .seat_members
+            .iter()
+            .position(|m| m.conn_id == conn_id && m.client_viewer_id == client_viewer_id)
+        else {
+            return Vec::new();
+        };
+        if idx == 0 {
+            return Vec::new();
+        }
+        let old_primary_conn = self.seat_members[0].conn_id;
+        let promoted = self.seat_members.remove(idx);
+        self.seat_members.insert(0, promoted);
+        let mut writes = Vec::new();
+        if let Some(old_conn) = self.streamers.get_mut(&old_primary_conn) {
+            writes.extend(old_conn.release_all_inputs());
+        }
+        self.update_promotion_for_new_primary(now_ns);
+        writes.extend(self.broadcast_seat_state());
+        writes
+    }
+
+    fn update_pointer_pos(&mut self, conn_id: u64, x: i32, y: i32) {
+        if !self.is_primary_conn(conn_id) {
+            return;
+        }
+        self.primary_pointer = Some((x, y));
+        if self.seat_members.len() > 1 {
+            for (&other_id, other_conn) in &mut self.streamers {
+                if other_id != conn_id {
+                    other_conn.pending_pointer = Some((x, y));
+                }
+            }
+        }
+    }
+
+    pub(crate) fn feed_streamer_bytes(
+        &mut self,
+        conn_id: u64,
+        chunk: &[u8],
+        now_ns: u64,
+    ) -> StreamerFeedResult {
+        self.last_now_ns = now_ns;
+        let mut out = StreamerFeedResult::default();
+        let Some(conn) = self.streamers.get_mut(&conn_id) else {
+            return out;
+        };
+        conn.read_buf.extend_from_slice(chunk);
+        loop {
+            let Some(conn_ref) = self.streamers.get(&conn_id) else {
+                out.disconnected = true;
+                break;
+            };
+            match decode_streamer_command(&conn_ref.read_buf) {
+                DecodeFrame::Incomplete => break,
+                DecodeFrame::Invalid(reason) => {
+                    eprintln!(
+                        "vvv-bridge: invalid streamer {conn_id} frame ({reason}), disconnecting"
+                    );
+                    out.resizes.clear();
+                    out.writes.extend(self.disconnect_streamer(conn_id, now_ns));
+                    out.disconnected = true;
+                    break;
+                }
+                DecodeFrame::Complete { value, consumed } => {
+                    self.streamers
+                        .get_mut(&conn_id)
+                        .unwrap()
+                        .read_buf
+                        .drain(..consumed);
+                    match value {
+                        StreamerCommand::Input { device, events } => {
+                            if let Some(w) = self.apply_input(conn_id, device, &events) {
+                                out.writes.push(w);
+                            }
+                        }
+                        StreamerCommand::Resize {
+                            width,
+                            height,
+                            dpi,
+                            refresh_hz,
+                        } => {
+                            if self.is_primary_conn(conn_id) {
+                                out.resizes.push((width, height, dpi, refresh_hz));
+                            }
+                        }
+                        StreamerCommand::SeatJoin {
+                            client_viewer_id,
+                            protocol,
+                        } => {
+                            out.writes
+                                .extend(self.seat_join(conn_id, client_viewer_id, protocol));
+                        }
+                        StreamerCommand::SeatLeave { client_viewer_id } => {
+                            out.writes
+                                .extend(self.seat_leave(conn_id, client_viewer_id, now_ns));
+                        }
+                        StreamerCommand::SeatLayout {
+                            client_viewer_id,
+                            layout,
+                        } => {
+                            out.writes
+                                .extend(self.seat_layout(conn_id, client_viewer_id, layout));
+                        }
+                        StreamerCommand::SeatTakeControl { client_viewer_id } => {
+                            out.writes.extend(self.seat_take_control(
+                                conn_id,
+                                client_viewer_id,
+                                now_ns,
+                            ));
+                        }
+                        StreamerCommand::PointerPos { x, y } => {
+                            self.update_pointer_pos(conn_id, x, y);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
+fn build_release_packet(held: &mut BTreeSet<u16>) -> Option<Vec<u8>> {
+    if held.is_empty() {
+        return None;
+    }
+    let events: Vec<_> = held
+        .iter()
+        .copied()
+        .map(|code| VirtioInputEvent::key(code, false))
+        .collect();
+    held.clear();
+    Some(encode_report(&events))
+}
