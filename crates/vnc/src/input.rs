@@ -1,17 +1,18 @@
-use super::{Screen, virtio_input::VirtioInput};
 use anyhow::Result;
 use apple_screen_sharing::input::{
     InputSink, ScrollEvent,
     evdev::{KEY_LEFTSHIFT, KEY_RIGHTSHIFT},
     keyboard::{KbAction, KeyboardEngine, MOD_SHIFT, SLOT_CODES},
-    pointer::PointerEngine,
+    pointer::{Axis, PointerEngine, PtrAction},
 };
 use std::sync::Arc;
 use std::time::Instant;
+use vvv_bridge_client::{Screen, VirtioInput};
+use vvv_bridge_proto::{
+    InputSender, VirtioInputEvent,
+    input::{ABS_X, ABS_Y},
+};
 
-/// Tracks physical vs injected Shift state so `KeyboardEngine`'s temporary Shift toggles
-/// (e.g. typing shifted keysyms like `@` without a preceding Shift key event) synthesize
-/// real evdev Shift transitions on a virtio keyboard.
 #[derive(Default)]
 struct ShiftBridge {
     phys_left: bool,
@@ -79,8 +80,51 @@ impl ShiftBridge {
     }
 }
 
+fn send_pointer_actions(
+    tablet: &VirtioInput,
+    wheel: &mut vvv_desktop::wheel::Wheel,
+    actions: Vec<PtrAction>,
+) -> Result<()> {
+    let mut events = Vec::new();
+    for action in actions {
+        match action {
+            PtrAction::Motion {
+                x,
+                y,
+                width,
+                height,
+            } => {
+                let abs = |pos: u32, extent: u32| {
+                    (pos as i64 * 32767 / i64::from(extent.saturating_sub(1).max(1))) as i32
+                };
+                events.push(VirtioInputEvent::abs(ABS_X, abs(x, width)));
+                events.push(VirtioInputEvent::abs(ABS_Y, abs(y, height)));
+            }
+            PtrAction::Button { code, pressed } => {
+                events.push(VirtioInputEvent::key(code as u16, pressed));
+            }
+            PtrAction::AxisDiscrete { axis, value, .. } | PtrAction::Axis { axis, value } => {
+                let units = (value * 8.0).round();
+                let mut emit = |kind, code, val| {
+                    events.push(VirtioInputEvent::new(kind, code, val));
+                };
+                match axis {
+                    Axis::Vertical => wheel.report(0, -units as i32, &mut emit),
+                    Axis::Horizontal => wheel.report(units as i32, 0, &mut emit),
+                }
+            }
+            _ => (),
+        }
+    }
+    if events.is_empty() {
+        return Ok(());
+    }
+    tablet.report_events(&events)
+}
+
 pub struct GuestInput {
     screen: Arc<Screen>,
+    bridge: InputSender,
     keys: Arc<VirtioInput>,
     keyboard: KeyboardEngine,
     shift: ShiftBridge,
@@ -92,6 +136,7 @@ pub struct GuestInput {
 impl GuestInput {
     pub fn new(
         screen: Arc<Screen>,
+        bridge: InputSender,
         keys: Arc<VirtioInput>,
         tablet: Arc<VirtioInput>,
         w: u32,
@@ -99,13 +144,13 @@ impl GuestInput {
     ) -> Self {
         Self {
             screen,
+            bridge,
             keys,
             tablet,
             keyboard: KeyboardEngine::new(Default::default()),
             shift: ShiftBridge::default(),
             pointer: PointerEngine::new(
                 apple_screen_sharing::input::PointerConfig {
-                    // The virtio wheel cannot signal finger lifts to start guest inertia.
                     momentum: true,
                     ..Default::default()
                 },
@@ -123,29 +168,35 @@ impl InputSink for GuestInput {
         let actions = self.keyboard.key(down, sym, code);
         self.shift.apply(actions, |c, d| self.keys.key(c, d))
     }
+
     fn pointer(&mut self, x: i32, y: i32, buttons: u8) -> Result<()> {
         *self.screen.last_input.lock().unwrap() = Some(Instant::now());
-        self.screen.set_pointer((x, y));
-        self.tablet
-            .pointer(&mut self.wheel, self.pointer.pointer(x, y, buttons))
+        self.screen.set_pointer_local((x, y), &self.bridge);
+        send_pointer_actions(
+            &self.tablet,
+            &mut self.wheel,
+            self.pointer.pointer(x, y, buttons),
+        )
     }
+
     fn scroll(&mut self, event: &ScrollEvent) -> Result<()> {
         *self.screen.last_input.lock().unwrap() = Some(Instant::now());
-        self.tablet
-            .pointer(&mut self.wheel, self.pointer.scroll(event))
+        send_pointer_actions(&self.tablet, &mut self.wheel, self.pointer.scroll(event))
     }
+
     fn set_extent(&mut self, w: u32, h: u32) {
         self.pointer.set_extent(w, h);
     }
+
     fn set_input_source(&mut self, _: &str) -> Result<()> {
         Ok(())
     }
+
     fn release_all(&mut self) -> Result<()> {
         self.wheel = Default::default();
         let actions = self.keyboard.release_all();
         self.shift.apply(actions, |c, d| self.keys.key(c, d))?;
-        self.tablet
-            .pointer(&mut self.wheel, self.pointer.release_all())
+        send_pointer_actions(&self.tablet, &mut self.wheel, self.pointer.release_all())
     }
 }
 
@@ -153,6 +204,9 @@ impl InputSink for GuestInput {
 mod tests {
     use super::*;
     use apple_screen_sharing::input::evdev::{KEY_2, KEY_A};
+    use std::os::fd::AsFd;
+    use std::os::unix::net::UnixStream;
+    use vvv_bridge_proto::InputDevice;
 
     #[test]
     fn shifted_keysym_synthesizes_left_shift() {
@@ -180,7 +234,6 @@ mod tests {
         let mut kb = KeyboardEngine::new(Default::default());
         let mut shift = ShiftBridge::default();
         let mut sent = Vec::new();
-        // Hold Right Shift (keysym Shift_R = 0xffe2)
         shift
             .apply(kb.key(true, 0xffe2, None), |c, d| {
                 sent.push((c, d));
@@ -188,7 +241,6 @@ mod tests {
             })
             .unwrap();
         sent.clear();
-        // Send lowercase 'a' while Right Shift is held
         shift
             .apply(kb.key(true, u32::from('a'), None), |c, d| {
                 sent.push((c, d));
@@ -210,7 +262,6 @@ mod tests {
         let mut kb = KeyboardEngine::new(Default::default());
         let mut shift = ShiftBridge::default();
         let mut sent = Vec::new();
-        // Unicode keysym outside US ASCII (e.g. 'é' = 0x00e9) allocates a dynamic XKB slot
         shift
             .apply(kb.key(true, 0x00e9, None), |c, d| {
                 sent.push((c, d));
@@ -218,5 +269,32 @@ mod tests {
             })
             .unwrap();
         assert!(sent.is_empty(), "expected slot code filtered, got {sent:?}");
+    }
+
+    #[test]
+    fn one_point_trackpad_motion_reaches_the_tablet_without_a_detent() -> Result<()> {
+        let (tx, rx) = UnixStream::pair()?;
+        rx.set_read_timeout(Some(std::time::Duration::from_secs(1)))?;
+        let sender = InputSender::new();
+        sender.attach(tx);
+        let tablet = VirtioInput::new(sender, InputDevice::Tablet);
+        let mut pointer = PointerEngine::new(Default::default(), 800, 600);
+        let actions = pointer.scroll(&ScrollEvent {
+            flags: 2,
+            point_x: 1,
+            point_y: 1,
+            ..Default::default()
+        });
+        send_pointer_actions(&tablet, &mut Default::default(), actions)?;
+        let (tag, flags, report, fd) =
+            vvv_bridge_proto::protocol::read_frame(rx.as_fd())?.unwrap();
+        assert_eq!(tag, vvv_bridge_proto::protocol::TAG_INPUT);
+        assert_eq!(flags, InputDevice::Tablet as u8);
+        assert!(fd.is_none());
+        assert_eq!(report.len(), 24);
+        assert_eq!(&report[..8], &[2, 0, 11, 0, 8, 0, 0, 0]);
+        assert_eq!(&report[8..16], &[2, 0, 12, 0, 248, 255, 255, 255]);
+        assert_eq!(&report[16..], &[0; 8]);
+        Ok(())
     }
 }

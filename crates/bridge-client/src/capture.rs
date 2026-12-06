@@ -1,6 +1,5 @@
-use super::Screen;
-use crate::cursor;
-use anyhow::{Context, Result, bail};
+use crate::{Screen, cursor};
+use anyhow::{Context, Result};
 use cuda_scanout::{buffer::DmabufBuffer, dmabuf::DmabufImporter};
 use std::{
     collections::HashMap,
@@ -13,11 +12,40 @@ use std::{
     },
     time::Duration,
 };
-use vvv_bridge_proto::{BridgeClient, BridgeEvent, InputSender};
+use vvv_bridge_proto::{BridgeClient, BridgeEvent, InputSender, SeatLayoutWire, SeatProtocol};
+use vvv_desktop::DisplayLayout;
+use vvv_session::{RemoteMember, SeatRemote, ViewerSeat};
 
-pub(crate) struct Capture {
+pub struct Capture {
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
+}
+
+struct BridgeSeatRemote(InputSender);
+
+impl SeatRemote for BridgeSeatRemote {
+    fn join(&self, client_viewer_id: u64, protocol: &'static str) {
+        if let Some(proto) = SeatProtocol::from_name(protocol) {
+            let _ = self.0.seat_join(client_viewer_id, proto);
+        }
+    }
+
+    fn leave(&self, client_viewer_id: u64) {
+        let _ = self.0.seat_leave(client_viewer_id);
+    }
+
+    fn layout(&self, client_viewer_id: u64, layout: DisplayLayout) {
+        let wire = SeatLayoutWire {
+            backing: layout.backing,
+            logical: layout.logical,
+            refresh_hz: layout.refresh_hz.clamp(24, 240) as u16,
+        };
+        let _ = self.0.seat_layout(client_viewer_id, wire);
+    }
+
+    fn take_control(&self, client_viewer_id: u64) {
+        let _ = self.0.seat_take_control(client_viewer_id);
+    }
 }
 
 struct GuestCapture {
@@ -27,9 +55,18 @@ struct GuestCapture {
     dmabuf_logged: bool,
     last_shm_size: Option<(u32, u32)>,
     screen: Arc<Screen>,
+    seat: Option<Arc<ViewerSeat>>,
 }
 
 impl GuestCapture {
+    fn reset_connection(&mut self) {
+        if let Some(importer) = &mut self.dmabuf {
+            importer.clear();
+        }
+        self.last_shm_size = None;
+        self.screen.reset_scanouts();
+    }
+
     fn handle(&mut self, event: BridgeEvent) -> Result<()> {
         match event {
             BridgeEvent::ImportDmabuf { buf_id, dmabuf, fd } => {
@@ -156,8 +193,12 @@ impl GuestCapture {
                 }
             }
             BridgeEvent::DisplayConfig {
-                dpi, refresh_hz, ..
+                width,
+                height,
+                dpi,
+                refresh_hz,
             } => {
+                self.screen.set_configured_size(width, height);
                 self.screen.display_dpi.store(dpi, Ordering::Release);
                 self.screen.set_refresh_hz(refresh_hz);
             }
@@ -167,6 +208,32 @@ impl GuestCapture {
                 pcm,
             } => {
                 self.screen.push_audio(sample_rate, channels, &pcm);
+            }
+            BridgeEvent::SeatState {
+                self_conn_id,
+                promoting,
+                members,
+            } => {
+                if let Some(seat) = &self.seat {
+                    let remote_members: Vec<RemoteMember> = members
+                        .into_iter()
+                        .map(|m| RemoteMember {
+                            global_id: m.global_id,
+                            is_self: m.conn_id == self_conn_id,
+                            client_viewer_id: m.client_viewer_id,
+                            protocol: m.protocol.as_str(),
+                            preferred: m.preferred.map(|p| DisplayLayout {
+                                backing: p.backing,
+                                logical: p.logical,
+                                refresh_hz: u32::from(p.refresh_hz),
+                            }),
+                        })
+                        .collect();
+                    seat.apply_remote_state(promoting, &remote_members);
+                }
+            }
+            BridgeEvent::PrimaryPointer { x, y } => {
+                self.screen.set_pointer((x, y));
             }
         }
         Ok(())
@@ -213,30 +280,35 @@ impl GuestCapture {
             let shared = image.map(Arc::new);
             *current = shared.clone();
             drop(current);
-            #[cfg(feature = "combined")]
-            {
-                if let Some(output) = self.screen.output.get().and_then(|r| r.upgrade()) {
-                    output.publish_cursor(shared.as_deref());
-                }
-                self.screen.notify_observers();
+            if let Some(output) = self.screen.output.get().and_then(|r| r.upgrade()) {
+                output.publish_cursor(shared.as_deref());
             }
+            self.screen.notify_observers();
         }
     }
 }
 
-struct DetachInput(InputSender);
-impl Drop for DetachInput {
+struct DetachGuard {
+    input: InputSender,
+    seat: Option<Arc<ViewerSeat>>,
+}
+
+impl Drop for DetachGuard {
     fn drop(&mut self) {
-        self.0.detach();
+        self.input.detach();
+        if let Some(seat) = &self.seat {
+            seat.detach_remote();
+        }
     }
 }
 
 impl Capture {
-    pub(crate) fn start(
+    pub fn start(
         path: PathBuf,
         shm: bool,
         screen: Arc<Screen>,
         input: InputSender,
+        seat: Option<Arc<ViewerSeat>>,
     ) -> Result<(Self, tokio::sync::oneshot::Receiver<String>)> {
         let stop = Arc::new(AtomicBool::new(false));
         let dmabuf = if shm {
@@ -254,6 +326,7 @@ impl Capture {
             dmabuf_logged: false,
             last_shm_size: None,
             screen,
+            seat: seat.clone(),
         };
         let (tx, rx) = tokio::sync::oneshot::channel();
         let stop_flag = stop.clone();
@@ -261,38 +334,54 @@ impl Capture {
             .name("guest-capture".into())
             .spawn(move || {
                 let result = (|| -> Result<()> {
-                    let mut logged_wait = false;
-                    let mut client = loop {
-                        if stop_flag.load(Ordering::Acquire) {
-                            return Ok(());
-                        }
-                        match BridgeClient::connect(&path) {
-                            Ok(client) => break client,
-                            Err(err)
-                                if matches!(
-                                    err.kind(),
-                                    io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
-                                ) =>
-                            {
-                                if !logged_wait {
-                                    tracing::info!(socket = %path.display(), "waiting for guest bridge");
-                                    logged_wait = true;
-                                }
-                                std::thread::sleep(Duration::from_millis(100));
-                            }
-                            Err(err) => return Err(err.into()),
-                        }
-                    };
-                    input.attach(client.try_clone_stream()?);
-                    let _detach = DetachInput(input);
                     while !stop_flag.load(Ordering::Acquire) {
-                        match client.recv_timeout(100) {
-                            Ok(Some(event)) => guest.handle(event)?,
-                            Ok(None) => {}
-                            Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => {
-                                bail!("bridge connection closed");
+                        let mut logged_wait = false;
+                        let mut client = loop {
+                            if stop_flag.load(Ordering::Acquire) {
+                                return Ok(());
                             }
-                            Err(err) => return Err(err.into()),
+                            match BridgeClient::connect(&path) {
+                                Ok(client) => break client,
+                                Err(err)
+                                    if matches!(
+                                        err.kind(),
+                                        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                                    ) =>
+                                {
+                                    if !logged_wait {
+                                        tracing::info!(
+                                            socket = %path.display(),
+                                            "waiting for guest bridge"
+                                        );
+                                        logged_wait = true;
+                                    }
+                                    std::thread::sleep(Duration::from_millis(100));
+                                }
+                                Err(err) => return Err(err.into()),
+                            }
+                        };
+                        input.attach(client.try_clone_stream()?);
+                        if let Some(seat) = &seat {
+                            seat.attach_remote(Arc::new(BridgeSeatRemote(input.clone())));
+                        }
+                        let _detach = DetachGuard {
+                            input: input.clone(),
+                            seat: seat.clone(),
+                        };
+                        while !stop_flag.load(Ordering::Acquire) {
+                            match client.recv_timeout(100) {
+                                Ok(Some(event)) => guest.handle(event)?,
+                                Ok(None) => {}
+                                Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => {
+                                    tracing::info!(
+                                        socket = %path.display(),
+                                        "bridge connection closed; waiting for reconnect"
+                                    );
+                                    guest.reset_connection();
+                                    break;
+                                }
+                                Err(err) => return Err(err.into()),
+                            }
                         }
                     }
                     Ok(())

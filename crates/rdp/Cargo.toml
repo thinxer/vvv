@@ -1,0 +1,28 @@
+[package]
+name = "vvv-rdp-streamer"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+name = "vvv_rdp_streamer"
+path = "src/lib.rs"
+
+[[bin]]
+name = "vvv-rdp"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+bytes = { workspace = true }
+clap = { workspace = true }
+cuda-scanout = { path = "../cuda-scanout" }
+tokio = { workspace = true, features = ["rt-multi-thread", "signal", "macros", "time", "net", "sync"] }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+vvv-bridge-client = { path = "../bridge-client" }
+vvv-bridge-proto = { path = "../bridge-proto" }
+vvv-desktop = { path = "../desktop" }
+vvv-rdp = { path = "../ironrdp" }
+vvv-session = { path = "../session" }

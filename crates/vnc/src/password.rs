@@ -6,13 +6,13 @@ use std::path::{Path, PathBuf};
 #[derive(clap::Args)]
 pub struct PasswordArgs {
     #[arg(long)]
-    user: Option<String>,
+    pub user: Option<String>,
     #[arg(long)]
-    password_file: Option<PathBuf>,
+    pub password_file: Option<PathBuf>,
     #[arg(long)]
-    srp_file: PathBuf,
+    pub srp_file: PathBuf,
     #[arg(long, default_value_t = DEFAULT_ITERATIONS)]
-    iterations: u32,
+    pub iterations: u32,
 }
 
 pub fn set_password(args: PasswordArgs) -> Result<()> {

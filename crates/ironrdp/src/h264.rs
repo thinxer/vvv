@@ -6,7 +6,7 @@ use yuv::{
     bgra_to_yuv_nv12,
 };
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Encoder {
     ClearCodec,
     Nvenc(std::num::NonZeroU32),

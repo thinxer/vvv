@@ -457,6 +457,10 @@ impl DmabufImporter {
     pub fn remove(&mut self, id: u64) {
         self.buffers.remove(&id);
     }
+
+    pub fn clear(&mut self) {
+        self.buffers.clear();
+    }
 }
 
 #[cfg(test)]

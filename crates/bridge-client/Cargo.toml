@@ -1,0 +1,15 @@
+[package]
+name = "vvv-bridge-client"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+anyhow = { workspace = true }
+cuda-scanout = { path = "../cuda-scanout" }
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+tracing = { workspace = true }
+vvv-bridge-proto = { path = "../bridge-proto" }
+vvv-desktop = { path = "../desktop" }
+vvv-session = { path = "../session" }

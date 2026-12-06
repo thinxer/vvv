@@ -1,30 +1,31 @@
-use super::Screen;
+use crate::Screen;
 use anyhow::{Context, Result};
-use std::sync::{Arc, Mutex, atomic::Ordering};
+use std::sync::{Arc, Mutex, Weak, atomic::Ordering};
+use vvv_bridge_proto::InputSender;
+use vvv_session::Viewer;
 
 #[derive(Default)]
-pub(super) struct Handoff {
-    pub(super) active: Option<u32>,
+pub(crate) struct Handoff {
+    pub(crate) active: Option<u32>,
 }
 
 impl Handoff {
-    pub(super) fn accepts(&self, id: u32, _w: u32, _h: u32) -> bool {
+    pub(crate) fn accepts(&self, id: u32, _w: u32, _h: u32) -> bool {
         self.active.is_none_or(|active| active == id)
     }
 }
 
 pub struct GuestDisplay {
-    pub(super) screen: Arc<Screen>,
-    bridge: vvv_bridge_proto::InputSender,
-    pub(super) owner: Mutex<Option<u64>>,
+    pub screen: Arc<Screen>,
+    bridge: InputSender,
+    pub owner: Mutex<Option<u64>>,
     mode: Mutex<(u32, u32)>,
     max_fps: u32,
-    #[cfg(feature = "combined")]
-    pub(super) viewer: Mutex<std::sync::Weak<vvv_session::Viewer>>,
+    pub viewer: Mutex<Weak<Viewer>>,
 }
 
 impl GuestDisplay {
-    pub fn new(screen: Arc<Screen>, bridge: vvv_bridge_proto::InputSender, max_fps: u32) -> Self {
+    pub fn new(screen: Arc<Screen>, bridge: InputSender, max_fps: u32) -> Self {
         let seeded = screen.display_dpi.load(Ordering::Acquire);
         let dpi = if (48..=768).contains(&seeded) {
             seeded
@@ -45,36 +46,34 @@ impl GuestDisplay {
             owner: Mutex::new(None),
             mode: Mutex::new((dpi, refresh_hz)),
             max_fps,
-            #[cfg(feature = "combined")]
             viewer: Default::default(),
         }
     }
 
-    pub(super) fn max_fps(&self) -> u32 {
+    pub fn max_fps(&self) -> u32 {
         self.max_fps
     }
 
-    #[cfg(feature = "combined")]
-    pub(super) fn default_rdp_refresh_hz(&self) -> u32 {
+    pub fn default_rdp_refresh_hz(&self) -> u32 {
         vvv_desktop::DEFAULT_REFRESH_HZ.min(self.max_fps)
     }
 
     /// Skip cursor updates while a monitor handoff is in progress.
-    pub(super) fn cursor_scale_eighths(&self) -> Option<u16> {
+    pub fn cursor_scale_eighths(&self) -> Option<u16> {
         self.mode
             .try_lock()
             .ok()
             .map(|mode| ((mode.0 + 6) / 12).clamp(8, 32) as u16)
     }
 
-    pub(super) fn apply_layout(&self, layout: vvv_desktop::DisplayLayout) -> Result<()> {
+    pub fn apply_layout(&self, layout: vvv_desktop::DisplayLayout) -> Result<()> {
         let (w, h) = layout.backing;
         let scale = f64::from(w) / f64::from(layout.logical.0);
         let dpi = (96.0 * scale.clamp(1.0, 4.0)).round() as u32;
         self.resize(w.into(), h.into(), dpi, layout.refresh_hz)
     }
 
-    pub(super) fn resize(&self, w: u32, h: u32, dpi: u32, refresh_hz: u32) -> Result<()> {
+    pub fn resize(&self, w: u32, h: u32, dpi: u32, refresh_hz: u32) -> Result<()> {
         let refresh_hz = refresh_hz.clamp(vvv_desktop::MIN_REFRESH_HZ, self.max_fps);
         let mut active = self.mode.lock().unwrap();
         let target = (w as u16, h as u16);
@@ -121,7 +120,7 @@ mod tests {
         );
         let (tx, mut rx) = UnixStream::pair()?;
         rx.set_read_timeout(Some(Duration::from_secs(1)))?;
-        let bridge = vvv_bridge_proto::InputSender::new();
+        let bridge = InputSender::new();
         bridge.attach(tx);
         let display = GuestDisplay::new(screen.clone(), bridge, 90);
 
@@ -146,18 +145,14 @@ mod tests {
         );
         assert_eq!(decoded, (1280, 720, 96, 90));
 
-        // Identical mode + size is deduplicated without hitting the bridge socket.
         display.apply_layout(layout)?;
         rx.set_nonblocking(true)?;
         let mut extra = [0u8; 1];
         assert!(rx.read(&mut extra).is_err());
 
-        #[cfg(feature = "combined")]
-        {
-            assert_eq!(display.default_rdp_refresh_hz(), 60);
-            let capped = GuestDisplay::new(screen, vvv_bridge_proto::InputSender::new(), 48);
-            assert_eq!(capped.default_rdp_refresh_hz(), 48);
-        }
+        assert_eq!(display.default_rdp_refresh_hz(), 60);
+        let capped = GuestDisplay::new(screen, InputSender::new(), 48);
+        assert_eq!(capped.default_rdp_refresh_hz(), 48);
         Ok(())
     }
 }

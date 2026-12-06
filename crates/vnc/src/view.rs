@@ -1,10 +1,32 @@
-use crate::{Screen, resize::GuestDisplay};
-use anyhow::Result;
-use apple_screen_sharing::{rfb::Config, server::ExternalScreen};
+use anyhow::{Context, Result, ensure};
+use apple_screen_sharing::{
+    display::apple::DisplayRequest,
+    input::{InputSink, ScrollEvent},
+    rfb::{AppliedDisplay, Config, DisplayControl, SessionId},
+    server::ExternalScreen,
+};
 use cuda_scanout::buffer::DmabufBuffer;
 use std::sync::{Arc, Mutex};
+use vvv_bridge_client::{GuestDisplay, Screen};
 use vvv_session::{Viewer, ViewerSeat};
-pub(super) fn configure_apple_seat(
+
+pub fn apple_display(screen: &Screen, pixels: (u16, u16)) -> AppliedDisplay {
+    let layout = *screen.preferred_layout.lock().unwrap();
+    let points = layout
+        .filter(|l| l.backing == pixels)
+        .map_or(pixels, |l| l.logical);
+    AppliedDisplay {
+        pixels,
+        points,
+        scale: if points.0 == 0 {
+            1.0
+        } else {
+            f64::from(pixels.0) / f64::from(points.0)
+        },
+    }
+}
+
+pub fn configure_apple_seat(
     cfg: &mut Config,
     display: Arc<GuestDisplay>,
     seat: Arc<ViewerSeat>,
@@ -35,8 +57,6 @@ pub(super) fn configure_apple_seat(
     }));
 }
 
-use apple_screen_sharing::input::{InputSink, ScrollEvent};
-
 struct AppleInput {
     viewer: Arc<Viewer>,
     sink: Arc<Mutex<Box<dyn InputSink>>>,
@@ -48,6 +68,7 @@ impl InputSink for AppleInput {
             .input(|| self.sink.lock().unwrap().key(down, sym, code))
             .unwrap_or(Ok(()))
     }
+
     fn pointer(&mut self, x: i32, y: i32, buttons: u8) -> Result<()> {
         let send = || {
             self.viewer
@@ -56,25 +77,27 @@ impl InputSink for AppleInput {
                 })
                 .unwrap_or(Ok(()))
         };
-        // Taking control can synchronously hotplug the guest display. Let Tokio
-        // keep accepting CUDA scanouts while crosvm waits for their completion.
         if buttons & 1 != 0 && cuda_scanout::overlay::Stamp::hit(x, y) {
             tokio::task::block_in_place(send)
         } else {
             send()
         }
     }
+
     fn scroll(&mut self, event: &ScrollEvent) -> Result<()> {
         self.viewer
             .input(|| self.sink.lock().unwrap().scroll(event))
             .unwrap_or(Ok(()))
     }
+
     fn set_extent(&mut self, w: u32, h: u32) {
         self.sink.lock().unwrap().set_extent(w, h);
     }
+
     fn set_input_source(&mut self, _: &str) -> Result<()> {
         Ok(())
     }
+
     fn release_all(&mut self) -> Result<()> {
         self.viewer
             .input(|| self.sink.lock().unwrap().release_all())
@@ -82,10 +105,72 @@ impl InputSink for AppleInput {
     }
 }
 
+pub struct AppleDisplayControl(pub Arc<GuestDisplay>);
+
+impl DisplayControl for AppleDisplayControl {
+    fn configure(&self, id: SessionId, req: &DisplayRequest) -> Result<Option<AppliedDisplay>> {
+        let display = &self.0;
+        let mut owner = display.owner.lock().unwrap();
+        if owner.is_some_and(|s| s != id) {
+            return Ok(None);
+        }
+        let mode = req
+            .displays
+            .first()
+            .and_then(|d| d.preferred())
+            .context("missing preferred mode")?;
+        let (w, h) = (mode.pixel_width, mode.pixel_height);
+        ensure!(
+            (320..=7680).contains(&w) && (200..=4320).contains(&h),
+            "unsupported display size {w}x{h}"
+        );
+        let (w, h) = (w.next_multiple_of(2), h.next_multiple_of(2));
+        let pixels = (w as u16, h as u16);
+        let points = match (
+            u16::try_from(mode.point_width),
+            u16::try_from(mode.point_height),
+        ) {
+            (Ok(x), Ok(y)) if x > 0 && y > 0 => (x, y),
+            _ => pixels,
+        };
+        let layout = vvv_desktop::DisplayLayout {
+            backing: pixels,
+            logical: points,
+            refresh_hz: vvv_desktop::clamp_refresh_hz(mode.refresh_hz, display.max_fps()),
+        };
+        if let Some(viewer) = display.viewer.lock().unwrap().upgrade() {
+            viewer.layout(layout);
+        } else {
+            display.apply_layout(layout)?;
+        }
+        *display.screen.preferred_layout.lock().unwrap() = Some(layout);
+        *owner = Some(id);
+        let size = display.screen.size_or_configured();
+        let size = display
+            .screen
+            .views
+            .get()
+            .and_then(|r| r.borrow().canvas_for("Apple", size))
+            .unwrap_or(size);
+        Ok(Some(apple_display(&display.screen, size)))
+    }
+
+    fn restore(&self, id: SessionId) -> Result<()> {
+        let display = &self.0;
+        let mut owner = display.owner.lock().unwrap();
+        if *owner == Some(id) {
+            *owner = None;
+            *display.screen.preferred_layout.lock().unwrap() = None;
+        }
+        Ok(())
+    }
+}
+
 pub struct AppleView {
     screen: Arc<Screen>,
     cache: Mutex<cuda_scanout::overlay::ObserverFitCache>,
 }
+
 impl AppleView {
     pub fn new(screen: Arc<Screen>) -> Self {
         Self {
@@ -93,27 +178,34 @@ impl AppleView {
             cache: Default::default(),
         }
     }
+
     fn canvas(&self, guest: (u16, u16)) -> Option<(u16, u16)> {
         self.screen.views.get()?.borrow().canvas_for("Apple", guest)
     }
 }
+
 impl ExternalScreen<DmabufBuffer> for AppleView {
-    fn display(&self) -> apple_screen_sharing::rfb::AppliedDisplay {
-        self.screen.apple_display(self.size())
+    fn display(&self) -> AppliedDisplay {
+        apple_display(&self.screen, self.size())
     }
+
     fn size(&self) -> (u16, u16) {
-        let guest = self.screen.size();
+        let guest = self.screen.size_or_configured();
         self.canvas(guest).unwrap_or(guest)
     }
+
     fn refresh_hz(&self) -> u32 {
         self.screen.refresh_hz()
     }
+
     fn frame_updates(&self) -> Option<apple_screen_sharing::source::FrameUpdates> {
         Some(self.screen.frame_updates())
     }
+
     fn last_input_elapsed(&self) -> Option<std::time::Duration> {
         self.screen.last_input_elapsed()
     }
+
     fn next_frame(
         &self,
         after: u64,
@@ -121,7 +213,8 @@ impl ExternalScreen<DmabufBuffer> for AppleView {
     ) -> Option<vvv_desktop::Frame<DmabufBuffer>> {
         let mut frame = self.screen.next_frame(after, timeout)?;
         let mut cache = self.cache.lock().unwrap();
-        let Some(canvas_size) = self.canvas((frame.buffer.width as u16, frame.buffer.height as u16))
+        let Some(canvas_size) =
+            self.canvas((frame.buffer.width as u16, frame.buffer.height as u16))
         else {
             cache.clear();
             return Some(frame);
@@ -133,13 +226,14 @@ impl ExternalScreen<DmabufBuffer> for AppleView {
             .filter(|v| v.borrow().observing_protocol("Apple"))
             .and_then(|_| self.screen.seat.get())
             .and_then(|seat| seat.observer_cursor.lock().unwrap().clone());
-        frame.buffer = match cache.fit_buffer(frame.seq, &frame.buffer, canvas_size, cursor.as_ref()) {
-            Ok(buffer) => buffer,
-            Err(e) => {
-                tracing::warn!("fitting Apple view: {e:#}");
-                return None;
-            }
-        };
+        frame.buffer =
+            match cache.fit_buffer(frame.seq, &frame.buffer, canvas_size, cursor.as_ref()) {
+                Ok(buffer) => buffer,
+                Err(e) => {
+                    tracing::warn!("fitting Apple view: {e:#}");
+                    return None;
+                }
+            };
         frame.damage = vec![apple_screen_sharing::encode::Rect {
             x: 0,
             y: 0,
@@ -156,12 +250,13 @@ mod tests {
     use anyhow::Result;
     use apple_screen_sharing::source::CursorImage;
     use std::time::Duration;
+    use vvv_bridge_client::start_view_updates;
 
     #[tokio::test]
     async fn idle_observer_cursor_moves_and_clears_on_handoff() -> Result<()> {
         let screen = Arc::new(Screen::default());
         let seat = Arc::new(ViewerSeat::default());
-        crate::desktop::start_view_updates(&screen, &seat)?;
+        start_view_updates(&screen, &seat)?;
         let size = (320, 200);
         screen.publish(
             DmabufBuffer::from_bgrx(size.0, size.1, vec![0; 320 * 200 * 4])?,

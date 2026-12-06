@@ -41,7 +41,7 @@ pub fn configure_video_modes_with_audio(
     let standard = output.clone();
     cfg.frame_source = Arc::new(move || {
         let frame = standard
-            .next_frame(0, Duration::ZERO)
+            .next_frame(0, Duration::from_secs(10))
             .ok_or_else(|| anyhow::anyhow!("guest scanout unavailable"))?;
         Ok(Box::new(Standard {
             screen: standard.clone(),

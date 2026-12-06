@@ -1,0 +1,29 @@
+[package]
+name = "vvv-vnc"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+name = "vvv_vnc"
+path = "src/lib.rs"
+
+[[bin]]
+name = "vvv-vnc"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+apple-screen-sharing = { path = "../apple-screen-sharing" }
+clap = { workspace = true }
+cuda-scanout = { path = "../cuda-scanout" }
+demand = "2"
+tokio = { workspace = true, features = ["rt-multi-thread", "signal", "macros", "time", "net", "sync"] }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+vvv-apple = { path = "../apple" }
+vvv-bridge-client = { path = "../bridge-client" }
+vvv-bridge-proto = { path = "../bridge-proto" }
+vvv-desktop = { path = "../desktop" }
+vvv-session = { path = "../session" }
