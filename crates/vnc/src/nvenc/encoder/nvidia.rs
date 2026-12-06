@@ -58,7 +58,7 @@ struct Slot {
 pub(super) struct Nvidia {
     format: NV_ENC_BUFFER_FORMAT,
     input: Option<InputBuffer>,
-    slots: [Slot; crate::TILE_COUNT],
+    slots: [Slot; apple_screen_sharing::encode::TILE_COUNT],
     tile_count: u32,
     fps: u32,
     params: NV_ENC_INITIALIZE_PARAMS,
@@ -133,7 +133,6 @@ impl Nvidia {
             super::Primaries::DisplayP3 => 12,
         };
         vui.transferCharacteristics = match cfg.color.transfer {
-            super::Transfer::Bt709 => 1,
             super::Transfer::Srgb => 13,
             super::Transfer::Pq => 16,
         };
@@ -153,8 +152,8 @@ impl Nvidia {
             ..Default::default()
         };
         driver.initialize_encoder(&params, &mut c)?;
-        let mut slots = Vec::with_capacity(crate::TILE_COUNT);
-        for _ in 0..crate::TILE_COUNT {
+        let mut slots = Vec::with_capacity(apple_screen_sharing::encode::TILE_COUNT);
+        for _ in 0..apple_screen_sharing::encode::TILE_COUNT {
             slots.push(Slot {
                 output: driver.create_bitstream_buffer()?,
                 mapped: None,
@@ -163,7 +162,7 @@ impl Nvidia {
                 pending: false,
             });
         }
-        let slots: [Slot; crate::TILE_COUNT] = slots
+        let slots: [Slot; apple_screen_sharing::encode::TILE_COUNT] = slots
             .try_into()
             .unwrap_or_else(|_| unreachable!("exact TILE_COUNT slots"));
         Ok(Self {

@@ -2,6 +2,7 @@
 mod config;
 mod cursor;
 mod input;
+mod nvenc;
 pub mod password;
 mod video;
 mod view;
@@ -83,9 +84,9 @@ fn configure(
         args.listen,
         args.media_port,
         if args.apple_420 {
-            vvv_nvenc::Chroma::Yuv420
+            nvenc::Chroma::Yuv420
         } else {
-            vvv_nvenc::Chroma::Yuv444
+            nvenc::Chroma::Yuv444
         },
         args.apple_hdr,
         Some(screen.audio.clone()),

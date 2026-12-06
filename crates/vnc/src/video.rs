@@ -7,7 +7,7 @@ use apple_screen_sharing::{
 };
 use cuda_scanout::buffer::DmabufBuffer;
 use std::{net::SocketAddr, sync::Arc, time::Duration};
-use vvv_nvenc::{Chroma, ColorTags, EncoderConfig, Primaries, Transfer};
+use crate::nvenc::{Chroma, ColorTags, EncoderConfig, Primaries, Transfer};
 
 /// Attach standard framebuffer reads, High Performance video, and an optional live [`AudioHub`].
 #[allow(clippy::too_many_arguments)]

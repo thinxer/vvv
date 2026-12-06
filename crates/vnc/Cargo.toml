@@ -2,7 +2,7 @@
 name = "vvv-vnc"
 version = "0.1.0"
 edition = "2024"
-license = "MIT"
+license = "MIT AND Apache-2.0"
 publish = false
 
 [lib]
@@ -24,7 +24,7 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 vvv-bridge-client = { path = "../bridge-client" }
 vvv-desktop = { path = "../desktop" }
-vvv-nvenc = { path = "../nvenc" }
+vvv-nvenc-driver = { path = "../nvenc-driver" }
 vvv-session = { path = "../session" }
 
 [dev-dependencies]

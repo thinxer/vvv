@@ -43,7 +43,6 @@ Inspect and manage running sessions, boot persistence (`loginctl enable-linger`)
 | `vvv-rdp` (`crates/rdp`, bin `vvv-rdp`) | Standalone RDP binary, embeddable `serve(RdpConfig, shutdown)` service connected to `vvv-bridge`, and `start_on` / `start_on_with_tls` / `Receiver` / `RdpEvent` runtime API. |
 | `vvv-bridge-client` (`crates/bridge-client`) | Shared protocol-agnostic `streamer.sock` client, auto-reconnecting capture loop, cursor decoder, `VirtioInput`, `GuestDisplay`, and cross-process seat sync. |
 | `apple-screen-sharing` | `Config` and `serve` provide the RFB server. Attach `HpServer` with your own `ExternalScreen` and `EncoderFactory` for High Performance. |
-| `vvv-nvenc` | NVENC HEVC strip encoder implementing `apple-screen-sharing`'s `EncoderFactory` / `VideoEncoder`. |
 | `vvv-nvenc-driver` | Shared NVENC API 13 bindings, codec/preset GUIDs, CUDA primary-context retention and safe encoder session helpers for HEVC and H.264. |
 | `rdp-server` (`crates/rdp-server`) | Standalone pure-Rust TLS-only RDP server crate over IronRDP's sans-IO PDU/SVC/DVC/graphics crates with pluggable `SvcServerProcessor`/`DvcServerProcessor` channels. |
 | `vvv-desktop` | Shared frame, cursor, display layout, and takeover geometry types for producers and protocol adapters. |

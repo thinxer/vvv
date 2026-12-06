@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! NVIDIA HEVC strip encoder for the Apple Screen Sharing media interface.
 mod convert;
-mod nvenc;
+mod encoder;
 
 use apple_screen_sharing::encode::*;
 use cuda_scanout::buffer::DmabufBuffer;
-pub use nvenc::NvencEncoder;
+pub use encoder::NvencEncoder;
 
 /// VUI colour description. The matrix is always BT.709 (the GPU conversion uses it).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,7 +23,6 @@ pub enum Primaries {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Transfer {
-    Bt709,
     /// IEC 61966-2-1, what Hyprland outputs and Apple tags.
     Srgb,
     /// SMPTE ST 2084 with 10-bit P3-D65 input.

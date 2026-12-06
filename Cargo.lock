@@ -2346,17 +2346,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "vvv-nvenc"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "apple-screen-sharing",
- "cuda-scanout",
- "tracing",
- "vvv-nvenc-driver",
-]
-
-[[package]]
 name = "vvv-nvenc-driver"
 version = "0.1.0"
 dependencies = [
@@ -2419,7 +2408,7 @@ dependencies = [
  "vvv-bridge-client",
  "vvv-bridge-proto",
  "vvv-desktop",
- "vvv-nvenc",
+ "vvv-nvenc-driver",
  "vvv-session",
 ]
 
