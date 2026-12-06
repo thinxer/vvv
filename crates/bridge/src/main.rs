@@ -1,6 +1,7 @@
 use std::{
     env,
     error::Error,
+    os::fd::{FromRawFd, OwnedFd, RawFd},
     path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -16,6 +17,8 @@ extern "C" fn handle_power_button(_sig: libc::c_int) {
     POWER_BUTTON.store(true, Ordering::Release);
 }
 
+const USAGE: &str = "usage: vvv-bridge SESSION_DIR [--shm] [--ready-fd FD]";
+
 fn main() -> Result<(), Box<dyn Error>> {
     if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--venus-worker")) {
         unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
@@ -27,8 +30,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
-        // Preserve inherited SIG_IGN on SIGINT when backgrounded under start-session.sh
-        // so interactive Ctrl-C triggers two-phase shutdown instead of killing vvv-bridge early.
         let prev_int = libc::signal(libc::SIGINT, handle_signal as *const () as libc::sighandler_t);
         if prev_int == libc::SIG_IGN {
             libc::signal(libc::SIGINT, libc::SIG_IGN);
@@ -38,15 +39,31 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let mut session_dir: Option<PathBuf> = None;
     let mut shm = false;
-    for arg in env::args_os().skip(1) {
+    let mut ready_fd: Option<OwnedFd> = None;
+    let mut args = env::args_os().skip(1);
+    while let Some(arg) = args.next() {
         if arg == "--shm" {
             shm = true;
+        } else if arg == "--ready-fd" {
+            let raw_str = args.next().ok_or(USAGE)?;
+            let raw: RawFd = raw_str
+                .to_str()
+                .ok_or(USAGE)?
+                .parse()
+                .map_err(|_| USAGE)?;
+            if raw < 3 || unsafe { libc::fcntl(raw, libc::F_GETFD) } < 0 {
+                return Err(format!("invalid --ready-fd {raw}").into());
+            }
+            unsafe {
+                libc::fcntl(raw, libc::F_SETFD, libc::FD_CLOEXEC);
+            }
+            ready_fd = Some(unsafe { OwnedFd::from_raw_fd(raw) });
         } else if session_dir.is_none() {
             session_dir = Some(PathBuf::from(arg));
         } else {
-            return Err("usage: vvv-bridge SESSION_DIR [--shm]".into());
+            return Err(USAGE.into());
         }
     }
-    let session_dir = session_dir.ok_or("usage: vvv-bridge SESSION_DIR [--shm]")?;
-    vvv_bridge::run_with_power_button(&session_dir, shm, &STOP, &POWER_BUTTON)
+    let session_dir = session_dir.ok_or(USAGE)?;
+    vvv_bridge::run_with_options(&session_dir, shm, ready_fd, &STOP, &POWER_BUTTON)
 }

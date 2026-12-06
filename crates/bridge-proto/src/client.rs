@@ -3,8 +3,10 @@ use crate::{
     Dmabuf,
     protocol::{
         self, CURSOR_FLAG_HOTSPOT, IMPORT_FLAG_OPAQUE_OPTIMAL, InputDevice, MAX_AUDIO_PAYLOAD,
-        TAG_AUDIO_PCM, TAG_CURSOR_DMABUF, TAG_CURSOR_HIDE, TAG_CURSOR_SHM, TAG_DESTROY_DMABUF,
-        TAG_DISPLAY_CONFIG, TAG_IMPORT_DMABUF, TAG_PRESENT, TAG_SCANOUT_REMOVED, TAG_SHM_FRAME,
+        MAX_SEAT_MEMBERS, SEAT_FLAG_PROMOTING, SEAT_MEMBER_WIRE_LEN, SeatLayoutWire,
+        SeatMemberWire, SeatProtocol, TAG_AUDIO_PCM, TAG_CURSOR_DMABUF, TAG_CURSOR_HIDE,
+        TAG_CURSOR_SHM, TAG_DESTROY_DMABUF, TAG_DISPLAY_CONFIG, TAG_IMPORT_DMABUF,
+        TAG_PRIMARY_POINTER, TAG_PRESENT, TAG_SCANOUT_REMOVED, TAG_SEAT_STATE, TAG_SHM_FRAME,
         decode_i32, decode_u16, decode_u32, decode_u64,
     },
 };
@@ -68,6 +70,15 @@ pub enum BridgeEvent {
         channels: u16,
         pcm: Vec<u8>,
     },
+    SeatState {
+        self_conn_id: u64,
+        promoting: bool,
+        members: Vec<SeatMemberWire>,
+    },
+    PrimaryPointer {
+        x: i32,
+        y: i32,
+    },
 }
 
 /// Thread-safe sender for forwarding keyboard and tablet input events to `vvv-bridge`.
@@ -122,6 +133,38 @@ impl InputSender {
             return Err(err);
         }
         Ok(())
+    }
+
+    fn send_best_effort(&self, msg: protocol::OutMsg) -> io::Result<()> {
+        let mut guard = self.stream.lock().unwrap();
+        let Some(stream) = guard.as_ref() else {
+            return Ok(());
+        };
+        if let Err(err) = protocol::send_msg_blocking(stream.as_fd(), msg) {
+            *guard = None;
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    pub fn seat_join(&self, client_viewer_id: u64, protocol: SeatProtocol) -> io::Result<()> {
+        self.send_best_effort(protocol::encode_seat_join(client_viewer_id, protocol))
+    }
+
+    pub fn seat_leave(&self, client_viewer_id: u64) -> io::Result<()> {
+        self.send_best_effort(protocol::encode_seat_leave(client_viewer_id))
+    }
+
+    pub fn seat_layout(&self, client_viewer_id: u64, layout: SeatLayoutWire) -> io::Result<()> {
+        self.send_best_effort(protocol::encode_seat_layout(client_viewer_id, layout))
+    }
+
+    pub fn seat_take_control(&self, client_viewer_id: u64) -> io::Result<()> {
+        self.send_best_effort(protocol::encode_seat_take_control(client_viewer_id))
+    }
+
+    pub fn pointer_pos(&self, x: i32, y: i32) -> io::Result<()> {
+        self.send_best_effort(protocol::encode_pointer_pos(x, y))
     }
 }
 
@@ -330,6 +373,61 @@ fn decode_event(
                 sample_rate,
                 channels,
                 pcm,
+            })
+        }
+        TAG_SEAT_STATE => {
+            if flags & !SEAT_FLAG_PROMOTING != 0 || payload.len() < 10 {
+                return Err(invalid("bad SeatState flags or header"));
+            }
+            let self_conn_id = decode_u64(&payload[0..8]);
+            let count = usize::from(decode_u16(&payload[8..10]));
+            if count > MAX_SEAT_MEMBERS || payload.len() != 10 + count * SEAT_MEMBER_WIRE_LEN {
+                return Err(invalid("bad SeatState payload length"));
+            }
+            let mut members = Vec::with_capacity(count);
+            for idx in 0..count {
+                let s = &payload[10 + idx * SEAT_MEMBER_WIRE_LEN..][..SEAT_MEMBER_WIRE_LEN];
+                let protocol = SeatProtocol::from_u8(s[24])?;
+                let preferred = match s[25] {
+                    0 => None,
+                    1 => {
+                        let bw = decode_u16(&s[26..28]);
+                        let bh = decode_u16(&s[28..30]);
+                        let lw = decode_u16(&s[30..32]);
+                        let lh = decode_u16(&s[32..34]);
+                        let refresh_hz = decode_u16(&s[34..36]);
+                        if bw == 0 || bh == 0 || lw == 0 || lh == 0 || refresh_hz == 0 {
+                            return Err(invalid("bad SeatState member layout"));
+                        }
+                        Some(SeatLayoutWire {
+                            backing: (bw, bh),
+                            logical: (lw, lh),
+                            refresh_hz,
+                        })
+                    }
+                    _ => return Err(invalid("bad SeatState has_preferred byte")),
+                };
+                members.push(SeatMemberWire {
+                    global_id: decode_u64(&s[0..8]),
+                    conn_id: decode_u64(&s[8..16]),
+                    client_viewer_id: decode_u64(&s[16..24]),
+                    protocol,
+                    preferred,
+                });
+            }
+            Ok(BridgeEvent::SeatState {
+                self_conn_id,
+                promoting: flags & SEAT_FLAG_PROMOTING != 0,
+                members,
+            })
+        }
+        TAG_PRIMARY_POINTER => {
+            if flags != 0 || payload.len() != 8 {
+                return Err(invalid("bad PrimaryPointer frame"));
+            }
+            Ok(BridgeEvent::PrimaryPointer {
+                x: decode_i32(&payload[0..4]),
+                y: decode_i32(&payload[4..8]),
             })
         }
         other => Err(io::Error::new(

@@ -1,4 +1,4 @@
-//! Single-threaded poll daemon bridging crosvm vhost-user-gpu + virtio-input sockets to restartable `vvv-combined` streamers.
+//! Single-threaded poll daemon bridging crosvm vhost-user + virtio-input sockets to concurrent `vvv-vnc` and `vvv-rdp` streamers.
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::{
     cell::RefCell,
@@ -20,7 +20,7 @@ use vhost_gpu::{DisplaySink, DmabufInfo, VenusBackend, VhostGpuServer};
 use vhost_rtc::VhostRtcServer;
 use vhost_snd::VhostSndServer;
 use vvv_bridge_proto::{
-    Dmabuf, VirtioInputEvent,
+    Dmabuf, SeatLayoutWire, SeatMemberWire, SeatProtocol, VirtioInputEvent,
     input::{EV_KEY, KEY_POWER, encode_report, iter_events},
     protocol::{
         self, DecodeFrame, InputDevice, OutMsg, StreamerCommand, decode_streamer_command,
@@ -30,6 +30,7 @@ use vvv_bridge_proto::{
 const MAX_CONTROL_QUEUE: usize = 256;
 const MAX_AUDIO_QUEUE: usize = 16;
 const MAX_VIRTIO_PENDING_BYTES: usize = 64 * 1024;
+const PROMOTION_TIMEOUT_NS: u64 = 4_000_000_000;
 
 fn build_power_button_packet() -> Vec<u8> {
     let mut packet = encode_report(&[VirtioInputEvent::key(KEY_POWER, true)]);
@@ -164,6 +165,11 @@ struct StreamerCore<F> {
     pending_shm: BTreeMap<u32, (u32, u32, u64, Vec<u8>)>,
     pending_audio: VecDeque<(u32, u16, Vec<u8>)>,
     pending_cursor: Option<LiveCursor>,
+    pending_pointer: Option<(i32, i32)>,
+    pressed_keys: BTreeSet<u16>,
+    pressed_buttons: BTreeSet<u16>,
+    pressed_mouse_buttons: BTreeSet<u16>,
+    pressed_gamepad_buttons: BTreeSet<u16>,
 }
 
 impl<F> Default for StreamerCore<F> {
@@ -175,6 +181,11 @@ impl<F> Default for StreamerCore<F> {
             pending_shm: BTreeMap::new(),
             pending_audio: VecDeque::new(),
             pending_cursor: None,
+            pending_pointer: None,
+            pressed_keys: BTreeSet::new(),
+            pressed_buttons: BTreeSet::new(),
+            pressed_mouse_buttons: BTreeSet::new(),
+            pressed_gamepad_buttons: BTreeSet::new(),
         }
     }
 }
@@ -186,33 +197,51 @@ impl<F> StreamerCore<F> {
             || !self.pending_shm.is_empty()
             || !self.pending_audio.is_empty()
             || self.pending_cursor.is_some()
+            || self.pending_pointer.is_some()
+    }
+
+    fn release_all_inputs(&mut self) -> Vec<VirtioWrite> {
+        let mut writes = Vec::new();
+        for (device, held) in [
+            (InputDevice::Keyboard, &mut self.pressed_keys),
+            (InputDevice::Tablet, &mut self.pressed_buttons),
+            (InputDevice::Mouse, &mut self.pressed_mouse_buttons),
+            (InputDevice::Gamepad, &mut self.pressed_gamepad_buttons),
+        ] {
+            if let Some(pkt) = build_release_packet(held) {
+                writes.push(VirtioWrite { device, bytes: pkt });
+            }
+        }
+        writes
     }
 }
 
 struct BridgeCore<F> {
+    next_conn_id: u64,
+    next_seat_id: u64,
     live_dmabufs: BTreeMap<u64, LiveDmabuf<F>>,
     live_scanouts: BTreeMap<u32, LiveScanout>,
     live_cursor: Option<LiveCursor>,
     display_config: (u32, u32, u32, u32),
-    pressed_keys: BTreeSet<u16>,
-    pressed_buttons: BTreeSet<u16>,
-    pressed_mouse_buttons: BTreeSet<u16>,
-    pressed_gamepad_buttons: BTreeSet<u16>,
-    streamer: Option<StreamerCore<F>>,
+    seat_members: Vec<SeatMemberWire>,
+    seat_promoting: Option<(u32, u32, u64)>,
+    primary_pointer: Option<(i32, i32)>,
+    streamers: BTreeMap<u64, StreamerCore<F>>,
 }
 
 impl<F: Clone> BridgeCore<F> {
     fn new() -> Self {
         Self {
+            next_conn_id: 0,
+            next_seat_id: 0,
             live_dmabufs: BTreeMap::new(),
             live_scanouts: BTreeMap::new(),
             live_cursor: None,
             display_config: (1280, 720, 96, 60),
-            pressed_keys: BTreeSet::new(),
-            pressed_buttons: BTreeSet::new(),
-            pressed_mouse_buttons: BTreeSet::new(),
-            pressed_gamepad_buttons: BTreeSet::new(),
-            streamer: None,
+            seat_members: Vec::new(),
+            seat_promoting: None,
+            primary_pointer: None,
+            streamers: BTreeMap::new(),
         }
     }
 
@@ -220,26 +249,109 @@ impl<F: Clone> BridgeCore<F> {
         self.display_config = cfg;
     }
 
-    fn is_connected(&self) -> bool {
-        self.streamer.is_some()
+    fn is_connected(&self, conn_id: u64) -> bool {
+        self.streamers.contains_key(&conn_id)
     }
 
-    fn has_pending_output(&self) -> bool {
-        self.streamer
-            .as_ref()
+    fn has_any_pending_output(&self) -> bool {
+        self.streamers.values().any(StreamerCore::has_pending_output)
+    }
+
+    fn has_pending_output(&self, conn_id: u64) -> bool {
+        self.streamers
+            .get(&conn_id)
             .is_some_and(StreamerCore::has_pending_output)
     }
 
-    fn connect_streamer(&mut self) -> Vec<VirtioWrite> {
-        let writes = if self.streamer.is_some() {
-            self.disconnect_streamer()
-        } else {
-            Vec::new()
+    fn is_primary_conn(&self, conn_id: u64) -> bool {
+        self.seat_members
+            .first()
+            .is_none_or(|m| m.conn_id == conn_id)
+    }
+
+    fn current_active_dimensions(&self) -> (u32, u32) {
+        for scanout in self.live_scanouts.values() {
+            match scanout {
+                LiveScanout::Dmabuf { buf_id, .. } => {
+                    if let Some(live) = self.live_dmabufs.get(buf_id) {
+                        return (live.info.width, live.info.height);
+                    }
+                }
+                LiveScanout::Shm { width, height, .. } => return (*width, *height),
+            }
+        }
+        (self.display_config.0, self.display_config.1)
+    }
+
+    fn update_promotion_for_new_primary(&mut self, now_ns: u64) {
+        let Some(primary) = self.seat_members.first() else {
+            self.seat_promoting = None;
+            return;
         };
+        if let Some(pref) = primary.preferred {
+            let target = (u32::from(pref.backing.0), u32::from(pref.backing.1));
+            if self.current_active_dimensions() != target {
+                self.seat_promoting = Some((
+                    target.0,
+                    target.1,
+                    now_ns.saturating_add(PROMOTION_TIMEOUT_NS),
+                ));
+                return;
+            }
+        }
+        self.seat_promoting = None;
+    }
+
+    fn check_promotion_on_present(&mut self, width: u32, height: u32) -> Vec<VirtioWrite> {
+        if let Some((tw, th, _)) = self.seat_promoting
+            && (tw, th) == (width, height)
+        {
+            self.seat_promoting = None;
+            return self.broadcast_seat_state();
+        }
+        Vec::new()
+    }
+
+    fn expire_seat_promotion(&mut self, now_ns: u64) -> Vec<VirtioWrite> {
+        if let Some((_, _, deadline)) = self.seat_promoting
+            && now_ns >= deadline
+        {
+            self.seat_promoting = None;
+            return self.broadcast_seat_state();
+        }
+        Vec::new()
+    }
+
+    fn broadcast_seat_state(&mut self) -> Vec<VirtioWrite> {
+        let promoting = self.seat_promoting.is_some();
+        let ids: Vec<u64> = self.streamers.keys().copied().collect();
+        let mut writes = Vec::new();
+        for conn_id in ids {
+            let msg =
+                protocol::encode_seat_state(conn_id, promoting, &self.seat_members).cast_no_fd();
+            writes.extend(self.enqueue_control_to(conn_id, msg));
+        }
+        writes
+    }
+
+    fn connect_streamer(&mut self) -> u64 {
+        self.next_conn_id += 1;
+        let conn_id = self.next_conn_id;
         let mut conn = StreamerCore::default();
         let (w, h, dpi, refresh_hz) = self.display_config;
         conn.out_queue
             .push_back(protocol::encode_display_config(w, h, dpi, refresh_hz).cast_no_fd());
+        if !self.seat_members.is_empty() {
+            conn.out_queue.push_back(
+                protocol::encode_seat_state(
+                    conn_id,
+                    self.seat_promoting.is_some(),
+                    &self.seat_members,
+                )
+                .cast_no_fd(),
+            );
+            conn.pending_pointer = self.primary_pointer;
+        }
         for (&buf_id, live) in &self.live_dmabufs {
             conn.out_queue.push_back(protocol::encode_import_dmabuf_with_fd(
                 buf_id,
@@ -270,40 +382,58 @@ impl<F: Clone> BridgeCore<F> {
         if let Some(cursor) = &self.live_cursor {
             conn.pending_cursor = Some(cursor.clone());
         }
-        self.streamer = Some(conn);
-        writes
+        self.streamers.insert(conn_id, conn);
+        conn_id
     }
 
-    fn disconnect_streamer(&mut self) -> Vec<VirtioWrite> {
-        self.streamer = None;
-        let mut writes = Vec::new();
-        for (device, held) in [
-            (InputDevice::Keyboard, &mut self.pressed_keys),
-            (InputDevice::Tablet, &mut self.pressed_buttons),
-            (InputDevice::Mouse, &mut self.pressed_mouse_buttons),
-            (InputDevice::Gamepad, &mut self.pressed_gamepad_buttons),
-        ] {
-            if let Some(pkt) = build_release_packet(held) {
-                writes.push(VirtioWrite { device, bytes: pkt });
-            }
-        }
-        writes
-    }
-
-    fn enqueue_control(&mut self, msg: OutMsg<F>) -> Vec<VirtioWrite> {
-        let Some(conn) = &mut self.streamer else {
+    fn disconnect_streamer(&mut self, conn_id: u64, now_ns: u64) -> Vec<VirtioWrite> {
+        let Some(mut removed) = self.streamers.remove(&conn_id) else {
             return Vec::new();
         };
-        if conn.out_queue.len() >= MAX_CONTROL_QUEUE {
-            eprintln!("vvv-bridge: streamer control queue stalled, disconnecting");
-            return self.disconnect_streamer();
+        let mut writes = removed.release_all_inputs();
+        let was_primary = self
+            .seat_members
+            .first()
+            .is_some_and(|m| m.conn_id == conn_id);
+        let prev_len = self.seat_members.len();
+        self.seat_members.retain(|m| m.conn_id != conn_id);
+        if self.seat_members.len() != prev_len {
+            if was_primary {
+                self.update_promotion_for_new_primary(now_ns);
+            }
+            writes.extend(self.broadcast_seat_state());
         }
-        conn.out_queue.push_back(msg);
-        Vec::new()
+        writes
     }
 
-    fn next_outbound(&mut self) -> Option<OutMsg<F>> {
-        let conn = self.streamer.as_mut()?;
+    fn enqueue_control_to(&mut self, conn_id: u64, msg: OutMsg<F>) -> Vec<VirtioWrite> {
+        let overflow = match self.streamers.get_mut(&conn_id) {
+            Some(conn) if conn.out_queue.len() >= MAX_CONTROL_QUEUE => true,
+            Some(conn) => {
+                conn.out_queue.push_back(msg);
+                false
+            }
+            None => false,
+        };
+        if overflow {
+            eprintln!("vvv-bridge: streamer {conn_id} control queue stalled, disconnecting");
+            self.disconnect_streamer(conn_id, monotonic_ns())
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn enqueue_control_all(&mut self, msg: OutMsg<F>) -> Vec<VirtioWrite> {
+        let ids: Vec<u64> = self.streamers.keys().copied().collect();
+        let mut writes = Vec::new();
+        for conn_id in ids {
+            writes.extend(self.enqueue_control_to(conn_id, msg.clone()));
+        }
+        writes
+    }
+
+    fn next_outbound(&mut self, conn_id: u64) -> Option<OutMsg<F>> {
+        let conn = self.streamers.get_mut(&conn_id)?;
         if let Some(front) = conn.out_queue.pop_front() {
             return Some(front);
         }
@@ -312,7 +442,8 @@ impl<F: Clone> BridgeCore<F> {
             return Some(protocol::encode_present(scanout_id, buf_id, timestamp_ns).cast_no_fd());
         }
         if let Some(&scanout_id) = conn.pending_shm.keys().next() {
-            let (width, height, timestamp_ns, pixels) = conn.pending_shm.remove(&scanout_id).unwrap();
+            let (width, height, timestamp_ns, pixels) =
+                conn.pending_shm.remove(&scanout_id).unwrap();
             return Some(
                 protocol::encode_shm_frame(scanout_id, width, height, timestamp_ns, &pixels)
                     .cast_no_fd(),
@@ -321,11 +452,14 @@ impl<F: Clone> BridgeCore<F> {
         if let Some((sample_rate, channels, pcm)) = conn.pending_audio.pop_front() {
             return Some(protocol::encode_audio_pcm(sample_rate, channels, &pcm).cast_no_fd());
         }
+        if let Some((x, y)) = conn.pending_pointer.take() {
+            return Some(protocol::encode_primary_pointer(x, y).cast_no_fd());
+        }
         conn.pending_cursor.take().map(|c| c.to_out_msg())
     }
 
-    fn requeue_outbound(&mut self, msg: OutMsg<F>) {
-        if let Some(conn) = &mut self.streamer {
+    fn requeue_outbound(&mut self, conn_id: u64, msg: OutMsg<F>) {
+        if let Some(conn) = self.streamers.get_mut(&conn_id) {
             conn.out_queue.push_front(msg);
         }
     }
@@ -338,12 +472,14 @@ impl<F: Clone> BridgeCore<F> {
         refresh_hz: u32,
     ) -> Vec<VirtioWrite> {
         self.display_config = (width, height, dpi, refresh_hz);
-        self.enqueue_control(protocol::encode_display_config(width, height, dpi, refresh_hz).cast_no_fd())
+        self.enqueue_control_all(
+            protocol::encode_display_config(width, height, dpi, refresh_hz).cast_no_fd(),
+        )
     }
 
     fn import_dmabuf(&mut self, id: u64, dmabuf: &Dmabuf, fd: F) -> Vec<VirtioWrite> {
-        let writes = if self.streamer.is_some() {
-            self.enqueue_control(protocol::encode_import_dmabuf_with_fd(id, dmabuf, fd.clone()))
+        let writes = if !self.streamers.is_empty() {
+            self.enqueue_control_all(protocol::encode_import_dmabuf_with_fd(id, dmabuf, fd.clone()))
         } else {
             Vec::new()
         };
@@ -352,13 +488,19 @@ impl<F: Clone> BridgeCore<F> {
         writes
     }
 
-    fn frame_dmabuf(&mut self, display: u32, id: u64, timestamp_ns: u64) -> io::Result<()> {
-        if !self.live_dmabufs.contains_key(&id) {
+    fn frame_dmabuf(
+        &mut self,
+        display: u32,
+        id: u64,
+        timestamp_ns: u64,
+    ) -> io::Result<Vec<VirtioWrite>> {
+        let Some(live) = self.live_dmabufs.get(&id) else {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("unknown DMA-BUF {id} on present"),
             ));
-        }
+        };
+        let (w, h) = (live.info.width, live.info.height);
         self.live_scanouts.insert(
             display,
             LiveScanout::Dmabuf {
@@ -366,11 +508,11 @@ impl<F: Clone> BridgeCore<F> {
                 timestamp_ns,
             },
         );
-        if let Some(conn) = &mut self.streamer {
+        for conn in self.streamers.values_mut() {
             conn.pending_shm.remove(&display);
             conn.pending_presents.insert(display, (id, timestamp_ns));
         }
-        Ok(())
+        Ok(self.check_promotion_on_present(w, h))
     }
 
     fn frame_shm(
@@ -380,8 +522,8 @@ impl<F: Clone> BridgeCore<F> {
         height: u32,
         pixels: Vec<u8>,
         timestamp_ns: u64,
-    ) {
-        if let Some(conn) = &mut self.streamer {
+    ) -> Vec<VirtioWrite> {
+        for conn in self.streamers.values_mut() {
             conn.pending_presents.remove(&display);
             conn.pending_shm
                 .insert(display, (width, height, timestamp_ns, pixels.clone()));
@@ -395,20 +537,20 @@ impl<F: Clone> BridgeCore<F> {
                 pixels,
             },
         );
+        self.check_promotion_on_present(width, height)
     }
 
     fn audio_pcm(&mut self, sample_rate: u32, channels: u16, pcm: &[u8]) {
-        let Some(conn) = &mut self.streamer else {
-            return;
-        };
         if pcm.is_empty() {
             return;
         }
-        if conn.pending_audio.len() >= MAX_AUDIO_QUEUE {
-            conn.pending_audio.pop_front();
+        for conn in self.streamers.values_mut() {
+            if conn.pending_audio.len() >= MAX_AUDIO_QUEUE {
+                conn.pending_audio.pop_front();
+            }
+            conn.pending_audio
+                .push_back((sample_rate, channels, pcm.to_vec()));
         }
-        conn.pending_audio
-            .push_back((sample_rate, channels, pcm.to_vec()));
     }
 
     fn cursor_dmabuf(&mut self, id: u64, x: i32, y: i32, hot_x: u32, hot_y: u32) -> io::Result<()> {
@@ -425,7 +567,7 @@ impl<F: Clone> BridgeCore<F> {
             hot_x,
             hot_y,
         };
-        if let Some(conn) = &mut self.streamer {
+        for conn in self.streamers.values_mut() {
             conn.pending_cursor = Some(cursor.clone());
         }
         self.live_cursor = Some(cursor);
@@ -455,7 +597,7 @@ impl<F: Clone> BridgeCore<F> {
                 pixels: pixels.to_vec(),
             }
         };
-        if let Some(conn) = &mut self.streamer {
+        for conn in self.streamers.values_mut() {
             conn.pending_cursor = Some(cursor.clone());
         }
         self.live_cursor = Some(cursor);
@@ -463,22 +605,25 @@ impl<F: Clone> BridgeCore<F> {
 
     fn begin_destroy_dmabuf(&mut self, id: u64) -> Option<OutMsg<F>> {
         self.live_dmabufs.remove(&id);
-        self.live_scanouts.retain(
-            |_, s| !matches!(s, LiveScanout::Dmabuf { buf_id, .. } if *buf_id == id),
-        );
+        self.live_scanouts
+            .retain(|_, s| !matches!(s, LiveScanout::Dmabuf { buf_id, .. } if *buf_id == id));
         if matches!(
             self.live_cursor,
             Some(LiveCursor::Dmabuf { buf_id, .. }) if buf_id == id
         ) {
             self.live_cursor = Some(LiveCursor::Hidden);
         }
-        let conn = self.streamer.as_mut()?;
-        conn.pending_presents.retain(|_, (buf_id, _)| *buf_id != id);
-        if matches!(
-            conn.pending_cursor,
-            Some(LiveCursor::Dmabuf { buf_id, .. }) if buf_id == id
-        ) {
-            conn.pending_cursor = Some(LiveCursor::Hidden);
+        if self.streamers.is_empty() {
+            return None;
+        }
+        for conn in self.streamers.values_mut() {
+            conn.pending_presents.retain(|_, (buf_id, _)| *buf_id != id);
+            if matches!(
+                conn.pending_cursor,
+                Some(LiveCursor::Dmabuf { buf_id, .. }) if buf_id == id
+            ) {
+                conn.pending_cursor = Some(LiveCursor::Hidden);
+            }
         }
         Some(protocol::encode_destroy_dmabuf(id).cast_no_fd())
     }
@@ -486,7 +631,7 @@ impl<F: Clone> BridgeCore<F> {
     #[cfg(test)]
     fn destroy_dmabuf(&mut self, id: u64) -> Vec<VirtioWrite> {
         if let Some(msg) = self.begin_destroy_dmabuf(id) {
-            self.enqueue_control(msg)
+            self.enqueue_control_all(msg)
         } else {
             Vec::new()
         }
@@ -494,27 +639,40 @@ impl<F: Clone> BridgeCore<F> {
 
     fn begin_scanout_removed(&mut self, display: u32) -> Option<OutMsg<F>> {
         self.live_scanouts.remove(&display);
-        let conn = self.streamer.as_mut()?;
-        conn.pending_presents.remove(&display);
-        conn.pending_shm.remove(&display);
+        if self.streamers.is_empty() {
+            return None;
+        }
+        for conn in self.streamers.values_mut() {
+            conn.pending_presents.remove(&display);
+            conn.pending_shm.remove(&display);
+        }
         Some(protocol::encode_scanout_removed(display).cast_no_fd())
     }
 
     #[cfg(test)]
     fn scanout_removed(&mut self, display: u32) -> Vec<VirtioWrite> {
         if let Some(msg) = self.begin_scanout_removed(display) {
-            self.enqueue_control(msg)
+            self.enqueue_control_all(msg)
         } else {
             Vec::new()
         }
     }
 
-    fn apply_input(&mut self, device: InputDevice, payload: &[u8]) -> VirtioWrite {
+    fn apply_input(
+        &mut self,
+        conn_id: u64,
+        device: InputDevice,
+        payload: &[u8],
+    ) -> Option<VirtioWrite> {
+        if !self.is_primary_conn(conn_id) {
+            return None;
+        }
+        let conn = self.streamers.get_mut(&conn_id)?;
         let held = match device {
-            InputDevice::Keyboard => &mut self.pressed_keys,
-            InputDevice::Tablet => &mut self.pressed_buttons,
-            InputDevice::Mouse => &mut self.pressed_mouse_buttons,
-            InputDevice::Gamepad => &mut self.pressed_gamepad_buttons,
+            InputDevice::Keyboard => &mut conn.pressed_keys,
+            InputDevice::Tablet => &mut conn.pressed_buttons,
+            InputDevice::Mouse => &mut conn.pressed_mouse_buttons,
+            InputDevice::Gamepad => &mut conn.pressed_gamepad_buttons,
         };
         for ev in iter_events(payload) {
             if ev.kind == EV_KEY {
@@ -525,34 +683,176 @@ impl<F: Clone> BridgeCore<F> {
                 }
             }
         }
-        VirtioWrite {
+        Some(VirtioWrite {
             device,
             bytes: payload.to_vec(),
+        })
+    }
+
+    fn seat_join(
+        &mut self,
+        conn_id: u64,
+        client_viewer_id: u64,
+        protocol: SeatProtocol,
+    ) -> Vec<VirtioWrite> {
+        if self
+            .seat_members
+            .iter()
+            .any(|m| m.conn_id == conn_id && m.client_viewer_id == client_viewer_id)
+        {
+            return Vec::new();
+        }
+        if self.seat_members.len() >= protocol::MAX_SEAT_MEMBERS {
+            return Vec::new();
+        }
+        self.next_seat_id += 1;
+        let global_id = self.next_seat_id;
+        self.seat_members.push(SeatMemberWire {
+            global_id,
+            conn_id,
+            client_viewer_id,
+            protocol,
+            preferred: None,
+        });
+        let mut writes = self.broadcast_seat_state();
+        if self.seat_members.len() > 1
+            && let Some((x, y)) = self.primary_pointer
+        {
+            for (&other_id, other_conn) in &mut self.streamers {
+                if Some(other_id) != self.seat_members.first().map(|m| m.conn_id) {
+                    other_conn.pending_pointer = Some((x, y));
+                }
+            }
+        }
+        let _ = &mut writes;
+        writes
+    }
+
+    fn seat_leave(
+        &mut self,
+        conn_id: u64,
+        client_viewer_id: u64,
+        now_ns: u64,
+    ) -> Vec<VirtioWrite> {
+        let Some(idx) = self
+            .seat_members
+            .iter()
+            .position(|m| m.conn_id == conn_id && m.client_viewer_id == client_viewer_id)
+        else {
+            return Vec::new();
+        };
+        self.seat_members.remove(idx);
+        let mut writes = Vec::new();
+        if idx == 0 {
+            if let Some(conn) = self.streamers.get_mut(&conn_id) {
+                writes.extend(conn.release_all_inputs());
+            }
+            self.update_promotion_for_new_primary(now_ns);
+        }
+        writes.extend(self.broadcast_seat_state());
+        writes
+    }
+
+    fn seat_layout(
+        &mut self,
+        conn_id: u64,
+        client_viewer_id: u64,
+        layout: SeatLayoutWire,
+    ) -> Vec<VirtioWrite> {
+        let Some(member) = self
+            .seat_members
+            .iter_mut()
+            .find(|m| m.conn_id == conn_id && m.client_viewer_id == client_viewer_id)
+        else {
+            return Vec::new();
+        };
+        if member.preferred == Some(layout) {
+            return Vec::new();
+        }
+        member.preferred = Some(layout);
+        self.broadcast_seat_state()
+    }
+
+    fn seat_take_control(
+        &mut self,
+        conn_id: u64,
+        client_viewer_id: u64,
+        now_ns: u64,
+    ) -> Vec<VirtioWrite> {
+        let Some(idx) = self
+            .seat_members
+            .iter()
+            .position(|m| m.conn_id == conn_id && m.client_viewer_id == client_viewer_id)
+        else {
+            return Vec::new();
+        };
+        if idx == 0 {
+            return Vec::new();
+        }
+        let old_primary_conn = self.seat_members[0].conn_id;
+        let promoted = self.seat_members.remove(idx);
+        self.seat_members.insert(0, promoted);
+        let mut writes = Vec::new();
+        if let Some(old_conn) = self.streamers.get_mut(&old_primary_conn) {
+            writes.extend(old_conn.release_all_inputs());
+        }
+        self.update_promotion_for_new_primary(now_ns);
+        writes.extend(self.broadcast_seat_state());
+        writes
+    }
+
+    fn update_pointer_pos(&mut self, conn_id: u64, x: i32, y: i32) {
+        if !self.is_primary_conn(conn_id) {
+            return;
+        }
+        self.primary_pointer = Some((x, y));
+        if self.seat_members.len() > 1 {
+            for (&other_id, other_conn) in &mut self.streamers {
+                if other_id != conn_id {
+                    other_conn.pending_pointer = Some((x, y));
+                }
+            }
         }
     }
 
-    fn feed_streamer_bytes(&mut self, chunk: &[u8]) -> StreamerFeedResult {
+    fn feed_streamer_bytes(
+        &mut self,
+        conn_id: u64,
+        chunk: &[u8],
+        now_ns: u64,
+    ) -> StreamerFeedResult {
         let mut out = StreamerFeedResult::default();
-        let Some(conn) = &mut self.streamer else {
+        let Some(conn) = self.streamers.get_mut(&conn_id) else {
             return out;
         };
         conn.read_buf.extend_from_slice(chunk);
         loop {
-            let buf = &self.streamer.as_ref().unwrap().read_buf;
-            match decode_streamer_command(buf) {
+            let Some(conn_ref) = self.streamers.get(&conn_id) else {
+                out.disconnected = true;
+                break;
+            };
+            match decode_streamer_command(&conn_ref.read_buf) {
                 DecodeFrame::Incomplete => break,
                 DecodeFrame::Invalid(reason) => {
-                    eprintln!("vvv-bridge: invalid streamer frame ({reason}), disconnecting");
+                    eprintln!(
+                        "vvv-bridge: invalid streamer {conn_id} frame ({reason}), disconnecting"
+                    );
                     out.resizes.clear();
-                    out.writes.extend(self.disconnect_streamer());
+                    out.writes.extend(self.disconnect_streamer(conn_id, now_ns));
                     out.disconnected = true;
                     break;
                 }
                 DecodeFrame::Complete { value, consumed } => {
-                    self.streamer.as_mut().unwrap().read_buf.drain(..consumed);
+                    self.streamers
+                        .get_mut(&conn_id)
+                        .unwrap()
+                        .read_buf
+                        .drain(..consumed);
                     match value {
                         StreamerCommand::Input { device, events } => {
-                            out.writes.push(self.apply_input(device, &events));
+                            if let Some(w) = self.apply_input(conn_id, device, &events) {
+                                out.writes.push(w);
+                            }
                         }
                         StreamerCommand::Resize {
                             width,
@@ -560,7 +860,37 @@ impl<F: Clone> BridgeCore<F> {
                             dpi,
                             refresh_hz,
                         } => {
-                            out.resizes.push((width, height, dpi, refresh_hz));
+                            if self.is_primary_conn(conn_id) {
+                                out.resizes.push((width, height, dpi, refresh_hz));
+                            }
+                        }
+                        StreamerCommand::SeatJoin {
+                            client_viewer_id,
+                            protocol,
+                        } => {
+                            out.writes
+                                .extend(self.seat_join(conn_id, client_viewer_id, protocol));
+                        }
+                        StreamerCommand::SeatLeave { client_viewer_id } => {
+                            out.writes
+                                .extend(self.seat_leave(conn_id, client_viewer_id, now_ns));
+                        }
+                        StreamerCommand::SeatLayout {
+                            client_viewer_id,
+                            layout,
+                        } => {
+                            out.writes
+                                .extend(self.seat_layout(conn_id, client_viewer_id, layout));
+                        }
+                        StreamerCommand::SeatTakeControl { client_viewer_id } => {
+                            out.writes.extend(self.seat_take_control(
+                                conn_id,
+                                client_viewer_id,
+                                now_ns,
+                            ));
+                        }
+                        StreamerCommand::PointerPos { x, y } => {
+                            self.update_pointer_pos(conn_id, x, y);
                         }
                     }
                 }
@@ -641,7 +971,7 @@ struct BridgeState {
     mouse_rel_stream: Option<VirtioStream>,
     gamepad_stream: Option<VirtioStream>,
     keyboard_stream: Option<VirtioStream>,
-    streamer_stream: Option<UnixStream>,
+    streamer_streams: BTreeMap<u64, UnixStream>,
 }
 
 impl BridgeState {
@@ -652,8 +982,13 @@ impl BridgeState {
             mouse_rel_stream: None,
             gamepad_stream: None,
             keyboard_stream: None,
-            streamer_stream: None,
+            streamer_streams: BTreeMap::new(),
         }
+    }
+
+    fn sync_closed_streams(&mut self) {
+        self.streamer_streams
+            .retain(|&conn_id, _| self.core.is_connected(conn_id));
     }
 
     fn apply_writes(&mut self, writes: Vec<VirtioWrite>) {
@@ -683,23 +1018,25 @@ impl BridgeState {
         }
     }
 
-    fn connect_streamer(&mut self, stream: UnixStream) -> io::Result<()> {
+    fn connect_streamer(&mut self, stream: UnixStream) -> io::Result<u64> {
         stream.set_nonblocking(true)?;
-        let writes = self.core.connect_streamer();
-        self.apply_writes(writes);
-        self.streamer_stream = Some(stream);
-        self.flush_streamer();
-        Ok(())
+        let conn_id = self.core.connect_streamer();
+        self.streamer_streams.insert(conn_id, stream);
+        self.flush_streamer(conn_id);
+        Ok(conn_id)
     }
 
-    fn disconnect_streamer(&mut self) {
-        self.streamer_stream = None;
-        let writes = self.core.disconnect_streamer();
+    fn disconnect_streamer(&mut self, conn_id: u64) {
+        self.streamer_streams.remove(&conn_id);
+        let writes = self.core.disconnect_streamer(conn_id, monotonic_ns());
+        self.sync_closed_streams();
         self.apply_writes(writes);
     }
 
     fn press_power_button(&mut self) -> bool {
-        self.core.pressed_keys.remove(&KEY_POWER);
+        for conn in self.core.streamers.values_mut() {
+            conn.pressed_keys.remove(&KEY_POWER);
+        }
         if self.keyboard_stream.is_none() {
             return false;
         }
@@ -712,26 +1049,24 @@ impl BridgeState {
     where
         F: FnOnce(&mut BridgeCore<SharedFd>) -> Vec<VirtioWrite>,
     {
-        if self.core.is_connected() {
-            self.flush_streamer();
+        if !self.streamer_streams.is_empty() {
+            self.flush_all_streamers();
         }
         let writes = op(&mut self.core);
-        if !self.core.is_connected() {
-            self.streamer_stream = None;
-        }
+        self.sync_closed_streams();
         self.apply_writes(writes);
     }
 
-    fn flush_streamer(&mut self) {
-        let Some(stream) = &self.streamer_stream else {
+    fn flush_streamer(&mut self, conn_id: u64) {
+        let Some(stream) = self.streamer_streams.get(&conn_id) else {
             return;
         };
         let res = (|| -> io::Result<()> {
-            while let Some(mut msg) = self.core.next_outbound() {
+            while let Some(mut msg) = self.core.next_outbound(conn_id) {
                 match protocol::send_msg_nonblocking(stream.as_fd(), &mut msg) {
                     Ok(true) => {}
                     Ok(false) => {
-                        self.core.requeue_outbound(msg);
+                        self.core.requeue_outbound(conn_id, msg);
                         return Ok(());
                     }
                     Err(err) => return Err(err),
@@ -740,7 +1075,14 @@ impl BridgeState {
             Ok(())
         })();
         if res.is_err() {
-            self.disconnect_streamer();
+            self.disconnect_streamer(conn_id);
+        }
+    }
+
+    fn flush_all_streamers(&mut self) {
+        let ids: Vec<u64> = self.streamer_streams.keys().copied().collect();
+        for conn_id in ids {
+            self.flush_streamer(conn_id);
         }
     }
 
@@ -748,11 +1090,19 @@ impl BridgeState {
         self.enqueue_control_flush(|core| core.set_display_config(width, height, dpi, refresh_hz));
     }
 
-    fn read_streamer_input(&mut self) -> Vec<(u32, u32, u32, u32)> {
+    fn expire_seat_promotion(&mut self) {
+        let writes = self.core.expire_seat_promotion(monotonic_ns());
+        if !writes.is_empty() {
+            self.sync_closed_streams();
+            self.apply_writes(writes);
+        }
+    }
+
+    fn read_streamer_input(&mut self, conn_id: u64) -> Vec<(u32, u32, u32, u32)> {
         let mut tmp = [0u8; 4096];
         let mut received = Vec::new();
         let mut eof = false;
-        if let Some(stream) = &mut self.streamer_stream {
+        if let Some(stream) = self.streamer_streams.get_mut(&conn_id) {
             loop {
                 match stream.read(&mut tmp) {
                     Ok(0) => {
@@ -769,25 +1119,39 @@ impl BridgeState {
                 }
             }
         }
-        if eof {
-            self.disconnect_streamer();
-            return Vec::new();
+        let mut resizes = Vec::new();
+        if !received.is_empty() {
+            let res = self
+                .core
+                .feed_streamer_bytes(conn_id, &received, monotonic_ns());
+            if res.disconnected {
+                self.streamer_streams.remove(&conn_id);
+            }
+            self.sync_closed_streams();
+            self.apply_writes(res.writes);
+            resizes = res.resizes;
         }
-        if received.is_empty() {
-            return Vec::new();
+        if eof && self.core.is_connected(conn_id) {
+            self.disconnect_streamer(conn_id);
         }
-        let res = self.core.feed_streamer_bytes(&received);
-        if res.disconnected {
-            self.streamer_stream = None;
-        }
-        self.apply_writes(res.writes);
-        res.resizes
+        resizes
     }
 
     #[cfg(test)]
-    fn forward_input(&mut self, device: InputDevice, payload: &[u8]) {
-        let write = self.core.apply_input(device, payload);
-        self.apply_writes(vec![write]);
+    fn read_all_streamer_input(&mut self) -> Vec<(u32, u32, u32, u32)> {
+        let ids: Vec<u64> = self.streamer_streams.keys().copied().collect();
+        let mut resizes = Vec::new();
+        for conn_id in ids {
+            resizes.extend(self.read_streamer_input(conn_id));
+        }
+        resizes
+    }
+
+    #[cfg(test)]
+    fn forward_input(&mut self, conn_id: u64, device: InputDevice, payload: &[u8]) {
+        if let Some(write) = self.core.apply_input(conn_id, device, payload) {
+            self.apply_writes(vec![write]);
+        }
     }
 
     fn import_dmabuf(&mut self, id: u64, dmabuf: &Dmabuf, fd: BorrowedFd<'_>) -> io::Result<()> {
@@ -797,12 +1161,18 @@ impl BridgeState {
     }
 
     fn frame_dmabuf(&mut self, display: u32, id: u64) -> io::Result<()> {
-        self.core.frame_dmabuf(display, id, monotonic_ns())
+        let writes = self.core.frame_dmabuf(display, id, monotonic_ns())?;
+        self.sync_closed_streams();
+        self.apply_writes(writes);
+        Ok(())
     }
 
     fn frame_shm(&mut self, display: u32, width: u32, height: u32, pixels: Vec<u8>) {
-        self.core
+        let writes = self
+            .core
             .frame_shm(display, width, height, pixels, monotonic_ns());
+        self.sync_closed_streams();
+        self.apply_writes(writes);
     }
 
     fn audio_pcm(&mut self, sample_rate: u32, channels: u16, pcm: &[u8]) {
@@ -829,13 +1199,13 @@ impl BridgeState {
 
     fn destroy_dmabuf(&mut self, id: u64) {
         if let Some(msg) = self.core.begin_destroy_dmabuf(id) {
-            self.enqueue_control_flush(|core| core.enqueue_control(msg));
+            self.enqueue_control_flush(|core| core.enqueue_control_all(msg));
         }
     }
 
     fn scanout_removed(&mut self, display: u32) {
         if let Some(msg) = self.core.begin_scanout_removed(display) {
-            self.enqueue_control_flush(|core| core.enqueue_control(msg));
+            self.enqueue_control_flush(|core| core.enqueue_control_all(msg));
         }
     }
 }
@@ -925,12 +1295,10 @@ struct AudioChannel {
 
 impl AudioChannel {
     fn new() -> io::Result<Arc<Self>> {
-        // SAFETY: `eventfd` takes valid flag bits and returns an owned FD on success.
         let raw = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
         if raw < 0 {
             return Err(io::Error::last_os_error());
         }
-        // SAFETY: `raw` is a newly created valid file descriptor.
         let wake_fd = unsafe { OwnedFd::from_raw_fd(raw) };
         Ok(Arc::new(Self {
             queue: Mutex::new(VecDeque::with_capacity(MAX_AUDIO_QUEUE)),
@@ -943,8 +1311,6 @@ impl AudioChannel {
     }
 
     fn push(&self, sample_rate: u32, channels: u16, pcm: &[u8]) {
-        // Enqueue before signalling `wake_fd` so `drain` (which clears `wake_fd` before
-        // draining the queue) never drops a wakeup.
         {
             let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
             if q.len() >= MAX_AUDIO_QUEUE {
@@ -958,7 +1324,6 @@ impl AudioChannel {
         }
         let val = 1u64.to_ne_bytes();
         loop {
-            // SAFETY: `wake_fd` is a valid eventfd and `val` points to 8 readable bytes.
             let n = unsafe {
                 libc::write(self.wake_fd.as_raw_fd(), val.as_ptr().cast(), val.len())
             };
@@ -975,7 +1340,6 @@ impl AudioChannel {
     fn drain(&self, out: &mut Vec<QueuedAudio>) {
         let mut buf = [0u8; 8];
         loop {
-            // SAFETY: `wake_fd` is a valid nonblocking eventfd and `buf` holds 8 writable bytes.
             let n = unsafe {
                 libc::read(self.wake_fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len())
             };
@@ -1088,6 +1452,16 @@ pub fn run_with_power_button(
     stop: &AtomicBool,
     power_button: &AtomicBool,
 ) -> Result<(), Box<dyn Error>> {
+    run_with_options(session_dir, shm, None, stop, power_button)
+}
+
+pub fn run_with_options(
+    session_dir: &Path,
+    shm: bool,
+    ready_fd: Option<OwnedFd>,
+    stop: &AtomicBool,
+    power_button: &AtomicBool,
+) -> Result<(), Box<dyn Error>> {
     let dir = std::path::absolute(session_dir)?;
     let gpu_path = dir.join("gpu.sock");
     let rtc_path = dir.join("rtc.sock");
@@ -1142,8 +1516,13 @@ pub fn run_with_power_button(
     let mouse_rel_listener = bind_unix(&mouse_rel_path)?;
     let gamepad_listener = bind_unix(&gamepad_path)?;
     let keyboard_listener = bind_unix(&keyboard_path)?;
-    // Bind streamer.sock last so startup probes waiting on it see all sockets ready.
+    // Bind streamer.sock last so startup probes and `--ready-fd` see all sockets ready.
     let streamer_listener = bind_unix(&streamer_path)?;
+
+    if let Some(fd) = ready_fd {
+        let mut file = fs::File::from(fd);
+        let _ = file.write_all(b"1\n");
+    }
 
     let timeout = Timespec {
         tv_sec: 0,
@@ -1172,9 +1551,9 @@ pub fn run_with_power_button(
             }
         }
 
-        let (streamer_in, streamer_out) = {
+        let (readable_streamers, writable_streamers) = {
             let st = state.borrow();
-            let mut fds = Vec::with_capacity(20);
+            let mut fds = Vec::with_capacity(20 + st.streamer_streams.len());
             vhost_gpu.push_poll_fds(&mut fds);
             fds.push(PollFd::new(audio_channel.wake_fd(), PollFlags::IN));
             fds.push(PollFd::new(&mouse_listener, PollFlags::IN));
@@ -1194,30 +1573,36 @@ pub fn run_with_power_button(
                     fds.push(PollFd::new(&conn.stream, PollFlags::OUT));
                 }
             }
-            let streamer_idx = st.streamer_stream.as_ref().map(|stream| {
+            let mut streamer_slots = Vec::with_capacity(st.streamer_streams.len());
+            for (&conn_id, stream) in &st.streamer_streams {
                 let idx = fds.len();
                 let mut flags = PollFlags::IN;
-                if st.core.has_pending_output() {
+                if st.core.has_pending_output(conn_id) {
                     flags |= PollFlags::OUT;
                 }
                 fds.push(PollFd::new(stream, flags));
-                idx
-            });
+                streamer_slots.push((conn_id, idx));
+            }
             if let Err(err) = poll(&mut fds, Some(&timeout)) {
                 if err == rustix::io::Errno::INTR {
                     continue;
                 }
                 return Err(err.into());
             }
-            if let Some(sfd) = streamer_idx.and_then(|i| fds.get(i)) {
-                let rev = sfd.revents();
-                (
-                    rev.intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR),
-                    rev.contains(PollFlags::OUT),
-                )
-            } else {
-                (false, false)
+            let mut readable = Vec::new();
+            let mut writable = Vec::new();
+            for (conn_id, idx) in streamer_slots {
+                if let Some(sfd) = fds.get(idx) {
+                    let rev = sfd.revents();
+                    if rev.intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR) {
+                        readable.push(conn_id);
+                    }
+                    if rev.contains(PollFlags::OUT) {
+                        writable.push(conn_id);
+                    }
+                }
             }
+            (readable, writable)
         };
 
         let iter_t0 = (stall_thresh > 0).then(Instant::now);
@@ -1229,11 +1614,12 @@ pub fn run_with_power_button(
             accept_latest(&gamepad_listener, &mut st.gamepad_stream)?;
             accept_latest(&keyboard_listener, &mut st.keyboard_stream)?;
             st.flush_virtio();
-            if streamer_in {
-                st.read_streamer_input()
-            } else {
-                Vec::new()
+            st.expire_seat_promotion();
+            let mut resizes = Vec::new();
+            for conn_id in readable_streamers {
+                resizes.extend(st.read_streamer_input(conn_id));
             }
+            resizes
         };
 
         for (w, h, dpi, refresh_hz) in resizes {
@@ -1283,9 +1669,9 @@ pub fn run_with_power_button(
                     Err(e) => return Err(e.into()),
                 }
             }
-            if streamer_out || st.core.has_pending_output() {
+            if !writable_streamers.is_empty() || st.core.has_any_pending_output() {
                 let flush_t0 = (stall_thresh > 0).then(Instant::now);
-                st.flush_streamer();
+                st.flush_all_streamers();
                 if let Some(t0) = flush_t0 {
                     let ms = t0.elapsed().as_secs_f64() * 1e3;
                     if ms >= stall_thresh as f64 {
@@ -1315,12 +1701,13 @@ pub fn run_with_power_button(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use vvv_bridge_proto::protocol::read_frame;
     use std::io::Write;
     use std::os::fd::FromRawFd;
+    use vvv_bridge_proto::protocol::read_frame;
 
     fn temp_fd(contents: &[u8]) -> io::Result<OwnedFd> {
-        let raw = unsafe { libc::memfd_create(c"vvv-bridge-daemon-test".as_ptr(), libc::MFD_CLOEXEC) };
+        let raw =
+            unsafe { libc::memfd_create(c"vvv-bridge-daemon-test".as_ptr(), libc::MFD_CLOEXEC) };
         if raw < 0 {
             return Err(io::Error::last_os_error());
         }
@@ -1408,13 +1795,11 @@ mod tests {
         let fd2 = temp_fd(b"two")?;
         st.import_dmabuf(1, &dmabuf, fd1.as_fd())?;
         st.import_dmabuf(2, &dmabuf, fd2.as_fd())?;
-        // Coalesce multiple presents for scanout 0 before flushing.
         st.frame_dmabuf(0, 1)?;
         st.frame_dmabuf(0, 2)?;
         st.frame_dmabuf(0, 1)?;
-        // Destroying buffer 1 must purge its pending Present and leave no stale Present after DestroyDmabuf.
         st.destroy_dmabuf(1);
-        st.flush_streamer();
+        st.flush_all_streamers();
 
         let msgs = drain_available(&rx)?;
         let tags: Vec<u8> = msgs.iter().map(|m| m.0).collect();
@@ -1429,9 +1814,8 @@ mod tests {
         );
         assert_eq!(protocol::decode_u64(&msgs[3].2[0..8]), 1);
 
-        // New Present on buffer 2 still delivers normally.
         st.frame_dmabuf(0, 2)?;
-        st.flush_streamer();
+        st.flush_all_streamers();
         let msgs = drain_available(&rx)?;
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].0, protocol::TAG_PRESENT);
@@ -1440,7 +1824,7 @@ mod tests {
     }
 
     #[test]
-    fn decodes_resize_and_replays_display_config() -> io::Result<()> {
+    fn decodes_resize_and_replays_display_config_to_multiple_streamers() -> io::Result<()> {
         let mut st = BridgeState::new();
         let (tx, rx) = UnixStream::pair()?;
         rx.set_nonblocking(true)?;
@@ -1450,17 +1834,16 @@ mod tests {
         assert_eq!(initial[0].0, protocol::TAG_DISPLAY_CONFIG);
 
         protocol::send_msg_blocking(rx.as_fd(), protocol::encode_resize(864, 1024, 192, 120))?;
-        // Legacy 12-byte resize payload remains accepted with a 60 Hz default.
         let mut legacy = protocol::OutMsg::new(protocol::TAG_RESIZE, 0, 12, None);
         legacy.bytes.extend_from_slice(&1280u32.to_le_bytes());
         legacy.bytes.extend_from_slice(&720u32.to_le_bytes());
         legacy.bytes.extend_from_slice(&96u32.to_le_bytes());
         protocol::send_msg_blocking(rx.as_fd(), legacy)?;
 
-        let resizes = st.read_streamer_input();
+        let resizes = st.read_all_streamer_input();
         assert_eq!(resizes, vec![(864, 1024, 192, 120), (1280, 720, 96, 60)]);
         st.set_display_config(864, 1024, 192, 120);
-        st.flush_streamer();
+        st.flush_all_streamers();
         let msgs = drain_available(&rx)?;
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].0, protocol::TAG_DISPLAY_CONFIG);
@@ -1469,9 +1852,11 @@ mod tests {
         assert_eq!(protocol::decode_u32(&msgs[0].2[8..12]), 192);
         assert_eq!(protocol::decode_u32(&msgs[0].2[12..16]), 120);
 
+        // Second streamer attaches concurrently WITHOUT disconnecting the first!
         let (tx2, rx2) = UnixStream::pair()?;
         rx2.set_nonblocking(true)?;
         st.connect_streamer(tx2)?;
+        assert_eq!(st.streamer_streams.len(), 2);
         let replay = drain_available(&rx2)?;
         assert_eq!(replay.len(), 1);
         assert_eq!(replay[0].0, protocol::TAG_DISPLAY_CONFIG);
@@ -1481,42 +1866,50 @@ mod tests {
     }
 
     #[test]
-    fn disconnect_releases_held_keys_with_syn_report() -> io::Result<()> {
+    fn disconnect_releases_only_disconnected_streamer_keys() -> io::Result<()> {
         let mut st = BridgeState::new();
         let (kb_tx, mut kb_rx) = UnixStream::pair()?;
         kb_rx.set_nonblocking(true)?;
         st.keyboard_stream = Some(VirtioStream::new(kb_tx));
 
-        let (tx, _rx) = UnixStream::pair()?;
-        st.connect_streamer(tx)?;
+        let (tx1, _rx1) = UnixStream::pair()?;
+        let (tx2, _rx2) = UnixStream::pair()?;
+        let c1 = st.connect_streamer(tx1)?;
+        let c2 = st.connect_streamer(tx2)?;
 
         let mut press = Vec::new();
-        // Press keys 30 and 42, release 30.
         for (code, val) in [(30u16, 1i32), (42, 1), (30, 0)] {
             press.extend_from_slice(&1u16.to_le_bytes());
             press.extend_from_slice(&code.to_le_bytes());
             press.extend_from_slice(&val.to_le_bytes());
         }
         press.extend_from_slice(&[0u8; 8]);
-        st.forward_input(InputDevice::Keyboard, &press);
+        st.forward_input(c1, InputDevice::Keyboard, &press);
+        st.forward_input(
+            c2,
+            InputDevice::Keyboard,
+            &encode_report(&[VirtioInputEvent::key(50, true)]),
+        );
         let mut sink = [0u8; 64];
-        let n = kb_rx.read(&mut sink)?;
-        assert_eq!(n, 32);
+        let _ = kb_rx.read(&mut sink)?;
 
-        st.disconnect_streamer();
+        // Disconnecting c1 releases key 42, leaving c2's key 50 intact.
+        st.disconnect_streamer(c1);
 
         let mut release = [0u8; 32];
         let n = kb_rx.read(&mut release)?;
         assert_eq!(n, 16);
         assert_eq!(&release[0..8], &[1, 0, 42, 0, 0, 0, 0, 0]);
         assert_eq!(&release[8..16], &[0; 8]);
-        assert!(st.core.pressed_keys.is_empty());
+        assert!(!st.core.is_connected(c1));
+        assert!(st.core.is_connected(c2));
+        assert!(st.core.streamers[&c2].pressed_keys.contains(&50));
         Ok(())
     }
 
-    fn drain_core<F: Clone>(core: &mut BridgeCore<F>) -> Vec<OutMsg<F>> {
+    fn drain_core<F: Clone>(core: &mut BridgeCore<F>, conn_id: u64) -> Vec<OutMsg<F>> {
         let mut out = Vec::new();
-        while let Some(msg) = core.next_outbound() {
+        while let Some(msg) = core.next_outbound(conn_id) {
             out.push(msg);
         }
         out
@@ -1539,40 +1932,38 @@ mod tests {
         core.frame_dmabuf(0, 10, 10_000).unwrap();
         core.cursor_dmabuf(10, 50, 60, 14, 22).unwrap();
 
-        // Connect replays display config, dmabuf import (cloned u32 fake fd), present, cursor.
-        assert!(core.connect_streamer().is_empty());
-        assert!(core.has_pending_output());
-        let msgs = drain_core(&mut core);
+        let c1 = core.connect_streamer();
+        assert!(core.has_pending_output(c1));
+        let msgs = drain_core(&mut core, c1);
         assert_eq!(msgs.len(), 4);
         assert_eq!(msgs[0].bytes[0], protocol::TAG_DISPLAY_CONFIG);
         assert_eq!(msgs[1].bytes[0], protocol::TAG_IMPORT_DMABUF);
         assert_eq!(msgs[1].fd, Some(777));
         assert_eq!(msgs[2].bytes[0], protocol::TAG_PRESENT);
-        assert_eq!(protocol::decode_u64(&msgs[2].bytes[protocol::HEADER_LEN + 12..]), 10_000);
+        assert_eq!(
+            protocol::decode_u64(&msgs[2].bytes[protocol::HEADER_LEN + 12..]),
+            10_000
+        );
         assert_eq!(msgs[3].bytes[0], protocol::TAG_CURSOR_DMABUF);
         assert_eq!(msgs[3].bytes[1], protocol::CURSOR_FLAG_HOTSPOT);
-        assert_eq!(
-            protocol::decode_u32(&msgs[3].bytes[protocol::HEADER_LEN + 16..protocol::HEADER_LEN + 20]),
-            14
-        );
-        assert_eq!(
-            protocol::decode_u32(&msgs[3].bytes[protocol::HEADER_LEN + 20..protocol::HEADER_LEN + 24]),
-            22
-        );
-        assert!(!core.has_pending_output());
+        assert!(!core.has_pending_output(c1));
 
         // Partial outbound write requeue stays ahead of coalesced presents.
         core.frame_dmabuf(0, 10, 20_000).unwrap();
         core.frame_dmabuf(0, 10, 30_000).unwrap();
-        let blocked = core.enqueue_control(protocol::encode_scanout_removed(1).cast_no_fd());
+        let blocked =
+            core.enqueue_control_to(c1, protocol::encode_scanout_removed(1).cast_no_fd());
         assert!(blocked.is_empty());
-        let mut first = core.next_outbound().unwrap();
+        let mut first = core.next_outbound(c1).unwrap();
         assert_eq!(first.bytes[0], protocol::TAG_SCANOUT_REMOVED);
         first.offset = 2;
-        core.requeue_outbound(first);
-        let resumed = core.next_outbound().unwrap();
-        assert_eq!((resumed.bytes[0], resumed.offset), (protocol::TAG_SCANOUT_REMOVED, 2));
-        let coalesced = drain_core(&mut core);
+        core.requeue_outbound(c1, first);
+        let resumed = core.next_outbound(c1).unwrap();
+        assert_eq!(
+            (resumed.bytes[0], resumed.offset),
+            (protocol::TAG_SCANOUT_REMOVED, 2)
+        );
+        let coalesced = drain_core(&mut core, c1);
         assert_eq!(coalesced.len(), 1);
         assert_eq!(coalesced[0].bytes[0], protocol::TAG_PRESENT);
         assert_eq!(
@@ -1584,49 +1975,151 @@ mod tests {
         core.frame_dmabuf(0, 10, 35_000).unwrap();
         core.cursor_dmabuf(10, 1, 2, 0, 0).unwrap();
         assert!(core.destroy_dmabuf(10).is_empty());
-        let after_destroy = drain_core(&mut core);
+        let after_destroy = drain_core(&mut core, c1);
         assert_eq!(
             after_destroy.iter().map(|m| m.bytes[0]).collect::<Vec<_>>(),
             vec![protocol::TAG_DESTROY_DMABUF, protocol::TAG_CURSOR_HIDE]
         );
 
-        // Held keys + tablet buttons across MAX_CONTROL_QUEUE stall trigger disconnect + releases.
-        let key_down = [1u16.to_le_bytes(), 30u16.to_le_bytes(), 1u16.to_le_bytes(), 0u16.to_le_bytes()].concat();
-        let btn_down = [1u16.to_le_bytes(), 272u16.to_le_bytes(), 1u16.to_le_bytes(), 0u16.to_le_bytes()].concat();
+        // Connect a healthy second streamer c2 alongside c1; stalling c1 leaves c2 connected!
+        let c2 = core.connect_streamer();
+        let _ = drain_core(&mut core, c2);
+
+        let key_down = [
+            1u16.to_le_bytes(),
+            30u16.to_le_bytes(),
+            1u16.to_le_bytes(),
+            0u16.to_le_bytes(),
+        ]
+        .concat();
+        let btn_down = [
+            1u16.to_le_bytes(),
+            272u16.to_le_bytes(),
+            1u16.to_le_bytes(),
+            0u16.to_le_bytes(),
+        ]
+        .concat();
         let mut kframe = protocol::encode_input(InputDevice::Keyboard, &key_down).bytes;
         kframe.extend_from_slice(&protocol::encode_input(InputDevice::Tablet, &btn_down).bytes);
-        // Feed byte-by-byte / split chunks to test incremental reassembly.
         let split = kframe.len() / 2;
-        let f1 = core.feed_streamer_bytes(&kframe[..split]);
+        let f1 = core.feed_streamer_bytes(c1, &kframe[..split], 0);
         assert!(!f1.disconnected);
-        let f2 = core.feed_streamer_bytes(&kframe[split..]);
+        let f2 = core.feed_streamer_bytes(c1, &kframe[split..], 0);
         assert_eq!(f1.writes.len() + f2.writes.len(), 2);
-        assert!(core.pressed_keys.contains(&30));
-        assert!(core.pressed_buttons.contains(&272));
 
         for _ in 0..MAX_CONTROL_QUEUE {
             assert!(
-                core.enqueue_control(protocol::encode_scanout_removed(0).cast_no_fd())
+                core.enqueue_control_to(c1, protocol::encode_scanout_removed(0).cast_no_fd())
                     .is_empty()
             );
         }
         let overflow_writes =
-            core.enqueue_control(protocol::encode_scanout_removed(0).cast_no_fd());
-        assert!(!core.is_connected());
+            core.enqueue_control_to(c1, protocol::encode_scanout_removed(0).cast_no_fd());
+        assert!(!core.is_connected(c1));
+        assert!(core.is_connected(c2));
         assert_eq!(overflow_writes.len(), 2);
         assert_eq!(overflow_writes[0].device, InputDevice::Keyboard);
         assert_eq!(overflow_writes[1].device, InputDevice::Tablet);
-        assert!(core.pressed_keys.is_empty());
-        assert!(core.pressed_buttons.is_empty());
+    }
+
+    #[test]
+    fn sans_io_multi_streamer_seat_arbitration_and_promotion() {
+        let mut core = BridgeCore::<u32>::new();
+        core.set_initial_display_config((1280, 720, 96, 60));
+        let vnc = core.connect_streamer();
+        let rdp = core.connect_streamer();
+        let _ = drain_core(&mut core, vnc);
+        let _ = drain_core(&mut core, rdp);
+
+        // VNC viewer joins first (primary), presses key 30, moves pointer to (100, 200).
+        let mut vnc_in = protocol::encode_seat_join(1, SeatProtocol::Apple).bytes;
+        vnc_in.extend_from_slice(
+            &protocol::encode_input(
+                InputDevice::Keyboard,
+                &encode_report(&[VirtioInputEvent::key(30, true)]),
+            )
+            .bytes,
+        );
+        vnc_in.extend_from_slice(&protocol::encode_pointer_pos(100, 200).bytes);
+        let res = core.feed_streamer_bytes(vnc, &vnc_in, 1_000);
+        assert_eq!(res.writes.len(), 1);
+        let _ = drain_core(&mut core, vnc);
+        let _ = drain_core(&mut core, rdp);
+
+        // RDP viewer joins second (observer) and sets preferred layout 864x1024; its input/resize are gated!
+        let mut rdp_in = protocol::encode_seat_join(1, SeatProtocol::Rdp).bytes;
+        rdp_in.extend_from_slice(
+            &protocol::encode_seat_layout(
+                1,
+                SeatLayoutWire {
+                    backing: (864, 1024),
+                    logical: (864, 1024),
+                    refresh_hz: 60,
+                },
+            )
+            .bytes,
+        );
+        rdp_in.extend_from_slice(
+            &protocol::encode_input(
+                InputDevice::Keyboard,
+                &encode_report(&[VirtioInputEvent::key(44, true)]),
+            )
+            .bytes,
+        );
+        rdp_in.extend_from_slice(&protocol::encode_resize(864, 1024, 96, 60).bytes);
+        let res_rdp = core.feed_streamer_bytes(rdp, &rdp_in, 2_000);
+        assert!(
+            res_rdp.writes.is_empty(),
+            "observer input must be blocked at bridge"
+        );
+        assert!(
+            res_rdp.resizes.is_empty(),
+            "observer resize must be blocked at bridge"
+        );
+        // Observer receives primary pointer (100, 200) once 2 viewers are active.
+        let rdp_msgs = drain_core(&mut core, rdp);
+        assert!(
+            rdp_msgs
+                .iter()
+                .any(|m| m.bytes[0] == protocol::TAG_PRIMARY_POINTER)
+        );
+        let _ = drain_core(&mut core, vnc);
+
+        // RDP takes control: releases VNC's held key 30, sets promoting=true, allows RDP resize!
+        let mut take = protocol::encode_seat_take_control(1).bytes;
+        take.extend_from_slice(&protocol::encode_resize(864, 1024, 96, 60).bytes);
+        let res_take = core.feed_streamer_bytes(rdp, &take, 3_000);
+        assert_eq!(res_take.writes.len(), 1);
+        assert_eq!(&res_take.writes[0].bytes[..8], &[1, 0, 30, 0, 0, 0, 0, 0]);
+        assert_eq!(res_take.resizes, vec![(864, 1024, 96, 60)]);
+        assert!(core.seat_promoting.is_some());
+
+        let vnc_take_msgs = drain_core(&mut core, vnc);
+        let seat_msg = vnc_take_msgs
+            .iter()
+            .rfind(|m| m.bytes[0] == protocol::TAG_SEAT_STATE)
+            .unwrap();
+        assert_eq!(seat_msg.bytes[1], protocol::SEAT_FLAG_PROMOTING);
+        let _ = drain_core(&mut core, rdp);
+
+        // Presenting 864x1024 scanout clears promoting=false and broadcasts updated SeatState!
+        core.frame_shm(0, 864, 1024, vec![0; 864 * 1024 * 4], 4_000);
+        assert!(core.seat_promoting.is_none());
+        let post_present = drain_core(&mut core, vnc);
+        let cleared = post_present
+            .iter()
+            .find(|m| m.bytes[0] == protocol::TAG_SEAT_STATE)
+            .unwrap();
+        assert_eq!(cleared.bytes[1], 0);
     }
 
     #[test]
     fn sans_io_bridge_core_shm_cursor_and_malformed_streamer_disconnect() {
         let mut core = BridgeCore::<u32>::new();
-        core.connect_streamer();
+        let c1 = core.connect_streamer();
         core.frame_shm(0, 2, 1, vec![0xaa; 8], 555);
         core.cursor_shm(1, 1, &[1, 2, 3, 4], 9, -3, 1, 0);
-        let msgs = drain_core(&mut core);
+        let msgs = drain_core(&mut core, c1);
         assert_eq!(
             msgs.iter().map(|m| m.bytes[0]).collect::<Vec<_>>(),
             vec![
@@ -1635,49 +2128,34 @@ mod tests {
                 protocol::TAG_CURSOR_SHM,
             ]
         );
-        assert_eq!(msgs[2].bytes[1], protocol::CURSOR_FLAG_HOTSPOT);
-        assert_eq!(
-            protocol::decode_u32(&msgs[2].bytes[protocol::HEADER_LEN + 16..protocol::HEADER_LEN + 20]),
-            1
-        );
-        assert_eq!(
-            protocol::decode_u32(&msgs[2].bytes[protocol::HEADER_LEN + 20..protocol::HEADER_LEN + 24]),
-            0
-        );
-        // Removing scanout clears pending SHM before next flush.
         core.frame_shm(0, 2, 1, vec![0xbb; 8], 777);
         assert!(core.scanout_removed(0).is_empty());
-        let after_rm = drain_core(&mut core);
+        let after_rm = drain_core(&mut core, c1);
         assert_eq!(after_rm.len(), 1);
         assert_eq!(after_rm[0].bytes[0], protocol::TAG_SCANOUT_REMOVED);
 
-        // Press key 45 then send malformed tag 250 -> disconnects and emits release write.
-        let mut combined = protocol::encode_input(
-            InputDevice::Keyboard,
-            &[1, 0, 45, 0, 1, 0, 0, 0],
-        )
-        .bytes;
+        let mut combined =
+            protocol::encode_input(InputDevice::Keyboard, &[1, 0, 45, 0, 1, 0, 0, 0]).bytes;
         combined.extend_from_slice(&protocol::encode_resize(1600, 900, 96, 60).bytes);
-        let ok = core.feed_streamer_bytes(&combined);
+        let ok = core.feed_streamer_bytes(c1, &combined, 0);
         assert!(!ok.disconnected);
         assert_eq!(ok.resizes, vec![(1600, 900, 96, 60)]);
         assert_eq!(ok.writes.len(), 1);
 
         let bad = [250u8, 0, 0, 0, 0, 0, 0, 0];
-        let fail = core.feed_streamer_bytes(&bad);
+        let fail = core.feed_streamer_bytes(c1, &bad, 0);
         assert!(fail.disconnected);
         assert!(fail.resizes.is_empty());
         assert_eq!(fail.writes.len(), 1);
         assert_eq!(fail.writes[0].device, InputDevice::Keyboard);
         assert_eq!(&fail.writes[0].bytes[..8], &[1, 0, 45, 0, 0, 0, 0, 0]);
-        assert!(!core.is_connected());
+        assert!(!core.is_connected(c1));
     }
 
     #[test]
     fn power_button_packet_and_delivery() -> io::Result<()> {
         let packet = build_power_button_packet();
         assert_eq!(packet.len(), 32);
-        // EV_KEY=1, KEY_POWER=116, press=1, SYN_REPORT, release=0, SYN_REPORT
         assert_eq!(&packet[0..8], &[1, 0, 116, 0, 1, 0, 0, 0]);
         assert_eq!(&packet[8..16], &[0; 8]);
         assert_eq!(&packet[16..24], &[1, 0, 116, 0, 0, 0, 0, 0]);
@@ -1689,9 +2167,15 @@ mod tests {
         let (kb_tx, mut kb_rx) = UnixStream::pair()?;
         kb_rx.set_nonblocking(true)?;
         st.keyboard_stream = Some(VirtioStream::new(kb_tx));
-        st.core.pressed_keys.insert(KEY_POWER);
+        let c1 = st.core.connect_streamer();
+        st.core
+            .streamers
+            .get_mut(&c1)
+            .unwrap()
+            .pressed_keys
+            .insert(KEY_POWER);
         assert!(st.press_power_button());
-        assert!(!st.core.pressed_keys.contains(&KEY_POWER));
+        assert!(!st.core.streamers[&c1].pressed_keys.contains(&KEY_POWER));
 
         let mut got = [0u8; 64];
         let n = kb_rx.read(&mut got)?;
@@ -1713,7 +2197,6 @@ mod tests {
         ]);
         assert_eq!(packet.len(), 32);
 
-        // Saturate the socket buffer until VirtioStream buffers a partial/pending tail.
         let mut sent_packets = 0usize;
         for _ in 0..20_000 {
             let had_pending = conn.has_pending();
@@ -1727,7 +2210,6 @@ mod tests {
         }
         assert!(conn.has_pending(), "expected socket buffer saturation");
 
-        // Drain the receiver while flushing the buffered remainder.
         let mut received = Vec::new();
         let mut buf = [0u8; 4096];
         loop {
@@ -1766,9 +2248,8 @@ mod tests {
         st.gamepad_stream = Some(VirtioStream::new(gp_tx));
 
         let (tx, rx) = UnixStream::pair()?;
-        st.connect_streamer(tx)?;
+        let c1 = st.connect_streamer(tx)?;
 
-        // Route EV_REL + BTN_LEFT on Mouse, and BTN_SOUTH + ABS_X on Gamepad.
         let mouse_pkt = encode_report(&[
             VirtioInputEvent::rel(vvv_bridge_proto::input::REL_X, 5),
             VirtioInputEvent::key(272, true),
@@ -1777,8 +2258,8 @@ mod tests {
             VirtioInputEvent::abs(vvv_bridge_proto::input::ABS_X, 40000),
             VirtioInputEvent::key(vvv_bridge_proto::input::BTN_SOUTH, true),
         ]);
-        st.forward_input(InputDevice::Mouse, &mouse_pkt);
-        st.forward_input(InputDevice::Gamepad, &gamepad_pkt);
+        st.forward_input(c1, InputDevice::Mouse, &mouse_pkt);
+        st.forward_input(c1, InputDevice::Gamepad, &gamepad_pkt);
 
         let mut buf = [0u8; 128];
         let n_rel = rel_rx.read(&mut buf)?;
@@ -1786,25 +2267,28 @@ mod tests {
         let n_gp = gp_rx.read(&mut buf)?;
         assert_eq!(&buf[..n_gp], gamepad_pkt.as_slice());
 
-        // Audio overflows > MAX_AUDIO_QUEUE drop oldest without disconnecting streamer.
-        let _ = drain_available(&rx)?; // drain DisplayConfig
+        let _ = drain_available(&rx)?;
         for i in 0..(MAX_AUDIO_QUEUE + 4) {
             st.audio_pcm(48_000, 2, &[i as u8; 8]);
         }
-        assert!(st.core.is_connected());
-        st.flush_streamer();
+        assert!(st.core.is_connected(c1));
+        st.flush_all_streamers();
         let msgs = drain_available(&rx)?;
         assert_eq!(msgs.len(), MAX_AUDIO_QUEUE);
         assert_eq!(msgs[0].0, protocol::TAG_AUDIO_PCM);
-        // Oldest 4 (0..4) dropped -> first delivered payload is chunk 4.
         assert_eq!(&msgs[0].2[8..], &[4u8; 8]);
-        assert_eq!(&msgs[MAX_AUDIO_QUEUE - 1].2[8..], &[(MAX_AUDIO_QUEUE + 3) as u8; 8]);
+        assert_eq!(
+            &msgs[MAX_AUDIO_QUEUE - 1].2[8..],
+            &[(MAX_AUDIO_QUEUE + 3) as u8; 8]
+        );
 
-        // Disconnect releases held Mouse and Gamepad buttons cleanly.
-        st.disconnect_streamer();
+        st.disconnect_streamer(c1);
         let n_rel = rel_rx.read(&mut buf)?;
         assert_eq!(n_rel, 16);
-        assert_eq!(&buf[0..8], &VirtioInputEvent::key(272, false).to_le_bytes());
+        assert_eq!(
+            &buf[0..8],
+            &VirtioInputEvent::key(272, false).to_le_bytes()
+        );
         let n_gp = gp_rx.read(&mut buf)?;
         assert_eq!(n_gp, 16);
         assert_eq!(

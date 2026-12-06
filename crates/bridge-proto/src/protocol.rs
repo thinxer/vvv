@@ -25,8 +25,72 @@ pub const CURSOR_FLAG_HOTSPOT: u8 = 1;
 pub const TAG_SHM_FRAME: u8 = 8;
 pub const TAG_DISPLAY_CONFIG: u8 = 9;
 pub const TAG_AUDIO_PCM: u8 = 10;
+pub const TAG_SEAT_STATE: u8 = 11;
+pub const SEAT_FLAG_PROMOTING: u8 = 1;
+pub const TAG_PRIMARY_POINTER: u8 = 12;
 pub const TAG_INPUT: u8 = 16;
 pub const TAG_RESIZE: u8 = 17;
+pub const TAG_SEAT_JOIN: u8 = 18;
+pub const TAG_SEAT_LEAVE: u8 = 19;
+pub const TAG_SEAT_LAYOUT: u8 = 20;
+pub const TAG_SEAT_TAKE_CONTROL: u8 = 21;
+pub const TAG_POINTER_POS: u8 = 22;
+
+pub const MAX_SEAT_MEMBERS: usize = 64;
+pub const SEAT_MEMBER_WIRE_LEN: usize = 36;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum SeatProtocol {
+    Apple = 1,
+    Rdp = 2,
+}
+
+impl SeatProtocol {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Apple => "Apple",
+            Self::Rdp => "RDP",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        if name.eq_ignore_ascii_case("Apple") || name.eq_ignore_ascii_case("VNC") {
+            Some(Self::Apple)
+        } else if name.eq_ignore_ascii_case("RDP") {
+            Some(Self::Rdp)
+        } else {
+            None
+        }
+    }
+
+    pub fn from_u8(val: u8) -> io::Result<Self> {
+        match val {
+            1 => Ok(Self::Apple),
+            2 => Ok(Self::Rdp),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("unknown seat protocol {val}"),
+            )),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SeatLayoutWire {
+    pub backing: (u16, u16),
+    pub logical: (u16, u16),
+    pub refresh_hz: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SeatMemberWire {
+    pub global_id: u64,
+    pub conn_id: u64,
+    pub client_viewer_id: u64,
+    pub protocol: SeatProtocol,
+    pub preferred: Option<SeatLayoutWire>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -192,6 +256,46 @@ pub fn encode_audio_pcm(sample_rate: u32, channels: u16, pcm: &[u8]) -> OutMsg {
     msg
 }
 
+pub fn encode_seat_state(
+    self_conn_id: u64,
+    promoting: bool,
+    members: &[SeatMemberWire],
+) -> OutMsg {
+    let capped = &members[..members.len().min(MAX_SEAT_MEMBERS)];
+    let flags = if promoting { SEAT_FLAG_PROMOTING } else { 0 };
+    let payload_len = 10 + capped.len() * SEAT_MEMBER_WIRE_LEN;
+    let mut msg = OutMsg::new(TAG_SEAT_STATE, flags, payload_len, None);
+    msg.bytes.extend_from_slice(&self_conn_id.to_le_bytes());
+    msg.bytes
+        .extend_from_slice(&(capped.len() as u16).to_le_bytes());
+    for m in capped {
+        msg.bytes.extend_from_slice(&m.global_id.to_le_bytes());
+        msg.bytes.extend_from_slice(&m.conn_id.to_le_bytes());
+        msg.bytes
+            .extend_from_slice(&m.client_viewer_id.to_le_bytes());
+        msg.bytes.push(m.protocol as u8);
+        if let Some(pref) = m.preferred {
+            msg.bytes.push(1);
+            msg.bytes.extend_from_slice(&pref.backing.0.to_le_bytes());
+            msg.bytes.extend_from_slice(&pref.backing.1.to_le_bytes());
+            msg.bytes.extend_from_slice(&pref.logical.0.to_le_bytes());
+            msg.bytes.extend_from_slice(&pref.logical.1.to_le_bytes());
+            msg.bytes.extend_from_slice(&pref.refresh_hz.to_le_bytes());
+        } else {
+            msg.bytes.push(0);
+            msg.bytes.extend_from_slice(&[0u8; 10]);
+        }
+    }
+    msg
+}
+
+pub fn encode_primary_pointer(x: i32, y: i32) -> OutMsg {
+    let mut msg = OutMsg::new(TAG_PRIMARY_POINTER, 0, 8, None);
+    msg.bytes.extend_from_slice(&x.to_le_bytes());
+    msg.bytes.extend_from_slice(&y.to_le_bytes());
+    msg
+}
+
 pub fn encode_input(device: InputDevice, payload: &[u8]) -> OutMsg {
     let mut msg = OutMsg::new(TAG_INPUT, device as u8, payload.len(), None);
     msg.bytes.extend_from_slice(payload);
@@ -204,6 +308,51 @@ pub fn encode_resize(width: u32, height: u32, dpi: u32, refresh_hz: u32) -> OutM
     msg.bytes.extend_from_slice(&height.to_le_bytes());
     msg.bytes.extend_from_slice(&dpi.to_le_bytes());
     msg.bytes.extend_from_slice(&refresh_hz.to_le_bytes());
+    msg
+}
+
+pub fn encode_seat_join(client_viewer_id: u64, protocol: SeatProtocol) -> OutMsg {
+    let mut msg = OutMsg::new(TAG_SEAT_JOIN, protocol as u8, 8, None);
+    msg.bytes
+        .extend_from_slice(&client_viewer_id.to_le_bytes());
+    msg
+}
+
+pub fn encode_seat_leave(client_viewer_id: u64) -> OutMsg {
+    let mut msg = OutMsg::new(TAG_SEAT_LEAVE, 0, 8, None);
+    msg.bytes
+        .extend_from_slice(&client_viewer_id.to_le_bytes());
+    msg
+}
+
+pub fn encode_seat_layout(client_viewer_id: u64, layout: SeatLayoutWire) -> OutMsg {
+    let mut msg = OutMsg::new(TAG_SEAT_LAYOUT, 0, 18, None);
+    msg.bytes
+        .extend_from_slice(&client_viewer_id.to_le_bytes());
+    msg.bytes
+        .extend_from_slice(&layout.backing.0.to_le_bytes());
+    msg.bytes
+        .extend_from_slice(&layout.backing.1.to_le_bytes());
+    msg.bytes
+        .extend_from_slice(&layout.logical.0.to_le_bytes());
+    msg.bytes
+        .extend_from_slice(&layout.logical.1.to_le_bytes());
+    msg.bytes
+        .extend_from_slice(&layout.refresh_hz.to_le_bytes());
+    msg
+}
+
+pub fn encode_seat_take_control(client_viewer_id: u64) -> OutMsg {
+    let mut msg = OutMsg::new(TAG_SEAT_TAKE_CONTROL, 0, 8, None);
+    msg.bytes
+        .extend_from_slice(&client_viewer_id.to_le_bytes());
+    msg
+}
+
+pub fn encode_pointer_pos(x: i32, y: i32) -> OutMsg {
+    let mut msg = OutMsg::new(TAG_POINTER_POS, 0, 8, None);
+    msg.bytes.extend_from_slice(&x.to_le_bytes());
+    msg.bytes.extend_from_slice(&y.to_le_bytes());
     msg
 }
 
@@ -229,8 +378,34 @@ pub fn decode_header(hdr: &[u8; HEADER_LEN]) -> io::Result<(u8, u8, usize)> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum StreamerCommand {
-    Input { device: InputDevice, events: Vec<u8> },
-    Resize { width: u32, height: u32, dpi: u32, refresh_hz: u32 },
+    Input {
+        device: InputDevice,
+        events: Vec<u8>,
+    },
+    Resize {
+        width: u32,
+        height: u32,
+        dpi: u32,
+        refresh_hz: u32,
+    },
+    SeatJoin {
+        client_viewer_id: u64,
+        protocol: SeatProtocol,
+    },
+    SeatLeave {
+        client_viewer_id: u64,
+    },
+    SeatLayout {
+        client_viewer_id: u64,
+        layout: SeatLayoutWire,
+    },
+    SeatTakeControl {
+        client_viewer_id: u64,
+    },
+    PointerPos {
+        x: i32,
+        y: i32,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -305,6 +480,118 @@ pub fn decode_streamer_command(buf: &[u8]) -> DecodeFrame<StreamerCommand> {
                     height,
                     dpi,
                     refresh_hz,
+                },
+                consumed: total,
+            }
+        }
+        TAG_SEAT_JOIN => {
+            if len != 8 {
+                return DecodeFrame::Invalid(format!("invalid SeatJoin payload length {len}"));
+            }
+            let Ok(protocol) = SeatProtocol::from_u8(flags) else {
+                return DecodeFrame::Invalid(format!("invalid SeatJoin protocol flag {flags}"));
+            };
+            let total = HEADER_LEN + len;
+            if buf.len() < total {
+                return DecodeFrame::Incomplete;
+            }
+            let client_viewer_id = decode_u64(&buf[HEADER_LEN..total]);
+            DecodeFrame::Complete {
+                value: StreamerCommand::SeatJoin {
+                    client_viewer_id,
+                    protocol,
+                },
+                consumed: total,
+            }
+        }
+        TAG_SEAT_LEAVE => {
+            if flags != 0 || len != 8 {
+                return DecodeFrame::Invalid(format!(
+                    "invalid SeatLeave frame flags={flags} len={len}"
+                ));
+            }
+            let total = HEADER_LEN + len;
+            if buf.len() < total {
+                return DecodeFrame::Incomplete;
+            }
+            DecodeFrame::Complete {
+                value: StreamerCommand::SeatLeave {
+                    client_viewer_id: decode_u64(&buf[HEADER_LEN..total]),
+                },
+                consumed: total,
+            }
+        }
+        TAG_SEAT_LAYOUT => {
+            if flags != 0 || len != 18 {
+                return DecodeFrame::Invalid(format!(
+                    "invalid SeatLayout frame flags={flags} len={len}"
+                ));
+            }
+            let total = HEADER_LEN + len;
+            if buf.len() < total {
+                return DecodeFrame::Incomplete;
+            }
+            let p = &buf[HEADER_LEN..total];
+            let client_viewer_id = decode_u64(&p[0..8]);
+            let bw = decode_u16(&p[8..10]);
+            let bh = decode_u16(&p[10..12]);
+            let lw = decode_u16(&p[12..14]);
+            let lh = decode_u16(&p[14..16]);
+            let refresh_hz = decode_u16(&p[16..18]);
+            if !(320..=8192).contains(&bw)
+                || !(200..=8192).contains(&bh)
+                || lw == 0
+                || lh == 0
+                || !(24..=240).contains(&refresh_hz)
+            {
+                return DecodeFrame::Invalid(format!(
+                    "out-of-range SeatLayout {bw}x{bh} ({lw}x{lh}) @ {refresh_hz}Hz"
+                ));
+            }
+            DecodeFrame::Complete {
+                value: StreamerCommand::SeatLayout {
+                    client_viewer_id,
+                    layout: SeatLayoutWire {
+                        backing: (bw, bh),
+                        logical: (lw, lh),
+                        refresh_hz,
+                    },
+                },
+                consumed: total,
+            }
+        }
+        TAG_SEAT_TAKE_CONTROL => {
+            if flags != 0 || len != 8 {
+                return DecodeFrame::Invalid(format!(
+                    "invalid SeatTakeControl frame flags={flags} len={len}"
+                ));
+            }
+            let total = HEADER_LEN + len;
+            if buf.len() < total {
+                return DecodeFrame::Incomplete;
+            }
+            DecodeFrame::Complete {
+                value: StreamerCommand::SeatTakeControl {
+                    client_viewer_id: decode_u64(&buf[HEADER_LEN..total]),
+                },
+                consumed: total,
+            }
+        }
+        TAG_POINTER_POS => {
+            if flags != 0 || len != 8 {
+                return DecodeFrame::Invalid(format!(
+                    "invalid PointerPos frame flags={flags} len={len}"
+                ));
+            }
+            let total = HEADER_LEN + len;
+            if buf.len() < total {
+                return DecodeFrame::Incomplete;
+            }
+            let p = &buf[HEADER_LEN..total];
+            DecodeFrame::Complete {
+                value: StreamerCommand::PointerPos {
+                    x: decode_i32(&p[0..4]),
+                    y: decode_i32(&p[4..8]),
                 },
                 consumed: total,
             }

@@ -5,7 +5,9 @@ pub mod protocol;
 
 pub use client::{BridgeClient, BridgeEvent, InputSender};
 pub use input::VirtioInputEvent;
-pub use protocol::{InputDevice, PROTOCOL_VERSION};
+pub use protocol::{
+    InputDevice, PROTOCOL_VERSION, SeatLayoutWire, SeatMemberWire, SeatProtocol,
+};
 
 /// Metadata for a single-plane GPU scanout buffer shared between `vvv-bridge` and `vvv-remote`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

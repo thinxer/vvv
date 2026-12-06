@@ -5,8 +5,26 @@ use vvv_desktop::DisplayLayout;
 type Action = Arc<dyn Fn() + Send + Sync>;
 type Resize = Arc<dyn Fn(DisplayLayout) + Send + Sync>;
 
+/// Optional IPC sink synchronizing this process's `ViewerSeat` with `vvv-bridge`.
+pub trait SeatRemote: Send + Sync {
+    fn join(&self, client_viewer_id: u64, protocol: &'static str);
+    fn leave(&self, client_viewer_id: u64);
+    fn layout(&self, client_viewer_id: u64, layout: DisplayLayout);
+    fn take_control(&self, client_viewer_id: u64);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RemoteMember {
+    pub global_id: u64,
+    pub is_self: bool,
+    pub client_viewer_id: u64,
+    pub protocol: &'static str,
+    pub preferred: Option<DisplayLayout>,
+}
+
 struct Member {
     id: u64,
+    global_id: Option<u64>,
     protocol: &'static str,
     release: Action,
     resize: Resize,
@@ -15,12 +33,23 @@ struct Member {
     suppressed: u8,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ViewEntry {
+    local_id: Option<u64>,
+    protocol: &'static str,
+    preferred: Option<DisplayLayout>,
+}
+
 #[derive(Default)]
 struct State {
     next_id: u64,
     next_action: u64,
     promotion: Option<u64>,
-    // The primary is first. Disconnect promotes the next connected viewer.
+    remote_promoting: bool,
+    remote: Option<Arc<dyn SeatRemote>>,
+    // Authoritative cross-process ordering when `remote` is active; otherwise derived from `members`.
+    entries: Vec<ViewEntry>,
+    has_remote_snapshot: bool,
     members: Vec<Member>,
 }
 
@@ -59,6 +88,31 @@ impl State {
         self.next_action += 1;
         ticket
     }
+
+    fn effective_entries(&self) -> Vec<ViewEntry> {
+        if self.remote.is_some() && self.has_remote_snapshot {
+            self.entries.clone()
+        } else {
+            self.members
+                .iter()
+                .map(|m| ViewEntry {
+                    local_id: Some(m.id),
+                    protocol: m.protocol,
+                    preferred: m.preferred,
+                })
+                .collect()
+        }
+    }
+
+    fn local_primary_id(&self) -> Option<u64> {
+        self.effective_entries().first().and_then(|e| e.local_id)
+    }
+
+    fn effective_index(&self, local_id: u64) -> Option<usize> {
+        self.effective_entries()
+            .iter()
+            .position(|e| e.local_id == Some(local_id))
+    }
 }
 
 #[derive(Default)]
@@ -71,24 +125,25 @@ pub struct ViewerSeat {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Views {
-    members: Vec<(u64, &'static str, Option<DisplayLayout>)>,
+    entries: Vec<ViewEntry>,
     promoting: bool,
 }
+
 impl Views {
     pub fn status(&self) -> Option<(&'static str, usize)> {
-        (self.members.len() > 1).then(|| (self.members[0].1, self.members.len()))
+        (self.entries.len() > 1).then(|| (self.entries[0].protocol, self.entries.len()))
     }
     fn canvas(&self, index: usize, guest: (u16, u16)) -> Option<(u16, u16)> {
         (index != 0 || self.promoting)
-            .then(|| self.members[index].2.map_or(guest, |layout| layout.backing))
+            .then(|| self.entries[index].preferred.map_or(guest, |layout| layout.backing))
     }
     pub fn observing_protocol(&self, protocol: &str) -> bool {
-        self.members.iter().skip(1).any(|v| v.1 == protocol)
+        self.entries.iter().skip(1).any(|v| v.protocol == protocol)
     }
     pub fn canvas_for(&self, protocol: &str, guest: (u16, u16)) -> Option<(u16, u16)> {
-        self.members
+        self.entries
             .iter()
-            .position(|v| v.1 == protocol)
+            .position(|v| v.protocol == protocol)
             .and_then(|i| self.canvas(i, guest))
     }
 }
@@ -102,39 +157,179 @@ impl ViewerSeat {
     pub fn subscribe(&self) -> tokio::sync::watch::Receiver<Views> {
         self.views.subscribe()
     }
+
     fn publish(&self, state: &State) {
         self.views.send_replace(Views {
-            promoting: state.promotion.is_some(),
-            members: state
+            promoting: state.promotion.is_some() || state.remote_promoting,
+            entries: state.effective_entries(),
+        });
+    }
+
+    /// Attach or replace the bridge remote link and replay any currently joined local viewers.
+    pub fn attach_remote(&self, remote: Arc<dyn SeatRemote>) {
+        let replay: Vec<(u64, &'static str, Option<DisplayLayout>)> = {
+            let mut state = self.state.lock().unwrap();
+            state.remote = Some(remote.clone());
+            if !state.has_remote_snapshot {
+                state.has_remote_snapshot = true;
+                state.entries = state
+                    .members
+                    .iter()
+                    .map(|m| ViewEntry {
+                        local_id: Some(m.id),
+                        protocol: m.protocol,
+                        preferred: m.preferred,
+                    })
+                    .collect();
+            }
+            state
                 .members
                 .iter()
                 .map(|m| (m.id, m.protocol, m.preferred))
-                .collect(),
-        });
+                .collect()
+        };
+        for (id, protocol, preferred) in replay {
+            remote.join(id, protocol);
+            if let Some(layout) = preferred {
+                remote.layout(id, layout);
+            }
+        }
     }
+
+    pub fn detach_remote(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.remote = None;
+        state.has_remote_snapshot = false;
+        state.remote_promoting = false;
+        state.entries.clear();
+        self.publish(&state);
+    }
+
+    /// Apply an authoritative `SeatState` broadcast from `vvv-bridge`.
+    /// Any local release or layout replay callbacks run asynchronously off the caller's thread
+    /// so the bridge capture loop never blocks waiting for a guest resize scanout.
+    pub fn apply_remote_state(self: &Arc<Self>, promoting: bool, remote_members: &[RemoteMember]) {
+        let mut state = self.state.lock().unwrap();
+        let prev_local_primary = state.local_primary_id();
+        state.has_remote_snapshot = true;
+        state.remote_promoting = promoting;
+
+        let mut next_entries = Vec::with_capacity(remote_members.len());
+        for rm in remote_members {
+            if rm.is_self {
+                let Some(local) = state.members.iter_mut().find(|m| m.id == rm.client_viewer_id)
+                else {
+                    // Viewer already left locally while `SeatState` was in flight.
+                    continue;
+                };
+                local.global_id = Some(rm.global_id);
+                let preferred = local.preferred.or(rm.preferred);
+                next_entries.push(ViewEntry {
+                    local_id: Some(local.id),
+                    protocol: local.protocol,
+                    preferred,
+                });
+            } else {
+                next_entries.push(ViewEntry {
+                    local_id: None,
+                    protocol: rm.protocol,
+                    preferred: rm.preferred,
+                });
+            }
+        }
+        // Preserve optimistic visibility for any brand-new local viewer whose `SeatJoin` is still in flight.
+        for local in &state.members {
+            if !next_entries.iter().any(|e| e.local_id == Some(local.id)) {
+                next_entries.push(ViewEntry {
+                    local_id: Some(local.id),
+                    protocol: local.protocol,
+                    preferred: local.preferred,
+                });
+            }
+        }
+        state.entries = next_entries;
+        let next_local_primary = state.local_primary_id();
+
+        if prev_local_primary == next_local_primary {
+            self.publish(&state);
+            return;
+        }
+
+        let release = prev_local_primary.and_then(|old_id| {
+            let m = state.members.iter_mut().find(|m| m.id == old_id)?;
+            m.suppressed = m.held;
+            Some(m.release.clone())
+        });
+        let promoted_resize = next_local_primary.and_then(|new_id| {
+            let m = state.members.iter_mut().find(|m| m.id == new_id)?;
+            m.suppressed = m.held;
+            let disp_id = m.global_id.unwrap_or(m.id);
+            tracing::info!("{} viewer {} took control", m.protocol, disp_id);
+            Some((m.resize.clone(), m.preferred))
+        });
+
+        let ticket = state.reserve();
+        if promoted_resize.as_ref().is_some_and(|(_, pref)| pref.is_some()) {
+            state.promotion = Some(ticket);
+        }
+        self.publish(&state);
+        drop(state);
+
+        let seat = self.clone();
+        let _ = std::thread::Builder::new()
+            .name("vvv-seat-handoff".into())
+            .spawn(move || {
+                seat.actions.run(ticket, || {
+                    if let Some(rel) = release {
+                        rel();
+                    }
+                    if let Some((resize, Some(layout))) = promoted_resize {
+                        resize(layout);
+                    }
+                    let mut state = seat.state.lock().unwrap();
+                    if state.promotion == Some(ticket) {
+                        state.promotion = None;
+                        seat.publish(&state);
+                    }
+                });
+            });
+    }
+
     pub fn join(
         self: &Arc<Self>,
         protocol: &'static str,
         release: impl Fn() + Send + Sync + 'static,
         resize: impl Fn(DisplayLayout) + Send + Sync + 'static,
     ) -> Viewer {
-        let mut state = self.state.lock().unwrap();
-        state.next_id += 1;
-        let id = state.next_id;
-        tracing::info!(
-            "{protocol} viewer {id} joined (primary={})",
-            state.members.is_empty()
-        );
-        state.members.push(Member {
-            id,
-            protocol,
-            release: Arc::new(release),
-            resize: Arc::new(resize),
-            preferred: None,
-            held: 0,
-            suppressed: 0,
-        });
-        self.publish(&state);
+        let (id, remote) = {
+            let mut state = self.state.lock().unwrap();
+            state.next_id += 1;
+            let id = state.next_id;
+            let primary = state.effective_entries().is_empty();
+            tracing::info!("{protocol} viewer {id} joined (primary={primary})");
+            state.members.push(Member {
+                id,
+                global_id: None,
+                protocol,
+                release: Arc::new(release),
+                resize: Arc::new(resize),
+                preferred: None,
+                held: 0,
+                suppressed: 0,
+            });
+            if state.has_remote_snapshot {
+                state.entries.push(ViewEntry {
+                    local_id: Some(id),
+                    protocol,
+                    preferred: None,
+                });
+            }
+            self.publish(&state);
+            (id, state.remote.clone())
+        };
+        if let Some(remote) = remote {
+            remote.join(id, protocol);
+        }
         Viewer {
             seat: self.clone(),
             id,
@@ -143,18 +338,22 @@ impl ViewerSeat {
 }
 
 impl ViewerSeat {
-    fn handoff(&self, mut state: std::sync::MutexGuard<'_, State>, release: Action) {
-        let resize = state.members.first().and_then(|m| {
-            tracing::info!("{} viewer {} took control", m.protocol, m.id);
-            Some((m.resize.clone(), m.preferred?))
+    fn handoff(&self, mut state: std::sync::MutexGuard<'_, State>, release: Option<Action>) {
+        let resize = state.local_primary_id().and_then(|primary_id| {
+            let m = state.members.iter().find(|m| m.id == primary_id)?;
+            let disp_id = m.global_id.unwrap_or(m.id);
+            tracing::info!("{} viewer {} took control", m.protocol, disp_id);
+            Some((m.resize.clone(), m.preferred))
         });
         let ticket = state.reserve();
         state.promotion = Some(ticket);
         self.publish(&state);
         drop(state);
         self.actions.run(ticket, || {
-            release();
-            if let Some((resize, layout)) = resize {
+            if let Some(release) = release {
+                release();
+            }
+            if let Some((resize, Some(layout))) = resize {
                 resize(layout);
             }
             let mut state = self.state.lock().unwrap();
@@ -171,22 +370,24 @@ impl Viewer {
         self.seat
             .views
             .borrow()
-            .members
+            .entries
             .iter()
             .skip(1)
-            .any(|v| v.0 == self.id)
+            .any(|v| v.local_id == Some(self.id))
     }
+
     pub fn canvas(&self, guest: (u16, u16)) -> Option<(u16, u16)> {
         let views = self.seat.views.borrow();
         views
-            .members
+            .entries
             .iter()
-            .position(|v| v.0 == self.id)
+            .position(|v| v.local_id == Some(self.id))
             .and_then(|i| views.canvas(i, guest))
     }
+
     pub fn input<T>(&self, send: impl FnOnce() -> T) -> Option<T> {
         let mut state = self.seat.state.lock().unwrap();
-        if state.members.first()?.id != self.id {
+        if state.local_primary_id() != Some(self.id) {
             return None;
         }
         let ticket = state.reserve();
@@ -204,23 +405,41 @@ impl Viewer {
         send: impl FnOnce() -> T,
     ) -> Option<T> {
         let mut state = self.seat.state.lock().unwrap();
-        let index = state.members.iter().position(|m| m.id == self.id)?;
-        let member = &mut state.members[index];
-        let pressed = down & changed_mask & !member.held;
-        member.held = (member.held & !changed_mask) | (down & changed_mask);
-        let suppressed = member.suppressed & changed_mask != 0;
-        member.suppressed &= member.held;
-        if index != 0 {
+        let member_idx = state.members.iter().position(|m| m.id == self.id)?;
+        let eff_idx = state.effective_index(self.id)?;
+        let pressed = {
+            let member = &mut state.members[member_idx];
+            let pressed = down & changed_mask & !member.held;
+            member.held = (member.held & !changed_mask) | (down & changed_mask);
+            pressed
+        };
+        let suppressed = state.members[member_idx].suppressed & changed_mask != 0;
+        state.members[member_idx].suppressed &= state.members[member_idx].held;
+
+        if eff_idx != 0 {
             if pressed & 1 != 0 && vvv_desktop::take_control::hit(position.0, position.1) {
-                let old = &mut state.members[0];
-                let release = old.release.clone();
-                old.suppressed = old.held;
-                let mut new = state.members.remove(index);
-                new.suppressed = new.held;
-                state.members.insert(0, new);
-                // Keep both outputs at their preferred canvas until the guest presents
-                // the new primary size. This avoids an intermediate HP renegotiation.
-                self.seat.handoff(state, release);
+                let prev_local_primary = state.local_primary_id();
+                let release = prev_local_primary.and_then(|old_id| {
+                    let old = state.members.iter_mut().find(|m| m.id == old_id)?;
+                    old.suppressed = old.held;
+                    Some(old.release.clone())
+                });
+                if state.remote.is_some() && state.has_remote_snapshot {
+                    state.members[member_idx].suppressed = state.members[member_idx].held;
+                    let entry = state.entries.remove(eff_idx);
+                    state.entries.insert(0, entry);
+                    if let Some(remote) = state.remote.clone() {
+                        remote.take_control(self.id);
+                    }
+                    self.seat.handoff(state, release);
+                } else {
+                    let mut new = state.members.remove(member_idx);
+                    new.suppressed = new.held;
+                    state.members.insert(0, new);
+                    // Keep both outputs at their preferred canvas until the guest presents
+                    // the new primary size. This avoids an intermediate HP renegotiation.
+                    self.seat.handoff(state, release);
+                }
             }
             return None;
         }
@@ -234,41 +453,69 @@ impl Viewer {
 
     pub fn layout(&self, layout: DisplayLayout) -> bool {
         let (w, h) = layout.backing;
-        let mut state = self.seat.state.lock().unwrap();
-        let Some(index) = state.members.iter().position(|m| m.id == self.id) else {
-            return false;
-        };
-        let member = &mut state.members[index];
         if !(320..=8192).contains(&w) || !(200..=8192).contains(&h) {
             return false;
         }
-        let changed = member.preferred != Some(layout);
-        member.preferred = Some(layout);
-        let resize = (index == 0).then(|| member.resize.clone());
-        if changed {
-            self.seat.publish(&state);
+        let (is_primary, resize, remote) = {
+            let mut state = self.seat.state.lock().unwrap();
+            let Some(member_idx) = state.members.iter().position(|m| m.id == self.id) else {
+                return false;
+            };
+            let is_primary = state.local_primary_id() == Some(self.id);
+            let changed = state.members[member_idx].preferred != Some(layout);
+            state.members[member_idx].preferred = Some(layout);
+            if let Some(entry) = state
+                .entries
+                .iter_mut()
+                .find(|e| e.local_id == Some(self.id))
+            {
+                entry.preferred = Some(layout);
+            }
+            let resize = is_primary.then(|| state.members[member_idx].resize.clone());
+            if changed {
+                self.seat.publish(&state);
+            }
+            (is_primary, resize, state.remote.clone())
+        };
+        if let Some(remote) = remote {
+            remote.layout(self.id, layout);
         }
         if let Some(resize) = resize {
-            let ticket = state.reserve();
-            drop(state);
+            let ticket = {
+                let mut state = self.seat.state.lock().unwrap();
+                state.reserve()
+            };
             self.seat.actions.run(ticket, || resize(layout));
         }
-        index == 0
+        is_primary
     }
 
     /// Release this viewer now. Dropping it also releases ownership.
     pub fn leave(&self) {
         let mut state = self.seat.state.lock().unwrap();
-        if let Some(index) = state.members.iter().position(|m| m.id == self.id) {
-            let old = state.members.remove(index);
-            if index == 0 {
-                self.seat.handoff(state, old.release);
-            } else {
-                self.seat.publish(&state);
-            }
+        let Some(member_idx) = state.members.iter().position(|m| m.id == self.id) else {
+            return;
+        };
+        let was_primary = state.local_primary_id() == Some(self.id);
+        let old = state.members.remove(member_idx);
+        if let Some(pos) = state
+            .entries
+            .iter()
+            .position(|e| e.local_id == Some(self.id))
+        {
+            state.entries.remove(pos);
+        }
+        if let Some(remote) = state.remote.clone() {
+            remote.leave(self.id);
+        }
+        if was_primary {
+            self.seat.handoff(state, Some(old.release));
+        } else {
+            self.seat.publish(&state);
         }
     }
 }
+
 impl Drop for Viewer {
     fn drop(&mut self) {
         self.leave();
@@ -368,5 +615,123 @@ mod tests {
                 ("RDP", 900, 600, 60)
             ]
         );
+    }
+
+    #[test]
+    fn remote_seat_state_synchronizes_two_separate_processes() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        #[derive(Default)]
+        struct LogRemote(Mutex<Vec<(&'static str, u64)>>);
+        impl SeatRemote for LogRemote {
+            fn join(&self, id: u64, proto: &'static str) {
+                self.0.lock().unwrap().push((proto, id));
+            }
+            fn leave(&self, id: u64) {
+                self.0.lock().unwrap().push(("leave", id));
+            }
+            fn layout(&self, id: u64, _layout: DisplayLayout) {
+                self.0.lock().unwrap().push(("layout", id));
+            }
+            fn take_control(&self, id: u64) {
+                self.0.lock().unwrap().push(("take", id));
+            }
+        }
+
+        let vnc_seat = Arc::new(ViewerSeat::default());
+        let rdp_seat = Arc::new(ViewerSeat::default());
+        let vnc_remote = Arc::new(LogRemote::default());
+        let rdp_remote = Arc::new(LogRemote::default());
+        vnc_seat.attach_remote(vnc_remote.clone());
+        rdp_seat.attach_remote(rdp_remote.clone());
+
+        let (vnc_released_tx, vnc_released_rx) = mpsc::channel();
+        let apple = vnc_seat.join(
+            "Apple",
+            move || {
+                let _ = vnc_released_tx.send(());
+            },
+            |_| {},
+        );
+        // Initial bridge broadcast: Apple is primary, RDP hasn't joined yet.
+        let snap1_vnc = [RemoteMember {
+            global_id: 1,
+            is_self: true,
+            client_viewer_id: 1,
+            protocol: "Apple",
+            preferred: None,
+        }];
+        let snap1_rdp = [RemoteMember {
+            global_id: 1,
+            is_self: false,
+            client_viewer_id: 1,
+            protocol: "Apple",
+            preferred: None,
+        }];
+        vnc_seat.apply_remote_state(false, &snap1_vnc);
+        rdp_seat.apply_remote_state(false, &snap1_rdp);
+
+        let (rdp_resized_tx, rdp_resized_rx) = mpsc::channel();
+        let rdp = rdp_seat.join(
+            "RDP",
+            || {},
+            move |layout| {
+                let _ = rdp_resized_tx.send(layout.backing);
+            },
+        );
+        // Immediately observing because `snap1_rdp` already had Apple at index 0.
+        assert!(rdp.observing());
+        assert!(!rdp.layout(DisplayLayout::from_rdp((864, 1024), None)));
+        assert_eq!(rdp_seat.subscribe().borrow().status(), Some(("Apple", 2)));
+
+        // Bridge broadcasts both members.
+        let snap2_vnc = [
+            RemoteMember {
+                global_id: 1,
+                is_self: true,
+                client_viewer_id: 1,
+                protocol: "Apple",
+                preferred: None,
+            },
+            RemoteMember {
+                global_id: 2,
+                is_self: false,
+                client_viewer_id: 1,
+                protocol: "RDP",
+                preferred: Some(DisplayLayout::from_rdp((864, 1024), None)),
+            },
+        ];
+        vnc_seat.apply_remote_state(false, &snap2_vnc);
+        assert_eq!(vnc_seat.subscribe().borrow().status(), Some(("Apple", 2)));
+
+        // RDP clicks Take Control: sends take_control, replays 864x1024 resize, and bridge demotes Apple.
+        assert!(rdp.pointer(1, 1, (20, 20), || ()).is_none());
+        assert_eq!(
+            rdp_resized_rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            (864, 1024)
+        );
+        assert!(rdp_remote.0.lock().unwrap().contains(&("take", 1)));
+
+        let snap3_vnc = [
+            RemoteMember {
+                global_id: 2,
+                is_self: false,
+                client_viewer_id: 1,
+                protocol: "RDP",
+                preferred: Some(DisplayLayout::from_rdp((864, 1024), None)),
+            },
+            RemoteMember {
+                global_id: 1,
+                is_self: true,
+                client_viewer_id: 1,
+                protocol: "Apple",
+                preferred: None,
+            },
+        ];
+        vnc_seat.apply_remote_state(true, &snap3_vnc);
+        vnc_released_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert!(apple.observing());
+        assert!(apple.input(|| ()).is_none());
     }
 }
