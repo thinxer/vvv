@@ -196,6 +196,40 @@ When a guest vCPU drains its pending work/interrupts and executes `WFI`, KVM's `
 w /sys/module/kvm/parameters/halt_poll_ns - - - - 0
 ```
 
+### 3. Host Core Compaction (`scx_bpfland` via apt `scx`)
+
+- **Why stock EEVDF cannot power down a cluster on GB10:** GB10 has two CPU `pm_genpd` power domains — Cluster 0 (`ACPI0010:256`, `cpu0–9`, 8 MiB L3, `A725 cap=718`, `X925 cap=997`) and Cluster 1 (`ACPI0010:257`, `cpu10–19`, 16 MiB L3, `A725 cap=731`, `X925 cap=1017–1024`) — plus Package (`ACPI0010:4096`). Because per-cluster core capacities differ slightly within the shared frequency domains, Linux `7.0.0-1025-nvidia` fails to build an Energy Model (`EM: CPUs of 0-4,10-14 must have the same capacity`; `EM: CPUs of 15-19 must have the same capacity`), leaving stock EEVDF without EAS so it scatters `crosvm_vcpu` and helper threads across both clusters (`0.0%` Cluster 0 and Cluster 1 power-down during playback).
+- **Package & systemd setup:** Installed `scx` (`1.1.2-1ppa1~ubuntu24.04.1`) from the pre-configured Canonical/NVIDIA PPA (`canonical-nvidia/nvidia-desktop-edge`), which ships `/usr/lib/systemd/system/scx.service`, `/etc/default/scx`, `/usr/sbin/scx_bpfland` (`1.1.2`), and `/usr/sbin/scx_cosmos` (`1.1.5`). *(Note: apt `scx_lavd 1.1.2` fails the Linux `7.0.0-1025-nvidia` BPF verifier in `arena_init` / `sdt_alloc.bpf.c:114`.)*
+- **Configuration (`/etc/default/scx`):**
+
+```sh
+SCX_SCHEDULER=scx_bpfland
+SCX_FLAGS='-m 0xffc00 -f -P'
+```
+
+- Ordered after `nv-cpu-governor.service` via `/etc/systemd/system/scx.service.d/override.conf` and enabled with `sudo systemctl enable --now scx.service`:
+
+```ini
+[Unit]
+After=nv-cpu-governor.service
+```
+
+- **Flag breakdown (`scx_bpfland` `1.1.2`):**
+  - `-m 0xffc00` (`--primary-domain`): hex CPU bitmask for `cpu10–19` (Cluster 1 — 16 MiB L3, higher-binned cores, same cluster as host `IRQ 429 nvidia` on `cpu11`). Packs normal load into Cluster 1 so Cluster 0 can enter `pm_genpd` power-down, while overflowing seamlessly to `cpu0–9` when saturated.
+  - `-f` (`--cpufreq`): enables `scx_bpfland`'s `scx_bpf_cpuperf_set()` updates to `schedutil`. Unlike `scx_cosmos 1.1.5` (which floors `<= 25%` CPUs up to `512/1024`, causing `scaling_cur_freq` / `htop` to report `~2,503 MHz` on idle cores), `scx_bpfland` passes `perf_lvl` directly so `scaling_cur_freq` drops to `338 MHz` (A725) / `1,378 MHz` (X925) on idle cores. *(Note: actual delivered silicon clocks are governed autonomously by CPPC `auto_select=1` + `EPP=1` regardless of `scaling_cur_freq`.)*
+  - `-P` (`--preferred-idle-scan`): prefers higher-capacity idle cores (`[19, 15..18, 5..9, 10..14, 0..4]`) within the primary domain first, keeping all 8 `crosvm_vcpu` threads on `X925-C1` (`15–19`), letting A725 cores sleep `75.5%` in `LPI-1`, and preferring `X925-C0` (`5–9`) before `A725-C0` (`0–4`) on overflow.
+
+#### Active 1080p60 Playback Comparison (Host `schedutil`, `auto_select=1`, `EPP=1`, `halt_poll_ns=0`)
+
+| Scheduler / Flags | C0 (`0–9`) Power-Down | A725 `deliv` / `scaling_cur` (`htop`) / `LPI1` | X925 `deliv` / `scaling_cur` (`htop`) / `LPI1` | `crosvm_vcpu` (`A0/X0/A1/X1`) | `crosvm` CPU (`tot`) | `virtio6-ctrl` | `tz0..6` avg |
+|---|---:|---|---|---|---:|---:|---:|
+| Stock EEVDF *(heavier scene)* | `0.0%` | `438` / — / `39.0%` | `1,529` / — / `38.5%` | — | `110.6%` | `588/s` | `47.1 °C` |
+| `scx_cosmos -m 10-19` *(earlier / 15:04 re-check)* | `79.6–82.9%` | `420–437` / `2,018–2,534` / `57.0–57.9%` | `1,500–1,506` / `2,101–2,185` / `53.1–53.7%` | `0/1/0/7` – `0/4/0/4` | `78.0–89.4%` | `452–576/s` | `48.49–48.64 °C` |
+| `scx_bpfland -m 0xffc00 -f` | `83.7%` | `471.8` / `748.9` / `58.61%` | `1,514.4` / `1,899.5` / `54.67%` | `0/1/0/7` | `78.4%` | `483.4/s` | `48.17 °C` |
+| `scx_bpfland -m 0xffc00 -f -P` | `80.9%` | `390.7` / `826.2` / `75.46%` | `1,528.5` / `1,859.4` / `50.77%` | `0/0/0/8` | `77.6%` | `505.1/s` | `48.19 °C` |
+
+- **Burst spillover verified:** Under a 14-worker `1.5s` host CPU burst on `scx_bpfland -m 0xffc00 -f -P`, Cluster 1 (`10–19`) averaged `89.0%` (`10/10` CPUs `>30%`) and overflow spilled across all of Cluster 0 (`0–9`) at `71.4%` (`10/10` CPUs `>30%`); `2.0s` after the burst finished, Cluster 0 returned to `0.5%` avg (`0/10` CPUs `>30%`) while Cluster 1 carried `21.9%`.
+
 ---
 
 ### Verification Commands
@@ -225,6 +259,9 @@ done | sort -n
 On the host:
 
 ```sh
+systemctl is-enabled scx.service && systemctl is-active scx.service
+cat /sys/kernel/sched_ext/state
+cat /sys/kernel/sched_ext/root/ops
 sort -u /sys/devices/system/cpu/cpufreq/policy*/scaling_governor
 sort -u /sys/devices/system/cpu/cpufreq/policy*/auto_select
 sort -u /sys/devices/system/cpu/cpufreq/policy*/energy_performance_preference_val
