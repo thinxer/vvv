@@ -357,11 +357,7 @@ impl ObserverCanvas {
         &self.frame
     }
 
-    pub fn with_gpu_source<T>(&self, f: impl FnOnce(GpuSource) -> Result<T>) -> Result<T> {
-        let frame = self.frame.lock().unwrap();
-        f(frame.gpu_source())
-    }
-
+    #[cfg(test)]
     pub fn read_bgra(&self) -> Result<Vec<u8>> {
         self.frame.lock().unwrap().bgra()
     }

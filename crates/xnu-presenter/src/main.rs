@@ -5,7 +5,6 @@ mod evdev;
 
 use std::env;
 use std::process;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
@@ -70,23 +69,12 @@ fn main() {
         libc::signal(libc::SIGINT, handle_signal as *const () as libc::sighandler_t);
     }
 
-    let shutdown = Arc::new(AtomicBool::new(false));
-    let shutdown_sync = shutdown.clone();
-    let watch = thread::spawn(move || {
-        while !SHUTDOWN_FLAG.load(Ordering::Relaxed) && !shutdown_sync.load(Ordering::Relaxed) {
-            thread::sleep(std::time::Duration::from_millis(50));
-        }
-        shutdown_sync.store(true, Ordering::Relaxed);
-    });
-
     let input_dev = cfg.input_dev.clone();
-    let shutdown_in = shutdown.clone();
     let input_thread = thread::spawn(move || {
-        evdev::run_input_loop(&input_dev, &shutdown_in);
+        evdev::run_input_loop(&input_dev, &SHUTDOWN_FLAG);
     });
 
-    drm::run_presenter_loop(&cfg.fb_dev, &cfg.drm_dev, cfg.fps, &shutdown);
-    shutdown.store(true, Ordering::Relaxed);
+    drm::run_presenter_loop(&cfg.fb_dev, &cfg.drm_dev, cfg.fps, &SHUTDOWN_FLAG);
+    SHUTDOWN_FLAG.store(true, Ordering::Relaxed);
     let _ = input_thread.join();
-    let _ = watch.join();
 }

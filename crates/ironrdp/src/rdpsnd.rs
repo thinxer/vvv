@@ -249,9 +249,9 @@ async fn run_audio_pump(
                 break;
             }
 
-            let pcm: Vec<u8> = pending.drain(..take).collect();
             let ts_ms = epoch.elapsed().as_millis() as u32;
-            let pdus = encode_wave_pdus(version, format_no, block_no, ts_ms, &pcm);
+            let pdus = encode_wave_pdus(version, format_no, block_no, ts_ms, &pending[..take]);
+            pending.drain(..take);
             if channels.send_svc(CHANNEL_NAME, pdus).is_err() {
                 return;
             }

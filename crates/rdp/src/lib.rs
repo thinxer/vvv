@@ -84,18 +84,7 @@ struct RdpOutput(Arc<Receiver>);
 
 impl DesktopOutput for RdpOutput {
     fn publish_frame(&self, buffer: &Arc<DmabufBuffer>) {
-        if buffer.is_gpu() {
-            self.0.shared_gpu_frame(buffer.clone());
-        } else {
-            let _ = buffer.with_read(|g| {
-                self.0.frame(
-                    buffer.width,
-                    buffer.height,
-                    g.stride as u32,
-                    bytes::Bytes::copy_from_slice(g.bytes()),
-                )
-            });
-        }
+        self.0.shared_gpu_frame(buffer.clone());
     }
 
     fn publish_cursor(&self, cursor: Option<&CursorImage>) {

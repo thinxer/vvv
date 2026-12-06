@@ -15,10 +15,9 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = { workspace = true }
-bytes = { workspace = true }
 clap = { workspace = true }
 cuda-scanout = { path = "../cuda-scanout" }
-tokio = { workspace = true, features = ["rt-multi-thread", "signal", "macros", "time", "net", "sync"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "signal", "macros"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 vvv-bridge-client = { path = "../bridge-client" }

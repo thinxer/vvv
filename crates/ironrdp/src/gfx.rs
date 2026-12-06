@@ -221,6 +221,14 @@ impl Graphics {
         }
     }
 
+    pub(crate) fn is_backpressured(&self) -> bool {
+        let pipe = self.pipeline.lock().unwrap();
+        pipe.channel_id().is_some()
+            && pipe.is_ready()
+            && (self.queued.load(Ordering::Acquire)
+                || (pipe.surface_ids().next().is_some() && pipe.should_backpressure()))
+    }
+
     pub(crate) fn prepare_frame_at(
         &self,
         frame: &crate::SubmitFrame<'_>,

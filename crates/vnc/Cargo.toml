@@ -19,7 +19,7 @@ apple-screen-sharing = { path = "../apple-screen-sharing" }
 clap = { workspace = true }
 cuda-scanout = { path = "../cuda-scanout" }
 demand = "2"
-tokio = { workspace = true, features = ["rt-multi-thread", "signal", "macros", "time", "net", "sync"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "signal", "macros", "time"] }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 vvv-apple = { path = "../apple" }

@@ -461,6 +461,10 @@ impl DisplayUpdates for Updates {
                             self.retry_frame = false;
                             continue;
                         }
+                        if self.gfx.is_backpressured() {
+                            self.retry_frame = true;
+                            continue;
+                        }
                         let outcome = blocking(|| -> rdp_server::Result<Option<DisplayUpdate>> {
                             let mut fitted_gpu: Option<Arc<cuda_scanout::buffer::DmabufBuffer>> = None;
                             let mut fallback_bitmap: Option<BitmapUpdate> = None;

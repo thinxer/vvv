@@ -250,17 +250,6 @@ pub(crate) fn sps_profile_level(data: &[u8]) -> Option<(u8, u8)> {
         .map(|sps| (sps[1], sps[3]))
 }
 
-/// Summarize Annex B NAL unit types and any SPS profile/level for diagnostics.
-#[cfg(test)]
-pub(crate) fn describe_annex_b(data: &[u8]) -> String {
-    let nals = annex_b_nals(data);
-    let types: Vec<String> = nals.iter().map(|n| (n[0] & 0x1f).to_string()).collect();
-    match sps_profile_level(data) {
-        Some((profile, level)) => format!("nals=[{}] profile={profile} level={level}", types.join(",")),
-        None => format!("nals=[{}]", types.join(",")),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,11 +262,9 @@ mod tests {
             0, 0, 0, 1, 0x06, 0x05, // SEI (type 6)
             0, 0, 1, 0x65, 0x88, // IDR (type 5)
         ];
+        let types: Vec<u8> = annex_b_nals(&bitstream).into_iter().map(|n| n[0] & 0x1f).collect();
+        assert_eq!(types, vec![7, 8, 6, 5]);
         assert_eq!(sps_profile_level(&bitstream), Some((100, 42)));
-        assert_eq!(
-            describe_annex_b(&bitstream),
-            "nals=[7,8,6,5] profile=100 level=42"
-        );
     }
 
     #[test]
@@ -286,7 +273,8 @@ mod tests {
             0, 0, 0, 1, 0x06, 0x01, // SEI (type 6)
             0, 0, 0, 1, 0x41, 0x9a, // non-IDR slice (type 1)
         ];
+        let types: Vec<u8> = annex_b_nals(&p_frame).into_iter().map(|n| n[0] & 0x1f).collect();
+        assert_eq!(types, vec![6, 1]);
         assert_eq!(sps_profile_level(&p_frame), None);
-        assert_eq!(describe_annex_b(&p_frame), "nals=[6,1]");
     }
 }

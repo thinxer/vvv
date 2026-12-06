@@ -2299,11 +2299,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
- "libc",
  "tokio",
- "tracing",
  "tracing-subscriber",
- "vvv-desktop",
  "vvv-vmm",
 ]
 
@@ -2391,7 +2388,6 @@ dependencies = [
  "ironrdp-egfx",
  "ironrdp-graphics",
  "ironrdp-pdu",
- "ironrdp-svc",
  "p256",
  "rand_core 0.6.4",
  "rcgen",
@@ -2411,7 +2407,6 @@ name = "vvv-rdp-streamer"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "bytes",
  "clap",
  "cuda-scanout",
  "tokio",
@@ -2441,7 +2436,6 @@ dependencies = [
  "libc",
  "tokio",
  "tracing",
- "vvv-desktop",
 ]
 
 [[package]]
