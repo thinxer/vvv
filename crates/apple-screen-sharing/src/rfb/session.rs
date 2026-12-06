@@ -10,7 +10,6 @@ use tokio::net::TcpStream;
 use tracing::{debug, info, warn};
 
 use super::Config;
-use super::clipboard::ClipboardSync;
 use super::crypt::{self, RecordWriter};
 use super::dh::ecb_decrypt;
 use super::encode::{ENC_MVS, ENC_RAW, ENC_ZLIB, Encoder};
@@ -18,11 +17,8 @@ use super::handshake;
 use super::media::{self, ENC_MEDIA_STREAM, MediaStreamConfig};
 use super::messages::{ClientMessage, EventBlock, InboundFramer};
 use super::pixel::PixelFormat;
-use super::pseudo::{
-    self, ENC_CURSOR_ALPHA, ENC_CURSOR_POSITION, ENC_DESKTOP_SIZE, ENC_DEVICE_INFO,
-};
+use super::pseudo::{self, ENC_CURSOR_ALPHA, ENC_CURSOR_POSITION, ENC_DESKTOP_SIZE};
 use super::{AppliedDisplay, SessionId};
-use crate::clipboard::proto as clip_proto;
 use crate::display::apple::{
     self, DISPLAY_INFO2_ON_CONSOLE, DISPLAY_INFO2_VIRTUAL, DisplayInfo2Entry,
     SCREEN_FLAG_DYNAMIC_RESOLUTION, SCREEN_FLAG_MAIN,
@@ -327,9 +323,6 @@ impl std::fmt::Debug for Event2Meta {
 struct Session {
     input_stats: InputStats,
     id: SessionId,
-    /// The viewer turned on "Use Shared Clipboard" (msg 21 cmd 1).
-    shared_clipboard: bool,
-    clipboard_serial: u64,
     input: Box<dyn InputSink>,
     /// The display scale reported by the viewer; mouse events already use framebuffer coordinates.
     display_scale: f64,
@@ -369,7 +362,6 @@ struct Session {
     next_cursor_id: u32,
     cursor_serial: Option<u64>,
     cursor_pos: Option<(u16, u16)>,
-    device_info_sent: bool,
     hp_offered: bool,
     hp_offer_deadline: Option<Instant>,
     hp_offer_wait_encryption_until: Option<Instant>,
@@ -378,7 +370,6 @@ struct Session {
     hp_restarting: bool,
     last_first_frame_mismatch: Option<CaptureSizeMismatch>,
     unsupported_size: Option<(u16, u16)>,
-    clip: ClipboardSync,
 }
 
 impl Session {
@@ -397,8 +388,6 @@ impl Session {
         Self {
             input_stats: InputStats::default(),
             id,
-            shared_clipboard: false,
-            clipboard_serial: 0,
             input,
             display_scale: 1.0,
             keycode_needs_bit1: false,
@@ -433,7 +422,6 @@ impl Session {
             next_cursor_id: pseudo::FIRST_CURSOR_ID,
             cursor_serial: None,
             cursor_pos: None,
-            device_info_sent: false,
             hp_offered: false,
             hp_offer_deadline: None,
             hp_offer_wait_encryption_until: None,
@@ -441,7 +429,6 @@ impl Session {
             hp_restarting: false,
             last_first_frame_mismatch: None,
             unsupported_size: None,
-            clip: ClipboardSync::default(),
         }
     }
 
@@ -600,11 +587,7 @@ impl Session {
                 }
             }
             ClientMessage::ClientCutText(text) => {
-                let text = String::from_utf8_lossy(&text).into_owned();
-                info!(len = text.len(), "ClientCutText");
-                if let Some(cb) = &self.cfg.clipboard {
-                    self.clip.from_client(cb.as_ref(), text);
-                }
+                debug!(len = text.len(), "ignored ClientCutText");
             }
             ClientMessage::ViewerInfo(v) => {
                 self.keycode_needs_bit1 = v.app_version[0] > 10;
@@ -683,13 +666,10 @@ impl Session {
                 self.reoffer_hp(now);
             }
             ClientMessage::ClipboardRequest { flags, opaque } => {
-                debug!(flags, opaque, "ViewerClipboardRequest");
-                self.clipboard_request(opaque);
+                debug!(flags, opaque, "ignored ViewerClipboardRequest");
             }
             ClientMessage::AutoPasteboard { cmd } => {
-                let on = cmd == clip_proto::AUTO_PASTEBOARD_ON;
-                info!(cmd, on, "AutoPasteboardCommand");
-                self.set_shared_clipboard(on);
+                debug!(cmd, "ignored AutoPasteboardCommand");
             }
             ClientMessage::ClipboardSend {
                 flags,
@@ -702,9 +682,8 @@ impl Session {
                     session,
                     uncompressed_len,
                     len = data.len(),
-                    "ViewerClipboardSend"
+                    "ignored ViewerClipboardSend"
                 );
-                self.clipboard_send(flags, uncompressed_len, &data);
             }
             ClientMessage::Ignored { kind, len } => debug!(kind, len, "ignored client message"),
         }
@@ -788,15 +767,6 @@ impl Session {
         self.check_media(now);
         self.sync_size();
         self.sync_cursor(cursor)?;
-        self.sync_device_info();
-        self.sync_shared_clipboard();
-        if let Some(cb) = self.cfg.clipboard.clone()
-            && let Some(text) = self.clip.pending(cb.as_ref())
-            && !self.shared_clipboard
-        {
-            self.outbound.send(&pseudo::server_cut_text(text.as_bytes()));
-            debug!(len = text.len(), "sent ServerCutText");
-        }
         if self
             .hp_offer_wait_encryption_until
             .is_some_and(|deadline| now >= deadline)
@@ -1094,18 +1064,6 @@ impl Session {
             self.cursor_pos = Some(pos);
         }
         Ok(())
-    }
-
-    fn sync_device_info(&mut self) {
-        if self.device_info_sent || !self.supports(ENC_DEVICE_INFO) {
-            return;
-        }
-        if let Some(d) = &self.cfg.device_info {
-            let msg = pseudo::device_info(&d.identifier, &d.color, &d.enclosure_color);
-            self.outbound.send(&msg);
-            info!(identifier = %d.identifier, "sent DeviceInfo");
-        }
-        self.device_info_sent = true;
     }
 
     fn offer_media_stream(&mut self, now: Instant) {
@@ -1492,87 +1450,6 @@ impl Session {
     }
 }
 
-/// Apple shared pasteboard (msgs 11/21/31, MiscStateChange 2/3).
-impl Session {
-    fn set_shared_clipboard(&mut self, on: bool) {
-        let Some(cb) = self.cfg.clipboard_backend.clone() else {
-            return;
-        };
-        self.shared_clipboard = on;
-        if on {
-            self.clipboard_serial = cb.serial();
-            if !cb.offered().is_empty() {
-                self.outbound
-                    .send(&clip_proto::misc_state_change(
-                        clip_proto::STATE_PASTEBOARD_UPDATED,
-                    ));
-            }
-        }
-    }
-
-    fn sync_shared_clipboard(&mut self) {
-        let Some(cb) = self.cfg.clipboard_backend.clone() else {
-            return;
-        };
-        if !self.shared_clipboard {
-            return;
-        }
-        let serial = cb.serial();
-        if serial != self.clipboard_serial {
-            self.clipboard_serial = serial;
-            self.outbound
-                .send(&clip_proto::misc_state_change(
-                    clip_proto::STATE_PASTEBOARD_UPDATED,
-                ));
-            debug!(serial, "server pasteboard updated");
-        }
-        if cb.take_data_request() {
-            self.outbound
-                .send(&clip_proto::misc_state_change(
-                    clip_proto::STATE_PASTEBOARD_NEEDS_DATA,
-                ));
-            debug!("server pasteboard needs the viewer's data");
-        }
-    }
-
-    fn clipboard_request(&mut self, session: u32) {
-        let Some(cb) = self.cfg.clipboard_backend.clone() else {
-            return;
-        };
-        let content = match blocking(|| cb.read()) {
-            Ok(c) => c,
-            Err(e) => {
-                warn!("reading server clipboard: {e:#}");
-                Default::default()
-            }
-        };
-        let msg = clip_proto::server_clipboard_data(session, &content);
-        self.outbound.send(&msg);
-        info!(session, types = ?content.summary(), "sent ServerClipboardData");
-    }
-
-    fn clipboard_send(&mut self, flags: u8, uncompressed_len: u32, data: &[u8]) {
-        let Some(cb) = self.cfg.clipboard_backend.clone() else {
-            return;
-        };
-        let result = match clip_proto::decode_viewer_send(flags, uncompressed_len, data) {
-            Ok(clip_proto::ViewerPasteboard::Data(content)) => {
-                info!(types = ?content.summary(), "viewer pasteboard data");
-                blocking(|| cb.set(content))
-            }
-            Ok(clip_proto::ViewerPasteboard::Promises(types)) => {
-                info!(?types, "viewer pasteboard promises");
-                blocking(|| cb.set_promised(types))
-            }
-            Err(e) => Err(e),
-        };
-        if let Err(e) = result {
-            warn!("viewer pasteboard: {e:#}");
-        }
-        self.clipboard_serial = cb.serial();
-    }
-}
-
 /// Teardown on every exit path, including errors and panics in the session task.
 impl Drop for Session {
     fn drop(&mut self) {
@@ -1790,91 +1667,6 @@ mod tests {
             .unwrap()
             .unwrap();
         b
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn shared_clipboard_flow() {
-        use crate::clipboard::{ClipContent, MemoryBackend, TextBridge, pack};
-        let backend = Arc::new(MemoryBackend::default());
-        let mut cfg = test_config();
-        cfg.clipboard_backend = Some(backend.clone());
-        cfg.clipboard = Some(Arc::new(TextBridge::new(backend.clone())));
-        let (mut client, server) = start(cfg).await.unwrap();
-
-        client.write_all(&[21, 0, 0, 1, 0, 0, 0, 0]).await.unwrap();
-        client.write_all(&[11, 1, 0, 0, 0, 0, 0, 76]).await.unwrap();
-        let hdr = read_msg(&mut client, 16).await;
-        assert_eq!(&hdr[..8], &[31, 0, 0, 0, 0, 0, 0, 76]);
-        let zlen = u32::from_be_bytes(hdr[12..16].try_into().unwrap()) as usize;
-        read_msg(&mut client, zlen).await;
-        backend.copy(ClipContent::text("from linux"));
-        assert_eq!(read_msg(&mut client, 8).await, [20, 0, 0, 4, 0, 1, 0, 2]);
-
-        client.write_all(&[11, 1, 0, 0, 0, 0, 0, 77]).await.unwrap();
-        let hdr = read_msg(&mut client, 16).await;
-        assert_eq!(&hdr[..8], &[31, 0, 0, 0, 0, 0, 0, 77]);
-        let raw_len = u32::from_be_bytes(hdr[8..12].try_into().unwrap()) as usize;
-        let z = read_msg(
-            &mut client,
-            u32::from_be_bytes(hdr[12..16].try_into().unwrap()) as usize,
-        )
-        .await;
-        let items = pack::unpack(&pack::decompress(&z, raw_len).unwrap()).unwrap();
-        assert_eq!(
-            ClipContent::from_items(&items).as_text().as_deref(),
-            Some("from linux")
-        );
-
-        let mac = ClipContent::text("from mac");
-        let mut send = crate::clipboard::proto::server_clipboard_data(0, &mac);
-        send[2] = 0;
-        client.write_all(&send).await.unwrap();
-        wait_until("pasteboard data", || {
-            backend.paste().and_then(|c| c.as_text()).as_deref() == Some("from mac")
-        })
-        .await;
-
-        send[2] = 1;
-        client.write_all(&send).await.unwrap();
-        wait_until("promised pasteboard", || backend.paste().is_none()).await;
-        assert_eq!(read_msg(&mut client, 8).await, [20, 0, 0, 4, 0, 1, 0, 3]);
-
-        drop(client);
-        server.await.unwrap().unwrap();
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn undecodable_viewer_pasteboard_keeps_session_running() {
-        use crate::clipboard::{ClipContent, MemoryBackend};
-        let backend = Arc::new(MemoryBackend::default());
-        let mut cfg = test_config();
-        cfg.clipboard_backend = Some(backend.clone());
-        let (mut client, server) = start(cfg).await.unwrap();
-
-        let bad_send = |ulen: u32, data: &[u8]| {
-            let mut m = vec![31, 0, 0, 0, 0, 0, 0, 0];
-            m.extend_from_slice(&ulen.to_be_bytes());
-            m.extend_from_slice(&(data.len() as u32).to_be_bytes());
-            m.extend_from_slice(data);
-            m
-        };
-        client
-            .write_all(&bad_send(12, b"not zlib data"))
-            .await
-            .unwrap();
-        client.write_all(&bad_send(u32::MAX, b"x")).await.unwrap();
-        client.write_all(&bad_send(5, &[])).await.unwrap();
-        let mut good = crate::clipboard::proto::server_clipboard_data(0, &ClipContent::text("ok"));
-        good[2] = 0;
-        client.write_all(&good).await.unwrap();
-        wait_until("pasteboard data", || {
-            backend.paste().and_then(|c| c.as_text()).as_deref() == Some("ok")
-        })
-        .await;
-
-        assert!(!server.is_finished());
-        drop(client);
-        server.await.unwrap().unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2768,26 +2560,18 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn auto_update_flags_disable_updates_without_blocking_housekeeping() {
-        use crate::clipboard::{ClipContent, MemoryBackend};
+    async fn auto_update_flags_disable_updates() {
         let (handle, factory) = NotifyHandle::new(16, 16);
-        let backend = Arc::new(MemoryBackend::default());
         let mut cfg = test_config();
         cfg.width = 16;
         cfg.height = 16;
         cfg.frame_source = factory;
-        cfg.clipboard_backend = Some(backend.clone());
         let (mut client, server) = start(cfg).await.unwrap();
 
         // noVNC-ARD flags=1 enables, flags=0 disables.
         client.write_all(&auto_msg(1, 5000, 16, 16)).await.unwrap();
         handle.publish(1);
         let _ = read_raw_fbu(&mut client, 16, 16).await;
-
-        // Housekeeping (clipboard) still delivers promptly even with a 5000 ms frame interval.
-        client.write_all(&[21, 0, 0, 1, 0, 0, 0, 0]).await.unwrap();
-        backend.copy(ClipContent::text("housekeeping"));
-        assert_eq!(read_msg(&mut client, 8).await, [20, 0, 0, 4, 0, 1, 0, 2]);
 
         client.write_all(&auto_msg(0, 0, 16, 16)).await.unwrap();
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -3148,7 +2932,7 @@ mod tests {
     }
 
     #[test]
-    fn sans_io_encrypted_input_cursor_device_info_and_hp_answer_order() {
+    fn sans_io_encrypted_input_cursor_and_hp_answer_order() {
         use crate::rfb::dh::ecb_encrypt;
         let log = Arc::new(Log::default());
         let mut cfg = test_config();
@@ -3157,18 +2941,12 @@ mod tests {
             configurations: Default::default(),
             persistent_mismatch: false,
         }));
-        cfg.device_info = Some(super::super::DeviceInfo {
-            identifier: "vvv-mac".into(),
-            color: "silver".into(),
-            enclosure_color: "silver".into(),
-        });
         let t0 = Instant::now();
         let (mut s, events) = make_sans_io_session(cfg, t0);
 
-        // Advertise DeviceInfo, CursorAlpha, CursorPosition, DesktopSize, MediaStream, DisplayInfo.
-        let mut encodings = vec![2, 0, 0, 6];
+        // Advertise CursorAlpha, CursorPosition, DesktopSize, MediaStream, DisplayInfo.
+        let mut encodings = vec![2, 0, 0, 5];
         for e in [
-            ENC_DEVICE_INFO,
             ENC_CURSOR_ALPHA,
             ENC_CURSOR_POSITION,
             ENC_DESKTOP_SIZE,
@@ -3208,7 +2986,7 @@ mod tests {
         assert!(evs.iter().any(|e| e.starts_with("key:true:0x62")));
         assert!(evs.iter().any(|e| e == "ptr:5:7:1"));
 
-        // Housekeeping emits cursor alpha, cursor position, and device info.
+        // Housekeeping emits cursor alpha and cursor position.
         let cursor = StaticCursor {
             image: Some(crate::source::CursorImage {
                 serial: 9,
@@ -3224,7 +3002,7 @@ mod tests {
         while let Some(OutboundAction::Send { bytes, .. }) = s.outbound.pop_front() {
             housekeeping_msgs.push(bytes);
         }
-        assert_eq!(housekeeping_msgs.len(), 3);
+        assert_eq!(housekeeping_msgs.len(), 2);
 
         // MediaStreamConfig queues DesktopSize, DisplayInfo, MediaAnswer, THEN HpAnswerSent.
         s.handle_bytes(&media_config().encode(), true, t0).unwrap();

@@ -109,39 +109,6 @@ pub fn rich_cursor(c: &CursorImage, pf: &PixelFormat) -> Vec<u8> {
     )
 }
 
-/// Encoding 1110, message version 1. Strings are sent NUL-terminated.
-pub fn device_info(identifier: &str, color: &str, enclosure_color: &str) -> Vec<u8> {
-    let strings: Vec<Vec<u8>> = [identifier, color, enclosure_color]
-        .iter()
-        .map(|s| {
-            let mut v = s.as_bytes().to_vec();
-            v.push(0);
-            v
-        })
-        .collect();
-    let mut body = Vec::new();
-    body.extend_from_slice(&1u16.to_be_bytes());
-    body.extend_from_slice(&0u32.to_be_bytes());
-    body.extend_from_slice(&[0; 4]);
-    for s in &strings {
-        body.extend_from_slice(&(s.len() as u16).to_be_bytes());
-    }
-    for s in &strings {
-        body.extend_from_slice(s);
-    }
-    let mut payload = (body.len() as u16).to_be_bytes().to_vec();
-    payload.extend_from_slice(&body);
-    single_rect(0, 0, 0, 0, ENC_DEVICE_INFO, &payload)
-}
-
-/// Server message 3.
-pub fn server_cut_text(text: &[u8]) -> Vec<u8> {
-    let mut out = vec![3, 0, 0, 0];
-    out.extend_from_slice(&(text.len() as u32).to_be_bytes());
-    out.extend_from_slice(text);
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,23 +168,5 @@ mod tests {
                 0, 0, 0, 1, 0, 0, 0, 0, 3, 0x20, 2, 0x58, 0xff, 0xff, 0xff, 0x21
             ]
         );
-    }
-
-    #[test]
-    fn device_info_layout() {
-        let msg = device_info("Mac14,3", "", "");
-        let size = u16::from_be_bytes([msg[16], msg[17]]) as usize;
-        let body = &msg[18..];
-        assert_eq!(size, body.len());
-        assert!(size > 17);
-        assert_eq!(&body[0..2], &[0, 1]);
-        assert_eq!(&body[10..16], &[0, 8, 0, 1, 0, 1]);
-        assert_eq!(&body[16..24], b"Mac14,3\0");
-        assert_eq!(&body[24..], &[0, 0]);
-    }
-
-    #[test]
-    fn cut_text() {
-        assert_eq!(server_cut_text(b"hi"), [3, 0, 0, 0, 0, 0, 0, 2, b'h', b'i']);
     }
 }

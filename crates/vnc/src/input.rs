@@ -2,7 +2,7 @@ use anyhow::Result;
 use apple_screen_sharing::input::{
     InputSink, ScrollEvent,
     evdev::{KEY_LEFTSHIFT, KEY_RIGHTSHIFT},
-    keyboard::{KbAction, KeyboardEngine, MOD_SHIFT, SLOT_CODES},
+    keyboard::{KbAction, KeyboardEngine, MOD_SHIFT},
     pointer::{Axis, PointerEngine, PtrAction},
 };
 use std::sync::Arc;
@@ -30,9 +30,6 @@ impl ShiftBridge {
         for action in actions {
             match action {
                 KbAction::Key { code, down } => {
-                    if SLOT_CODES.contains(&code) {
-                        continue;
-                    }
                     match code {
                         KEY_LEFTSHIFT => {
                             self.phys_left = down;
@@ -73,7 +70,6 @@ impl ShiftBridge {
                         }
                     }
                 }
-                KbAction::Keymap(_) => {}
             }
         }
         Ok(())
@@ -113,7 +109,6 @@ fn send_pointer_actions(
                     Axis::Horizontal => wheel.report(units as i32, 0, &mut emit),
                 }
             }
-            _ => (),
         }
     }
     if events.is_empty() {

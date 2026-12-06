@@ -3,7 +3,6 @@
 pub mod audio;
 pub mod auth;
 pub mod capture;
-pub mod clipboard;
 pub mod display;
 pub mod encode;
 pub mod hp;

@@ -6,8 +6,6 @@ use super::evdev::{BTN_LEFT, BTN_MIDDLE, BTN_RIGHT};
 /// libinput's default angle per wheel click, which clients treat as one step.
 const WHEEL_STEP: f64 = 15.0;
 
-const SCROLL_PHASE_ENDED: u32 = 4;
-const SCROLL_PHASE_CANCELLED: u32 = 8;
 const FLAG_CONTINUOUS: u32 = 2;
 
 /// Bit order of buttons 1 and 2 in the client's mask. Apple's server swaps RFB order into mac
@@ -26,12 +24,6 @@ pub enum Axis {
     Horizontal,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AxisSource {
-    Wheel,
-    Finger,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PtrAction {
     Motion {
@@ -44,7 +36,6 @@ pub enum PtrAction {
         code: u32,
         pressed: bool,
     },
-    AxisSource(AxisSource),
     Axis {
         axis: Axis,
         value: f64,
@@ -54,15 +45,12 @@ pub enum PtrAction {
         value: f64,
         steps: i32,
     },
-    AxisStop(Axis),
-    Frame,
 }
 
 #[derive(Clone, Debug)]
 pub struct PointerConfig {
     pub buttons: ButtonOrder,
-    /// Forward the client's momentum (inertia) scroll events. Off by default: Linux toolkits run
-    /// their own kinetic scrolling after `axis_stop`, so forwarding would double it.
+    /// Forward the client's momentum (inertia) scroll events.
     pub momentum: bool,
     /// Flip both scroll axes.
     pub invert_scroll: bool,
@@ -137,13 +125,8 @@ impl PointerEngine {
             (32, Axis::Horizontal, -1),
             (64, Axis::Horizontal, 1),
         ];
-        let mut sourced = false;
         for (bit, axis, steps) in wheel {
             if mask & bit != 0 {
-                if !sourced {
-                    out.push(PtrAction::AxisSource(AxisSource::Wheel));
-                    sourced = true;
-                }
                 let steps = self.sign(steps);
                 out.push(PtrAction::AxisDiscrete {
                     axis,
@@ -152,13 +135,10 @@ impl PointerEngine {
                 });
             }
         }
-        if !out.is_empty() {
-            out.push(PtrAction::Frame);
-        }
         out
     }
 
-    /// EventMessage2 subtype 11. CG deltas are positive for up/left; Wayland's for down/right.
+    /// EventMessage2 subtype 11. CG deltas are positive for up/left; Linux's for down/right.
     pub fn scroll(&mut self, ev: &ScrollEvent) -> Vec<PtrAction> {
         if ev.momentum_phase != 0 && !self.cfg.momentum {
             return vec![];
@@ -170,7 +150,6 @@ impl PointerEngine {
             (Axis::Horizontal, ev.lines_x, ev.point_x),
         ];
         if continuous {
-            out.push(PtrAction::AxisSource(AxisSource::Finger));
             for (axis, _, px) in axes {
                 if px != 0 {
                     out.push(PtrAction::Axis {
@@ -179,14 +158,7 @@ impl PointerEngine {
                     });
                 }
             }
-            if ev.momentum_phase == 0
-                && ev.scroll_phase & (SCROLL_PHASE_ENDED | SCROLL_PHASE_CANCELLED) != 0
-            {
-                out.push(PtrAction::AxisStop(Axis::Vertical));
-                out.push(PtrAction::AxisStop(Axis::Horizontal));
-            }
         } else {
-            out.push(PtrAction::AxisSource(AxisSource::Wheel));
             for (axis, lines, px) in axes {
                 if lines != 0 {
                     let steps = self.sign(-(lines as i32));
@@ -203,15 +175,11 @@ impl PointerEngine {
                 }
             }
         }
-        if out.len() == 1 {
-            return vec![];
-        }
-        out.push(PtrAction::Frame);
         out
     }
 
     pub fn release_all(&mut self) -> Vec<PtrAction> {
-        let mut out: Vec<PtrAction> = [(1u8, BTN_LEFT), (2, BTN_RIGHT), (4, BTN_MIDDLE)]
+        let out: Vec<PtrAction> = [(1u8, BTN_LEFT), (2, BTN_RIGHT), (4, BTN_MIDDLE)]
             .into_iter()
             .filter(|(bit, _)| self.buttons & bit != 0)
             .map(|(_, code)| PtrAction::Button {
@@ -220,9 +188,6 @@ impl PointerEngine {
             })
             .collect();
         self.buttons = 0;
-        if !out.is_empty() {
-            out.push(PtrAction::Frame);
-        }
         out
     }
 
@@ -245,15 +210,12 @@ mod tests {
         let mut p = eng();
         assert_eq!(
             p.pointer(5000, -3, 0),
-            vec![
-                P::Motion {
-                    x: 3455,
-                    y: 0,
-                    width: 3456,
-                    height: 2160
-                },
-                P::Frame
-            ]
+            vec![P::Motion {
+                x: 3455,
+                y: 0,
+                width: 3456,
+                height: 2160
+            }]
         );
         assert!(p.pointer(5000, -3, 0).is_empty());
     }
@@ -264,13 +226,10 @@ mod tests {
         p.pointer(1, 1, 0);
         assert_eq!(
             p.pointer(1, 1, 2),
-            vec![
-                P::Button {
-                    code: BTN_RIGHT,
-                    pressed: true
-                },
-                P::Frame
-            ]
+            vec![P::Button {
+                code: BTN_RIGHT,
+                pressed: true
+            }]
         );
         assert_eq!(
             p.pointer(1, 1, 4),
@@ -283,7 +242,6 @@ mod tests {
                     code: BTN_MIDDLE,
                     pressed: true
                 },
-                P::Frame
             ]
         );
     }
@@ -301,13 +259,10 @@ mod tests {
         p.pointer(1, 1, 0);
         assert_eq!(
             p.pointer(1, 1, 2),
-            vec![
-                P::Button {
-                    code: BTN_MIDDLE,
-                    pressed: true
-                },
-                P::Frame
-            ]
+            vec![P::Button {
+                code: BTN_MIDDLE,
+                pressed: true
+            }]
         );
         assert_eq!(
             p.pointer(1, 1, 4),
@@ -320,7 +275,6 @@ mod tests {
                     code: BTN_MIDDLE,
                     pressed: false
                 },
-                P::Frame
             ]
         );
     }
@@ -331,18 +285,14 @@ mod tests {
         p.pointer(1, 1, 0);
         assert_eq!(
             p.pointer(1, 1, 8),
-            vec![
-                P::AxisSource(AxisSource::Wheel),
-                P::AxisDiscrete {
-                    axis: Axis::Vertical,
-                    value: -15.0,
-                    steps: -1
-                },
-                P::Frame
-            ]
+            vec![P::AxisDiscrete {
+                axis: Axis::Vertical,
+                value: -15.0,
+                steps: -1
+            }]
         );
         assert_eq!(
-            p.pointer(1, 1, 64)[1],
+            p.pointer(1, 1, 64)[0],
             P::AxisDiscrete {
                 axis: Axis::Horizontal,
                 value: 15.0,
@@ -363,21 +313,15 @@ mod tests {
     }
 
     #[test]
-    fn trackpad_scroll_is_finger_with_stop() {
+    fn trackpad_scroll_emits_continuous_axis() {
         let mut p = eng();
         assert_eq!(
             p.scroll(&scroll(2, 0, 12, 2, 0)),
-            vec![
-                P::AxisSource(AxisSource::Finger),
-                P::Axis {
-                    axis: Axis::Vertical,
-                    value: -12.0
-                },
-                P::Frame
-            ]
+            vec![P::Axis {
+                axis: Axis::Vertical,
+                value: -12.0
+            }]
         );
-        let end = p.scroll(&scroll(2, 0, 0, 4, 0));
-        assert!(end.contains(&P::AxisStop(Axis::Vertical)));
         assert!(p.scroll(&scroll(2, 0, 30, 0, 2)).is_empty());
     }
 
@@ -386,15 +330,11 @@ mod tests {
         let mut p = eng();
         assert_eq!(
             p.scroll(&scroll(0, -2, -20, 0, 0)),
-            vec![
-                P::AxisSource(AxisSource::Wheel),
-                P::AxisDiscrete {
-                    axis: Axis::Vertical,
-                    value: 30.0,
-                    steps: 2
-                },
-                P::Frame
-            ]
+            vec![P::AxisDiscrete {
+                axis: Axis::Vertical,
+                value: 30.0,
+                steps: 2
+            }]
         );
     }
 }

@@ -1,5 +1,4 @@
 // Modified for vvv from WayShare. SPDX-License-Identifier: Apache-2.0
-pub mod clipboard;
 pub mod crypt;
 pub mod dh;
 pub mod encode;
@@ -22,29 +21,19 @@ pub use crate::input::InputFactory;
 pub use crate::source::{CursorSourceFactory, FrameSourceFactory};
 pub use handshake::AuthConfig;
 
-pub struct DeviceInfo {
-    pub identifier: String,
-    pub color: String,
-    pub enclosure_color: String,
-}
-
 pub struct Config {
     pub viewer_slot: Option<Arc<tokio::sync::Mutex<()>>>,
     pub name: String,
     pub width: u16,
     pub height: u16,
     pub auth: AuthConfig,
-    pub clipboard: Option<Arc<dyn clipboard::Clipboard>>,
     pub hp: Option<Arc<dyn media::HpBackend>>,
     /// Apple in-band stream encryption (msg 18 / encoding 1103). Enabled by default.
     pub stream_encryption: bool,
-    pub device_info: Option<DeviceInfo>,
-    /// Creates the framebuffer source for each session. Defaults to a test pattern.
+    /// Creates the framebuffer source for each session.
     pub frame_source: FrameSourceFactory,
     pub cursor_source: CursorSourceFactory,
     pub display: Option<Arc<dyn DisplayControl>>,
-    /// Apple shared pasteboard. Also set `clipboard` to a `TextBridge` over it for msgs 3/6.
-    pub clipboard_backend: Option<Arc<dyn crate::clipboard::ClipboardBackend>>,
     /// Injects viewer input. `None` logs it only.
     pub input: Option<InputFactory>,
 }
@@ -84,15 +73,12 @@ impl Config {
             width,
             height,
             auth,
-            clipboard: None,
             hp: None,
             stream_encryption: true,
-            device_info: None,
             display: None,
             input: None,
-            clipboard_backend: None,
             frame_source: Arc::new(move || {
-                Ok(Box::new(crate::source::TestPattern::new(width, height))
+                Ok(Box::new(crate::source::BlankFrame::new(width, height))
                     as Box<dyn crate::source::FrameSource>)
             }),
             cursor_source: Arc::new(|| Box::new(crate::source::TestCursor::default())),
@@ -108,9 +94,6 @@ impl Config {
         }
         if self.stream_encryption {
             cmds.push(handshake::MSG_SET_ENCRYPTION);
-        }
-        if self.clipboard_backend.is_some() {
-            cmds.extend(crate::clipboard::proto::CLIENT_MSGS);
         }
         if self.hp.as_ref().is_some_and(|hp| hp.available(peer)) {
             cmds.push(handshake::MSG_MEDIA_STREAM_CONFIG);
@@ -217,11 +200,6 @@ mod tests {
         assert_eq!(
             cfg.server_cmds(std::net::Ipv4Addr::LOCALHOST.into()),
             [0, 2, 3, 4, 5, 6, 9, 18, 23, 28, 29, 33]
-        );
-        cfg.clipboard_backend = Some(Arc::new(crate::clipboard::MemoryBackend::default()));
-        assert_eq!(
-            cfg.server_cmds(std::net::Ipv4Addr::LOCALHOST.into()),
-            [0, 2, 3, 4, 5, 6, 9, 11, 18, 21, 23, 28, 29, 31, 33]
         );
     }
 }
