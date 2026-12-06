@@ -8,13 +8,14 @@ publish = false
 [dependencies]
 anyhow = { workspace = true }
 clap = { workspace = true }
-tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+libc = { workspace = true }
+tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
-vvv-vmm = { path = "crates/vmm" }
 
 [workspace]
 resolver = "3"
-members = ["crates/desktop", "crates/bridge-client", "crates/vnc", "crates/rdp", "crates/vmm", "crates/apple-screen-sharing", "crates/nvenc", "crates/nvenc-driver", "crates/session", "crates/rdp-server", "crates/cuda-scanout", "crates/bridge-proto", "crates/bridge", "crates/venus-backend", "crates/vhost-core", "crates/vhost-gpu", "crates/vhost-rtc", "crates/vhost-snd", "crates/venus-renderer", "crates/xnu-presenter"]
+members = ["crates/desktop", "crates/bridge-client", "crates/vnc", "crates/rdp", "crates/apple-screen-sharing", "crates/nvenc", "crates/nvenc-driver", "crates/session", "crates/rdp-server", "crates/cuda-scanout", "crates/bridge-proto", "crates/bridge", "crates/venus-backend", "crates/vhost-core", "crates/vhost-gpu", "crates/vhost-rtc", "crates/vhost-snd", "crates/venus-renderer", "crates/xnu-presenter"]
 exclude = [".cache", ".local", "crosvm"]
 
 [workspace.dependencies]

@@ -2299,9 +2299,10 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "libc",
  "tokio",
+ "tracing",
  "tracing-subscriber",
- "vvv-vmm",
 ]
 
 [[package]]
@@ -2403,16 +2404,6 @@ dependencies = [
  "tokio",
  "tracing",
  "vvv-desktop",
-]
-
-[[package]]
-name = "vvv-vmm"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "libc",
- "tokio",
- "tracing",
 ]
 
 [[package]]

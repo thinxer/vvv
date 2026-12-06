@@ -17,8 +17,8 @@ use std::{
 };
 
 const FICLONE: libc::c_ulong = 0x4004_9409;
-const VIRTIO_TABLET_JSON: &str = include_str!("../../../guest/virtio-tablet.json");
-const VIRTIO_GAMEPAD_JSON: &str = include_str!("../../../guest/virtio-gamepad.json");
+const VIRTIO_TABLET_JSON: &str = include_str!("../guest/virtio-tablet.json");
+const VIRTIO_GAMEPAD_JSON: &str = include_str!("../guest/virtio-gamepad.json");
 
 pub fn validate_session_name(name: &str) -> Result<()> {
     ensure!(
@@ -40,7 +40,7 @@ pub fn find_workspace() -> Result<PathBuf> {
         .flatten()
     {
         for dir in start.ancestors() {
-            if dir.join("crates/vmm/Cargo.toml").is_file()
+            if dir.join("Cargo.toml").is_file()
                 && dir.join("crates/bridge/Cargo.toml").is_file()
             {
                 return Ok(dir.to_owned());
@@ -290,19 +290,20 @@ fn prepare_kde(
     let target_initrd = session_dir.join("kde-initramfs.img");
     clone_or_sparse_copy(&base_initrd, &target_initrd)?;
 
+    let common = workspace.join("examples/common");
     let ex = workspace.join("examples/kde");
     let entries = vec![
-        CpioEntry::file_from_disk("init", &ex.join("initramfs-init"), 0o755)?,
+        CpioEntry::file_from_disk("init", &common.join("initramfs-init"), 0o755)?,
         CpioEntry::file_from_disk("vvv-output-scale", &ex.join("vvv-output-scale"), 0o755)?,
         CpioEntry::file_from_disk(
             "vvv-output-scale.desktop",
-            &ex.join("vvv-output-scale.desktop"),
+            &common.join("vvv-output-scale.desktop"),
             0o644,
         )?,
-        CpioEntry::file_from_disk("vvv-powerkey.conf", &ex.join("vvv-powerkey.conf"), 0o644)?,
+        CpioEntry::file_from_disk("vvv-powerkey.conf", &common.join("vvv-powerkey.conf"), 0o644)?,
         CpioEntry::file_from_disk(
             "50-vvv-powerkey.rules",
-            &ex.join("50-vvv-powerkey.rules"),
+            &common.join("50-vvv-powerkey.rules"),
             0o644,
         )?,
     ];
@@ -348,19 +349,20 @@ fn prepare_debian(
     let target_initrd = session_dir.join("debian-initramfs.img");
     clone_or_sparse_copy(&base_initrd, &target_initrd)?;
 
+    let common = workspace.join("examples/common");
     let ex = workspace.join("examples/debian");
     let entries = vec![
-        CpioEntry::file_from_disk("init", &ex.join("initramfs-init"), 0o755)?,
+        CpioEntry::file_from_disk("init", &common.join("initramfs-init"), 0o755)?,
         CpioEntry::file_from_disk("vvv-output-scale", &ex.join("vvv-output-scale"), 0o755)?,
         CpioEntry::file_from_disk(
             "vvv-output-scale.desktop",
-            &ex.join("vvv-output-scale.desktop"),
+            &common.join("vvv-output-scale.desktop"),
             0o644,
         )?,
-        CpioEntry::file_from_disk("vvv-powerkey.conf", &ex.join("vvv-powerkey.conf"), 0o644)?,
+        CpioEntry::file_from_disk("vvv-powerkey.conf", &common.join("vvv-powerkey.conf"), 0o644)?,
         CpioEntry::file_from_disk(
             "50-vvv-powerkey.rules",
-            &ex.join("50-vvv-powerkey.rules"),
+            &common.join("50-vvv-powerkey.rules"),
             0o644,
         )?,
         CpioEntry::file_from_disk(
@@ -466,12 +468,12 @@ fn prepare_macos(
         )?,
         CpioEntry::file_from_disk(
             "vvv-overlay/etc/systemd/logind.conf.d/vvv-powerkey.conf",
-            &workspace.join("examples/kde/vvv-powerkey.conf"),
+            &workspace.join("examples/common/vvv-powerkey.conf"),
             0o644,
         )?,
         CpioEntry::file_from_disk(
             "vvv-overlay/etc/polkit-1/rules.d/50-vvv-powerkey.rules",
-            &workspace.join("examples/kde/50-vvv-powerkey.rules"),
+            &workspace.join("examples/common/50-vvv-powerkey.rules"),
             0o644,
         )?,
     ];

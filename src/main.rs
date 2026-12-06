@@ -12,7 +12,7 @@ use std::{
     thread,
     time::Duration,
 };
-use vvv_vmm::{
+use vvv::{
     AutoBool, ControlCommand, DiskSpec, ProfileKind, SessionSpec, StreamerAction, StreamerName,
     StreamerSelection, cleanup_session_unit,
     control::probe_locked_supervisor_pid,
@@ -535,7 +535,7 @@ fn tail_file(path: &Path, last_lines: usize, follow: bool) -> Result<()> {
     }
 }
 
-fn print_ps_table(rows: &[vvv_vmm::SessionSummary]) {
+fn print_ps_table(rows: &[vvv::SessionSummary]) {
     let headers = ["NAME", "STATE", "PROFILE", "UPTIME", "VNC", "RDP", "PORTS"];
     let mut widths = headers.map(str::len);
     for r in rows {

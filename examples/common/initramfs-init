@@ -48,5 +48,10 @@ fi
 if [ -x /newroot/usr/lib/systemd/systemd-resolved ] && [ ! -L /newroot/etc/resolv.conf ]; then
     /bin/busybox ln -sf /run/systemd/resolve/stub-resolv.conf /newroot/etc/resolv.conf
 fi
+if [ -d /newroot/home/kde/.config ] && [ ! -f /newroot/home/kde/.config/chromium-flags.conf ]; then
+    printf '%s\n' '--password-store=basic' > /newroot/home/kde/.config/chromium-flags.conf
+    /bin/busybox chown 1001:1001 /newroot/home/kde/.config/chromium-flags.conf
+    /bin/busybox chmod 644 /newroot/home/kde/.config/chromium-flags.conf
+fi
 /bin/busybox sync
 exec /bin/busybox switch_root /newroot /sbin/init
