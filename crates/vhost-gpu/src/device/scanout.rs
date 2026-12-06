@@ -373,11 +373,6 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
     }
 
     fn readback_blob_bgrx(&mut self, res_id: u32, meta: &DmabufInfo) -> Result<Vec<u8>, u32> {
-        if let Some(Resource::Blob(blob)) = self.resources.get(&res_id)
-            && blob.blob_mem == VIRTIO_GPU_BLOB_MEM_GUEST
-        {
-            return readback_iovecs_bgrx(&blob.backing_iovecs, meta);
-        }
         let (fd_type, fd) = self
             .backend
             .export_blob(res_id)

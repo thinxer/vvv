@@ -11,16 +11,12 @@ pub use backend::VirglVenusBackend;
 pub use device::{DisplaySink, DmabufInfo, VirtioGpuDevice, VhostDeviceAdapter};
 use protocol::NUM_QUEUES;
 use rustix::event::{PollFd, PollFlags};
-use std::fs;
 use std::io;
-use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
-use vhost_core::vhost::{BackendReq, VhostState};
+use vhost_core::vhost::{BackendReq, VhostServer, VhostState};
 
 pub struct VhostGpuServer<B: VenusBackend> {
-    sock_path: PathBuf,
-    listener: UnixListener,
-    conn: Option<VhostState>,
+    server: VhostServer,
     device: VirtioGpuDevice<B>,
     guest_exited: bool,
 }
@@ -31,13 +27,8 @@ impl<B: VenusBackend> VhostGpuServer<B> {
         backend: B,
         shm_fallback: bool,
     ) -> Result<Self, Box<dyn std::error::Error>> {
-        let _ = fs::remove_file(&sock_path);
-        let listener = UnixListener::bind(&sock_path)?;
-        listener.set_nonblocking(true)?;
         Ok(Self {
-            sock_path,
-            listener,
-            conn: None,
+            server: VhostServer::bind(sock_path)?,
             device: VirtioGpuDevice::new(backend, shm_fallback),
             guest_exited: false,
         })
@@ -52,13 +43,13 @@ impl<B: VenusBackend> VhostGpuServer<B> {
     }
 
     pub fn resize(&mut self, width: u32, height: u32, dpi: u32, refresh_rate: u32) -> io::Result<()> {
-        let req = self.conn.as_ref().and_then(VhostState::backend_req);
+        let req = self.server.conn.as_ref().and_then(VhostState::backend_req);
         self.device.resize(width, height, dpi, refresh_rate, req)
     }
 
     pub fn push_poll_fds<'a>(&'a self, out: &mut Vec<PollFd<'a>>) {
-        out.push(PollFd::new(&self.listener, PollFlags::IN));
-        if let Some(conn) = &self.conn {
+        out.push(PollFd::new(&self.server.listener, PollFlags::IN));
+        if let Some(conn) = &self.server.conn {
             out.push(PollFd::new(&conn.stream, PollFlags::IN));
             for q in &conn.queues {
                 if let Some(kfd) = &q.kick_fd {
@@ -72,27 +63,18 @@ impl<B: VenusBackend> VhostGpuServer<B> {
     }
 
     pub fn poll_once(&mut self, sink: &mut impl DisplaySink) -> io::Result<()> {
-        // 1. Accept incoming vhost-user connection if not yet connected.
-        loop {
-            match self.listener.accept() {
-                Ok((stream, _)) => {
-                    if let Some(mut old) = self.conn.take() {
-                        self.device
-                            .reset_device(old.backend_req(), sink);
-                        for q in &mut old.queues {
-                            q.reset();
-                        }
-                    }
-                    self.conn = Some(VhostState::new(stream, NUM_QUEUES)?);
+        let device = &mut self.device;
+        self.server.accept_latest(NUM_QUEUES, |old| {
+            if let Some(mut old) = old {
+                device.reset_device(old.backend_req(), sink);
+                for q in &mut old.queues {
+                    q.reset();
                 }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(e),
             }
-        }
+            Ok(())
+        })?;
 
-        // 2. Service vhost-user protocol requests.
-        if let Some(conn) = &mut self.conn {
+        if let Some(conn) = &mut self.server.conn {
             let alive = {
                 let mut adapter = VhostDeviceAdapter {
                     dev: &mut self.device,
@@ -107,14 +89,12 @@ impl<B: VenusBackend> VhostGpuServer<B> {
                 }
             };
             if !alive {
-                self.device
-                    .reset_device(conn.backend_req(), sink);
-                self.conn = None;
+                self.device.reset_device(conn.backend_req(), sink);
+                self.server.conn = None;
                 self.guest_exited = true;
                 return Ok(());
             }
 
-            // 3. Drain kick eventfds and process ctrlq (0) + cursorq (1).
             for q in &conn.queues {
                 q.drain_kick();
             }
@@ -129,8 +109,7 @@ impl<B: VenusBackend> VhostGpuServer<B> {
                 .process_cursorq(&conn.mem, &mut cursor_slice[0], sink)?;
         }
 
-        // 4. Retire any fences completed asynchronously by Venus sync thread.
-        if let Some(conn) = &mut self.conn {
+        if let Some(conn) = &mut self.server.conn {
             if self.device.retire_fences(&mut conn.queues[0]) {
                 conn.queues[0].signal_used();
             }
@@ -138,11 +117,5 @@ impl<B: VenusBackend> VhostGpuServer<B> {
             let _ = self.device.backend.take_retired_fences();
         }
         Ok(())
-    }
-}
-
-impl<B: VenusBackend> Drop for VhostGpuServer<B> {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.sock_path);
     }
 }

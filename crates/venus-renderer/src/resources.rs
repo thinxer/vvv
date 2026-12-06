@@ -6,7 +6,71 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::ptr;
 use std::sync::{Arc, Weak};
-use venus_backend::{BlobFdType, MappedBacking};
+use venus_backend::BlobFdType;
+
+/// Owned virtual memory backing: either an `mmap` region or a heap `Vec<u8>` (for in-memory tests).
+pub enum MappedBacking {
+    Mmap { ptr: *mut u8, len: usize },
+    #[cfg(test)]
+    Heap { ptr: *mut u8, len: usize, cap: usize },
+}
+
+// SAFETY: Access to the underlying buffer is synchronized by the owning container.
+unsafe impl Send for MappedBacking {}
+unsafe impl Sync for MappedBacking {}
+
+impl MappedBacking {
+    /// Wrap an existing `mmap` allocation (`ptr` must be non-null and mapped for `len` bytes).
+    ///
+    /// # Safety
+    /// `ptr` must be a valid `mmap` mapping of `len` bytes exclusively owned by this value.
+    pub unsafe fn from_mmap(ptr: *mut u8, len: usize) -> Self {
+        Self::Mmap { ptr, len }
+    }
+
+    #[cfg(test)]
+    pub fn from_vec(mut buf: Vec<u8>) -> Self {
+        let ptr = buf.as_mut_ptr();
+        let len = buf.len();
+        let cap = buf.capacity();
+        std::mem::forget(buf);
+        Self::Heap { ptr, len, cap }
+    }
+
+    #[inline]
+    pub fn as_mut_ptr(&self) -> *mut u8 {
+        match *self {
+            Self::Mmap { ptr, .. } => ptr,
+            #[cfg(test)]
+            Self::Heap { ptr, .. } => ptr,
+        }
+    }
+
+    #[inline]
+    pub fn len(&self) -> usize {
+        match *self {
+            Self::Mmap { len, .. } => len,
+            #[cfg(test)]
+            Self::Heap { len, .. } => len,
+        }
+    }
+}
+
+impl Drop for MappedBacking {
+    fn drop(&mut self) {
+        match *self {
+            Self::Mmap { ptr, len } => {
+                if !ptr.is_null() && len > 0 {
+                    unsafe { libc::munmap(ptr.cast(), len) };
+                }
+            }
+            #[cfg(test)]
+            Self::Heap { ptr, len, cap } => {
+                unsafe { drop(Vec::from_raw_parts(ptr, len, cap)) };
+            }
+        }
+    }
+}
 
 use crate::device::VenusDevice;
 

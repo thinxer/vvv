@@ -6,7 +6,6 @@ use vhost_core::vhost::{PROTO_CONFIG, PROTO_MQ, PROTO_REPLY_ACK, PROTO_RESET_DEV
 
 pub const NUM_QUEUES: usize = 4;
 pub const CTRL_QUEUE: usize = 0;
-pub const EVENT_QUEUE: usize = 1;
 pub const TX_QUEUE: usize = 2;
 pub const RX_QUEUE: usize = 3;
 

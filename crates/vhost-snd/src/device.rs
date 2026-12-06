@@ -3,7 +3,7 @@
 use crate::protocol::*;
 use std::collections::VecDeque;
 use std::io;
-use std::mem::{size_of, size_of_val};
+use std::mem::size_of;
 use std::time::{Duration, Instant};
 use vhost_core::pod::Pod;
 use vhost_core::vhost::{BackendReq, VhostHandler};
@@ -41,8 +41,6 @@ struct PendingTx {
 /// Sans-IO VirtIO-Sound device handling control requests and real-time-paced TX playback.
 pub struct VirtioSndDevice {
     state: StreamState,
-    buffer_bytes: u32,
-    period_bytes: u32,
     pending_tx: VecDeque<PendingTx>,
     queued_bytes: usize,
     next_release_at: Option<Instant>,
@@ -58,8 +56,6 @@ impl VirtioSndDevice {
     pub fn new() -> Self {
         Self {
             state: StreamState::Idle,
-            buffer_bytes: 0,
-            period_bytes: 0,
             pending_tx: VecDeque::new(),
             queued_bytes: 0,
             next_release_at: None,
@@ -228,8 +224,6 @@ impl VirtioSndDevice {
                     return;
                 }
                 self.flush_pending_tx_used(txq);
-                self.buffer_bytes = params.buffer_bytes;
-                self.period_bytes = params.period_bytes;
                 self.state = StreamState::SetParams;
                 let _ = write_status(writer, VIRTIO_SND_S_OK);
             }
@@ -450,8 +444,6 @@ impl VirtioSndDevice {
 
     pub fn reset_device(&mut self) {
         self.clear_pending_tx();
-        self.buffer_bytes = 0;
-        self.period_bytes = 0;
         self.state = StreamState::Idle;
     }
 }
@@ -476,11 +468,7 @@ impl VhostHandler for VirtioSndDevice {
             chmaps: 1,
             controls: 0,
         };
-        let bytes = as_pod_bytes(&cfg);
-        let off = offset as usize;
-        for (i, slot) in dst.iter_mut().enumerate() {
-            *slot = bytes.get(off + i).copied().unwrap_or(0);
-        }
+        vhost_core::pod::read_pod_slice(&cfg, offset, dst);
     }
 
     fn reset(&mut self, _backend_req: Option<&dyn BackendReq>) {
@@ -519,14 +507,5 @@ fn read_rest<T: Pod>(
     hdr_bytes: &[u8; size_of::<VirtioSndHdr>()],
     reader: &mut Reader<'_>,
 ) -> Option<T> {
-    let total = size_of::<T>();
-    let hlen = size_of::<VirtioSndHdr>();
-    let mut val = std::mem::MaybeUninit::<T>::uninit();
-    let buf = unsafe { std::slice::from_raw_parts_mut(val.as_mut_ptr().cast::<u8>(), total) };
-    buf[..hlen].copy_from_slice(hdr_bytes);
-    if total > hlen {
-        reader.read_exact(&mut buf[hlen..]).ok()?;
-    }
-    let _ = size_of_val(&buf);
-    Some(unsafe { val.assume_init() })
+    reader.read_pod_with_prefix(hdr_bytes).ok()
 }

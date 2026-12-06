@@ -28,3 +28,12 @@ pub fn read_pod<T: Pod>(bytes: &[u8]) -> Option<T> {
 pub fn as_pod_bytes<T: Pod>(val: &T) -> &[u8] {
     unsafe { std::slice::from_raw_parts((val as *const T).cast::<u8>(), size_of_val(val)) }
 }
+
+/// Copy bytes starting at `offset` from a `Pod` config struct into `dst`, zero-filling past the end.
+pub fn read_pod_slice<T: Pod>(val: &T, offset: u32, dst: &mut [u8]) {
+    let bytes = as_pod_bytes(val);
+    let off = offset as usize;
+    for (i, slot) in dst.iter_mut().enumerate() {
+        *slot = bytes.get(off + i).copied().unwrap_or(0);
+    }
+}

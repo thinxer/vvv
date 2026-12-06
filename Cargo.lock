@@ -2280,7 +2280,6 @@ name = "vhost-rtc"
 version = "0.1.0"
 dependencies = [
  "libc",
- "rustix",
  "vhost-core",
 ]
 
@@ -2289,7 +2288,6 @@ name = "vhost-snd"
 version = "0.1.0"
 dependencies = [
  "libc",
- "rustix",
  "vhost-core",
 ]
 

@@ -14,7 +14,7 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 use venus_backend::{
     PIPE_FENCE_RECORD_SIZE, BlobFdType, CreateBlobArgs, FenceChannel, RetiredFence, VenusBackend,
-    VirglBox, decode_pipe_fence, encode_pipe_fence,
+    decode_pipe_fence, encode_pipe_fence,
 };
 
 use crate::backend::{venus_capset_info, venus_fill_caps};
@@ -309,8 +309,6 @@ struct WorkerHandle {
     generation: u64,
     ctrl_fd: OwnedFd,
     child: Child,
-    #[allow(dead_code)]
-    name: String,
 }
 
 struct MpGlobalResource {
@@ -581,7 +579,6 @@ impl VenusBackend for ProcessVenusBackend {
                 generation: worker_gen,
                 ctrl_fd: parent_fd,
                 child,
-                name: ctx_name,
             },
         );
         Ok(())
@@ -766,32 +763,6 @@ impl VenusBackend for ProcessVenusBackend {
         if let Some(res) = self.resources.get_mut(&res_id) {
             res.has_backing = false;
         }
-    }
-
-    fn transfer_write(
-        &mut self,
-        _ctx_id: u32,
-        _res_id: u32,
-        _box_: &VirglBox,
-        _level: u32,
-        _stride: u32,
-        _layer_stride: u32,
-        _offset: u64,
-    ) -> Result<(), i32> {
-        Err(-libc::EINVAL)
-    }
-
-    fn transfer_read(
-        &mut self,
-        _ctx_id: u32,
-        _res_id: u32,
-        _box_: &VirglBox,
-        _level: u32,
-        _stride: u32,
-        _layer_stride: u32,
-        _offset: u64,
-    ) -> Result<(), i32> {
-        Err(-libc::EINVAL)
     }
 
     fn export_blob(&mut self, res_id: u32) -> Result<(BlobFdType, OwnedFd), i32> {
@@ -1319,7 +1290,6 @@ mod tests {
                 generation: 20,
                 ctrl_fd: p2,
                 child: Command::new("/bin/true").spawn().unwrap(),
-                name: "ctx-two".to_owned(),
             },
         );
         let retired = backend.take_retired_fences();

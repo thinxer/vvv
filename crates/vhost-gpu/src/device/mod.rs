@@ -858,11 +858,7 @@ impl<B: VenusBackend, S: DisplaySink> VhostHandler for VhostDeviceAdapter<'_, B,
             num_scanouts: 1,
             num_capsets: 1,
         };
-        let cfg_bytes = as_pod_bytes(&cfg);
-        let off = offset as usize;
-        for (i, slot) in dst.iter_mut().enumerate() {
-            *slot = cfg_bytes.get(off + i).copied().unwrap_or(0);
-        }
+        vhost_core::pod::read_pod_slice(&cfg, offset, dst);
     }
 
     fn write_config(&mut self, offset: u32, data: &[u8]) {

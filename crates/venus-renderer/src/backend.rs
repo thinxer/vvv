@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::os::fd::{AsRawFd, OwnedFd};
 use std::ptr;
 use std::sync::Arc;
-use venus_backend::{BlobFdType, CreateBlobArgs, RetiredFence, VenusBackend, VirglBox};
+use venus_backend::{BlobFdType, CreateBlobArgs, RetiredFence, VenusBackend};
 
 use crate::context::VenusContext;
 use crate::device_pool::HostDevicePool;
@@ -282,32 +282,6 @@ impl VenusBackend for RustVenusBackend {
         if let Some(res) = self.resources.get_mut(&res_id) {
             res.has_backing = false;
         }
-    }
-
-    fn transfer_write(
-        &mut self,
-        _ctx_id: u32,
-        _res_id: u32,
-        _box_: &VirglBox,
-        _level: u32,
-        _stride: u32,
-        _layer_stride: u32,
-        _offset: u64,
-    ) -> Result<(), i32> {
-        Err(-libc::EINVAL)
-    }
-
-    fn transfer_read(
-        &mut self,
-        _ctx_id: u32,
-        _res_id: u32,
-        _box_: &VirglBox,
-        _level: u32,
-        _stride: u32,
-        _layer_stride: u32,
-        _offset: u64,
-    ) -> Result<(), i32> {
-        Err(-libc::EINVAL)
     }
 
     fn export_blob(&mut self, res_id: u32) -> Result<(BlobFdType, OwnedFd), i32> {

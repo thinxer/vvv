@@ -81,24 +81,28 @@ pub trait VenusBackend {
     fn detach_backing(&mut self, res_id: u32);
     fn transfer_write(
         &mut self,
-        ctx_id: u32,
-        res_id: u32,
-        box_: &VirglBox,
-        level: u32,
-        stride: u32,
-        layer_stride: u32,
-        offset: u64,
-    ) -> Result<(), i32>;
+        _ctx_id: u32,
+        _res_id: u32,
+        _box_: &VirglBox,
+        _level: u32,
+        _stride: u32,
+        _layer_stride: u32,
+        _offset: u64,
+    ) -> Result<(), i32> {
+        Err(-libc::EINVAL)
+    }
     fn transfer_read(
         &mut self,
-        ctx_id: u32,
-        res_id: u32,
-        box_: &VirglBox,
-        level: u32,
-        stride: u32,
-        layer_stride: u32,
-        offset: u64,
-    ) -> Result<(), i32>;
+        _ctx_id: u32,
+        _res_id: u32,
+        _box_: &VirglBox,
+        _level: u32,
+        _stride: u32,
+        _layer_stride: u32,
+        _offset: u64,
+    ) -> Result<(), i32> {
+        Err(-libc::EINVAL)
+    }
     fn export_blob(&mut self, res_id: u32) -> Result<(BlobFdType, OwnedFd), i32>;
     /// Exact Vulkan allocation size for an exported blob when it cannot be queried via `lseek`
     /// (e.g. dedicated `BlobFdType::Opaque` optimal scanout allocations).
@@ -354,67 +358,5 @@ impl FenceChannel {
             }
         }
         std::mem::take(&mut *self.retired.lock().unwrap())
-    }
-}
-
-/// Owned virtual memory backing: either an `mmap` region or a heap `Vec<u8>` (for in-memory tests).
-pub enum MappedBacking {
-    Mmap { ptr: *mut u8, len: usize },
-    Heap { ptr: *mut u8, len: usize, cap: usize },
-}
-
-// SAFETY: Access to the underlying buffer is synchronized by the owning container.
-unsafe impl Send for MappedBacking {}
-unsafe impl Sync for MappedBacking {}
-
-impl MappedBacking {
-    /// Wrap an existing `mmap` allocation (`ptr` must be non-null and mapped for `len` bytes).
-    ///
-    /// # Safety
-    /// `ptr` must be a valid `mmap` mapping of `len` bytes exclusively owned by this value.
-    pub unsafe fn from_mmap(ptr: *mut u8, len: usize) -> Self {
-        Self::Mmap { ptr, len }
-    }
-
-    pub fn from_vec(mut buf: Vec<u8>) -> Self {
-        let ptr = buf.as_mut_ptr();
-        let len = buf.len();
-        let cap = buf.capacity();
-        std::mem::forget(buf);
-        Self::Heap { ptr, len, cap }
-    }
-
-    #[inline]
-    pub fn as_mut_ptr(&self) -> *mut u8 {
-        match *self {
-            Self::Mmap { ptr, .. } | Self::Heap { ptr, .. } => ptr,
-        }
-    }
-
-    #[inline]
-    pub fn len(&self) -> usize {
-        match *self {
-            Self::Mmap { len, .. } | Self::Heap { len, .. } => len,
-        }
-    }
-
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-}
-
-impl Drop for MappedBacking {
-    fn drop(&mut self) {
-        match *self {
-            Self::Mmap { ptr, len } => {
-                if !ptr.is_null() && len > 0 {
-                    unsafe { libc::munmap(ptr.cast(), len) };
-                }
-            }
-            Self::Heap { ptr, len, cap } => {
-                unsafe { drop(Vec::from_raw_parts(ptr, len, cap)) };
-            }
-        }
     }
 }

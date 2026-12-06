@@ -215,13 +215,5 @@ pub(super) fn read_rest<T: Pod>(
     hdr_bytes: &[u8; size_of::<VirtioGpuCtrlHdr>()],
     reader: &mut Reader<'_>,
 ) -> Option<T> {
-    let total = size_of::<T>();
-    let hlen = size_of::<VirtioGpuCtrlHdr>();
-    let mut val = std::mem::MaybeUninit::<T>::uninit();
-    let buf = unsafe { std::slice::from_raw_parts_mut(val.as_mut_ptr().cast::<u8>(), total) };
-    buf[..hlen].copy_from_slice(hdr_bytes);
-    if total > hlen {
-        reader.read_exact(&mut buf[hlen..]).ok()?;
-    }
-    Some(unsafe { val.assume_init() })
+    reader.read_pod_with_prefix(hdr_bytes).ok()
 }

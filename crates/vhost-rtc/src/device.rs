@@ -2,7 +2,7 @@
 
 use crate::protocol::*;
 use std::io;
-use std::mem::{MaybeUninit, size_of};
+use std::mem::size_of;
 use std::sync::atomic::{Ordering, compiler_fence};
 use vhost_core::vhost::{BackendReq, VhostHandler};
 use vhost_core::vring::{GuestMemory, Reader, SplitVring, Writer};
@@ -298,15 +298,5 @@ fn write_status(writer: &mut Writer<'_>, status: u8) -> io::Result<()> {
 }
 
 fn read_rest<T: Pod>(hdr_bytes: &[u8; size_of::<VirtioRtcReqHead>()], reader: &mut Reader<'_>) -> Option<T> {
-    let total = size_of::<T>();
-    let hlen = size_of::<VirtioRtcReqHead>();
-    let mut val = MaybeUninit::<T>::uninit();
-    // SAFETY: `val` is properly aligned for `T`, and all bytes up to `total` are initialized before `assume_init`.
-    let buf = unsafe { std::slice::from_raw_parts_mut(val.as_mut_ptr().cast::<u8>(), total) };
-    buf[..hlen].copy_from_slice(hdr_bytes);
-    if total > hlen {
-        reader.read_exact(&mut buf[hlen..]).ok()?;
-    }
-    // SAFETY: `T: Pod` permits any bit pattern and all `total` bytes were populated above.
-    Some(unsafe { val.assume_init() })
+    reader.read_pod_with_prefix(hdr_bytes).ok()
 }

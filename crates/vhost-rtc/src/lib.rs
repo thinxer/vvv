@@ -5,19 +5,14 @@ pub mod protocol;
 
 pub use device::{ClockSource, HostClock, VirtioRtcDevice};
 use protocol::{NUM_QUEUES, REQUEST_QUEUE};
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use std::fs;
 use std::io;
-use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use vhost_core::vhost::VhostState;
+use vhost_core::vhost::VhostServer;
 
 /// `vhost-user-rtc` Unix socket server handling `crosvm --vhost-user type=rtc,...`.
 pub struct VhostRtcServer<C = HostClock> {
-    sock_path: PathBuf,
-    listener: UnixListener,
-    conn: Option<VhostState>,
+    server: VhostServer,
     device: VirtioRtcDevice<C>,
 }
 
@@ -35,42 +30,16 @@ impl<C: ClockSource> VhostRtcServer<C> {
         clock: C,
         cross_tstamp_enabled: bool,
     ) -> io::Result<Self> {
-        let _ = fs::remove_file(&sock_path);
-        let listener = UnixListener::bind(&sock_path)?;
-        listener.set_nonblocking(true)?;
         Ok(Self {
-            sock_path,
-            listener,
-            conn: None,
+            server: VhostServer::bind(sock_path)?,
             device: VirtioRtcDevice::with_clock(clock, cross_tstamp_enabled),
         })
     }
 
-    pub fn push_poll_fds<'a>(&'a self, out: &mut Vec<PollFd<'a>>) {
-        out.push(PollFd::new(&self.listener, PollFlags::IN));
-        if let Some(conn) = &self.conn {
-            out.push(PollFd::new(&conn.stream, PollFlags::IN));
-            for q in &conn.queues {
-                if let Some(kfd) = &q.kick_fd {
-                    out.push(PollFd::new(kfd, PollFlags::IN));
-                }
-            }
-        }
-    }
-
     pub fn poll_once(&mut self) -> io::Result<()> {
-        loop {
-            match self.listener.accept() {
-                Ok((stream, _)) => {
-                    self.conn = Some(VhostState::new(stream, NUM_QUEUES)?);
-                }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(e),
-            }
-        }
+        self.server.accept_latest(NUM_QUEUES, |_| Ok(()))?;
 
-        if let Some(conn) = &mut self.conn {
+        if let Some(conn) = &mut self.server.conn {
             let alive = match conn.handle_readable(&mut self.device) {
                 Ok(alive) => alive,
                 Err(err) => {
@@ -79,7 +48,7 @@ impl<C: ClockSource> VhostRtcServer<C> {
                 }
             };
             if !alive {
-                self.conn = None;
+                self.server.conn = None;
                 return Ok(());
             }
 
@@ -93,30 +62,14 @@ impl<C: ClockSource> VhostRtcServer<C> {
 
     /// Runs the `vhost-user-rtc` event loop on the current thread until `stop` is set.
     pub fn run_until_stopped(&mut self, stop: &AtomicBool) -> io::Result<()> {
-        let timeout = Timespec {
-            tv_sec: 0,
-            tv_nsec: 100_000_000,
-        };
+        let mut fds = Vec::with_capacity(4);
         while !stop.load(Ordering::Acquire) {
-            {
-                let mut fds = Vec::with_capacity(4);
-                self.push_poll_fds(&mut fds);
-                if let Err(err) = poll(&mut fds, Some(&timeout)) {
-                    if err == rustix::io::Errno::INTR {
-                        continue;
-                    }
-                    return Err(io::Error::from_raw_os_error(err.raw_os_error()));
-                }
-            }
+            fds.clear();
+            self.server.push_raw_poll_fds(&mut fds);
+            VhostServer::poll_raw(&mut fds, 100)?;
             self.poll_once()?;
         }
         Ok(())
-    }
-}
-
-impl<C> Drop for VhostRtcServer<C> {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.sock_path);
     }
 }
 

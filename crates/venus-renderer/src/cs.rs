@@ -545,11 +545,6 @@ impl CsDecoder {
     }
 
     #[inline]
-    pub fn read_i16(&mut self) -> i16 {
-        i16::from_le_bytes(self.read_value(4))
-    }
-
-    #[inline]
     pub fn read_u32(&mut self) -> u32 {
         u32::from_le_bytes(self.read_value(4))
     }
@@ -567,16 +562,6 @@ impl CsDecoder {
     #[inline]
     pub fn read_u64(&mut self) -> u64 {
         u64::from_le_bytes(self.read_value(8))
-    }
-
-    #[inline]
-    pub fn read_i64(&mut self) -> i64 {
-        i64::from_le_bytes(self.read_value(8))
-    }
-
-    #[inline]
-    pub fn read_f64(&mut self) -> f64 {
-        f64::from_bits(self.read_u64())
     }
 
     #[inline]
@@ -687,20 +672,6 @@ impl CsDecoder {
     /// The destination must be writable for `count` elements when nonzero.
     /// It must start at the stream cursor or be disjoint from the bytes read.
     pub unsafe fn read_u64_array(&mut self, dst: *mut u64, count: usize) {
-        unsafe { self.read_array(dst, count) };
-    }
-
-    /// # Safety
-    /// The destination must be writable for `count` elements when nonzero.
-    /// It must start at the stream cursor or be disjoint from the bytes read.
-    pub unsafe fn read_i64_array(&mut self, dst: *mut i64, count: usize) {
-        unsafe { self.read_array(dst, count) };
-    }
-
-    /// # Safety
-    /// The destination must be writable for `count` elements when nonzero.
-    /// It must start at the stream cursor or be disjoint from the bytes read.
-    pub unsafe fn read_f64_array(&mut self, dst: *mut f64, count: usize) {
         unsafe { self.read_array(dst, count) };
     }
 

@@ -446,6 +446,87 @@ impl BackendReq for BackendReqClient {
     }
 }
 
+/// Shared Unix-socket listener, active connection, and cleanup for vhost-user device servers.
+pub struct VhostServer {
+    sock_path: std::path::PathBuf,
+    pub listener: std::os::unix::net::UnixListener,
+    pub conn: Option<VhostState>,
+}
+
+impl VhostServer {
+    pub fn bind(sock_path: std::path::PathBuf) -> io::Result<Self> {
+        let _ = std::fs::remove_file(&sock_path);
+        let listener = std::os::unix::net::UnixListener::bind(&sock_path)?;
+        listener.set_nonblocking(true)?;
+        Ok(Self {
+            sock_path,
+            listener,
+            conn: None,
+        })
+    }
+
+    /// Accepts all pending connections, replacing `self.conn` with the latest one.
+    /// Calls `on_replace(old_conn)` before installing each newly accepted connection.
+    pub fn accept_latest(
+        &mut self,
+        num_queues: usize,
+        mut on_replace: impl FnMut(Option<VhostState>) -> io::Result<()>,
+    ) -> io::Result<()> {
+        loop {
+            match self.listener.accept() {
+                Ok((stream, _)) => {
+                    let old = self.conn.take();
+                    on_replace(old)?;
+                    self.conn = Some(VhostState::new(stream, num_queues)?);
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    /// Appends raw file descriptors (listener, active stream, kick eventfds) to `out` for `poll(2)`.
+    pub fn push_raw_poll_fds(&self, out: &mut Vec<libc::pollfd>) {
+        let add = |out: &mut Vec<libc::pollfd>, fd: RawFd| {
+            out.push(libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            });
+        };
+        add(out, self.listener.as_raw_fd());
+        if let Some(conn) = &self.conn {
+            add(out, conn.stream.as_raw_fd());
+            for q in &conn.queues {
+                if let Some(kfd) = &q.kick_fd {
+                    add(out, kfd.as_raw_fd());
+                }
+            }
+        }
+    }
+
+    /// Polls `fds` for up to `timeout_ms` ms, treating `EINTR` as a normal wakeup.
+    pub fn poll_raw(fds: &mut [libc::pollfd], timeout_ms: i32) -> io::Result<()> {
+        let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout_ms) };
+        if rc < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                return Ok(());
+            }
+            return Err(err);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for VhostServer {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.sock_path);
+    }
+}
+
 fn borrow_stream(s: &UnixStream) -> BorrowedFd<'_> {
     use std::os::fd::AsFd;
     s.as_fd()
@@ -857,11 +938,7 @@ mod tests {
                 num_scanouts: 1,
                 num_capsets: 1,
             };
-            let cfg_bytes = as_pod_bytes(&cfg);
-            let off = offset as usize;
-            for (i, slot) in dst.iter_mut().enumerate() {
-                *slot = cfg_bytes.get(off + i).copied().unwrap_or(0);
-            }
+            crate::pod::read_pod_slice(&cfg, offset, dst);
         }
         fn write_config(&mut self, offset: u32, data: &[u8]) {
             // DummyConfig bytes 4..8 are `events_clear` (W1C into `events_read`).

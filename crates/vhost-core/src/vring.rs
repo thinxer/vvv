@@ -609,6 +609,24 @@ impl<'a> Reader<'a> {
         self.read_exact(bytes)?;
         Ok(unsafe { val.assume_init() })
     }
+
+    /// Reconstruct a `Pod` struct whose leading bytes were already read into `prefix`.
+    pub fn read_pod_with_prefix<T: crate::pod::Pod>(&mut self, prefix: &[u8]) -> io::Result<T> {
+        let total = std::mem::size_of::<T>();
+        if prefix.len() > total {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "prefix exceeds Pod struct size",
+            ));
+        }
+        let mut val = std::mem::MaybeUninit::<T>::uninit();
+        let bytes = unsafe { std::slice::from_raw_parts_mut(val.as_mut_ptr().cast::<u8>(), total) };
+        bytes[..prefix.len()].copy_from_slice(prefix);
+        if total > prefix.len() {
+            self.read_exact(&mut bytes[prefix.len()..])?;
+        }
+        Ok(unsafe { val.assume_init() })
+    }
 }
 
 pub struct Writer<'a> {

@@ -15,33 +15,7 @@ const DATA_BLOCK_TYPE_1_DETAILED_TIMING_SIZE: u8 = 20;
 const DATA_BLOCK_TYPE_1_DETAILED_TIMING_VERSION: u8 = 0x13;
 const DISPLAYID_EXT: u8 = 0x70;
 
-/// Optional monitor identity (3-letter PNP manufacturer ID and up to 13-byte ASCII name).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DisplayIdentity<'a> {
-    pub manufacturer: [char; 3],
-    pub name: &'a str,
-}
-
-impl Default for DisplayIdentity<'static> {
-    fn default() -> Self {
-        Self {
-            manufacturer: ['V', 'V', 'V'],
-            name: "VvvVenusDisp",
-        }
-    }
-}
-
 pub fn build_edid(width: u32, height: u32, dpi: u32, refresh_rate: u32) -> [u8; 256] {
-    build_edid_with_identity(width, height, dpi, refresh_rate, DisplayIdentity::default())
-}
-
-pub fn build_edid_with_identity(
-    width: u32,
-    height: u32,
-    dpi: u32,
-    refresh_rate: u32,
-    identity: DisplayIdentity<'_>,
-) -> [u8; 256] {
     let width_mm = if dpi != 0 {
         ((width as f32 / dpi as f32) * MILLIMETERS_PER_INCH) as u16
     } else {
@@ -54,14 +28,14 @@ pub fn build_edid_with_identity(
     };
 
     let mut edid = [0u8; EDID_DATA_LENGTH * 2];
-    populate_header(&mut edid, identity.manufacturer);
+    populate_header(&mut edid, ['V', 'V', 'V']);
     edid[18] = 1;
     edid[19] = 4;
     edid[21] = (width_mm / 10) as u8;
     edid[22] = (height_mm / 10) as u8;
     populate_standard_timings(&mut edid);
     populate_detailed_timing(&mut edid[54..72], width, height, width_mm, height_mm, refresh_rate);
-    populate_display_name(&mut edid[72..90], identity.name);
+    populate_display_name(&mut edid[72..90], "VvvVenusDisp");
 
     // 1 extension block (DisplayID)
     edid[126] = 1;

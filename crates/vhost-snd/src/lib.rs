@@ -5,22 +5,17 @@ pub mod protocol;
 
 pub use device::{AudioSink, VirtioSndDevice};
 use protocol::{CTRL_QUEUE, NUM_QUEUES, RX_QUEUE, TX_QUEUE};
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use std::fs;
 use std::io;
-use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
-use std::os::unix::net::UnixListener;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
-use vhost_core::vhost::VhostState;
+use vhost_core::vhost::VhostServer;
 
 const MIN_TIMER_ARM: Duration = Duration::from_micros(100);
 
 pub struct VhostSndServer {
-    sock_path: PathBuf,
-    listener: UnixListener,
-    conn: Option<VhostState>,
+    server: VhostServer,
     device: VirtioSndDevice,
     timer_fd: OwnedFd,
     timer_armed: bool,
@@ -28,50 +23,32 @@ pub struct VhostSndServer {
 
 impl VhostSndServer {
     pub fn bind(sock_path: PathBuf) -> io::Result<Self> {
-        let _ = fs::remove_file(&sock_path);
-        let listener = UnixListener::bind(&sock_path)?;
-        listener.set_nonblocking(true)?;
+        let server = VhostServer::bind(sock_path)?;
         let timer_fd = create_timerfd()?;
         Ok(Self {
-            sock_path,
-            listener,
-            conn: None,
+            server,
             device: VirtioSndDevice::new(),
             timer_fd,
             timer_armed: false,
         })
     }
 
-    pub fn push_poll_fds<'a>(&'a self, out: &mut Vec<PollFd<'a>>) {
-        out.push(PollFd::new(&self.listener, PollFlags::IN));
-        out.push(PollFd::new(&self.timer_fd, PollFlags::IN));
-        if let Some(conn) = &self.conn {
-            out.push(PollFd::new(&conn.stream, PollFlags::IN));
-            for q in &conn.queues {
-                if let Some(kfd) = &q.kick_fd {
-                    out.push(PollFd::new(kfd, PollFlags::IN));
-                }
-            }
-        }
-    }
-
     pub fn poll_once(&mut self, sink: &mut impl AudioSink) -> io::Result<()> {
-        loop {
-            match self.listener.accept() {
-                Ok((stream, _)) => {
-                    self.device.reset_device();
-                    self.set_timer(None)?;
-                    self.conn = Some(VhostState::new(stream, NUM_QUEUES)?);
-                }
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) => return Err(e),
+        let device = &mut self.device;
+        let timer_fd = &self.timer_fd;
+        let timer_armed = &mut self.timer_armed;
+        self.server.accept_latest(NUM_QUEUES, |_| {
+            device.reset_device();
+            if *timer_armed {
+                arm_timerfd(timer_fd.as_fd(), None)?;
+                *timer_armed = false;
             }
-        }
+            Ok(())
+        })?;
 
-        drain_timerfd(borrow_fd(&self.timer_fd));
+        drain_timerfd(self.timer_fd.as_fd());
 
-        if let Some(conn) = &mut self.conn {
+        if let Some(conn) = &mut self.server.conn {
             let alive = match conn.handle_readable(&mut self.device) {
                 Ok(alive) => alive,
                 Err(err) => {
@@ -81,7 +58,7 @@ impl VhostSndServer {
             };
             if !alive {
                 self.device.reset_device();
-                self.conn = None;
+                self.server.conn = None;
                 self.set_timer(None)?;
                 return Ok(());
             }
@@ -112,21 +89,16 @@ impl VhostSndServer {
 
     /// Runs the `vhost-user-snd` event loop on the current thread until `stop` is set.
     pub fn run_until_stopped(&mut self, stop: &AtomicBool, sink: &mut impl AudioSink) -> io::Result<()> {
-        let timeout = Timespec {
-            tv_sec: 0,
-            tv_nsec: 100_000_000,
-        };
+        let mut fds = Vec::with_capacity(8);
         while !stop.load(Ordering::Acquire) {
-            {
-                let mut fds = Vec::with_capacity(8);
-                self.push_poll_fds(&mut fds);
-                if let Err(err) = poll(&mut fds, Some(&timeout)) {
-                    if err == rustix::io::Errno::INTR {
-                        continue;
-                    }
-                    return Err(io::Error::from_raw_os_error(err.raw_os_error()));
-                }
-            }
+            fds.clear();
+            self.server.push_raw_poll_fds(&mut fds);
+            fds.push(libc::pollfd {
+                fd: self.timer_fd.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            });
+            VhostServer::poll_raw(&mut fds, 100)?;
             self.poll_once(sink)?;
         }
         Ok(())
@@ -135,29 +107,18 @@ impl VhostSndServer {
     fn set_timer(&mut self, delay: Option<Duration>) -> io::Result<()> {
         match delay {
             Some(d) => {
-                arm_timerfd(borrow_fd(&self.timer_fd), Some(d))?;
+                arm_timerfd(self.timer_fd.as_fd(), Some(d))?;
                 self.timer_armed = true;
             }
             None => {
                 if self.timer_armed {
-                    arm_timerfd(borrow_fd(&self.timer_fd), None)?;
+                    arm_timerfd(self.timer_fd.as_fd(), None)?;
                     self.timer_armed = false;
                 }
             }
         }
         Ok(())
     }
-}
-
-impl Drop for VhostSndServer {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.sock_path);
-    }
-}
-
-fn borrow_fd(fd: &OwnedFd) -> BorrowedFd<'_> {
-    use std::os::fd::AsFd;
-    fd.as_fd()
 }
 
 fn create_timerfd() -> io::Result<OwnedFd> {
