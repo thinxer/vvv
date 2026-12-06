@@ -27,7 +27,7 @@ Every host-side change sits at a contract mismatch between adjacent layers. They
 | --- | --- | --- | --- | --- | --- |
 | 1 | `systemd.setenv=MESA_LOADER_DRIVER_OVERRIDE=zink` ([`crates/vmm/src/supervisor.rs`](../crates/vmm/src/supervisor.rs)) | **Necessary** (config) | Upstream Mesa loader | No (all GPUs) | Active |
 | 2 | `XR24`/`XB24` -> `AR24`/`AB24` in CUDA EGL interop | **Eliminated** | NVIDIA CUDA EGL interop | Yes | Direct CUDA external memory import (`DMABUF_FD` + `OPAQUE_FD`) replaced `libEGL` completely |
-| 3 | `vendorID` `0x10de` -> `0x1af4` (`remap_vendor_id` in `nvidia_quirks.rs` / `physical_device.rs`) | **Workaround** (upstream policy) | Upstream Mesa Venus | Yes | Active |
+| 3 | VirtIO-GPU identity (`vendorID = 0x1af4`, `deviceID = 0x1050`, `driverID = VK_DRIVER_ID_MESA_VENUS`, preserving `deviceName`) ([`physical_device.rs`](../crates/venus-renderer/src/physical_device.rs)) | **Design feature** | Virtual GPU abstraction | No (all GPUs) | Active |
 | 4 | Canonical `VK_IMAGE_TILING_OPTIMAL` + dedicated `OPAQUE_FD` redirect for guest `LINEAR` / `mod 0` `COLOR_ATTACHMENT` scanouts (`nvidia_quirks.rs`, `physical_device.rs`, `device.rs`, `memory.rs`, `cuda-scanout`) | **Capability shim** | `virtio-gpu` linear scanout + Venus + NVIDIA Vulkan | Yes | Active (replaces `#4a`, `#4b`, `#5` and eliminates Blackwell `Xid 69`) |
 | 4a | Enable & promote `VK_NV_linear_color_attachment` | **Eliminated** | NVIDIA linear color attachment + Blackwell `Xid 69` | Yes | Removed — replaced by `#4` |
 | 4b | Strip `INPUT_ATTACHMENT` / `ATTACHMENT_FEEDBACK_LOOP` on linear color attachments | **Eliminated** | NVIDIA linear usage limits | Yes | Removed — `OPTIMAL` supports all usages natively |
@@ -79,13 +79,9 @@ This eliminates `#4a`, `#4b`, and `#5` completely while keeping guest OSes unmod
 
 ### 3. Pure Upstream Policy and Driver-Bug Workarounds
 
-#### #3: Vendor ID Remap `0x10de -> 0x1af4` (`nvidia_quirks.rs`, `physical_device.rs`)
+#### #3: VirtIO-GPU Device Identity (`physical_device.rs`)
 
-Upstream Mesa Venus `vn_wsi_init()` strips `VK_EXT_physical_device_drm` for non-`gamescope` processes whenever `vendorID == 0x10de` (NVIDIA), preventing guest Zink from matching the virtio-gpu DRM node.
-
-[`remap_vendor_id()`](../crates/venus-renderer/src/nvidia_quirks.rs) (called from [`physical_device.rs`](../crates/venus-renderer/src/physical_device.rs)) remaps `props.vendorID` from `0x10de` (`PCI_VENDOR_ID_NVIDIA`) to `0x1af4` (`PCI_VENDOR_ID_VIRTIO`), while leaving `deviceName`, `driverID`, and `driverVersion` untouched.
-
-**Side effect:** Any guest Vulkan code checking `vendorID == 0x10de` for NVIDIA-specific application workarounds sees `0x1af4` instead (though Venus continues to report `VK_DRIVER_ID_MESA_VENUS`).
+`venus-renderer` presents a consistent VirtIO-GPU identity to all guests — `vendorID = 0x1af4` (`VIRTIO_GPU_VENDOR_ID`), `deviceID = 0x1050` (`VIRTIO_GPU_DEVICE_ID`), and `driverID = VK_DRIVER_ID_MESA_VENUS` in `VkPhysicalDeviceDriverProperties` / `VkPhysicalDeviceVulkan12Properties` — while preserving the host `deviceName` (e.g. `Virtio-GPU Venus (NVIDIA GB10)`) for diagnostics. This keeps guest Mesa Venus (`libvulkan_virtio.so`) and applications from branching on host GPU vendor/device/driver IDs (such as `vn_wsi_init()` stripping `VK_EXT_physical_device_drm` for `0x10de` or gating WSI on host driver IDs), so host-side quirks remain handled cleanly in `venus-renderer` on the host.
 
 #### #6: Disabling Zink Kopper (`systemd.setenv=LIBGL_KOPPER_DISABLE=1` in [`crates/vmm/src/supervisor.rs`](../crates/vmm/src/supervisor.rs))
 

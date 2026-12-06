@@ -1,6 +1,6 @@
 //! Physical device enumeration, capability caching, memory-type spoofing, and NVIDIA quirks.
 
-use core::ffi::c_char;
+use core::ffi::{c_char, c_void};
 use std::ffi::CStr;
 use std::ptr;
 use std::sync::{Arc, Mutex};
@@ -42,6 +42,38 @@ pub struct VenusPhysicalDevice {
 unsafe impl Send for VenusPhysicalDevice {}
 unsafe impl Sync for VenusPhysicalDevice {}
 
+/// Standard VirtIO-GPU PCI vendor and device IDs presented to guests.
+pub const VIRTIO_GPU_VENDOR_ID: u32 = 0x1af4;
+pub const VIRTIO_GPU_DEVICE_ID: u32 = 0x1050;
+
+/// Present a consistent VirtIO-GPU identity (`vendorID`, `deviceID`, `driverID`)
+/// while preserving host `deviceName` for diagnostics, so guest Mesa Venus and
+/// applications do not branch on host GPU vendor/device/driver IDs.
+#[inline]
+pub fn normalize_virtio_gpu_properties(props: &mut VkPhysicalDeviceProperties) {
+    props.vendorID = VIRTIO_GPU_VENDOR_ID;
+    props.deviceID = VIRTIO_GPU_DEVICE_ID;
+}
+
+/// Normalize `driverID` in chained `VkPhysicalDeviceDriverProperties` and
+/// `VkPhysicalDeviceVulkan12Properties` structs to `VK_DRIVER_ID_MESA_VENUS`.
+pub unsafe fn normalize_virtio_gpu_driver_id(pnext: *mut c_void) {
+    let drv_props = unsafe {
+        pnext::find_struct(pnext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES)
+            as *mut VkPhysicalDeviceDriverProperties
+    };
+    if !drv_props.is_null() {
+        unsafe { (*drv_props).driverID = VK_DRIVER_ID_MESA_VENUS };
+    }
+    let vk12_props = unsafe {
+        pnext::find_struct(pnext, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES)
+            as *mut VkPhysicalDeviceVulkan12Properties
+    };
+    if !vk12_props.is_null() {
+        unsafe { (*vk12_props).driverID = VK_DRIVER_ID_MESA_VENUS };
+    }
+}
+
 impl VenusPhysicalDevice {
     pub fn new(id: u64, handle: VkPhysicalDevice, inst: &VenusInstance) -> Self {
         let vk = unsafe { init_physical_device_proc_table(inst.handle, inst.gipa) };
@@ -52,7 +84,7 @@ impl VenusPhysicalDevice {
         }
         let is_nvidia = properties.vendorID == nvidia_quirks::PCI_VENDOR_ID_NVIDIA;
         properties.apiVersion = api_version_cap_minor(properties.apiVersion, VKR_MAX_API_VERSION);
-        nvidia_quirks::remap_vendor_id(&mut properties);
+        normalize_virtio_gpu_properties(&mut properties);
         let api_version = properties.apiVersion.min(inst.api_version);
 
         // Extensions + feature probes
@@ -475,8 +507,10 @@ pub fn dispatch_get_physical_device_properties2(
         f(args.physicalDevice, args.pProperties);
         let p = &mut (*args.pProperties).properties;
         p.vendorID = pd.properties.vendorID;
+        p.deviceID = pd.properties.deviceID;
         p.apiVersion = pd.properties.apiVersion;
         p.driverVersion = pd.properties.driverVersion;
+        normalize_virtio_gpu_driver_id((*args.pProperties).pNext);
     }
     Ok(())
 }
@@ -735,4 +769,49 @@ pub fn dispatch_get_physical_device_image_format_properties2(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn virtio_gpu_identity_normalizes_ids_and_preserves_device_name() {
+        let mut props = VkPhysicalDeviceProperties {
+            vendorID: 0x10de,
+            deviceID: 0x2e12,
+            ..Default::default()
+        };
+        let name = b"NVIDIA GB10\0";
+        for (dst, &src) in props.deviceName.iter_mut().zip(name.iter()) {
+            *dst = src as c_char;
+        }
+        normalize_virtio_gpu_properties(&mut props);
+        assert_eq!(props.vendorID, VIRTIO_GPU_VENDOR_ID);
+        assert_eq!(props.deviceID, VIRTIO_GPU_DEVICE_ID);
+        assert_eq!(
+            &props.deviceName[..name.len()],
+            &name.map(|b| b as c_char)[..]
+        );
+
+        let mut vk12 = VkPhysicalDeviceVulkan12Properties {
+            sType: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES,
+            pNext: ptr::null_mut(),
+            driverID: 4, // VK_DRIVER_ID_NVIDIA_PROPRIETARY
+            ..Default::default()
+        };
+        let mut drv = VkPhysicalDeviceDriverProperties {
+            sType: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES,
+            pNext: (&mut vk12 as *mut VkPhysicalDeviceVulkan12Properties).cast(),
+            driverID: 4,
+            ..Default::default()
+        };
+        unsafe {
+            normalize_virtio_gpu_driver_id(
+                (&mut drv as *mut VkPhysicalDeviceDriverProperties).cast(),
+            );
+        }
+        assert_eq!(drv.driverID, VK_DRIVER_ID_MESA_VENUS);
+        assert_eq!(vk12.driverID, VK_DRIVER_ID_MESA_VENUS);
+    }
 }

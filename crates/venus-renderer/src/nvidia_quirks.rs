@@ -1,12 +1,11 @@
 //! Isolated NVIDIA + Venus workarounds.
 //!
 //! Covers:
-//! 1. `vendorID` remap `0x10de -> 0x1af4` so guest Mesa `vn_wsi_init` preserves DRM node matching.
-//! 2. Canonical `VK_IMAGE_TILING_OPTIMAL` + dedicated `OPAQUE_FD` redirection for guest `LINEAR` /
+//! 1. Canonical `VK_IMAGE_TILING_OPTIMAL` + dedicated `OPAQUE_FD` redirection for guest `LINEAR` /
 //!    `DRM_FORMAT_MOD_LINEAR` (`0`) 2D `COLOR_ATTACHMENT` scanout images, avoiding NVIDIA's
 //!    `VK_NV_linear_color_attachment` extension and its Blackwell `Xid 69` linear-color +
 //!    tiled-depth/stencil hardware fault while enabling direct GPU texture scanout to CUDA/NVENC.
-//! 3. Plane-0 explicit-offset shifting for non-disjoint `DRM_FORMAT_MOD_LINEAR` images (NV12 UV plane).
+//! 2. Plane-0 explicit-offset shifting for non-disjoint `DRM_FORMAT_MOD_LINEAR` images (NV12 UV plane).
 
 use core::ffi::c_void;
 
@@ -14,14 +13,6 @@ use crate::generated::vk_sys::*;
 use crate::pnext::find_struct;
 
 pub const PCI_VENDOR_ID_NVIDIA: u32 = 0x10de;
-pub const PCI_VENDOR_ID_VIRTIO: u32 = 0x1af4;
-
-#[inline]
-pub fn remap_vendor_id(props: &mut VkPhysicalDeviceProperties) {
-    if props.vendorID == PCI_VENDOR_ID_NVIDIA {
-        props.vendorID = PCI_VENDOR_ID_VIRTIO;
-    }
-}
 
 /// Single-plane uncompressed RGB(A) color formats eligible for canonical
 /// `VK_IMAGE_TILING_OPTIMAL` redirection when requested as `LINEAR` / `mod 0`
