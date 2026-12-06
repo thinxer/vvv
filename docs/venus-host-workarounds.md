@@ -121,6 +121,10 @@ Mesa Zink's `get_image_usage_for_feats()` requires `VK_FORMAT_FEATURE_COLOR_ATTA
 
 Host NVIDIA Vulkan Video drivers may retain raw `pNext` and `StdVideo*` sequence-header pointers passed to `vkCreateVideoSessionKHR`, `vkCreateVideoSessionParametersKHR`, `vkUpdateVideoSessionParametersKHR`, and video command-buffer recording (`vkCmdDecodeVideoKHR` / `vkCmdBeginVideoCodingKHR` / `vkCmdControlVideoCodingKHR`) past the recording/creation call. [`context.rs`](../crates/venus-renderer/src/context.rs) and [`device.rs`](../crates/venus-renderer/src/device.rs) retain the decoded command-stream `TempSlab` allocations across command-buffer submission/reset and video-session/parameter lifetime to prevent use-after-free.
 
+#### Resolved in NVIDIA `620.73.04`: Dedicated `NVIDIA_BLOCK_LINEAR_2D` DMA-BUF Import Failure (`580.x`)
+
+On NVIDIA `580.x` (`580.178.04`, `580.196.07`) with Arch GNOME 51.2 / Mutter 51.2 / Mesa 26.3.1, launching any GTK 4 Vulkan app (`kgx`, `gnome-control-center`, `nautilus`) caused `gnome-shell` to abort with `SIGABRT`. Mesa Vulkan WSI (`wsi_create_native_image`) exports `NVIDIA_BLOCK_LINEAR_2D` Wayland swapchain images (`usage=0x10`, `flags=0x400`) with `VkMemoryDedicatedAllocateInfo`, producing a dedicated 4 KiB DMA-BUF that `gnome-shell` (Mesa Zink, importing non-dedicated with `usage=0x80097`, `flags=0x8`) could not import on `580.x` (`vkAllocateMemory` failed with `VK_ERROR_OUT_OF_DEVICE_MEMORY`, triggering a fatal Venus CS error on the subsequent `vkBindImageMemory2`). Upgrading the host NVIDIA driver to **`620.73.04`** resolves this natively with no host or guest workaround required.
+
 ---
 
 ## Guest Mesa Patches (`patches/mesa/`)
