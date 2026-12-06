@@ -23,7 +23,9 @@ tokio = { workspace = true, features = ["rt-multi-thread", "signal", "macros", "
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 vvv-bridge-client = { path = "../bridge-client" }
-vvv-bridge-proto = { path = "../bridge-proto" }
 vvv-desktop = { path = "../desktop" }
 vvv-nvenc = { path = "../nvenc" }
 vvv-session = { path = "../session" }
+
+[dev-dependencies]
+vvv-bridge-proto = { path = "../bridge-proto" }

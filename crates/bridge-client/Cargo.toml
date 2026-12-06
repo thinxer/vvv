@@ -8,6 +8,7 @@ publish = false
 [dependencies]
 anyhow = { workspace = true }
 cuda-scanout = { path = "../cuda-scanout" }
+rustix = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 tracing = { workspace = true }
 vvv-bridge-proto = { path = "../bridge-proto" }

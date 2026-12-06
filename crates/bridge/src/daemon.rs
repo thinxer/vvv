@@ -1446,15 +1446,6 @@ fn open_venus_backend() -> Result<Box<dyn VenusBackend + Send>, Box<dyn Error>> 
     }
 }
 
-pub fn run_with_power_button(
-    session_dir: &Path,
-    shm: bool,
-    stop: &AtomicBool,
-    power_button: &AtomicBool,
-) -> Result<(), Box<dyn Error>> {
-    run_with_options(session_dir, shm, None, stop, power_button)
-}
-
 pub fn run_with_options(
     session_dir: &Path,
     shm: bool,
@@ -1834,11 +1825,7 @@ mod tests {
         assert_eq!(initial[0].0, protocol::TAG_DISPLAY_CONFIG);
 
         protocol::send_msg_blocking(rx.as_fd(), protocol::encode_resize(864, 1024, 192, 120))?;
-        let mut legacy = protocol::OutMsg::new(protocol::TAG_RESIZE, 0, 12, None);
-        legacy.bytes.extend_from_slice(&1280u32.to_le_bytes());
-        legacy.bytes.extend_from_slice(&720u32.to_le_bytes());
-        legacy.bytes.extend_from_slice(&96u32.to_le_bytes());
-        protocol::send_msg_blocking(rx.as_fd(), legacy)?;
+        protocol::send_msg_blocking(rx.as_fd(), protocol::encode_resize(1280, 720, 96, 60))?;
 
         let resizes = st.read_all_streamer_input();
         assert_eq!(resizes, vec![(864, 1024, 192, 120), (1280, 720, 96, 60)]);

@@ -2323,6 +2323,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "cuda-scanout",
+ "rustix",
  "tokio",
  "tracing",
  "vvv-bridge-proto",
@@ -2389,7 +2390,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "vvv-bridge-client",
- "vvv-bridge-proto",
  "vvv-desktop",
  "vvv-nvenc-driver",
  "vvv-session",

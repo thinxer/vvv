@@ -9,9 +9,9 @@ use std::{
     time::Instant,
 };
 use vvv_bridge_client::{
-    Capture, DesktopOutput, GuestDisplay, Screen, VirtioInput, start_view_updates,
+    Capture, DesktopOutput, GuestDisplay, InputDevice as BridgeInputDevice, InputSender, Screen,
+    VirtioInput, VirtioInputEvent, start_view_updates,
 };
-use vvv_bridge_proto::{InputDevice as BridgeInputDevice, InputSender, VirtioInputEvent};
 use vvv_desktop::CursorImage;
 use crate::{
     Encoder, RdpEvent, Receiver,
@@ -91,10 +91,6 @@ impl DesktopOutput for RdpOutput {
         self.0.cursor(cursor);
     }
 
-    fn publish_audio(&self, sample_rate: u32, channels: u16, pcm: &[u8]) {
-        self.0.audio_pcm(sample_rate, channels, pcm);
-    }
-
     fn refresh_views(&self) {
         self.0.refresh_views();
     }
@@ -120,7 +116,7 @@ pub async fn serve(
         args.shm,
         screen.clone(),
         bridge.clone(),
-        Some(seat.clone()),
+        seat.clone(),
     )?;
     let display = Arc::new(GuestDisplay::new(screen.clone(), bridge.clone(), args.max_fps));
     let desktop = screen.clone();
@@ -131,8 +127,10 @@ pub async fn serve(
     );
     let addr = args.listen;
     let encoder = args.encoder();
-    let receiver = Arc::new(crate::start_on(
+    let tls = crate::tls::build_tls_acceptor()?;
+    let receiver = Arc::new(crate::start_on_with_audio(
         addr,
+        tls,
         Arc::new(move |event| match event {
             RdpEvent::Resize(layout) => {
                 let (w, h) = layout.backing;
@@ -163,6 +161,7 @@ pub async fn serve(
         true,
         encoder,
         Some(seat),
+        screen.audio.clone(),
     )?);
     let output: Arc<dyn DesktopOutput> = Arc::new(RdpOutput(receiver.clone()));
     screen.attach_output(output.clone())?;

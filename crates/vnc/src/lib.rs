@@ -19,8 +19,9 @@ use apple_screen_sharing::{
 };
 use cuda_scanout::buffer::DmabufBuffer;
 use std::sync::Arc;
-use vvv_bridge_client::{Capture, GuestDisplay, Screen, VirtioInput, start_view_updates};
-use vvv_bridge_proto::{InputDevice, InputSender};
+use vvv_bridge_client::{
+    Capture, GuestDisplay, InputDevice, InputSender, Screen, VirtioInput, start_view_updates,
+};
 use vvv_session::ViewerSeat;
 
 const DEV_LOGIN_USER: &str = "user";
@@ -73,7 +74,9 @@ fn configure(
 ) -> Result<Config> {
     let (w, h) = screen.size_or_configured();
     let mut cfg = Config::new("vvv", w, h, auth_cfg);
-    let output: Arc<dyn ExternalScreen<DmabufBuffer>> = Arc::new(view::AppleView::new(screen.clone()));
+    let apple_state = Arc::new(view::AppleDisplayState::default());
+    let output: Arc<dyn ExternalScreen<DmabufBuffer>> =
+        Arc::new(view::AppleView::new(screen.clone(), apple_state.clone()));
     video::configure_video_modes(
         &mut cfg,
         output,
@@ -109,8 +112,8 @@ fn configure(
             h,
         )))
     }));
-    view::configure_apple_seat(&mut cfg, display.clone(), seat);
-    cfg.display = Some(Arc::new(view::AppleDisplayControl(display)));
+    view::configure_apple_seat(&mut cfg, display.clone(), apple_state.clone(), seat);
+    cfg.display = Some(Arc::new(view::AppleDisplayControl::new(display, apple_state)));
     Ok(cfg)
 }
 
@@ -130,7 +133,7 @@ pub async fn serve(
         args.shm,
         screen.clone(),
         input.clone(),
-        Some(seat.clone()),
+        seat.clone(),
     )?;
     let display = Arc::new(GuestDisplay::new(screen.clone(), input.clone(), args.max_fps));
     let cfg = configure(

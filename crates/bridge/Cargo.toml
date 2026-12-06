@@ -5,10 +5,6 @@ edition = "2024"
 license = "MIT"
 publish = false
 
-[lib]
-name = "vvv_bridge"
-path = "src/lib.rs"
-
 [[bin]]
 name = "vvv-bridge"
 path = "src/main.rs"

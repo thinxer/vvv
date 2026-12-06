@@ -43,7 +43,6 @@ pub struct Receiver {
     next_seq: AtomicU64,
     cursor: watch::Sender<DisplayUpdate>,
     refresh_hz: Arc<AtomicU32>,
-    audio: vvv_desktop::AudioHub,
     stop: Option<oneshot::Sender<()>>,
     task: Option<tokio::task::JoinHandle<()>>,
     completion: watch::Receiver<Option<Result<(), String>>>,
@@ -202,16 +201,26 @@ pub fn start_on_with_tls(
     encoder: Encoder,
     seat: Option<Arc<ViewerSeat>>,
 ) -> Result<Receiver> {
+    start_on_with_audio(addr, tls, handler, managed, encoder, seat, vvv_desktop::AudioHub::new())
+}
+
+pub(crate) fn start_on_with_audio(
+    addr: SocketAddr,
+    tls: TlsAcceptor,
+    handler: EventHandler,
+    managed: bool,
+    encoder: Encoder,
+    seat: Option<Arc<ViewerSeat>>,
+    audio: vvv_desktop::AudioHub,
+) -> Result<Receiver> {
     let listener = std::net::TcpListener::bind(addr).context("bind RDP listener")?;
     listener.set_nonblocking(true)?;
     let (frames, frame_rx) = watch::channel::<Option<Frame>>(None);
     let (cursor, cursor_rx) = watch::channel(DisplayUpdate::DefaultPointer);
     let refresh_hz = Arc::new(AtomicU32::new(vvv_desktop::DEFAULT_REFRESH_HZ));
-    let audio = vvv_desktop::AudioHub::new();
     let (stop, stopped) = oneshot::channel();
     let (done, completion) = watch::channel(None);
     let served_hz = refresh_hz.clone();
-    let served_audio = audio.clone();
     let task = tokio::spawn(async move {
         let result = accept_loop(
             listener,
@@ -222,7 +231,7 @@ pub fn start_on_with_tls(
             managed,
             encoder,
             served_hz,
-            served_audio,
+            audio,
             stopped,
             seat,
         )
@@ -238,7 +247,6 @@ pub fn start_on_with_tls(
         next_seq: AtomicU64::new(1),
         cursor,
         refresh_hz,
-        audio,
         stop: Some(stop),
         task: Some(task),
         completion,
@@ -257,11 +265,6 @@ impl Drop for Receiver {
 }
 
 impl Receiver {
-    /// Push a chunk of live 48 kHz stereo S16LE guest PCM audio to connected RDP viewers.
-    pub fn audio_pcm(&self, sample_rate: u32, channels: u16, pcm: &[u8]) {
-        self.audio.push_s16le(sample_rate, channels, pcm);
-    }
-
     /// Updates the refresh-rate hint (clamped to [`MIN_REFRESH_HZ..=MAX_REFRESH_HZ`](vvv_desktop::MAX_REFRESH_HZ))
     /// used when configuring or reconfiguring the NVENC H.264 stream.
     pub fn set_refresh_hz(&self, hz: u32) {
@@ -343,7 +346,6 @@ mod lifecycle_tests {
             next_seq: AtomicU64::new(1),
             cursor,
             refresh_hz: Arc::new(AtomicU32::new(vvv_desktop::DEFAULT_REFRESH_HZ)),
-            audio: vvv_desktop::AudioHub::new(),
             stop: None,
             task: None,
             completion,
@@ -359,7 +361,6 @@ mod lifecycle_tests {
             next_seq: AtomicU64::new(1),
             cursor: watch::channel(DisplayUpdate::DefaultPointer).0,
             refresh_hz: Arc::new(AtomicU32::new(vvv_desktop::DEFAULT_REFRESH_HZ)),
-            audio: vvv_desktop::AudioHub::new(),
             stop: None,
             task: None,
             completion,

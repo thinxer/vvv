@@ -7,36 +7,13 @@ pub const EV_ABS: u16 = 3;
 
 pub const SYN_REPORT: u16 = 0;
 pub const REL_X: u16 = 0;
-pub const REL_Y: u16 = 1;
-pub const REL_HWHEEL: u16 = 6;
-pub const REL_WHEEL: u16 = 8;
-pub const REL_WHEEL_HI_RES: u16 = 11;
-pub const REL_HWHEEL_HI_RES: u16 = 12;
 
 pub const ABS_X: u16 = 0;
 pub const ABS_Y: u16 = 1;
-pub const ABS_Z: u16 = 2;
-pub const ABS_RX: u16 = 3;
-pub const ABS_RY: u16 = 4;
-pub const ABS_RZ: u16 = 5;
 
 pub const KEY_POWER: u16 = 116;
 
 pub const BTN_SOUTH: u16 = 304;
-pub const BTN_EAST: u16 = 305;
-pub const BTN_NORTH: u16 = 307;
-pub const BTN_WEST: u16 = 308;
-pub const BTN_TL: u16 = 310;
-pub const BTN_TR: u16 = 311;
-pub const BTN_SELECT: u16 = 314;
-pub const BTN_START: u16 = 315;
-pub const BTN_MODE: u16 = 316;
-pub const BTN_THUMBL: u16 = 317;
-pub const BTN_THUMBR: u16 = 318;
-pub const BTN_DPAD_UP: u16 = 544;
-pub const BTN_DPAD_DOWN: u16 = 545;
-pub const BTN_DPAD_LEFT: u16 = 546;
-pub const BTN_DPAD_RIGHT: u16 = 547;
 
 /// One 8-byte little-endian `virtio_input_event` (`type`, `code`, `value`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

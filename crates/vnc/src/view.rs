@@ -6,12 +6,20 @@ use apple_screen_sharing::{
     server::ExternalScreen,
 };
 use cuda_scanout::buffer::DmabufBuffer;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use vvv_bridge_client::{GuestDisplay, Screen};
+use vvv_desktop::DisplayLayout;
 use vvv_session::{Viewer, ViewerSeat};
 
-pub fn apple_display(screen: &Screen, pixels: (u16, u16)) -> AppliedDisplay {
-    let layout = *screen.preferred_layout.lock().unwrap();
+#[derive(Default)]
+pub struct AppleDisplayState {
+    owner: Mutex<Option<u64>>,
+    viewer: Mutex<Weak<Viewer>>,
+    preferred_layout: Mutex<Option<DisplayLayout>>,
+}
+
+pub fn apple_display(state: &AppleDisplayState, pixels: (u16, u16)) -> AppliedDisplay {
+    let layout = *state.preferred_layout.lock().unwrap();
     let points = layout
         .filter(|l| l.backing == pixels)
         .map_or(pixels, |l| l.logical);
@@ -29,6 +37,7 @@ pub fn apple_display(screen: &Screen, pixels: (u16, u16)) -> AppliedDisplay {
 pub fn configure_apple_seat(
     cfg: &mut Config,
     display: Arc<GuestDisplay>,
+    state: Arc<AppleDisplayState>,
     seat: Arc<ViewerSeat>,
 ) {
     let apple_seat = seat.clone();
@@ -52,7 +61,7 @@ pub fn configure_apple_seat(
                 }
             },
         ));
-        *apple_display.viewer.lock().unwrap() = Arc::downgrade(&viewer);
+        *state.viewer.lock().unwrap() = Arc::downgrade(&viewer);
         Ok(Box::new(AppleInput { viewer, sink }))
     }));
 }
@@ -105,12 +114,21 @@ impl InputSink for AppleInput {
     }
 }
 
-pub struct AppleDisplayControl(pub Arc<GuestDisplay>);
+pub struct AppleDisplayControl {
+    display: Arc<GuestDisplay>,
+    state: Arc<AppleDisplayState>,
+}
+
+impl AppleDisplayControl {
+    pub fn new(display: Arc<GuestDisplay>, state: Arc<AppleDisplayState>) -> Self {
+        Self { display, state }
+    }
+}
 
 impl DisplayControl for AppleDisplayControl {
     fn configure(&self, id: SessionId, req: &DisplayRequest) -> Result<Option<AppliedDisplay>> {
-        let display = &self.0;
-        let mut owner = display.owner.lock().unwrap();
+        let display = &self.display;
+        let mut owner = self.state.owner.lock().unwrap();
         if owner.is_some_and(|s| s != id) {
             return Ok(None);
         }
@@ -138,12 +156,12 @@ impl DisplayControl for AppleDisplayControl {
             logical: points,
             refresh_hz: vvv_desktop::clamp_refresh_hz(mode.refresh_hz, display.max_fps()),
         };
-        if let Some(viewer) = display.viewer.lock().unwrap().upgrade() {
+        if let Some(viewer) = self.state.viewer.lock().unwrap().upgrade() {
             viewer.layout(layout);
         } else {
             display.apply_layout(layout)?;
         }
-        *display.screen.preferred_layout.lock().unwrap() = Some(layout);
+        *self.state.preferred_layout.lock().unwrap() = Some(layout);
         *owner = Some(id);
         let size = display.screen.size_or_configured();
         let size = display
@@ -152,15 +170,14 @@ impl DisplayControl for AppleDisplayControl {
             .get()
             .and_then(|r| r.borrow().canvas_for("Apple", size))
             .unwrap_or(size);
-        Ok(Some(apple_display(&display.screen, size)))
+        Ok(Some(apple_display(&self.state, size)))
     }
 
     fn restore(&self, id: SessionId) -> Result<()> {
-        let display = &self.0;
-        let mut owner = display.owner.lock().unwrap();
+        let mut owner = self.state.owner.lock().unwrap();
         if *owner == Some(id) {
             *owner = None;
-            *display.screen.preferred_layout.lock().unwrap() = None;
+            *self.state.preferred_layout.lock().unwrap() = None;
         }
         Ok(())
     }
@@ -168,13 +185,15 @@ impl DisplayControl for AppleDisplayControl {
 
 pub struct AppleView {
     screen: Arc<Screen>,
+    state: Arc<AppleDisplayState>,
     cache: Mutex<cuda_scanout::overlay::ObserverFitCache>,
 }
 
 impl AppleView {
-    pub fn new(screen: Arc<Screen>) -> Self {
+    pub fn new(screen: Arc<Screen>, state: Arc<AppleDisplayState>) -> Self {
         Self {
             screen,
+            state,
             cache: Default::default(),
         }
     }
@@ -186,7 +205,7 @@ impl AppleView {
 
 impl ExternalScreen<DmabufBuffer> for AppleView {
     fn display(&self) -> AppliedDisplay {
-        apple_display(&self.screen, self.size())
+        apple_display(&self.state, self.size())
     }
 
     fn size(&self) -> (u16, u16) {
@@ -264,7 +283,7 @@ mod tests {
         );
         let rdp = seat.join("RDP", || {}, |_| {});
         let apple = seat.join("Apple", || {}, |_| {});
-        let view = AppleView::new(screen.clone());
+        let view = AppleView::new(screen.clone(), Default::default());
         screen.cursor.lock().unwrap().replace(Arc::new(CursorImage {
             serial: 17,
             width: 1,

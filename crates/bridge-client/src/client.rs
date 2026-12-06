@@ -1,5 +1,5 @@
 //! Streamer-side client for `vvv-bridge`'s `streamer.sock`.
-use crate::{
+use vvv_bridge_proto::{
     Dmabuf,
     protocol::{
         self, CURSOR_FLAG_HOTSPOT, IMPORT_FLAG_OPAQUE_OPTIMAL, InputDevice, MAX_AUDIO_PAYLOAD,
@@ -265,14 +265,13 @@ fn decode_event(
             })
         }
         TAG_CURSOR_DMABUF => {
-            let hotspot = match (flags, payload.len()) {
-                (0, 16) => None,
-                (CURSOR_FLAG_HOTSPOT, 24) => Some((
-                    decode_u32(&payload[16..20]),
-                    decode_u32(&payload[20..24]),
-                )),
-                _ => return Err(invalid("bad CursorDmabuf flags or payload size")),
-            };
+            if flags != CURSOR_FLAG_HOTSPOT || payload.len() != 24 {
+                return Err(invalid("bad CursorDmabuf flags or payload size"));
+            }
+            let hotspot = Some((
+                decode_u32(&payload[16..20]),
+                decode_u32(&payload[20..24]),
+            ));
             Ok(BridgeEvent::CursorDmabuf {
                 buf_id: decode_u64(&payload[0..8]),
                 x: decode_i32(&payload[8..12]),
@@ -281,17 +280,13 @@ fn decode_event(
             })
         }
         TAG_CURSOR_SHM => {
-            let (header_len, hotspot) = match (flags, payload.len()) {
-                (0, len) if len >= 16 => (16usize, None),
-                (CURSOR_FLAG_HOTSPOT, len) if len >= 24 => (
-                    24usize,
-                    Some((
-                        decode_u32(&payload[16..20]),
-                        decode_u32(&payload[20..24]),
-                    )),
-                ),
-                _ => return Err(invalid("bad CursorShm flags or header")),
-            };
+            if flags != CURSOR_FLAG_HOTSPOT || payload.len() < 24 {
+                return Err(invalid("bad CursorShm flags or header"));
+            }
+            let hotspot = Some((
+                decode_u32(&payload[16..20]),
+                decode_u32(&payload[20..24]),
+            ));
             let width = decode_u32(&payload[0..4]);
             let height = decode_u32(&payload[4..8]);
             let x = decode_i32(&payload[8..12]);
@@ -300,7 +295,7 @@ fn decode_event(
                 .checked_mul(height as usize)
                 .and_then(|n| n.checked_mul(4))
                 .ok_or_else(|| invalid("CursorShm overflow"))?;
-            let pixels = payload[header_len..].to_vec();
+            let pixels = payload[24..].to_vec();
             if pixels.len() != expected {
                 return Err(invalid("CursorShm pixel length mismatch"));
             }
@@ -339,19 +334,14 @@ fn decode_event(
             })
         }
         TAG_DISPLAY_CONFIG => {
-            if payload.len() != 12 && payload.len() != 16 {
+            if payload.len() != 16 {
                 return Err(invalid("bad DisplayConfig payload size"));
             }
-            let refresh_hz = if payload.len() == 16 {
-                decode_u32(&payload[12..16])
-            } else {
-                60
-            };
             Ok(BridgeEvent::DisplayConfig {
                 width: decode_u32(&payload[0..4]),
                 height: decode_u32(&payload[4..8]),
                 dpi: decode_u32(&payload[8..12]),
-                refresh_hz,
+                refresh_hz: decode_u32(&payload[12..16]),
             })
         }
         TAG_AUDIO_PCM => {
@@ -460,15 +450,7 @@ mod tests {
         for n in [1280u32, 720, 96] {
             v12.extend_from_slice(&n.to_le_bytes());
         }
-        assert!(matches!(
-            decode_event(TAG_DISPLAY_CONFIG, 0, v12, None).unwrap(),
-            BridgeEvent::DisplayConfig {
-                width: 1280,
-                height: 720,
-                dpi: 96,
-                refresh_hz: 60,
-            }
-        ));
+        assert!(decode_event(TAG_DISPLAY_CONFIG, 0, v12, None).is_err());
     }
 
     #[test]
@@ -512,15 +494,7 @@ mod tests {
         dmabuf_legacy.extend_from_slice(&9u64.to_le_bytes());
         dmabuf_legacy.extend_from_slice(&(-12i32).to_le_bytes());
         dmabuf_legacy.extend_from_slice(&34i32.to_le_bytes());
-        assert!(matches!(
-            decode_event(TAG_CURSOR_DMABUF, 0, dmabuf_legacy.clone(), None).unwrap(),
-            BridgeEvent::CursorDmabuf {
-                buf_id: 9,
-                x: -12,
-                y: 34,
-                hotspot: None,
-            }
-        ));
+        assert!(decode_event(TAG_CURSOR_DMABUF, 0, dmabuf_legacy.clone(), None).is_err());
         assert!(decode_event(TAG_CURSOR_DMABUF, CURSOR_FLAG_HOTSPOT, dmabuf_legacy, None).is_err());
         assert!(decode_event(TAG_CURSOR_DMABUF, 2, vec![0; 24], None).is_err());
 
@@ -550,17 +524,7 @@ mod tests {
         shm_legacy.extend_from_slice(&5i32.to_le_bytes());
         shm_legacy.extend_from_slice(&6i32.to_le_bytes());
         shm_legacy.extend_from_slice(&px);
-        assert!(matches!(
-            decode_event(TAG_CURSOR_SHM, 0, shm_legacy.clone(), None).unwrap(),
-            BridgeEvent::CursorShm {
-                width: 1,
-                height: 1,
-                x: 5,
-                y: 6,
-                hotspot: None,
-                pixels,
-            } if pixels == px
-        ));
+        assert!(decode_event(TAG_CURSOR_SHM, 0, shm_legacy.clone(), None).is_err());
         assert!(decode_event(TAG_CURSOR_SHM, CURSOR_FLAG_HOTSPOT, shm_legacy, None).is_err());
         assert!(decode_event(TAG_CURSOR_SHM, 2, vec![0; 28], None).is_err());
     }

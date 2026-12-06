@@ -1,3 +1,5 @@
+mod daemon;
+
 use std::{
     env,
     error::Error,
@@ -65,5 +67,5 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     let session_dir = session_dir.ok_or(USAGE)?;
-    vvv_bridge::run_with_options(&session_dir, shm, ready_fd, &STOP, &POWER_BUTTON)
+    daemon::run_with_options(&session_dir, shm, ready_fd, &STOP, &POWER_BUTTON)
 }

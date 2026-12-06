@@ -360,7 +360,7 @@ pub fn decode_header(hdr: &[u8; HEADER_LEN]) -> io::Result<(u8, u8, usize)> {
     let tag = hdr[0];
     let flags = hdr[1];
     let version = u16::from_le_bytes([hdr[2], hdr[3]]);
-    if version != 0 && version != PROTOCOL_VERSION {
+    if version != PROTOCOL_VERSION {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("unsupported bridge protocol version {version}"),
@@ -447,7 +447,7 @@ pub fn decode_streamer_command(buf: &[u8]) -> DecodeFrame<StreamerCommand> {
             }
         }
         TAG_RESIZE => {
-            if flags != 0 || (len != 12 && len != 16) {
+            if flags != 0 || len != 16 {
                 return DecodeFrame::Invalid(format!(
                     "invalid resize frame flags={flags} len={len}"
                 ));
@@ -460,11 +460,7 @@ pub fn decode_streamer_command(buf: &[u8]) -> DecodeFrame<StreamerCommand> {
             let width = decode_u32(&p[0..4]);
             let height = decode_u32(&p[4..8]);
             let dpi = decode_u32(&p[8..12]);
-            let refresh_hz = if len == 16 {
-                decode_u32(&p[12..16])
-            } else {
-                60
-            };
+            let refresh_hz = decode_u32(&p[12..16]);
             if !(320..=7680).contains(&width)
                 || !(200..=4320).contains(&height)
                 || !(48..=768).contains(&dpi)
@@ -932,8 +928,8 @@ mod tests {
     fn decode_header_rejects_unknown_protocol_version() {
         let mut hdr = [0u8; HEADER_LEN];
         hdr[0] = TAG_CURSOR_HIDE;
-        // Legacy version 0 and current version 1 are accepted.
-        assert!(decode_header(&hdr).is_ok());
+        // Legacy version 0 is rejected; current version 1 is accepted.
+        assert!(decode_header(&hdr).is_err());
         hdr[2..4].copy_from_slice(&PROTOCOL_VERSION.to_le_bytes());
         assert!(decode_header(&hdr).is_ok());
         // Unknown version is rejected.
@@ -975,23 +971,15 @@ mod tests {
             }
         );
 
-        // Legacy 12-byte resize defaults refresh_hz to 60.
+        // Legacy 12-byte resize is rejected.
         let mut legacy = OutMsg::<()>::new(TAG_RESIZE, 0, 12, None);
         legacy.bytes.extend_from_slice(&1280u32.to_le_bytes());
         legacy.bytes.extend_from_slice(&720u32.to_le_bytes());
         legacy.bytes.extend_from_slice(&96u32.to_le_bytes());
-        assert_eq!(
+        assert!(matches!(
             decode_streamer_command(&legacy.bytes),
-            DecodeFrame::Complete {
-                value: StreamerCommand::Resize {
-                    width: 1280,
-                    height: 720,
-                    dpi: 96,
-                    refresh_hz: 60,
-                },
-                consumed: HEADER_LEN + 12,
-            }
-        );
+            DecodeFrame::Invalid(_)
+        ));
 
         // Reject invalid input sizes, unknown device flag, bad resize ranges/len, unknown tag.
         assert!(matches!(

@@ -1,4 +1,4 @@
-use crate::{Screen, cursor};
+use crate::{BridgeClient, BridgeEvent, InputSender, Screen, cursor};
 use anyhow::{Context, Result};
 use cuda_scanout::{buffer::DmabufBuffer, dmabuf::DmabufImporter};
 use std::{
@@ -12,7 +12,7 @@ use std::{
     },
     time::Duration,
 };
-use vvv_bridge_proto::{BridgeClient, BridgeEvent, InputSender, SeatLayoutWire, SeatProtocol};
+use vvv_bridge_proto::{SeatLayoutWire, SeatProtocol};
 use vvv_desktop::DisplayLayout;
 use vvv_session::{RemoteMember, SeatRemote, ViewerSeat};
 
@@ -55,7 +55,7 @@ struct GuestCapture {
     dmabuf_logged: bool,
     last_shm_size: Option<(u32, u32)>,
     screen: Arc<Screen>,
-    seat: Option<Arc<ViewerSeat>>,
+    seat: Arc<ViewerSeat>,
 }
 
 impl GuestCapture {
@@ -214,23 +214,21 @@ impl GuestCapture {
                 promoting,
                 members,
             } => {
-                if let Some(seat) = &self.seat {
-                    let remote_members: Vec<RemoteMember> = members
-                        .into_iter()
-                        .map(|m| RemoteMember {
-                            global_id: m.global_id,
-                            is_self: m.conn_id == self_conn_id,
-                            client_viewer_id: m.client_viewer_id,
-                            protocol: m.protocol.as_str(),
-                            preferred: m.preferred.map(|p| DisplayLayout {
-                                backing: p.backing,
-                                logical: p.logical,
-                                refresh_hz: u32::from(p.refresh_hz),
-                            }),
-                        })
-                        .collect();
-                    seat.apply_remote_state(promoting, &remote_members);
-                }
+                let remote_members: Vec<RemoteMember> = members
+                    .into_iter()
+                    .map(|m| RemoteMember {
+                        global_id: m.global_id,
+                        is_self: m.conn_id == self_conn_id,
+                        client_viewer_id: m.client_viewer_id,
+                        protocol: m.protocol.as_str(),
+                        preferred: m.preferred.map(|p| DisplayLayout {
+                            backing: p.backing,
+                            logical: p.logical,
+                            refresh_hz: u32::from(p.refresh_hz),
+                        }),
+                    })
+                    .collect();
+                self.seat.apply_remote_state(promoting, &remote_members);
             }
             BridgeEvent::PrimaryPointer { x, y } => {
                 self.screen.set_pointer((x, y));
@@ -290,15 +288,13 @@ impl GuestCapture {
 
 struct DetachGuard {
     input: InputSender,
-    seat: Option<Arc<ViewerSeat>>,
+    seat: Arc<ViewerSeat>,
 }
 
 impl Drop for DetachGuard {
     fn drop(&mut self) {
         self.input.detach();
-        if let Some(seat) = &self.seat {
-            seat.detach_remote();
-        }
+        self.seat.detach_remote();
     }
 }
 
@@ -308,7 +304,7 @@ impl Capture {
         shm: bool,
         screen: Arc<Screen>,
         input: InputSender,
-        seat: Option<Arc<ViewerSeat>>,
+        seat: Arc<ViewerSeat>,
     ) -> Result<(Self, tokio::sync::oneshot::Receiver<String>)> {
         let stop = Arc::new(AtomicBool::new(false));
         let dmabuf = if shm {
@@ -361,9 +357,7 @@ impl Capture {
                             }
                         };
                         input.attach(client.try_clone_stream()?);
-                        if let Some(seat) = &seat {
-                            seat.attach_remote(Arc::new(BridgeSeatRemote(input.clone())));
-                        }
+                        seat.attach_remote(Arc::new(BridgeSeatRemote(input.clone())));
                         let _detach = DetachGuard {
                             input: input.clone(),
                             seat: seat.clone(),

@@ -1,8 +1,6 @@
-use crate::Screen;
+use crate::{InputSender, Screen};
 use anyhow::{Context, Result};
-use std::sync::{Arc, Mutex, Weak, atomic::Ordering};
-use vvv_bridge_proto::InputSender;
-use vvv_session::Viewer;
+use std::sync::{Arc, Mutex, atomic::Ordering};
 
 #[derive(Default)]
 pub(crate) struct Handoff {
@@ -10,7 +8,7 @@ pub(crate) struct Handoff {
 }
 
 impl Handoff {
-    pub(crate) fn accepts(&self, id: u32, _w: u32, _h: u32) -> bool {
+    pub(crate) fn accepts(&self, id: u32) -> bool {
         self.active.is_none_or(|active| active == id)
     }
 }
@@ -18,10 +16,8 @@ impl Handoff {
 pub struct GuestDisplay {
     pub screen: Arc<Screen>,
     bridge: InputSender,
-    pub owner: Mutex<Option<u64>>,
     mode: Mutex<(u32, u32)>,
     max_fps: u32,
-    pub viewer: Mutex<Weak<Viewer>>,
 }
 
 impl GuestDisplay {
@@ -43,10 +39,8 @@ impl GuestDisplay {
         Self {
             screen,
             bridge,
-            owner: Mutex::new(None),
             mode: Mutex::new((dpi, refresh_hz)),
             max_fps,
-            viewer: Default::default(),
         }
     }
 

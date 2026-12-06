@@ -1,5 +1,5 @@
 //! Shared guest scanout, presentation and observer updates.
-use crate::resize;
+use crate::{InputSender, resize};
 use anyhow::Result;
 use cuda_scanout::buffer::DmabufBuffer;
 use std::{
@@ -9,8 +9,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use vvv_bridge_proto::InputSender;
-use vvv_desktop::{CursorImage, DisplayLayout, Frame, Rect, monotonic_now};
+use vvv_desktop::{CursorImage, Frame, Rect, monotonic_now};
 use vvv_session::{ViewerSeat, Views};
 
 type Badge = ((&'static str, usize), Arc<cuda_scanout::overlay::Stamp>);
@@ -31,7 +30,6 @@ impl Scanout {
 }
 
 pub struct Screen {
-    pub preferred_layout: Mutex<Option<DisplayLayout>>,
     observer_motion: Arc<tokio::sync::Notify>,
     pub views: OnceLock<tokio::sync::watch::Receiver<Views>>,
     pub seat: OnceLock<Arc<ViewerSeat>>,
@@ -53,7 +51,6 @@ pub struct Screen {
 impl Default for Screen {
     fn default() -> Self {
         Self {
-            preferred_layout: Mutex::new(None),
             observer_motion: Arc::new(tokio::sync::Notify::new()),
             views: OnceLock::new(),
             seat: OnceLock::new(),
@@ -133,7 +130,7 @@ impl Screen {
 
     pub(crate) fn commit(&self, id: u32, buffer: DmabufBuffer, captured: Duration) {
         let mut handoff = self.displays.lock().unwrap();
-        if !handoff.accepts(id, buffer.width, buffer.height) {
+        if !handoff.accepts(id) {
             return;
         }
         let prev_size = self.size();
@@ -261,9 +258,6 @@ impl Screen {
 
     pub fn push_audio(&self, sample_rate: u32, channels: u16, pcm: &[u8]) {
         self.audio.push_s16le(sample_rate, channels, pcm);
-        if let Some(output) = self.output.get().and_then(|r| r.upgrade()) {
-            output.publish_audio(sample_rate, channels, pcm);
-        }
     }
 
     pub fn attach_output(&self, output: Arc<dyn DesktopOutput>) -> Result<()> {
@@ -285,7 +279,6 @@ impl Screen {
 pub trait DesktopOutput: Send + Sync {
     fn publish_frame(&self, buffer: &Arc<DmabufBuffer>);
     fn publish_cursor(&self, cursor: Option<&CursorImage>);
-    fn publish_audio(&self, sample_rate: u32, channels: u16, pcm: &[u8]);
     fn refresh_views(&self);
     fn set_refresh_hz(&self, hz: u32);
 }
@@ -357,17 +350,14 @@ pub fn start_view_updates(screen: &Arc<Screen>, seat: &Arc<ViewerSeat>) -> Resul
                 previous != current.as_ref().map(|c| c.key())
             };
             if !roles_changed && !near {
-                if changed && views.observing_protocol("Apple") {
+                if changed {
                     last.seq += 1;
                     last.captured = monotonic_now();
                     screen.frame_seq.send_replace(last.seq);
                     screen.changed.notify_all();
-                }
-                if changed
-                    && views.observing_protocol("RDP")
-                    && let Some(output) = screen.output.get().and_then(|r| r.upgrade())
-                {
-                    output.refresh_views();
+                    if let Some(output) = screen.output.get().and_then(|r| r.upgrade()) {
+                        output.refresh_views();
+                    }
                 }
                 continue;
             }

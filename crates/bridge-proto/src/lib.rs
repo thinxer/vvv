@@ -1,9 +1,7 @@
-//! Framed `streamer.sock` IPC protocol, DMA-BUF metadata, virtio-input encoding, and client.
-pub mod client;
+//! Framed `streamer.sock` IPC protocol, DMA-BUF metadata, and virtio-input encoding.
 pub mod input;
 pub mod protocol;
 
-pub use client::{BridgeClient, BridgeEvent, InputSender};
 pub use input::VirtioInputEvent;
 pub use protocol::{
     InputDevice, PROTOCOL_VERSION, SeatLayoutWire, SeatMemberWire, SeatProtocol,

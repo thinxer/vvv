@@ -7,11 +7,7 @@ use apple_screen_sharing::input::{
 };
 use std::sync::Arc;
 use std::time::Instant;
-use vvv_bridge_client::{Screen, VirtioInput};
-use vvv_bridge_proto::{
-    InputSender, VirtioInputEvent,
-    input::{ABS_X, ABS_Y},
-};
+use vvv_bridge_client::{ABS_X, ABS_Y, InputSender, Screen, VirtioInput, VirtioInputEvent};
 
 #[derive(Default)]
 struct ShiftBridge {
@@ -201,7 +197,7 @@ mod tests {
     use apple_screen_sharing::input::evdev::{KEY_2, KEY_A};
     use std::os::fd::AsFd;
     use std::os::unix::net::UnixStream;
-    use vvv_bridge_proto::InputDevice;
+    use vvv_bridge_client::InputDevice;
 
     #[test]
     fn shifted_keysym_synthesizes_left_shift() {
