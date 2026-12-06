@@ -66,12 +66,27 @@ initrd_args=()
 if [[ -n ${CROSVM_INITRD-"$ROOT/guest/initramfs-arm64.img"} ]]; then
     initrd_args+=(--initrd "${CROSVM_INITRD-"$ROOT/guest/initramfs-arm64.img"}")
 fi
+if [[ -z "${CROSVM_BIN:-}" ]]; then
+    if [[ -x "$ROOT/crosvm/target/release/crosvm" ]]; then
+        CROSVM_BIN="$ROOT/crosvm/target/release/crosvm"
+    else
+        CROSVM_BIN="$ROOT/crosvm/target/debug/crosvm"
+    fi
+fi
+IRQCHIP_ARGS=()
+if [[ "$(uname -m)" == "aarch64" ]] && [[ -z "${CROSVM_IRQCHIP+x}" ]]; then
+    CROSVM_IRQCHIP="kernel[allow-vgic-its]"
+fi
+if [[ -n "${CROSVM_IRQCHIP:-}" ]]; then
+    IRQCHIP_ARGS=(--irqchip "$CROSVM_IRQCHIP")
+fi
 TASKSET_PREFIX=()
 if [[ -n "${CROSVM_CPU_AFFINITY:-}" ]] && command -v taskset >/dev/null 2>&1; then
     TASKSET_PREFIX=(taskset -c "$CROSVM_CPU_AFFINITY")
 fi
-exec "${TASKSET_PREFIX[@]}" "${CROSVM_BIN:-$ROOT/crosvm/target/debug/crosvm}" run \
+exec "${TASKSET_PREFIX[@]}" "$CROSVM_BIN" run \
   --disable-sandbox \
+  "${IRQCHIP_ARGS[@]}" \
   --cpus "$CPUS" \
   --mem "$MEM" \
   --block "$DISK" \

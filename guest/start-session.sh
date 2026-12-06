@@ -225,7 +225,14 @@ else
     unset CROSVM_VHOST_SND_SOCK
 fi
 crosvm_has_rtc() {
-    local bin="${CROSVM_BIN:-$PWD/crosvm/target/debug/crosvm}"
+    local bin="${CROSVM_BIN:-}"
+    if [[ -z "$bin" ]]; then
+        if [[ -x "$PWD/crosvm/target/release/crosvm" ]]; then
+            bin="$PWD/crosvm/target/release/crosvm"
+        else
+            bin="$PWD/crosvm/target/debug/crosvm"
+        fi
+    fi
     command -v "$bin" >/dev/null 2>&1 || return 1
     ! "$bin" run --vhost-user type=rtc,socket=/dev/null 2>&1 | grep -q "unknown variant"
 }
