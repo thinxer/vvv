@@ -3,6 +3,7 @@ mod config;
 mod cursor;
 mod input;
 pub mod password;
+mod video;
 mod view;
 
 pub use config::{DEFAULT_MEDIA_PORT, DEFAULT_VNC_LISTEN, VncConfig};
@@ -73,15 +74,15 @@ fn configure(
     let (w, h) = screen.size_or_configured();
     let mut cfg = Config::new("vvv", w, h, auth_cfg);
     let output: Arc<dyn ExternalScreen<DmabufBuffer>> = Arc::new(view::AppleView::new(screen.clone()));
-    vvv_apple::configure_video_modes_with_audio(
+    video::configure_video_modes(
         &mut cfg,
         output,
         args.listen,
         args.media_port,
         if args.apple_420 {
-            vvv_apple::Chroma::Yuv420
+            vvv_nvenc::Chroma::Yuv420
         } else {
-            vvv_apple::Chroma::Yuv444
+            vvv_nvenc::Chroma::Yuv444
         },
         args.apple_hdr,
         Some(screen.audio.clone()),

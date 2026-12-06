@@ -8,7 +8,7 @@ if cargo tree --offline -p vvv-vnc --prefix none | grep -Eq '^(ironrdp[^ ]*|rdp-
     echo "vvv-vnc pulled in an RDP dependency" >&2
     exit 1
 fi
-if cargo tree --offline -p vvv-rdp-streamer --prefix none | grep -Eq '^(apple-screen-sharing|vvv-apple|vvv-nvenc) v'; then
+if cargo tree --offline -p vvv-rdp-streamer --prefix none | grep -Eq '^(apple-screen-sharing|vvv-nvenc) v'; then
     echo "vvv-rdp pulled in an Apple/VNC dependency" >&2
     exit 1
 fi

@@ -14,7 +14,7 @@ vvv-vmm = { path = "crates/vmm" }
 
 [workspace]
 resolver = "3"
-members = ["crates/desktop", "crates/apple", "crates/bridge-client", "crates/vnc", "crates/rdp", "crates/vmm", "crates/apple-screen-sharing", "crates/nvenc", "crates/nvenc-driver", "crates/session", "crates/rdp-server", "crates/ironrdp", "crates/cuda-scanout", "crates/bridge-proto", "crates/bridge", "crates/venus-backend", "crates/vhost-core", "crates/vhost-gpu", "crates/vhost-rtc", "crates/vhost-snd", "crates/venus-renderer", "crates/xnu-presenter"]
+members = ["crates/desktop", "crates/bridge-client", "crates/vnc", "crates/rdp", "crates/vmm", "crates/apple-screen-sharing", "crates/nvenc", "crates/nvenc-driver", "crates/session", "crates/rdp-server", "crates/ironrdp", "crates/cuda-scanout", "crates/bridge-proto", "crates/bridge", "crates/venus-backend", "crates/vhost-core", "crates/vhost-gpu", "crates/vhost-rtc", "crates/vhost-snd", "crates/venus-renderer", "crates/xnu-presenter"]
 exclude = [".cache", ".local", "crosvm"]
 
 [workspace.dependencies]

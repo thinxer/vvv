@@ -99,6 +99,10 @@ fn nal_type(nal: &[u8]) -> u8 {
     (nal[0] >> 1) & 0x3f
 }
 
+pub fn is_irap(nal: &[u8]) -> bool {
+    (NAL_IRAP_FIRST..=NAL_IRAP_LAST).contains(&nal_type(nal))
+}
+
 fn tile_height(frame_size: (u16, u16), tiles: u8) -> u16 {
     frame_size
         .1

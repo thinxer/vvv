@@ -116,43 +116,19 @@ pub trait VideoEncoder {
     /// Starts encoding `frame`. The frame's buffer is no longer needed when this returns.
     /// May block while the maximum number of frames is in flight.
     fn submit(&mut self, frame: &Self::Frame) -> anyhow::Result<()>;
-    /// The next finished frame, in submission order. `timeout` `None` blocks; `Some(ZERO)` polls.
-    fn receive(
-        &mut self,
-        timeout: Option<std::time::Duration>,
-    ) -> anyhow::Result<Option<EncodedFrame>>;
-    /// Frames submitted and not yet received.
-    fn pending(&self) -> usize;
     /// Total coded frames emitted by this encoder (skipped unchanged frames do not count).
     fn coded_frames(&self) -> u64 {
         0
     }
-    /// Whether `submit` would start right away instead of waiting for the encoder. Callers that
-    /// care about latency hold only the newest frame until this is true (skipped frames lose
-    /// nothing: change detection compares against the last submitted frame).
-    fn can_submit(&mut self) -> bool;
+    /// Whether `submit` would start right away instead of waiting for the encoder.
+    fn can_submit(&mut self) -> bool {
+        true
+    }
     /// Whether to submit again even without a new capture (resubmit the last frame): a
     /// keyframe request is pending, or the stream is due a heartbeat picture.
     fn wants_frame(&self) -> bool;
-    /// Streams coded frames to `tx` as they finish (possibly from another thread), instead of
-    /// `receive`. Frames with nothing to code are not sent.
-    fn set_output(&mut self, tx: std::sync::mpsc::Sender<anyhow::Result<EncodedFrame>>);
-
-    /// Opt into ordered strip delivery when supported. Other encoders deliver complete frames.
-    fn set_stream_output(&mut self, tx: std::sync::mpsc::Sender<anyhow::Result<EncodedFrame>>) {
-        self.set_output(tx);
-    }
-
-    /// Synchronous `submit` + `receive`, for callers that keep nothing in flight.
-    fn encode(&mut self, frame: &Self::Frame) -> anyhow::Result<EncodedFrame> {
-        debug_assert_eq!(self.pending(), 0);
-        self.submit(frame)?;
-        loop {
-            if let Some(f) = self.receive(None)? {
-                return Ok(f);
-            }
-        }
-    }
+    /// Streams coded frames (or ordered strips) to `tx` as they finish.
+    fn set_stream_output(&mut self, tx: std::sync::mpsc::Sender<anyhow::Result<EncodedFrame>>);
 }
 
 pub type Encoder<B> = Box<dyn VideoEncoder<Frame = crate::capture::Frame<B>> + Send>;
@@ -160,18 +136,12 @@ pub type Encoder<B> = Box<dyn VideoEncoder<Frame = crate::capture::Frame<B>> + S
 /// Opens one encoder for a negotiated HP frame layout. Implementations may emit strips
 /// incrementally through VideoEncoder::set_stream_output.
 pub trait EncoderFactory<B>: Send + Sync {
-    fn open(&self, layout: TileLayout) -> anyhow::Result<Encoder<B>>;
-    fn open_with_fps(&self, layout: TileLayout, _fps: u32) -> anyhow::Result<Encoder<B>> {
-        self.open(layout)
-    }
     fn open_with_config(
         &self,
         layout: TileLayout,
         fps: u32,
-        _bitrate_bps: Option<u64>,
-    ) -> anyhow::Result<Encoder<B>> {
-        self.open_with_fps(layout, fps)
-    }
+        bitrate_bps: Option<u64>,
+    ) -> anyhow::Result<Encoder<B>>;
 }
 
 #[cfg(test)]

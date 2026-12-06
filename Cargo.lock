@@ -2305,16 +2305,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "vvv-apple"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "apple-screen-sharing",
- "tracing",
- "vvv-nvenc",
-]
-
-[[package]]
 name = "vvv-bridge"
 version = "0.1.0"
 dependencies = [
@@ -2450,10 +2440,10 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
- "vvv-apple",
  "vvv-bridge-client",
  "vvv-bridge-proto",
  "vvv-desktop",
+ "vvv-nvenc",
  "vvv-session",
 ]
 

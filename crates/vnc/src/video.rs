@@ -5,26 +5,13 @@ use apple_screen_sharing::{
     server::{ExternalScreen, HpServer},
     source::{self, FrameSource},
 };
+use cuda_scanout::buffer::DmabufBuffer;
 use std::{net::SocketAddr, sync::Arc, time::Duration};
-use vvv_nvenc::{EncoderConfig, capture::DmabufBuffer};
-
-pub use vvv_nvenc::Chroma;
-
-/// Attach standard framebuffer reads and pipelined High Performance media to an Apple session.
-pub fn configure_video_modes(
-    cfg: &mut Config,
-    output: Arc<dyn ExternalScreen<DmabufBuffer>>,
-    listen: SocketAddr,
-    media_port: u16,
-    chroma: Chroma,
-    hdr: bool,
-) -> anyhow::Result<()> {
-    configure_video_modes_with_audio(cfg, output, listen, media_port, chroma, hdr, None)
-}
+use vvv_nvenc::{Chroma, ColorTags, EncoderConfig, Primaries, Transfer};
 
 /// Attach standard framebuffer reads, High Performance video, and an optional live [`AudioHub`].
 #[allow(clippy::too_many_arguments)]
-pub fn configure_video_modes_with_audio(
+pub fn configure_video_modes(
     cfg: &mut Config,
     output: Arc<dyn ExternalScreen<DmabufBuffer>>,
     listen: SocketAddr,
@@ -51,9 +38,9 @@ pub fn configure_video_modes_with_audio(
         }))
     });
     let hdr_encoder = hdr.then(|| EncoderConfig {
-        color: vvv_nvenc::ColorTags {
-            primaries: vvv_nvenc::Primaries::DisplayP3,
-            transfer: vvv_nvenc::Transfer::Pq,
+        color: ColorTags {
+            primaries: Primaries::DisplayP3,
+            transfer: Transfer::Pq,
             full_range: false,
         },
         ..encoder.clone()
@@ -68,6 +55,7 @@ pub fn configure_video_modes_with_audio(
     cfg.hp = Some(Arc::new(hp));
     Ok(())
 }
+
 struct Standard {
     screen: Arc<dyn ExternalScreen<DmabufBuffer>>,
     seq: u64,

@@ -366,7 +366,7 @@ impl Nvidia {
 
     pub(super) fn submit_tile(
         &mut self,
-        buffer: &crate::capture::DmabufBuffer,
+        buffer: &cuda_scanout::buffer::DmabufBuffer,
         pic: &super::TilePic,
         y: u32,
         full_range: bool,
@@ -477,7 +477,7 @@ impl Nvidia {
     pub(super) fn finish(&mut self, index: usize) -> Result<Vec<u8>> {
         let slot = &mut self.slots[index];
         ensure!(slot.pending, "NVENC tile has no pending output");
-        let data = slot.output.with_locked(super::nal::strip_sei);
+        let data = slot.output.with_locked(<[u8]>::to_vec);
         slot.pending = false;
         let unmap = slot.mapped.take().map(MappedResource::unmap).transpose();
         let data = data?;

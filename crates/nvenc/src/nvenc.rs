@@ -1,19 +1,68 @@
 // SPDX-License-Identifier: MIT
 use super::convert::{Coeffs, Planes, bgrx_to_yuv};
-use super::plan::{PicKind, TilePic};
-use super::tiles::{Backend, Tiles};
 use super::{
-    Chroma, EncodedFrame, EncodedTile, EncoderConfig, Primaries, TileLayout, Transfer,
-    VideoEncoder, nal,
+    Chroma, EncodeTimings, EncodedFrame, EncodedTile, EncoderConfig, Primaries, StripPart,
+    TileLayout, Transfer, VideoEncoder,
 };
-use crate::capture::Frame;
-use anyhow::{Result, ensure};
-use std::collections::VecDeque;
-mod nvidia;
-use nvidia::Nvidia;
+use anyhow::{Result, bail, ensure};
+use apple_screen_sharing::{capture::Frame, hp::packetizer};
+use cuda_scanout::buffer::DmabufBuffer;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-struct Session {
+mod nvidia;
+use nvidia::Nvidia;
+
+/// Longest gap between coded pictures. The viewer FIRs ("No video displayed timeout") after
+/// ~5 s without video, which a static screen would otherwise trigger.
+const HEARTBEAT: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PicKind {
+    Idr,
+    Intra,
+    Inter,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct TilePic {
+    pub(super) tile: usize,
+    pub(super) kind: PicKind,
+}
+
+struct RateState {
+    current: Option<u64>,
+    pending: Option<u64>,
+    changed_at: Option<Instant>,
+    min_interval: Duration,
+}
+
+impl RateState {
+    fn take_due(&mut self) -> Option<u64> {
+        let bps = self.pending?;
+        if self.current == Some(bps) {
+            self.pending = None;
+            return None;
+        }
+        let decreasing = self.current.is_some_and(|cur| bps < cur);
+        if !decreasing
+            && self
+                .changed_at
+                .is_some_and(|t| t.elapsed() < self.min_interval)
+        {
+            return None;
+        }
+        self.pending = None;
+        self.current = Some(bps);
+        self.changed_at = Some(Instant::now());
+        Some(bps)
+    }
+}
+
+// The encoder owns the CUDA primary context reference. NVENC calls are serialized by &mut self.
+unsafe impl Send for NvencEncoder {}
+
+pub struct NvencEncoder {
     handle: Nvidia,
     layout: TileLayout,
     full_range: bool,
@@ -23,19 +72,16 @@ struct Session {
     y: Vec<u8>,
     u: Vec<u8>,
     v: Vec<u8>,
-    done: VecDeque<EncodedFrame>,
-    stream: Option<std::sync::mpsc::Sender<Result<EncodedFrame>>>,
+    rate: RateState,
+    refresh: bool,
+    seq: u64,
+    coded_frames: u64,
+    last_coded: Instant,
+    output: Option<mpsc::Sender<Result<EncodedFrame>>>,
 }
 
-// The session owns the CUDA primary context reference. NVENC calls are serialized by &mut self.
-unsafe impl Send for NvencEncoder {}
-
-pub struct NvencEncoder {
-    tiles: Tiles<Session>,
-}
-
-impl Session {
-    fn new(layout: TileLayout, cfg: &EncoderConfig) -> Result<Self> {
+impl NvencEncoder {
+    pub(crate) fn with_layout(layout: TileLayout, cfg: &EncoderConfig) -> Result<Self> {
         ensure!(
             layout.width % 2 == 0
                 && layout.height % 2 == 0
@@ -49,89 +95,56 @@ impl Session {
         );
         let handle = Nvidia::open(layout, cfg)?;
         Ok(Self {
-            chroma: cfg.chroma,
-            hdr: cfg.color.transfer == Transfer::Pq,
             handle,
             layout,
             full_range: cfg.color.full_range,
+            chroma: cfg.chroma,
+            hdr: cfg.color.transfer == Transfer::Pq,
             coeffs: Coeffs::bt709(cfg.color.full_range),
             y: Vec::new(),
             u: Vec::new(),
             v: Vec::new(),
-            done: VecDeque::new(),
-            stream: None,
+            rate: RateState {
+                current: cfg.bitrate_bps,
+                pending: None,
+                changed_at: None,
+                min_interval: Duration::from_secs(1),
+            },
+            refresh: true,
+            seq: 0,
+            coded_frames: 0,
+            last_coded: Instant::now(),
+            output: None,
         })
     }
-}
 
-impl NvencEncoder {
-    pub fn new(w: u32, h: u32, cfg: &EncoderConfig) -> Result<Self> {
-        Self::with_layout(TileLayout::new(w, h), cfg)
+    fn plan_pics(&mut self, changed: u8, heartbeat: bool) -> Vec<TilePic> {
+        if self.refresh {
+            self.refresh = false;
+            return (0..self.layout.tile_count)
+                .map(|tile| TilePic {
+                    tile,
+                    kind: if tile == 0 { PicKind::Idr } else { PicKind::Intra },
+                })
+                .collect();
+        }
+        if changed == 0 && !heartbeat {
+            return Vec::new();
+        }
+        (0..self.layout.tile_count)
+            .map(|tile| TilePic {
+                tile,
+                kind: PicKind::Inter,
+            })
+            .collect()
     }
 
-    pub(crate) fn with_layout(layout: TileLayout, cfg: &EncoderConfig) -> Result<Self> {
-        let session = Session::new(layout, cfg)?;
-        Ok(Self {
-            tiles: Tiles::new(session, layout, cfg, false, Duration::from_secs(1))?,
-        })
-    }
-}
-
-impl VideoEncoder for NvencEncoder {
-    type Frame = Frame;
-
-    fn layout(&self) -> TileLayout {
-        self.tiles.layout()
-    }
-
-    fn request_keyframe(&mut self, tile: Option<usize>) {
-        self.tiles.request_keyframe(tile);
-    }
-
-    fn set_bitrate(&mut self, bps: u64) {
-        self.tiles.set_bitrate(bps);
-    }
-
-    fn set_fps(&mut self, fps: u32) {
-        self.tiles.set_fps(fps);
-    }
-
-    fn submit(&mut self, frame: &Frame) -> Result<()> {
-        self.tiles.submit(frame)
-    }
-
-    fn receive(&mut self, timeout: Option<Duration>) -> Result<Option<EncodedFrame>> {
-        self.tiles.receive(timeout)
-    }
-
-    fn pending(&self) -> usize {
-        self.tiles.pending()
-    }
-
-    fn coded_frames(&self) -> u64 {
-        self.tiles.coded_frames()
-    }
-
-    fn can_submit(&mut self) -> bool {
-        true
-    }
-
-    fn wants_frame(&self) -> bool {
-        self.tiles.wants_frame()
-    }
-
-    fn set_stream_output(&mut self, tx: std::sync::mpsc::Sender<Result<EncodedFrame>>) {
-        self.tiles.backend.stream = Some(tx.clone());
-        self.tiles.set_output(tx);
-    }
-
-    fn set_output(&mut self, tx: std::sync::mpsc::Sender<Result<EncodedFrame>>) {
-        self.tiles.set_output(tx);
-    }
-}
-
-impl Backend for Session {
-    fn submit(&mut self, frame: &Frame, pics: &[TilePic], mut meta: EncodedFrame) -> Result<()> {
+    fn encode_frame(
+        &mut self,
+        frame: &Frame<DmabufBuffer>,
+        pics: &[TilePic],
+        mut meta: EncodedFrame,
+    ) -> Result<()> {
         let start = Instant::now();
         let width = self.layout.width as usize;
         let gpu = frame.buffer.is_gpu() && !self.hdr;
@@ -181,12 +194,7 @@ impl Backend for Session {
                 )?;
             }
         }
-        // A selective intra refresh can first reveal an IRAP in a later strip.
-        // Keep that uncommon batch together so its frame-wide refresh flag is exact.
-        let stream = self.stream.as_ref().filter(|_| {
-            gpu && (pics.first().is_some_and(|p| p.kind == PicKind::Idr)
-                || pics.iter().all(|p| p.kind == PicKind::Inter))
-        });
+        let stream = self.output.as_ref().filter(|_| gpu);
         let mut refresh = false;
         for (i, pic) in pics.iter().enumerate() {
             let data = if gpu {
@@ -215,11 +223,12 @@ impl Backend for Session {
             };
             if let Some(tx) = stream {
                 if i == 0 {
-                    refresh = nal::split_annexb(&tile.data)
-                        .any(|n| (16..=23).contains(&nal::nal_type(n)));
+                    refresh = packetizer::split_annexb(&tile.data)
+                        .into_iter()
+                        .any(packetizer::is_irap);
                 }
                 let mut part = meta.clone();
-                part.strip = Some(super::StripPart {
+                part.strip = Some(StripPart {
                     first: i == 0,
                     last: i + 1 == pics.len(),
                     refresh,
@@ -233,22 +242,114 @@ impl Backend for Session {
             }
         }
         meta.timings.encode = start.elapsed();
-        if stream.is_none() {
-            self.done.push_back(meta);
+        if stream.is_none()
+            && let Some(tx) = &self.output
+        {
+            let _ = tx.send(Ok(meta));
         }
         Ok(())
     }
-    fn receive(&mut self, _: Option<Duration>) -> Result<Option<EncodedFrame>> {
-        Ok(self.done.pop_front())
+}
+
+impl VideoEncoder for NvencEncoder {
+    type Frame = Frame<DmabufBuffer>;
+
+    fn layout(&self) -> TileLayout {
+        self.layout
     }
+
+    fn request_keyframe(&mut self, _tile: Option<usize>) {
+        self.refresh = true;
+    }
+
     fn set_bitrate(&mut self, bps: u64) {
-        if let Err(e) = self.handle.rate(bps.min(u32::MAX as u64) as u32) {
-            tracing::warn!(bps, "NVENC bitrate change failed: {e:#}");
-        }
+        self.rate.pending = Some(bps);
     }
+
     fn set_fps(&mut self, fps: u32) {
         if let Err(e) = self.handle.set_fps(fps) {
             tracing::warn!(fps, "NVENC frame rate change failed: {e:#}");
         }
+    }
+
+    fn submit(&mut self, frame: &Self::Frame) -> Result<()> {
+        let b = &frame.buffer;
+        if (b.width, b.height) != (self.layout.width, self.layout.height) {
+            bail!(
+                "frame {}x{} doesn't match encoder {:?}",
+                b.width,
+                b.height,
+                self.layout
+            );
+        }
+        let changed = self.layout.tiles_touched(&frame.damage);
+        if let Some(bps) = self.rate.take_due()
+            && let Err(e) = self.handle.rate(bps.min(u32::MAX as u64) as u32)
+        {
+            tracing::warn!(bps, "NVENC bitrate change failed: {e:#}");
+        }
+        let seq = self.seq;
+        self.seq += 1;
+        let changed_tiles = std::array::from_fn(|t| changed & (1 << t) != 0);
+        let heartbeat = self.last_coded.elapsed() >= HEARTBEAT;
+        let pics = self.plan_pics(changed, heartbeat);
+        if pics.is_empty() {
+            return Ok(());
+        }
+        let meta = EncodedFrame {
+            strip: None,
+            seq,
+            changed_tiles,
+            tiles: Vec::new(),
+            timings: EncodeTimings::default(),
+            presented: frame.presented,
+            frame_size: (self.layout.width as u16, self.layout.height as u16),
+        };
+        if let Err(e) = self.encode_frame(frame, &pics, meta) {
+            self.refresh = true;
+            return Err(e);
+        }
+        self.coded_frames += 1;
+        self.last_coded = Instant::now();
+        Ok(())
+    }
+
+    fn coded_frames(&self) -> u64 {
+        self.coded_frames
+    }
+
+    fn wants_frame(&self) -> bool {
+        self.refresh || self.last_coded.elapsed() >= HEARTBEAT
+    }
+
+    fn set_stream_output(&mut self, tx: mpsc::Sender<Result<EncodedFrame>>) {
+        self.output = Some(tx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rate_coalesces_increases_but_applies_decreases_immediately() {
+        let mut r = RateState {
+            current: Some(20_000_000),
+            pending: Some(20_000_000),
+            changed_at: None,
+            min_interval: Duration::from_secs(10),
+        };
+        assert_eq!(r.take_due(), None);
+
+        r.pending = Some(25_000_000);
+        assert_eq!(r.take_due(), Some(25_000_000));
+
+        // Increase within min_interval is deferred.
+        r.pending = Some(30_000_000);
+        assert_eq!(r.take_due(), None);
+
+        // Decrease applies immediately.
+        r.pending = Some(15_000_000);
+        assert_eq!(r.take_due(), Some(15_000_000));
     }
 }

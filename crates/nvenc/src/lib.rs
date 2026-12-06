@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! NVIDIA HEVC strip encoder for the Apple Screen Sharing media interface.
-pub mod capture;
 mod convert;
-pub mod nal;
 mod nvenc;
-pub mod plan;
-mod tiles;
 
 use apple_screen_sharing::encode::*;
+use cuda_scanout::buffer::DmabufBuffer;
 pub use nvenc::NvencEncoder;
 
 /// VUI colour description. The matrix is always BT.709 (the GPU conversion uses it).
@@ -57,6 +54,7 @@ pub struct EncoderConfig {
     pub chroma: Chroma,
     pub color: ColorTags,
 }
+
 impl Default for EncoderConfig {
     fn default() -> Self {
         Self {
@@ -67,25 +65,14 @@ impl Default for EncoderConfig {
         }
     }
 }
-impl apple_screen_sharing::encode::EncoderFactory<capture::DmabufBuffer> for EncoderConfig {
-    fn open(&self, layout: TileLayout) -> anyhow::Result<Encoder<capture::DmabufBuffer>> {
-        Ok(Box::new(NvencEncoder::with_layout(layout, self)?))
-    }
 
-    fn open_with_fps(
-        &self,
-        layout: TileLayout,
-        fps: u32,
-    ) -> anyhow::Result<Encoder<capture::DmabufBuffer>> {
-        self.open_with_config(layout, fps, None)
-    }
-
+impl EncoderFactory<DmabufBuffer> for EncoderConfig {
     fn open_with_config(
         &self,
         layout: TileLayout,
         fps: u32,
         bitrate_bps: Option<u64>,
-    ) -> anyhow::Result<Encoder<capture::DmabufBuffer>> {
+    ) -> anyhow::Result<Encoder<DmabufBuffer>> {
         let mut cfg = self.clone();
         cfg.fps = fps.max(1);
         if let Some(bps) = bitrate_bps {
@@ -94,6 +81,7 @@ impl apple_screen_sharing::encode::EncoderFactory<capture::DmabufBuffer> for Enc
         Ok(Box::new(NvencEncoder::with_layout(layout, &cfg)?))
     }
 }
+
 impl EncoderConfig {
     /// Verify the NVIDIA driver, CUDA primary context, and HEVC preset, falling back to 4:2:0 if
     /// the GPU lacks HEVC 4:4:4 support.
@@ -109,10 +97,5 @@ impl EncoderConfig {
             self.chroma = Chroma::Yuv420;
         }
         Ok(())
-    }
-
-    /// Verify the NVIDIA driver, CUDA primary context, and HEVC preset are available.
-    pub fn check(&self) -> anyhow::Result<()> {
-        self.clone().check_and_resolve()
     }
 }
