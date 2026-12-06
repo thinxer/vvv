@@ -117,8 +117,6 @@ impl VenusPhysicalDevice {
             }
         }
 
-        nvidia_quirks::floor_driver_version_for_dmabuf_wsi(&mut properties, is_nvidia);
-
         if ext_external_memory_host && !khr_external_memory_fd && !ext_external_memory_dma_buf {
             let mut prop = VkExtensionProperties::default();
             let name_bytes = b"VK_KHR_external_memory_fd\0";

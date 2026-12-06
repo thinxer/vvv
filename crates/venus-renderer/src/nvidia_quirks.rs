@@ -2,12 +2,11 @@
 //!
 //! Covers:
 //! 1. `vendorID` remap `0x10de -> 0x1af4` so guest Mesa `vn_wsi_init` preserves DRM node matching.
-//! 2. `driverVersion` floor to `590.48.01` (`0x938c0040`) so guest Mesa enables zero-copy DMA-BUF WSI.
-//! 3. Canonical `VK_IMAGE_TILING_OPTIMAL` + dedicated `OPAQUE_FD` redirection for guest `LINEAR` /
+//! 2. Canonical `VK_IMAGE_TILING_OPTIMAL` + dedicated `OPAQUE_FD` redirection for guest `LINEAR` /
 //!    `DRM_FORMAT_MOD_LINEAR` (`0`) 2D `COLOR_ATTACHMENT` scanout images, avoiding NVIDIA's
 //!    `VK_NV_linear_color_attachment` extension and its Blackwell `Xid 69` linear-color +
 //!    tiled-depth/stencil hardware fault while enabling direct GPU texture scanout to CUDA/NVENC.
-//! 4. Plane-0 explicit-offset shifting for non-disjoint `DRM_FORMAT_MOD_LINEAR` images (NV12 UV plane).
+//! 3. Plane-0 explicit-offset shifting for non-disjoint `DRM_FORMAT_MOD_LINEAR` images (NV12 UV plane).
 
 use core::ffi::c_void;
 
@@ -21,24 +20,6 @@ pub const PCI_VENDOR_ID_VIRTIO: u32 = 0x1af4;
 pub fn remap_vendor_id(props: &mut VkPhysicalDeviceProperties) {
     if props.vendorID == PCI_VENDOR_ID_NVIDIA {
         props.vendorID = PCI_VENDOR_ID_VIRTIO;
-    }
-}
-
-/// Minimum NVIDIA Vulkan `driverVersion` accepted by Mesa 26.2 `vn_wsi_init()`
-/// for hardware DMA-BUF Wayland WSI (`sw_device = false`) instead of forcing
-/// `wl_shm` software WSI (Mesa checks `renderer_driver_version <= 0x938c003f`,
-/// i.e. 590.48.0.63).
-pub const NV_MIN_DMABUF_WSI_DRIVER_VERSION: u32 = (590 << 22) | (48 << 14) | (1 << 6); // 0x938c0040
-
-/// Raise pre-590.48 NVIDIA `driverVersion` to `590.48.01` so guest Mesa enables
-/// zero-copy DMA-BUF WSI on NVIDIA hosts.
-#[inline]
-pub fn floor_driver_version_for_dmabuf_wsi(
-    props: &mut VkPhysicalDeviceProperties,
-    is_nvidia: bool,
-) {
-    if is_nvidia && props.driverVersion < NV_MIN_DMABUF_WSI_DRIVER_VERSION {
-        props.driverVersion = NV_MIN_DMABUF_WSI_DRIVER_VERSION;
     }
 }
 
@@ -373,29 +354,6 @@ pub fn adjust_mem_reqs_for_omitted_offset(reqs: &mut VkMemoryRequirements, missi
 mod tests {
     use super::*;
     use std::ptr;
-
-    #[test]
-    fn dmabuf_wsi_driver_version_threshold() {
-        assert_eq!(NV_MIN_DMABUF_WSI_DRIVER_VERSION, 0x938c_0040);
-        assert!(NV_MIN_DMABUF_WSI_DRIVER_VERSION > 0x938c_003f);
-
-        let v580 = (580 << 22) | (178 << 14) | (4 << 6);
-        let mut props = VkPhysicalDeviceProperties {
-            driverVersion: v580,
-            ..Default::default()
-        };
-        floor_driver_version_for_dmabuf_wsi(&mut props, true);
-        assert_eq!(props.driverVersion, 0x938c_0040);
-
-        let v595 = 595 << 22;
-        props.driverVersion = v595;
-        floor_driver_version_for_dmabuf_wsi(&mut props, true);
-        assert_eq!(props.driverVersion, v595);
-
-        props.driverVersion = v580;
-        floor_driver_version_for_dmabuf_wsi(&mut props, false);
-        assert_eq!(props.driverVersion, v580);
-    }
 
     #[test]
     fn linear_color_redirect_filters_formats_modifiers_and_synthesizes_layout() {

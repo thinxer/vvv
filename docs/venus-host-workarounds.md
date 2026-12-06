@@ -33,7 +33,7 @@ Every host-side change sits at a contract mismatch between adjacent layers. They
 | 4b | Strip `INPUT_ATTACHMENT` / `ATTACHMENT_FEEDBACK_LOOP` on linear color attachments | **Eliminated** | NVIDIA linear usage limits | Yes | Removed — `OPTIMAL` supports all usages natively |
 | 5 | Probe `LINEAR` pitch & splice 128B-aligned `MOD_0` explicit layout | **Eliminated** | NVIDIA driver `580.178.04` | Yes | Removed — `OPTIMAL` has no linear pitch bug |
 | 6 | `systemd.setenv=LIBGL_KOPPER_DISABLE=1` ([`crates/vmm/src/supervisor.rs`](../crates/vmm/src/supervisor.rs)) | **Workaround** (upstream bug) | Upstream Mesa Zink Kopper Wayland WSI + Qt6/KWin | No (all GPUs) | Active |
-| 7 | Floor NVIDIA `driverVersion` to `590.48.01` (`0x938c0040`) (`floor_driver_version_for_dmabuf_wsi`) | **Workaround** (upstream policy) | Upstream Mesa Venus `vn_wsi_init()` | Yes (`<= 590.48.0.63`) | Active |
+| 7 | Floor NVIDIA `driverVersion` to `590.48.01` (`0x938c0040`) | **Eliminated** | Upstream Mesa Venus `vn_wsi_init()` | Yes (`<= 590.48.0.63`) | Removed — host driver `620.73.04` exceeds `590.48.01` natively, and spoofing on `580.x` exposed the dedicated DMA-BUF crash |
 | 8 | Non-exportable internal timeline fences (`alloc_sync_fence` in [`device.rs`](../crates/venus-renderer/src/device.rs)) | **Workaround** (driver bug) | NVIDIA driver `580.178.04` | Yes (faster everywhere) | Active |
 | 9 | Explicit linear plane-0 offset shift (`find_explicit_linear_plane0_layout_mut` in `nvidia_quirks.rs`, `device.rs`, `memory.rs`) | **Workaround** (driver bug) | NVIDIA driver `580.178.04` | Yes | Active |
 | 10 | Linear YUV plane (`R8`/`R8G8`/`R16`/`R16G16`) `COLOR_ATTACHMENT` promotion + speculative usage strip (`nvidia_quirks.rs`, `physical_device.rs`, `device.rs`) | **Capability shim** | Mesa Zink DMA-BUF import + NVIDIA linear limits | Yes | Active |
@@ -93,11 +93,9 @@ On Mesa `26.2.7` + Qt `6.12.0` + KWin `6.8.3`, Zink's default Kopper path routes
 
 Setting `systemd.setenv=LIBGL_KOPPER_DISABLE=1` on the guest kernel command line alongside `MESA_LOADER_DRIVER_OVERRIDE=zink` keeps OpenGL/EGL fully GPU-accelerated on Zink (`zink Vulkan 1.4(Virtio-GPU Venus (...))`), but routes Wayland/X11 EGL/GLX buffers through Mesa's `dri2` loader + zero-copy `zwp_linux_dmabuf_v1` / DRI3 rather than Kopper Vulkan swapchains, eliminating the `systemsettings` launch stall while also restoring vsynced GLX at the active display refresh rate.
 
-#### #7: NVIDIA `driverVersion` Floor for Zero-Copy Vulkan WSI (`nvidia_quirks.rs`, `physical_device.rs`)
+#### #7: NVIDIA `driverVersion` Floor for Zero-Copy Vulkan WSI (Eliminated)
 
-Mesa `26.2.7` `vn_wsi_init()` checks `renderer_driver_version <= 0x938c003f` (`590.48.0.63`) on NVIDIA physical devices (`VK_DRIVER_ID_NVIDIA_PROPRIETARY`) and forces `wsi_device_options.sw_device = true`. On host NVIDIA `580.178.04`, that forces native Vulkan apps onto CPU readback `wl_shm` (under Wayland) or unthrottled `MIT-SHM` / `XPutImage` (under XWayland): Wayland `VK_PRESENT_MODE_FIFO_KHR` (`vkgears`) misses the frame budget (`30–41 FPS` at `60 Hz`), while XWayland Vulkan/GLX skips DRI3 `PresentPixmap` vsync (`~80–89 FPS` at `60 Hz`).
-
-When `is_nvidia` (`0x10de` prior to `#3` remap), [`floor_driver_version_for_dmabuf_wsi()`](../crates/venus-renderer/src/nvidia_quirks.rs) raises `VkPhysicalDeviceProperties::driverVersion` to `0x938c0040` (`590.48.01`) in both `GetPhysicalDeviceProperties` and `GetPhysicalDeviceProperties2`. This enables zero-copy `zwp_linux_dmabuf_v1` Wayland WSI and DRI3 `PresentPixmap` vsync locked to the virtual monitor's active EDID refresh rate (`24–120 Hz`, capped by `--max-fps`), while Mesa Venus continues overwriting the application-visible `driverVersion` with `26.2.7`.
+Mesa `26.2.7` `vn_wsi_init()` checks `renderer_driver_version <= 0x938c003f` (`590.48.0.63`) on NVIDIA physical devices (`VK_DRIVER_ID_NVIDIA_PROPRIETARY`) and forces `wsi_device_options.sw_device = true` (CPU `wl_shm` / `MIT-SHM` fallback). Previously, `venus-renderer` floored `driverVersion` to `0x938c0040` (`590.48.01`) on `580.x` hosts to enable zero-copy `zwp_linux_dmabuf_v1` WSI. Removed now that NVIDIA `620.73.04` reports `0x9b124100` (`620.73.4`) natively (and spoofing on `580.x` bypassed Mesa's guard against the `580.x` dedicated `NVIDIA_BLOCK_LINEAR_2D` DMA-BUF import crash).
 
 #### #8: Non-Exportable Internal Timeline Fences (`device.rs`)
 
