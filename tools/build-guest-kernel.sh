@@ -109,6 +109,8 @@ podman run --rm \
         assert_cfg "CONFIG_SCHED_CLASS_EXT=y"
         assert_cfg "CONFIG_FUNCTION_TRACER=y"
         assert_cfg "CONFIG_DYNAMIC_FTRACE=y"
+        assert_cfg "CONFIG_PARAVIRT=y"
+        assert_cfg "CONFIG_PARAVIRT_TIME_ACCOUNTING=y"
         assert_cfg "CONFIG_BPF_SYSCALL=y"
         assert_cfg "CONFIG_BPF_JIT=y"
         assert_cfg "CONFIG_BPF_JIT_ALWAYS_ON=y"

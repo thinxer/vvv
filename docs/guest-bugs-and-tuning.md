@@ -59,6 +59,7 @@ With host KVM halt polling active (`/sys/module/kvm/parameters/halt_poll_ns` = `
 - `CONFIG_NO_HZ_FULL=y`, `CONFIG_RCU_NOCB_CPU=y`, `CONFIG_RCU_NOCB_CPU_DEFAULT_ALL=y`, `CONFIG_RCU_LAZY=y`, `# CONFIG_RCU_LAZY_DEFAULT_OFF is not set`
 - `CONFIG_SCHED_CLASS_EXT=y`, `CONFIG_BPF_SYSCALL=y`, `CONFIG_BPF_JIT=y`, `CONFIG_BPF_JIT_ALWAYS_ON=y`, `CONFIG_DEBUG_INFO_BTF=y`
 - `CONFIG_FUNCTION_TRACER=y`, `CONFIG_DYNAMIC_FTRACE=y` (required by `scx_lavd`)
+- `CONFIG_PARAVIRT=y`, `CONFIG_PARAVIRT_TIME_ACCOUNTING=y` (Arm64 PV stolen-time accounting in `/proc/stat` and scheduler `rq->clock_task`)
 - `CONFIG_IKCONFIG=y`, `CONFIG_IKCONFIG_PROC=y`
 
 ---
