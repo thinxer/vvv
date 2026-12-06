@@ -63,7 +63,8 @@ pub fn ensure_private_dir(path: &Path) -> io::Result<()> {
     DirBuilder::new().recursive(true).mode(0o700).create(path)
 }
 
-/// Clone `src` to `dst` using `FICLONE` CoW reflink when supported, falling back to a sparse copy.
+/// Clone `src` to `dst` using `FICLONE` CoW reflink when supported, falling back to a kernel
+/// `SEEK_DATA`/`SEEK_HOLE` + `copy_file_range` sparse extent copy.
 pub fn clone_or_sparse_copy(src: &Path, dst: &Path) -> Result<()> {
     let parent = dst.parent().context("destination has no parent")?;
     ensure_private_dir(parent)?;
@@ -84,22 +85,7 @@ pub fn clone_or_sparse_copy(src: &Path, dst: &Path) -> Result<()> {
 
         let rc = unsafe { libc::ioctl(dst_file.as_raw_fd(), FICLONE, src_file.as_raw_fd()) };
         if rc != 0 {
-            let mut buf = vec![0u8; 64 * 1024];
-            let mut total: u64 = 0;
-            loop {
-                let n = src_file.read(&mut buf)?;
-                if n == 0 {
-                    break;
-                }
-                let slice = &buf[..n];
-                if slice.iter().all(|&b| b == 0) {
-                    dst_file.seek(SeekFrom::Current(n as i64))?;
-                } else {
-                    dst_file.write_all(slice)?;
-                }
-                total += n as u64;
-            }
-            dst_file.set_len(total)?;
+            copy_sparse_extents(&mut src_file, &mut dst_file)?;
         }
         dst_file.flush()?;
         drop(dst_file);
@@ -111,6 +97,85 @@ pub fn clone_or_sparse_copy(src: &Path, dst: &Path) -> Result<()> {
         let _ = fs::remove_file(&tmp);
     }
     result
+}
+
+fn copy_sparse_extents(src_file: &mut File, dst_file: &mut File) -> io::Result<()> {
+    let file_len = src_file.metadata()?.len();
+    dst_file.set_len(file_len)?;
+    if file_len == 0 {
+        return Ok(());
+    }
+    let src_fd = src_file.as_raw_fd();
+    let dst_fd = dst_file.as_raw_fd();
+    let end_limit = file_len as libc::off_t;
+    let mut pos: libc::off_t = 0;
+
+    while pos < end_limit {
+        let data_off = unsafe { libc::lseek(src_fd, pos, libc::SEEK_DATA) };
+        if data_off < 0 {
+            let err = io::Error::last_os_error();
+            if err.raw_os_error() == Some(libc::ENXIO) {
+                break;
+            }
+            return copy_range_chunk(src_file, dst_file, pos, end_limit - pos);
+        }
+        let hole_off = unsafe { libc::lseek(src_fd, data_off, libc::SEEK_HOLE) };
+        let extent_end = if hole_off < 0 || hole_off > end_limit {
+            end_limit
+        } else {
+            hole_off
+        };
+        if extent_end > data_off {
+            let mut in_off = data_off;
+            let mut out_off = data_off;
+            let mut rem = (extent_end - data_off) as usize;
+            while rem > 0 {
+                let step = rem.min(64 * 1024 * 1024);
+                let n = unsafe {
+                    libc::copy_file_range(src_fd, &mut in_off, dst_fd, &mut out_off, step, 0)
+                };
+                if n > 0 {
+                    rem -= n as usize;
+                } else if n == 0 {
+                    break;
+                } else {
+                    let err = io::Error::last_os_error();
+                    if matches!(
+                        err.raw_os_error(),
+                        Some(libc::EXDEV | libc::ENOSYS | libc::EINVAL | libc::EOPNOTSUPP)
+                    ) {
+                        copy_range_chunk(src_file, dst_file, in_off, rem as libc::off_t)?;
+                        break;
+                    }
+                    return Err(err);
+                }
+            }
+        }
+        pos = extent_end;
+    }
+    Ok(())
+}
+
+fn copy_range_chunk(
+    src_file: &mut File,
+    dst_file: &mut File,
+    start: libc::off_t,
+    len: libc::off_t,
+) -> io::Result<()> {
+    src_file.seek(SeekFrom::Start(start as u64))?;
+    dst_file.seek(SeekFrom::Start(start as u64))?;
+    let mut rem = len as u64;
+    let mut buf = vec![0u8; 256 * 1024];
+    while rem > 0 {
+        let step = (rem as usize).min(buf.len());
+        let n = src_file.read(&mut buf[..step])?;
+        if n == 0 {
+            break;
+        }
+        dst_file.write_all(&buf[..n])?;
+        rem -= n as u64;
+    }
+    Ok(())
 }
 
 pub struct PreparedBoot {
