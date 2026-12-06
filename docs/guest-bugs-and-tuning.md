@@ -153,6 +153,51 @@ All measurements below were taken after the Firefox zero-copy patch:
 
 ---
 
+## Part 3 — Host Power & KVM `halt_poll_ns` Tuning (NVIDIA GB10)
+
+### 1. GB10 CPPC Governor & `EPP` (`cppc_cpufreq`)
+
+- **Host CPU complex (`7.0.0-1025-nvidia`):** 20 asymmetric cores on `cppc_cpufreq` (`acpi_idle` with `LPI-0` `CoreIdle-WFI` and `LPI-1` `CoreIdle-OFF`):
+  - **10 × Cortex-A725:** `cpu0–4` and `cpu10–14`, `338 – 2,808 MHz` (`nominal_perf = 108`, `lowest_perf = 13`)
+  - **10 × Cortex-X925:** `cpu5–9` and `cpu15–19`, `1,378 – 3,900 MHz` (`nominal_perf = 150`, `lowest_perf = 53`)
+- **Stock lock at max clock:** `CONFIG_CPU_FREQ_DEFAULT_GOV_PERFORMANCE=y` plus `/usr/lib/systemd/system/nv-cpu-governor.service` sets `scaling_governor=performance`, `auto_select=1`, and `energy_performance_preference_val=0` on all 20 policies, holding delivered clocks near max (`~2,777 MHz` on A725 and `~3,900 MHz` on X925).
+- **`EPP=0` ignores `schedutil`:** Switching to `schedutil` while leaving `EPP=0` lowered Linux's requested `scaling_cur_freq` (`338 MHz` / `1,601 MHz`), yet CPPC firmware with `auto_select=1` still delivered `2,780 MHz` (A725) and `3,891 MHz` (X925).
+- **`EPP=1` is the sweet spot:** Raising `energy_performance_preference_val` from `0` to `1` allows CPPC firmware to clock down at low utilization (`447–473 MHz` A725 / `2,009–2,018 MHz` X925, cooling `thermal_zone0..6` avg from `55.7–56.3 °C` down to `52.0–52.2 °C` and GPU temp `53 -> 50 °C` while keeping `crosvm` at `152–153%`). Higher EPP (`64`, `128`) or `auto_select=0` (direct `schedutil`: `415 / 1,460 MHz`, boost up to `2,845 / 3,948 MHz`) only cools `~0.2–0.6 °C` further while clamping X925 lower under bursty VM load (`crosvm` `165–197%`).
+- **Telemetry limits:** Linux exposes no CPU or total-system wattmeter on GB10 (`/sys/class/powercap` is empty; `hwmon` exposes temperatures only; `nvidia-smi` reports GPU power draw at `~17.6–18.5 W` in `P0`, while `Module Power Readings` and `GPU Memory Power Readings` report `N/A`). Use `acpi_cppc/feedback_ctrs` delivered MHz, `cpuidle` `LPI-1` residency, and `thermal_zone0..6` as proxies (or an external wall/PD meter for total watts).
+
+Persisted via `/etc/systemd/system/nv-cpu-governor.service.d/override.conf` (`Type=oneshot` is needed so multiple `ExecStart=` lines override the vendor `Type=idle` unit):
+
+```ini
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=
+ExecStart=/usr/bin/cpupower frequency-set -g schedutil
+ExecStart=/bin/sh -c 'for f in /sys/devices/system/cpu/cpufreq/policy*/auto_select /sys/devices/system/cpu/cpufreq/policy*/energy_performance_preference_val; do [ -w "$f" ] && echo 1 > "$f"; done'
+```
+
+### 2. Host KVM `halt_poll_ns` (`500000` → `0`)
+
+When a guest vCPU drains its pending work/interrupts and executes `WFI`, KVM's `kvm_vcpu_block()` busy-polls for up to `halt_poll_ns` nanoseconds in host kernel mode (`%sys`) before sleeping. Under `schedutil`, `auto_select=1`, `EPP=1` with 1080p60 Bilibili playback active in `debian-gnome`:
+
+| `halt_poll_ns` | `crosvm` `%sys` / `%guest` / tot | A725 / X925 deliv MHz | `tz0..6` avg | `virtio6-ctrl` / `virtsnd-tx` | `100 µs` wake p50 / p95 | `5 ms` wake p50 / p95 |
+|---:|---:|---:|---:|---:|---:|---:|
+| `500000` | **80.60%** / 74.60% / 157.00% | 435 / 1,923 | 52.30 °C | 538.3 / 93.7 | +55.3 / +77.2 µs | +92.8 / +288.9 µs |
+| `200000` | **24.40%** / 93.00% / 121.00% | 464 / 1,560 | 51.69 °C | 603.1 / 93.4 | +59.6 / +214.6 µs | +102.8 / +355.9 µs |
+| `100000` | **17.60%** / 94.00% / 114.80% | 449 / 1,476 | 51.53 °C | 529.9 / 93.4 | +64.2 / +228.2 µs | +109.1 / +362.2 µs |
+| `50000` | **15.00%** / 98.60% / 116.80% | 440 / 1,501 | 51.56 °C | 601.5 / 93.4 | +67.4 / +101.4 µs | +103.2 / +423.1 µs |
+| `0` | **12.40%** / 90.20% / 107.00% | 443 / 1,470 | 51.46 °C | 621.9 / 94.4 | +69.1 / +123.3 µs | +102.8 / +408.9 µs |
+| `0` (+15s) | **11.40%** / 100.80% / 115.80% | 436 / 1,513 | **51.16 °C** *(min 49.8)* | 634.3 / — | — | — |
+
+- **Trade-off:** Active interrupt bursts are already drained back-to-back via vGICv3 ITS LPIs before the vCPU ever executes `WFI`. `halt_poll_ns = 0` avoids `500 µs` spin misses on millisecond-scale desktop/media idle gaps (cutting `crosvm` `%sys` nearly 7× and allowing X925 to settle down to `~1.47–1.51 GHz`), at a cost of only `~14 µs` median (`~46 µs` p95) on `100 µs` timer wakeups. If running QD=1 synchronous NVMe I/O or sub-`100 µs` RPC/futex ping-pong workloads in the VM, `50000` (`50 µs`) keeps short-wake polling while still eliminating most of the `500000` spin cost.
+- **Persistence:** Because `CONFIG_KVM=y` is built-in on `7.0.0-1025-nvidia` (not a loadable module), `/etc/modprobe.d/` does not apply; persisted via `/etc/tmpfiles.d/kvm-halt-poll.conf`:
+
+```text
+w /sys/module/kvm/parameters/halt_poll_ns - - - - 0
+```
+
+---
+
 ### Verification Commands
 
 Inside the guest:
@@ -180,6 +225,9 @@ done | sort -n
 On the host:
 
 ```sh
+sort -u /sys/devices/system/cpu/cpufreq/policy*/scaling_governor
+sort -u /sys/devices/system/cpu/cpufreq/policy*/auto_select
+sort -u /sys/devices/system/cpu/cpufreq/policy*/energy_performance_preference_val
 cat /sys/module/kvm/parameters/halt_poll_ns
 pidstat -u -t -p "$(pgrep -x crosvm)" 3 1
 ```
