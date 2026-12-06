@@ -2371,6 +2371,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bytes",
+ "clap",
  "cuda-scanout",
  "ironrdp-core",
  "ironrdp-displaycontrol",
@@ -2386,27 +2387,13 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
- "vvv-desktop",
- "vvv-nvenc-driver",
- "vvv-session",
- "yuv",
-]
-
-[[package]]
-name = "vvv-rdp-streamer"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "cuda-scanout",
- "tokio",
- "tracing",
  "tracing-subscriber",
  "vvv-bridge-client",
  "vvv-bridge-proto",
  "vvv-desktop",
- "vvv-rdp",
+ "vvv-nvenc-driver",
  "vvv-session",
+ "yuv",
 ]
 
 [[package]]

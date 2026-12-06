@@ -10,5 +10,5 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 cargo build --locked -p vvv
 cargo build --locked --release -p vvv-bridge
 cargo build --locked --release -p vvv-vnc
-cargo build --locked --release -p vvv-rdp-streamer
+cargo build --locked --release -p vvv-rdp
 cargo build --locked --release -p vvv-xnu-presenter

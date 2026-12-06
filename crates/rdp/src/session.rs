@@ -363,7 +363,6 @@ pub(crate) struct Display {
     pub(crate) cursor: Cursor,
     pub(crate) session: Session,
     pub(crate) gfx: Graphics,
-    pub(crate) display_suppressed: Arc<OnceLock<watch::Receiver<bool>>>,
     pub(crate) size: Arc<Mutex<DesktopSize>>,
     pub(crate) initial: bool,
     pub(crate) managed: bool,
@@ -631,15 +630,11 @@ impl DisplayHandler for Display {
         self.size().await
     }
 
-    async fn updates(&mut self) -> rdp_server::Result<Self::Updates> {
+    async fn updates(&mut self, ctx: &rdp_server::SessionContext) -> rdp_server::Result<Self::Updates> {
         self.session.activate();
         let mut frames = self.frames.clone();
         let mut cursor = self.cursor.clone();
-        let display_suppressed = self
-            .display_suppressed
-            .get()
-            .cloned()
-            .unwrap_or_else(|| watch::channel(false).1);
+        let display_suppressed = ctx.display_suppressed.clone();
         frames.mark_changed();
         cursor.mark_changed();
         Ok(Updates {

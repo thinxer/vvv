@@ -5,9 +5,7 @@ use ironrdp_pdu::gcc::ChannelName;
 use ironrdp_pdu::input::fast_path::{FastPathInput, FastPathInputEvent};
 use ironrdp_pdu::input::{InputEvent, InputEventPdu};
 use ironrdp_pdu::mcs::{self, McsMessage};
-use ironrdp_pdu::rdp::capability_sets::{
-    CapabilitySet, CmdFlags, GeneralExtraFlags, LargePointerSupportFlags,
-};
+use ironrdp_pdu::rdp::capability_sets::{CapabilitySet, CmdFlags, GeneralExtraFlags};
 use ironrdp_pdu::rdp::headers::{ShareControlHeader, ShareControlPdu, ShareDataPdu};
 use ironrdp_pdu::x224::X224;
 use ironrdp_svc::{ChannelFlags, StaticChannelSet, SvcMessage, SvcServerProcessor, server_encode_svc_messages};
@@ -81,10 +79,9 @@ pub(crate) enum OutboundEvent {
         messages: Vec<SvcMessage>,
         on_written: Option<CompletionGuard>,
     },
-    Disconnect,
 }
 
-/// Clonable handle for sending unsolicited SVC/DVC messages or terminating a connection.
+/// Clonable handle for sending unsolicited SVC/DVC messages.
 #[derive(Clone)]
 pub struct ChannelSender {
     pub(crate) tx: mpsc::UnboundedSender<OutboundEvent>,
@@ -114,15 +111,6 @@ impl ChannelSender {
             .map_err(|_| Error::protocol("RDP connection closed"))
     }
 
-    /// Frame and send DVC messages for a specific opened `DRDYNVC` channel ID.
-    pub fn send_dvc(&self, dvc_channel_id: u32, messages: Vec<DvcMessage>) -> Result<()> {
-        if messages.is_empty() {
-            return Ok(());
-        }
-        let svc_messages = encode_dvc_messages(dvc_channel_id, messages, ChannelFlags::SHOW_PROTOCOL)?;
-        self.send_svc_inner(DrdynvcServer::NAME, svc_messages, None)
-    }
-
     /// Frame and send DVC messages, invoking `on_written` once the bytes are written to the
     /// transport (or immediately if the send fails or the connection closes).
     pub fn send_dvc_with_callback(
@@ -137,13 +125,6 @@ impl ChannelSender {
         }
         let svc_messages = encode_dvc_messages(dvc_channel_id, messages, ChannelFlags::SHOW_PROTOCOL)?;
         self.send_svc_inner(DrdynvcServer::NAME, svc_messages, Some(guard))
-    }
-
-    /// Close the active RDP connection cleanly.
-    pub fn disconnect(&self) -> Result<()> {
-        self.tx
-            .send(OutboundEvent::Disconnect)
-            .map_err(|_| Error::protocol("RDP connection closed"))
     }
 }
 
@@ -195,14 +176,12 @@ where
     let initial_size = display.size().await;
     let (display_suppressed_tx, display_suppressed_rx) = watch::channel(false);
     let (tx, mut rx) = mpsc::unbounded_channel();
+    let session_ctx = SessionContext {
+        channels: ChannelSender { tx },
+        display_suppressed: display_suppressed_rx,
+    };
     let mut registry = ChannelRegistry::new();
-    register_channels(
-        &mut registry,
-        SessionContext {
-            channels: ChannelSender { tx },
-            display_suppressed: display_suppressed_rx,
-        },
-    );
+    register_channels(&mut registry, session_ctx.clone());
 
     let mut acceptor = Acceptor::new(
         initial_size,
@@ -276,9 +255,8 @@ where
             config.max_request_size,
             caps.color_pointer_cache_size,
             caps.pointer_cache_size,
-            caps.large_pointer_flags,
         );
-        let mut updates = display.updates().await?;
+        let mut updates = display.updates(&session_ctx).await?;
         let (mut reader, mut writer) = framed.into_split();
         let mut fastpath_buf = vec![0u8; 4096];
 
@@ -335,30 +313,19 @@ where
                     while let Ok(ev) = rx.try_recv() {
                         batch.push(ev);
                     }
-                    let mut disconnected = false;
                     for ev in batch {
-                        match ev {
-                            OutboundEvent::Disconnect => {
-                                disconnected = true;
-                                break;
-                            }
-                            OutboundEvent::Svc {
-                                channel_name,
-                                messages,
-                                on_written,
-                            } => {
-                                if let Some(channel_id) = session.static_channels.get_channel_id_by_channel_name(&channel_name) {
-                                    let wire = server_encode_svc_messages(messages, channel_id, session.user_channel_id)?;
-                                    writer.write_all(&wire).await?;
-                                } else {
-                                    warn!(?channel_name, "Ignoring message for unattached static channel");
-                                }
-                                drop(on_written);
-                            }
+                        let OutboundEvent::Svc {
+                            channel_name,
+                            messages,
+                            on_written,
+                        } = ev;
+                        if let Some(channel_id) = session.static_channels.get_channel_id_by_channel_name(&channel_name) {
+                            let wire = server_encode_svc_messages(messages, channel_id, session.user_channel_id)?;
+                            writer.write_all(&wire).await?;
+                        } else {
+                            warn!(?channel_name, "Ignoring message for unattached static channel");
                         }
-                    }
-                    if disconnected {
-                        break LoopExit::Disconnect;
+                        drop(on_written);
                     }
                 }
             }
@@ -377,16 +344,16 @@ where
     }
 }
 
-async fn drive_until_tls<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+async fn drive_acceptor<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
     framed: &mut FramedStream<S>,
     acceptor: &mut Acceptor,
-) -> Result<()> {
-    let mut pending: Option<Vec<u8>> = None;
+) -> Result<Option<AcceptedSession>> {
+    let mut pending: Option<bytes::BytesMut> = None;
     loop {
         match acceptor.step(pending.as_deref())? {
             StepOutcome::NeedInput => {
                 let (_action, bytes) = framed.read_pdu().await?;
-                pending = Some(bytes.to_vec());
+                pending = Some(bytes);
             }
             StepOutcome::Write(bytes) => {
                 framed.write_all(&bytes).await?;
@@ -396,9 +363,19 @@ async fn drive_until_tls<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin
                 let _ = framed.write_all(&write).await;
                 return Err(Error::protocol(reason));
             }
-            StepOutcome::UpgradeTls => return Ok(()),
-            StepOutcome::Accepted(_) => return Err(Error::protocol("accepted before TLS upgrade")),
+            StepOutcome::UpgradeTls => return Ok(None),
+            StepOutcome::Accepted(session) => return Ok(Some(session)),
         }
+    }
+}
+
+async fn drive_until_tls<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin>(
+    framed: &mut FramedStream<S>,
+    acceptor: &mut Acceptor,
+) -> Result<()> {
+    match drive_acceptor(framed, acceptor).await? {
+        None => Ok(()),
+        Some(_) => Err(Error::protocol("accepted before TLS upgrade")),
     }
 }
 
@@ -406,26 +383,9 @@ async fn drive_until_accepted<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + 
     framed: &mut FramedStream<S>,
     acceptor: &mut Acceptor,
 ) -> Result<AcceptedSession> {
-    let mut pending: Option<Vec<u8>> = None;
-    loop {
-        match acceptor.step(pending.as_deref())? {
-            StepOutcome::NeedInput => {
-                let (_action, bytes) = framed.read_pdu().await?;
-                pending = Some(bytes.to_vec());
-            }
-            StepOutcome::Write(bytes) => {
-                framed.write_all(&bytes).await?;
-                pending = None;
-            }
-            StepOutcome::Reject { write, reason } => {
-                let _ = framed.write_all(&write).await;
-                return Err(Error::protocol(reason));
-            }
-            StepOutcome::UpgradeTls => {
-                return Err(Error::protocol("unexpected secondary TLS upgrade"));
-            }
-            StepOutcome::Accepted(session) => return Ok(session),
-        }
+    match drive_acceptor(framed, acceptor).await? {
+        Some(session) => Ok(session),
+        None => Err(Error::protocol("unexpected secondary TLS upgrade")),
     }
 }
 
@@ -433,7 +393,6 @@ struct NegotiatedCaps {
     surface_flags: CmdFlags,
     color_pointer_cache_size: u16,
     pointer_cache_size: u16,
-    large_pointer_flags: LargePointerSupportFlags,
 }
 
 async fn negotiate_client_caps<D: DisplayHandler>(
@@ -443,7 +402,6 @@ async fn negotiate_client_caps<D: DisplayHandler>(
     let mut surface_flags = CmdFlags::empty();
     let mut color_pointer_cache_size = 0u16;
     let mut pointer_cache_size = 0u16;
-    let mut large_pointer_flags = LargePointerSupportFlags::empty();
 
     for cap in caps {
         match cap {
@@ -471,7 +429,6 @@ async fn negotiate_client_caps<D: DisplayHandler>(
                 color_pointer_cache_size = p.color_pointer_cache_size;
                 pointer_cache_size = p.pointer_cache_size;
             }
-            CapabilitySet::LargePointer(lp) => large_pointer_flags = lp.flags,
             _ => {}
         }
     }
@@ -480,7 +437,6 @@ async fn negotiate_client_caps<D: DisplayHandler>(
         surface_flags,
         color_pointer_cache_size,
         pointer_cache_size,
-        large_pointer_flags,
     })
 }
 

@@ -4,10 +4,10 @@ use core::num::{NonZeroU16, NonZeroUsize};
 
 use bytes::Bytes;
 pub use ironrdp_graphics::image_processing::PixelFormat;
-pub use ironrdp_pdu::pointer::PointerPositionAttribute;
 
 use crate::acceptor::DesktopSize;
 use crate::error::Result;
+use crate::server::SessionContext;
 
 /// 32bpp/24bpp rectangular region sent over slow/Fast-Path bitmap output.
 #[derive(Clone)]
@@ -72,61 +72,12 @@ pub struct ColorPointer {
     pub xor_mask: Vec<u8>,
 }
 
-/// 32bpp RGBA pointer sprite up to 96x96 (or 32x32 without LargePointer).
-#[derive(Clone)]
-pub struct RgbaPointer {
-    pub cache_index: u16,
-    pub width: u16,
-    pub height: u16,
-    pub hot_x: u16,
-    pub hot_y: u16,
-    pub data: Vec<u8>,
-}
-
-impl fmt::Debug for RgbaPointer {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RgbaPointer")
-            .field("width", &self.width)
-            .field("height", &self.height)
-            .field("hot_x", &self.hot_x)
-            .field("hot_y", &self.hot_y)
-            .field("data_len", &self.data.len())
-            .finish()
-    }
-}
-
-/// 32bpp RGBA pointer sprite up to 384x384.
-#[derive(Clone)]
-pub struct LargePointer {
-    pub cache_index: u16,
-    pub width: u16,
-    pub height: u16,
-    pub hot_x: u16,
-    pub hot_y: u16,
-    pub data: Vec<u8>,
-}
-
-impl fmt::Debug for LargePointer {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("LargePointer")
-            .field("width", &self.width)
-            .field("height", &self.height)
-            .field("hot_x", &self.hot_x)
-            .field("hot_y", &self.hot_y)
-            .field("data_len", &self.data.len())
-            .finish()
-    }
-}
-
 /// Outbound desktop or pointer update yielded by [`DisplayUpdates`].
 #[derive(Debug, Clone)]
 pub enum DisplayUpdate {
     Resize(DesktopSize),
     Bitmap(BitmapUpdate),
-    PointerPosition(PointerPositionAttribute),
     ColorPointer(ColorPointer),
-    RgbaPointer(RgbaPointer),
-    LargePointer(LargePointer),
     HidePointer,
     DefaultPointer,
     CachedPointer(u16),
@@ -150,5 +101,5 @@ pub trait DisplayHandler: Send {
         self.size()
     }
 
-    fn updates(&mut self) -> impl Future<Output = Result<Self::Updates>> + Send;
+    fn updates(&mut self, ctx: &SessionContext) -> impl Future<Output = Result<Self::Updates>> + Send;
 }

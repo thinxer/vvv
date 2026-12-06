@@ -10,18 +10,13 @@ use ironrdp_graphics::rdp6::{
 use ironrdp_pdu::bitmap::{self, BitmapData, BitmapUpdateData, Compression};
 use ironrdp_pdu::fast_path::{EncryptionFlags, FastPathHeader, FastPathUpdatePdu, Fragmentation, UpdateCode};
 use ironrdp_pdu::geometry::{ExclusiveRectangle, InclusiveRectangle};
-use ironrdp_pdu::pointer::{
-    CachedPointerAttribute, ColorPointerAttribute, LargePointerAttribute, Point16, PointerAttribute,
-    PointerPositionAttribute,
-};
-use ironrdp_pdu::rdp::capability_sets::{CmdFlags, LargePointerSupportFlags};
+use ironrdp_pdu::pointer::{CachedPointerAttribute, ColorPointerAttribute, Point16};
+use ironrdp_pdu::rdp::capability_sets::CmdFlags;
 use ironrdp_pdu::surface_commands::{ExtendedBitmapDataPdu, SurfaceBitsPdu, SurfaceCommand};
-use tracing::{debug, warn};
+use tracing::debug;
 
 use crate::acceptor::DesktopSize;
-use crate::display::{
-    BitmapUpdate, ColorPointer, DisplayUpdate, LargePointer, PixelFormat, RgbaPointer,
-};
+use crate::display::{BitmapUpdate, ColorPointer, DisplayUpdate, PixelFormat};
 use crate::error::{Error, Result};
 
 const MAX_FASTPATH_UPDATE_SIZE: usize = 16_374;
@@ -104,7 +99,6 @@ impl UpdateFragmenter {
 struct CachedFramebuffer {
     width: NonZeroU16,
     height: NonZeroU16,
-    format: PixelFormat,
     data: BytesMut,
     stride: usize,
 }
@@ -114,46 +108,8 @@ impl CachedFramebuffer {
         Self {
             width: bitmap.width,
             height: bitmap.height,
-            format: bitmap.format,
             data: BytesMut::from(bitmap.data.as_ref()),
             stride: bitmap.stride.get(),
-        }
-    }
-
-    fn apply(&mut self, bitmap: &BitmapUpdate) {
-        if self.format != bitmap.format {
-            warn!("Bitmap format mismatch in cached framebuffer");
-            return;
-        }
-        let bpp = usize::from(self.format.bytes_per_pixel());
-        let x = usize::from(bitmap.x);
-        let y = usize::from(bitmap.y);
-        let width = usize::from(bitmap.width.get());
-        let height = usize::from(bitmap.height.get());
-        let start = y * self.stride + x * bpp;
-        let end = start + (height - 1) * self.stride + width * bpp;
-        let dst = &mut self.data[start..end];
-        for row in 0..height {
-            let s0 = row * bitmap.stride.get();
-            let d0 = row * self.stride;
-            dst[d0..d0 + width * bpp].copy_from_slice(&bitmap.data[s0..s0 + width * bpp]);
-        }
-    }
-
-    fn apply_diffs(&mut self, bitmap: &BitmapUpdate, diffs: &[Rect]) {
-        for rect in diffs {
-            let (Some(x), Some(y)) = (u16::try_from(rect.x).ok(), u16::try_from(rect.y).ok()) else {
-                continue;
-            };
-            let Some(w) = u16::try_from(rect.width).ok().and_then(NonZeroU16::new) else {
-                continue;
-            };
-            let Some(h) = u16::try_from(rect.height).ok().and_then(NonZeroU16::new) else {
-                continue;
-            };
-            if let Some(sub) = bitmap.sub(x, y, w, h) {
-                self.apply(&sub);
-            }
         }
     }
 }
@@ -166,7 +122,6 @@ pub(crate) struct UpdateEncoder {
     max_request_size: usize,
     color_pointer_cache_size: u16,
     pointer_cache_size: u16,
-    large_pointer_flags: LargePointerSupportFlags,
     rle_scratch: Vec<u8>,
 }
 
@@ -177,7 +132,6 @@ impl UpdateEncoder {
         max_request_size: u32,
         color_pointer_cache_size: u16,
         pointer_cache_size: u16,
-        large_pointer_flags: LargePointerSupportFlags,
     ) -> Self {
         Self {
             desktop_size,
@@ -186,7 +140,6 @@ impl UpdateEncoder {
             max_request_size: usize::try_from(max_request_size).unwrap_or(usize::MAX),
             color_pointer_cache_size,
             pointer_cache_size,
-            large_pointer_flags,
             rle_scratch: Vec::new(),
         }
     }
@@ -227,34 +180,11 @@ impl UpdateEncoder {
                     && bitmap.height.get() == ds.height
                 {
                     self.framebuffer = Some(CachedFramebuffer::from_full(&bitmap));
-                } else if let Some(fb) = self.framebuffer.as_mut() {
-                    fb.apply_diffs(&bitmap, &diffs);
                 }
             }
-            DisplayUpdate::PointerPosition(pos) => out.push(encode_pointer_position(pos)?),
             DisplayUpdate::ColorPointer(ptr) => {
-                if self.color_pointer_cache_size > 0
-                    && self.color_or_new_pointer_size_ok(ptr.width, ptr.height)
-                {
+                if self.color_pointer_cache_size > 0 && ptr.width <= 32 && ptr.height <= 32 {
                     out.push(encode_color_pointer(ptr)?);
-                }
-            }
-            DisplayUpdate::RgbaPointer(ptr) => {
-                if self.pointer_cache_size > 0
-                    && self.color_or_new_pointer_size_ok(ptr.width, ptr.height)
-                {
-                    out.push(encode_rgba_pointer(ptr)?);
-                }
-            }
-            DisplayUpdate::LargePointer(ptr) => {
-                if self.pointer_cache_size > 0
-                    && self
-                        .large_pointer_flags
-                        .contains(LargePointerSupportFlags::UP_TO_384X384_PIXELS)
-                    && ptr.width <= 384
-                    && ptr.height <= 384
-                {
-                    out.push(encode_large_pointer(ptr)?);
                 }
             }
             DisplayUpdate::CachedPointer(idx) => {
@@ -271,18 +201,6 @@ impl UpdateEncoder {
             DisplayUpdate::Resize(_) => {}
         }
         Ok(out)
-    }
-
-    fn color_or_new_pointer_size_ok(&self, width: u16, height: u16) -> bool {
-        let max = if self
-            .large_pointer_flags
-            .contains(LargePointerSupportFlags::UP_TO_96X96_PIXELS)
-        {
-            96
-        } else {
-            32
-        };
-        width <= max && height <= max
     }
 
     fn bitmap_diffs(&self, bitmap: &BitmapUpdate) -> Vec<Rect> {
@@ -509,43 +427,6 @@ where
     }
 }
 
-fn encode_rgba_pointer(ptr: RgbaPointer) -> Result<UpdateFragmenter> {
-    let pdu = PointerAttribute {
-        xor_bpp: 32,
-        color_pointer: ColorPointerAttribute {
-            cache_index: ptr.cache_index,
-            hot_spot: Point16 {
-                x: ptr.hot_x,
-                y: ptr.hot_y,
-            },
-            width: ptr.width,
-            height: ptr.height,
-            xor_mask: &ptr.data,
-            and_mask: &[],
-        },
-    };
-    Ok(UpdateFragmenter::new(UpdateCode::NewPointer, encode_vec(&pdu)?))
-}
-
-fn encode_large_pointer(ptr: LargePointer) -> Result<UpdateFragmenter> {
-    let pdu = LargePointerAttribute {
-        xor_bpp: 32,
-        cache_index: ptr.cache_index,
-        hot_spot: Point16 {
-            x: ptr.hot_x,
-            y: ptr.hot_y,
-        },
-        width: ptr.width,
-        height: ptr.height,
-        xor_mask: &ptr.data,
-        and_mask: &[],
-    };
-    Ok(UpdateFragmenter::new(
-        UpdateCode::LargePointer,
-        encode_vec(&pdu)?,
-    ))
-}
-
 fn encode_color_pointer(ptr: ColorPointer) -> Result<UpdateFragmenter> {
     let pdu = ColorPointerAttribute {
         cache_index: ptr.cache_index,
@@ -569,12 +450,5 @@ fn encode_cached_pointer(cache_index: u16) -> Result<UpdateFragmenter> {
     Ok(UpdateFragmenter::new(
         UpdateCode::CachedPointer,
         encode_vec(&pdu)?,
-    ))
-}
-
-fn encode_pointer_position(pos: PointerPositionAttribute) -> Result<UpdateFragmenter> {
-    Ok(UpdateFragmenter::new(
-        UpdateCode::PositionPointer,
-        encode_vec(&pos)?,
     ))
 }

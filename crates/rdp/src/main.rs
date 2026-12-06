@@ -1,6 +1,6 @@
 use anyhow::Result;
 use clap::Parser;
-use vvv_rdp_streamer::RdpConfig;
+use vvv_rdp::RdpConfig;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -14,5 +14,5 @@ async fn main() -> Result<()> {
     let shutdown = async {
         tokio::select! { _ = tokio::signal::ctrl_c() => (), _ = term.recv() => () }
     };
-    vvv_rdp_streamer::serve(config, shutdown).await
+    vvv_rdp::serve(config, shutdown).await
 }

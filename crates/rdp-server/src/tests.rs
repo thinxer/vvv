@@ -21,7 +21,7 @@ use ironrdp_pdu::nego::{ConnectionConfirm, ConnectionRequest, FailureCode, Reque
 use ironrdp_pdu::rdp::ClientInfoPdu;
 use ironrdp_pdu::rdp::capability_sets::{
     Bitmap, BitmapDrawingFlags, CapabilitySet, ClientConfirmActive, CmdFlags, DemandActive,
-    General, GeneralExtraFlags, LargePointerSupportFlags,
+    General, GeneralExtraFlags,
 };
 use ironrdp_pdu::rdp::client_info::{
     AddressFamily, ClientInfo, ClientInfoFlags, CompressionType, Credentials, ExtendedClientInfo,
@@ -642,7 +642,7 @@ fn channel_registry_attaches_static_and_dynamic_channels_and_senders() {
         )
         .unwrap();
     sender
-        .send_dvc(1, vec![Box::new(RawBytes(b"dvc-push".to_vec()))])
+        .send_dvc_with_callback(1, vec![Box::new(RawBytes(b"dvc-push".to_vec()))], || {})
         .unwrap();
     assert!(rx.try_recv().is_ok());
     assert!(rx.try_recv().is_ok());
@@ -793,7 +793,6 @@ fn encoder_handles_subrect_for_surface_bits_and_rle() {
             DEFAULT_MAX_REQUEST_SIZE,
             0,
             0,
-            LargePointerSupportFlags::empty(),
         );
         let frags_single = encoder
             .encode_update(DisplayUpdate::Bitmap(sub_single.clone()))

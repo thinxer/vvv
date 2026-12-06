@@ -1,210 +1,844 @@
-//! Standalone RDP streamer/server connected directly to `vvv-bridge`.
-use anyhow::Result;
-use clap::Parser;
-use cuda_scanout::buffer::DmabufBuffer;
+//! Multi-viewer RDP listener over `rdp-server`, EGFX (NVENC H.264 + ClearCodec), and Display Control.
+pub mod input;
+mod avc444;
+mod bitrate;
+mod cursor;
+mod gfx;
+mod h264;
+mod nvenc;
+mod rdpsnd;
+mod session;
+mod streamer;
+mod tls;
+
+pub use streamer::{DEFAULT_RDP_LISTEN, RdpConfig, serve};
+
+use anyhow::{Context, Result};
+use bytes::Bytes;
+use gfx::Graphics;
+pub use h264::Encoder;
+use ironrdp_displaycontrol::server::DisplayControlServer;
+use rdp_server::{BitmapUpdate, DesktopSize, DisplayUpdate, PixelFormat, ServerConfig, serve_connection};
+use session::{Cursor, Display, DisplayControl, Frame, Frames, Session};
+pub(crate) use session::SubmitFrame;
+pub use session::{EventHandler, RdpEvent};
 use std::{
-    net::{Ipv4Addr, SocketAddr, SocketAddrV4},
-    path::PathBuf,
-    sync::{Arc, Mutex},
-    time::Instant,
+    net::SocketAddr,
+    num::{NonZeroU16, NonZeroUsize},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, AtomicU64, Ordering},
+    },
 };
-use vvv_bridge_client::{
-    Capture, DesktopOutput, GuestDisplay, Screen, VirtioInput, start_view_updates,
+use tokio::{
+    net::TcpListener,
+    sync::{oneshot, watch},
 };
-use vvv_bridge_proto::{InputDevice as BridgeInputDevice, InputSender, VirtioInputEvent};
+use tokio_rustls::TlsAcceptor;
 use vvv_desktop::CursorImage;
-use vvv_rdp::{
-    Encoder, RdpEvent, Receiver,
-    input::{Input, InputDevice as RdpInputDevice},
-};
 use vvv_session::ViewerSeat;
 
-pub const DEFAULT_RDP_LISTEN: SocketAddr =
-    SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 3389));
-
-#[derive(Clone, Debug, Parser)]
-pub struct RdpConfig {
-    /// Unix socket (`streamer.sock`) hosted by `vvv-bridge`.
-    #[arg(long)]
-    pub socket: PathBuf,
-    /// Use CPU-copied SHM scanouts via `vvv-bridge` instead of zero-copy GPU DMA-BUF capture.
-    #[arg(long)]
-    pub shm: bool,
-    /// Force ClearCodec software encoding even when GPU DMA-BUFs are active.
-    #[arg(long)]
-    pub software: bool,
-    /// Maximum guest refresh rate in Hz negotiated with viewers.
-    #[arg(long, default_value_t = vvv_desktop::MAX_REFRESH_HZ, value_parser = clap::value_parser!(u32).range(24..=120))]
-    pub max_fps: u32,
-    /// Enable experimental two-picture RDP AVC444/AVC444v2.
-    #[arg(long)]
-    pub rdp_444: bool,
-    #[arg(long, default_value_t = DEFAULT_RDP_LISTEN)]
-    pub listen: SocketAddr,
+pub struct Receiver {
+    frames: watch::Sender<Option<Frame>>,
+    next_seq: AtomicU64,
+    cursor: watch::Sender<DisplayUpdate>,
+    refresh_hz: Arc<AtomicU32>,
+    audio: vvv_desktop::AudioHub,
+    stop: Option<oneshot::Sender<()>>,
+    task: Option<tokio::task::JoinHandle<()>>,
+    completion: watch::Receiver<Option<Result<(), String>>>,
 }
 
-impl RdpConfig {
-    pub fn new(socket: PathBuf) -> Self {
-        Self {
-            socket,
-            shm: false,
-            software: false,
-            max_fps: vvv_desktop::MAX_REFRESH_HZ,
-            rdp_444: false,
-            listen: DEFAULT_RDP_LISTEN,
+async fn serve_peer<S>(
+    stream: S,
+    server_config: Arc<ServerConfig>,
+    frame_rx: Frames,
+    cursor_rx: Cursor,
+    handler: EventHandler,
+    managed: bool,
+    encoder: Encoder,
+    refresh_hz: Arc<AtomicU32>,
+    audio: vvv_desktop::AudioHub,
+    seat: Option<Arc<ViewerSeat>>,
+    peer_label: impl std::fmt::Display,
+) where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    tracing::info!("IronRDP peer {peer_label} connected");
+    let session = Session::new(seat, handler);
+    struct Retire(Session);
+    impl Drop for Retire {
+        fn drop(&mut self) {
+            self.0.retire();
         }
     }
-
-    pub fn encoder(&self) -> Encoder {
-        if self.shm || self.software {
-            Encoder::ClearCodec
-        } else if self.rdp_444 {
-            Encoder::Nvenc444(vvv_desktop::DEFAULT_AVG_BITRATE)
-        } else {
-            Encoder::Nvenc(vvv_desktop::DEFAULT_AVG_BITRATE)
-        }
-    }
-}
-
-struct Device(Arc<VirtioInput>);
-
-impl RdpInputDevice for Device {
-    fn send(&mut self, events: &[(u16, u16, i32)]) {
-        let virtio_events: Vec<_> = events
-            .iter()
-            .map(|&(kind, code, value)| VirtioInputEvent::new(kind, code, value))
-            .collect();
-        if let Err(e) = self.0.report_events(&virtio_events) {
-            tracing::warn!("virtio report: {e}");
-        }
-    }
-}
-
-struct RdpOutput(Arc<Receiver>);
-
-impl DesktopOutput for RdpOutput {
-    fn publish_frame(&self, buffer: &Arc<DmabufBuffer>) {
-        self.0.shared_gpu_frame(buffer.clone());
-    }
-
-    fn publish_cursor(&self, cursor: Option<&CursorImage>) {
-        self.0.cursor(cursor);
-    }
-
-    fn publish_audio(&self, sample_rate: u32, channels: u16, pcm: &[u8]) {
-        self.0.audio_pcm(sample_rate, channels, pcm);
-    }
-
-    fn refresh_views(&self) {
-        self.0.refresh_views();
-    }
-
-    fn set_refresh_hz(&self, hz: u32) {
-        self.0.set_refresh_hz(hz);
-    }
-}
-
-pub async fn serve(
-    args: RdpConfig,
-    shutdown: impl std::future::Future<Output = ()>,
-) -> Result<()> {
-    let screen = Arc::new(Screen::default());
-    let bridge = InputSender::new();
-    let keyboard = Arc::new(VirtioInput::new(bridge.clone(), BridgeInputDevice::Keyboard));
-    let tablet = Arc::new(VirtioInput::new(bridge.clone(), BridgeInputDevice::Tablet));
-    let mouse = Arc::new(VirtioInput::new(bridge.clone(), BridgeInputDevice::Mouse));
-    let seat = Arc::new(ViewerSeat::default());
-    start_view_updates(&screen, &seat)?;
-    let (_capture, mut capture_end) = Capture::start(
-        args.socket.clone(),
-        args.shm,
-        screen.clone(),
-        bridge.clone(),
-        Some(seat.clone()),
-    )?;
-    let display = Arc::new(GuestDisplay::new(screen.clone(), bridge.clone(), args.max_fps));
-    let desktop = screen.clone();
-    let pointer_bridge = bridge;
-    let input = Mutex::new(
-        Input::from_devices(Box::new(Device(keyboard)), Box::new(Device(tablet)))
-            .with_mouse(Box::new(Device(mouse))),
-    );
-    let addr = args.listen;
-    let encoder = args.encoder();
-    let receiver = Arc::new(vvv_rdp::start_on(
-        addr,
-        Arc::new(move |event| match event {
-            RdpEvent::Resize(layout) => {
-                let (w, h) = layout.backing;
-                if (320..=7680).contains(&w) && (200..=4320).contains(&h) {
-                    let layout = layout.with_refresh_hz(display.default_rdp_refresh_hz());
-                    if let Err(e) = display.apply_layout(layout) {
-                        tracing::warn!("RDP resize: {e:#}");
-                    }
-                }
-            }
-            event => {
-                if !matches!(event, RdpEvent::Reset) {
-                    *desktop.last_input.lock().unwrap() = Some(Instant::now());
-                }
-                let mut input = input.lock().unwrap();
-                let (w, h) = desktop.size_or_configured();
-                input.size = (w.into(), h.into());
-                if let Some(pos) = *desktop.pointer_position.lock().unwrap() {
-                    input.position = pos;
-                }
-                let moved = matches!(event, RdpEvent::Move { .. } | RdpEvent::Relative { .. });
-                input.event(event);
-                if moved {
-                    desktop.set_pointer_local(input.position, &pointer_bridge);
-                }
-            }
-        }),
-        true,
+    let _retire = Retire(session.clone());
+    let size = frame_rx
+        .borrow()
+        .as_ref()
+        .map(Frame::desktop_size)
+        .unwrap_or(DesktopSize {
+            width: 1280,
+            height: 720,
+        });
+    let gfx = Graphics::new(encoder, refresh_hz);
+    let display = Display {
+        gfx: gfx.clone(),
+        frames: frame_rx.clone(),
+        cursor: cursor_rx.clone(),
+        session: session.clone(),
+        size: Arc::new(Mutex::new(size)),
+        initial: true,
+        managed,
         encoder,
-        Some(seat),
-    )?);
-    let output: Arc<dyn DesktopOutput> = Arc::new(RdpOutput(receiver.clone()));
-    screen.attach_output(output.clone())?;
-    tracing::info!(
-        listen = %addr,
-        socket = %args.socket.display(),
-        ?encoder,
-        "shared desktop RDP listener ready"
-    );
-    let res = tokio::select! {
-        _ = shutdown => Ok(()),
-        result = &mut capture_end => Err(anyhow::anyhow!("capture ended: {result:?}")),
-        result = receiver.finished() => result.and_then(|()| anyhow::bail!("RDP listener stopped unexpectedly")),
     };
-    drop(output);
-    res
+    let display_control = DisplayControl {
+        session: session.clone(),
+        encoder,
+    };
+    tokio::select! {
+        _ = async {
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            if session.seat.is_none() || session.viewer.get().is_some() {
+                std::future::pending::<()>().await;
+            }
+        } => (),
+        res = serve_connection(stream, &server_config, session.clone(), display, |registry, ctx| {
+            let snd_channels = ctx.channels.clone();
+            gfx.attach(ctx.channels);
+            registry.add_static_channel(rdpsnd::RdpsndServer::new(snd_channels, audio));
+            registry.add_dynamic_channel(gfx.dvc_bridge());
+            registry.add_dynamic_channel(DisplayControlServer::new(Box::new(display_control)));
+        }) => if let Err(error) = res {
+            tracing::warn!("IronRDP peer {peer_label}: {error:#}");
+        },
+    }
+}
+
+async fn accept_loop(
+    listener: std::net::TcpListener,
+    tls: TlsAcceptor,
+    frame_rx: Frames,
+    cursor_rx: Cursor,
+    handler: EventHandler,
+    managed: bool,
+    encoder: Encoder,
+    refresh_hz: Arc<AtomicU32>,
+    audio: vvv_desktop::AudioHub,
+    mut stopped: oneshot::Receiver<()>,
+    seat: Option<Arc<ViewerSeat>>,
+) -> Result<()> {
+    let listener = TcpListener::from_std(listener)?;
+    let mut peers = tokio::task::JoinSet::new();
+    let mut server_config = ServerConfig::new(tls);
+    server_config.honor_client_desktop_size = managed.then_some(DesktopSize {
+        width: 8192,
+        height: 8192,
+    });
+    let server_config = Arc::new(server_config);
+    loop {
+        let (stream, peer) = tokio::select! {
+            _ = &mut stopped => break,
+            accepted = listener.accept() => accepted?,
+            Some(_) = peers.join_next(), if !peers.is_empty() => continue,
+        };
+        if seat.is_none() {
+            peers.abort_all();
+            while peers.join_next().await.is_some() {}
+        }
+        let (frame_rx, cursor_rx, server_config, handler, seat, refresh_hz, audio) = (
+            frame_rx.clone(),
+            cursor_rx.clone(),
+            server_config.clone(),
+            handler.clone(),
+            seat.clone(),
+            refresh_hz.clone(),
+            audio.clone(),
+        );
+        peers.spawn(async move {
+            if let Err(error) = stream.set_nodelay(true) {
+                tracing::warn!("IronRDP peer {peer}: {error}");
+                return;
+            }
+            serve_peer(
+                stream,
+                server_config,
+                frame_rx,
+                cursor_rx,
+                handler,
+                managed,
+                encoder,
+                refresh_hz,
+                audio,
+                seat,
+                peer,
+            )
+            .await;
+        });
+    }
+    peers.abort_all();
+    while peers.join_next().await.is_some() {}
+    Ok(())
+}
+
+/// Start an RDP listener on the current Tokio runtime using an ephemeral self-signed TLS certificate.
+pub fn start_on(
+    addr: SocketAddr,
+    handler: EventHandler,
+    managed: bool,
+    encoder: Encoder,
+    seat: Option<Arc<ViewerSeat>>,
+) -> Result<Receiver> {
+    let tls = tls::build_tls_acceptor()?;
+    start_on_with_tls(addr, tls, handler, managed, encoder, seat)
+}
+
+/// Start an RDP listener on the current Tokio runtime using a caller-provided [`TlsAcceptor`].
+pub fn start_on_with_tls(
+    addr: SocketAddr,
+    tls: TlsAcceptor,
+    handler: EventHandler,
+    managed: bool,
+    encoder: Encoder,
+    seat: Option<Arc<ViewerSeat>>,
+) -> Result<Receiver> {
+    let listener = std::net::TcpListener::bind(addr).context("bind RDP listener")?;
+    listener.set_nonblocking(true)?;
+    let (frames, frame_rx) = watch::channel::<Option<Frame>>(None);
+    let (cursor, cursor_rx) = watch::channel(DisplayUpdate::DefaultPointer);
+    let refresh_hz = Arc::new(AtomicU32::new(vvv_desktop::DEFAULT_REFRESH_HZ));
+    let audio = vvv_desktop::AudioHub::new();
+    let (stop, stopped) = oneshot::channel();
+    let (done, completion) = watch::channel(None);
+    let served_hz = refresh_hz.clone();
+    let served_audio = audio.clone();
+    let task = tokio::spawn(async move {
+        let result = accept_loop(
+            listener,
+            tls,
+            frame_rx,
+            cursor_rx,
+            handler,
+            managed,
+            encoder,
+            served_hz,
+            served_audio,
+            stopped,
+            seat,
+        )
+        .await;
+        let result = result.map_err(|error| {
+            tracing::warn!("IronRDP listener: {error:#}");
+            format!("{error:#}")
+        });
+        done.send_replace(Some(result));
+    });
+    Ok(Receiver {
+        frames,
+        next_seq: AtomicU64::new(1),
+        cursor,
+        refresh_hz,
+        audio,
+        stop: Some(stop),
+        task: Some(task),
+        completion,
+    })
+}
+
+impl Drop for Receiver {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+    }
+}
+
+impl Receiver {
+    /// Push a chunk of live 48 kHz stereo S16LE guest PCM audio to connected RDP viewers.
+    pub fn audio_pcm(&self, sample_rate: u32, channels: u16, pcm: &[u8]) {
+        self.audio.push_s16le(sample_rate, channels, pcm);
+    }
+
+    /// Updates the refresh-rate hint (clamped to [`MIN_REFRESH_HZ..=MAX_REFRESH_HZ`](vvv_desktop::MAX_REFRESH_HZ))
+    /// used when configuring or reconfiguring the NVENC H.264 stream.
+    pub fn set_refresh_hz(&self, hz: u32) {
+        self.refresh_hz.store(
+            hz.clamp(vvv_desktop::MIN_REFRESH_HZ, vvv_desktop::MAX_REFRESH_HZ),
+            Ordering::Release,
+        );
+    }
+
+    /// Observe listener termination, including a worker that exits before reporting.
+    /// Individual peer disconnects do not end the listener.
+    pub async fn finished(&self) -> Result<()> {
+        let mut completion = self.completion.clone();
+        let status = completion
+            .wait_for(Option::is_some)
+            .await
+            .context("RDP worker exited without reporting completion")?;
+        status.as_ref().unwrap().clone().map_err(anyhow::Error::msg)
+    }
+
+    pub fn shared_gpu_frame(&self, buffer: Arc<cuda_scanout::buffer::DmabufBuffer>) {
+        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+        self.frames.send_replace(Some(Frame::Gpu(seq, buffer)));
+    }
+
+    pub fn frame(&self, w: u32, h: u32, stride: u32, bytes: Bytes) {
+        if w == 0
+            || h == 0
+            || w > 8192
+            || h > 8192
+            || stride < w * 4
+            || bytes.len() < stride as usize * (h as usize - 1) + w as usize * 4
+        {
+            return;
+        }
+        let seq = self.next_seq.fetch_add(1, Ordering::Relaxed);
+        self.frames.send_replace(Some(Frame::Bitmap(
+            seq,
+            BitmapUpdate {
+                x: 0,
+                y: 0,
+                width: NonZeroU16::new(w as u16).unwrap(),
+                height: NonZeroU16::new(h as u16).unwrap(),
+                format: PixelFormat::BgrX32,
+                data: bytes,
+                stride: NonZeroUsize::new(stride as usize).unwrap(),
+            },
+        )));
+    }
+
+    pub fn refresh_views(&self) {
+        self.frames.send_modify(|_| {});
+    }
+
+    pub fn cursor(&self, image: Option<&CursorImage>) {
+        let next = cursor::to_display_update(image);
+        self.cursor.send_if_modified(|previous| {
+            if cursor::same_pointer(previous, &next) {
+                return false;
+            }
+            *previous = next;
+            true
+        });
+    }
 }
 
 #[cfg(test)]
-mod tests {
+mod lifecycle_tests {
     use super::*;
+    use rdp_server::{InputHandler as _, KeyboardEvent, MouseButton, MouseEvent};
+    use tokio_rustls::rustls;
+
+    fn test_receiver() -> (Receiver, watch::Receiver<DisplayUpdate>) {
+        let (frames, _) = watch::channel(None);
+        let (cursor, cursor_rx) = watch::channel(DisplayUpdate::DefaultPointer);
+        let (_, completion) = watch::channel(None);
+        let rx = Receiver {
+            frames,
+            next_seq: AtomicU64::new(1),
+            cursor,
+            refresh_hz: Arc::new(AtomicU32::new(vvv_desktop::DEFAULT_REFRESH_HZ)),
+            audio: vvv_desktop::AudioHub::new(),
+            stop: None,
+            task: None,
+            completion,
+        };
+        (rx, cursor_rx)
+    }
+
+    #[tokio::test]
+    async fn reports_worker_failure_even_to_a_late_observer() {
+        let (done, completion) = watch::channel(None);
+        let mut receiver = Receiver {
+            frames: watch::channel(None).0,
+            next_seq: AtomicU64::new(1),
+            cursor: watch::channel(DisplayUpdate::DefaultPointer).0,
+            refresh_hz: Arc::new(AtomicU32::new(vvv_desktop::DEFAULT_REFRESH_HZ)),
+            audio: vvv_desktop::AudioHub::new(),
+            stop: None,
+            task: None,
+            completion,
+        };
+        done.send_replace(Some(Err("accept failed".into())));
+        drop(done);
+        assert_eq!(
+            receiver.finished().await.unwrap_err().to_string(),
+            "accept failed"
+        );
+
+        let (done, completion) = watch::channel(None);
+        receiver.completion = completion;
+        drop(done);
+        assert!(
+            receiver
+                .finished()
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("without reporting")
+        );
+    }
 
     #[test]
-    fn rdp_defaults_to_nvenc_and_falls_back_in_shm_or_software_mode() {
-        let cli = RdpConfig::try_parse_from(["vvv-rdp", "--socket", "streamer.sock"]).unwrap();
-        let sdk = RdpConfig::new("streamer.sock".into());
-        assert_eq!(cli.listen, sdk.listen);
-        assert_eq!(cli.max_fps, sdk.max_fps);
-        assert_eq!(
-            cli.encoder(),
-            Encoder::Nvenc(vvv_desktop::DEFAULT_AVG_BITRATE)
-        );
+    fn receiver_cursor_deduplicates_including_hotspot() {
+        let (receiver, mut cursor_rx) = test_receiver();
 
-        let mut rdp444 = RdpConfig::new("streamer.sock".into());
-        rdp444.rdp_444 = true;
-        assert_eq!(
-            rdp444.encoder(),
-            Encoder::Nvenc444(vvv_desktop::DEFAULT_AVG_BITRATE)
-        );
+        receiver.cursor(None);
+        assert!(matches!(
+            &*cursor_rx.borrow_and_update(),
+            DisplayUpdate::HidePointer
+        ));
 
-        let mut shm = RdpConfig::new("streamer.sock".into());
-        shm.shm = true;
-        assert_eq!(shm.encoder(), Encoder::ClearCodec);
+        let img = CursorImage {
+            serial: 1,
+            width: 32,
+            height: 32,
+            hotspot: (4, 8),
+            pixels: vec![0xff_33_22_11; 32 * 32],
+        };
+        receiver.cursor(Some(&img));
+        assert!(matches!(
+            &*cursor_rx.borrow_and_update(),
+            DisplayUpdate::ColorPointer(cp) if (cp.hot_x, cp.hot_y) == (4, 8)
+        ));
+
+        // Identical image and hotspot does not notify again.
+        assert!(!cursor_rx.has_changed().unwrap());
+        receiver.cursor(Some(&img));
+        assert!(!cursor_rx.has_changed().unwrap());
+
+        // Same pixels with a different hotspot DOES notify.
+        let mut shifted = img;
+        shifted.hotspot = (10, 8);
+        receiver.cursor(Some(&shifted));
+        assert!(cursor_rx.has_changed().unwrap());
+        assert!(matches!(
+            &*cursor_rx.borrow_and_update(),
+            DisplayUpdate::ColorPointer(cp) if (cp.hot_x, cp.hot_y) == (10, 8)
+        ));
+    }
+
+    #[test]
+    fn session_input_and_viewer_seat_gating_and_takeover() {
+        let events = Arc::new(Mutex::new(Vec::<RdpEvent>::new()));
+        let ev_log = events.clone();
+        let handler: EventHandler = Arc::new(move |e| {
+            ev_log.lock().unwrap().push(e);
+        });
+        let seat = Arc::new(ViewerSeat::default());
+
+        let mut session = Session::new(Some(seat.clone()), handler.clone());
+        // Inactive session drops input until activate().
+        session.keyboard(KeyboardEvent::Pressed {
+            code: 0x1e,
+            extended: false,
+        });
+        assert!(events.lock().unwrap().is_empty());
+
+        session.activate();
+        assert_eq!(seat.subscribe().borrow().status(), None); // 1 member -> no observer yet
+        session.keyboard(KeyboardEvent::Pressed {
+            code: 0x1c,
+            extended: true,
+        });
+        session.keyboard(KeyboardEvent::UnicodePressed(u16::from(b'x')));
+        session.mouse(MouseEvent::Button {
+            x: 20,
+            y: 20,
+            button: MouseButton::Left,
+            pressed: true,
+        });
+        assert_eq!(
+            events.lock().unwrap().as_slice(),
+            &[
+                RdpEvent::Key {
+                    code: 0x1c,
+                    extended: true,
+                    down: true,
+                },
+                RdpEvent::Unicode(u16::from(b'x')),
+                RdpEvent::Move { x: 20, y: 20 },
+                RdpEvent::Button {
+                    code: 272,
+                    down: true,
+                },
+            ]
+        );
+        events.lock().unwrap().clear();
+
+        // Second session joins as observer: normal input/buttons outside hit rect are gated.
+        let mut observer = Session::new(Some(seat.clone()), handler);
+        observer.activate();
+        observer.keyboard(KeyboardEvent::Pressed {
+            code: 0x1e,
+            extended: false,
+        });
+        observer.mouse(MouseEvent::Button {
+            x: 300,
+            y: 300,
+            button: MouseButton::Left,
+            pressed: true,
+        });
+        observer.mouse(MouseEvent::Button {
+            x: 300,
+            y: 300,
+            button: MouseButton::Left,
+            pressed: false,
+        });
+        assert!(events.lock().unwrap().is_empty());
+
+        // Clicking inside TAKE CONTROL triggers handoff (Reset on old primary), then next click goes through.
+        observer.mouse(MouseEvent::Button {
+            x: 20,
+            y: 20,
+            button: MouseButton::Left,
+            pressed: true,
+        });
+        assert!(events.lock().unwrap().contains(&RdpEvent::Reset));
+        events.lock().unwrap().clear();
+        observer.mouse(MouseEvent::Button {
+            x: 20,
+            y: 20,
+            button: MouseButton::Left,
+            pressed: false,
+        });
+        observer.keyboard(KeyboardEvent::Pressed {
+            code: 0x1e,
+            extended: false,
+        });
+        assert!(events.lock().unwrap().contains(&RdpEvent::Key {
+            code: 0x1e,
+            extended: false,
+            down: true,
+        }));
+
+        session.retire();
+        observer.retire();
+        assert!(seat.subscribe().borrow().status().is_none());
+    }
+
+    #[tokio::test]
+    async fn serve_peer_duplex_tls_handshake_and_clean_eof_retires_viewer() {
+        use ironrdp_core::{decode, encode_vec};
+        use ironrdp_pdu::find_size;
+        use ironrdp_pdu::gcc::{
+            ClientCoreData, ClientCoreOptionalData, ClientEarlyCapabilityFlags, ClientGccBlocks,
+            ClientNetworkData, ClientSecurityData, ColorDepth, ConnectionType, EncryptionMethod,
+            HighColorDepth, KeyboardType, RdpVersion, SecureAccessSequence, SupportedColorDepths,
+        };
+        use ironrdp_pdu::input::fast_path::{FastPathInput, FastPathInputEvent, KeyboardFlags};
+        use ironrdp_pdu::mcs::{
+            AttachUserConfirm, AttachUserRequest, ConnectInitial, ConnectResponse, ErectDomainPdu,
+            SendDataRequest,
+        };
+        use ironrdp_pdu::nego::{
+            ConnectionConfirm, ConnectionRequest, RequestFlags, SecurityProtocol,
+        };
+        use ironrdp_pdu::rdp::ClientInfoPdu;
+        use ironrdp_pdu::rdp::capability_sets::{
+            Bitmap, BitmapDrawingFlags, CapabilitySet, ClientConfirmActive, DemandActive, General,
+            GeneralExtraFlags,
+        };
+        use ironrdp_pdu::rdp::client_info::{
+            AddressFamily, ClientInfo, ClientInfoFlags, CompressionType, Credentials,
+            ExtendedClientInfo, ExtendedClientOptionalInfo,
+        };
+        use ironrdp_pdu::rdp::finalization_messages::{
+            ControlAction, ControlPdu, FontPdu, SynchronizePdu,
+        };
+        use ironrdp_pdu::rdp::headers::{
+            BasicSecurityHeader, BasicSecurityHeaderFlags, CompressionFlags, ShareControlHeader,
+            ShareControlPdu, ShareDataHeader, ShareDataPdu, StreamPriority,
+        };
+        use ironrdp_pdu::x224::{X224, X224Data};
+        use std::borrow::Cow;
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        async fn read_tpkt<S: tokio::io::AsyncRead + Unpin>(
+            stream: &mut S,
+            buf: &mut bytes::BytesMut,
+        ) -> bytes::BytesMut {
+            loop {
+                if let Some(info) = find_size(buf).unwrap()
+                    && buf.len() >= info.length
+                {
+                    return buf.split_to(info.length);
+                }
+                let n = stream.read_buf(buf).await.unwrap();
+                assert!(n > 0, "unexpected EOF waiting for server PDU");
+            }
+        }
+
+        fn send_data<T: ironrdp_core::Encode>(user: u16, io: u16, msg: &T) -> Vec<u8> {
+            let user_data = encode_vec(msg).unwrap();
+            encode_vec(&X224(SendDataRequest {
+                initiator_id: user,
+                channel_id: io,
+                user_data: Cow::Owned(user_data),
+            }))
+            .unwrap()
+        }
+
+        fn wrap_share_data(io: u16, pdu: ShareDataPdu) -> ShareControlHeader {
+            ShareControlHeader {
+                share_id: 0,
+                pdu_source: io,
+                share_control_pdu: ShareControlPdu::Data(ShareDataHeader {
+                    share_data_pdu: pdu,
+                    stream_priority: StreamPriority::Medium,
+                    compression_flags: CompressionFlags::empty(),
+                    compression_type: CompressionType::K8,
+                }),
+            }
+        }
+
+        let (cert, acceptor) = tls::generate_self_signed_tls().unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(cert).unwrap();
+        let client_cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls_rustcrypto::provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(client_cfg));
+
+        let (server_io, mut client_io) = tokio::io::duplex(256 * 1024);
+        let (_frame_tx, frame_rx) = watch::channel(None);
+        let (_cursor_tx, cursor_rx) = watch::channel(DisplayUpdate::DefaultPointer);
+        let events = Arc::new(Mutex::new(Vec::<RdpEvent>::new()));
+        let ev_tx = events.clone();
+        let handler: EventHandler = Arc::new(move |e| {
+            ev_tx.lock().unwrap().push(e);
+        });
+        let seat = Arc::new(ViewerSeat::default());
+        let server_cfg = Arc::new(ServerConfig::new(acceptor));
+        let peer_handle = tokio::spawn(serve_peer(
+            server_io,
+            server_cfg,
+            frame_rx,
+            cursor_rx,
+            handler,
+            false,
+            Encoder::ClearCodec,
+            Arc::new(AtomicU32::new(60)),
+            vvv_desktop::AudioHub::new(),
+            Some(seat.clone()),
+            "duplex-test",
+        ));
+
+        // 1. X.224 Connection Request / Confirm before TLS upgrade.
+        let req = encode_vec(&X224(ConnectionRequest {
+            nego_data: None,
+            flags: RequestFlags::empty(),
+            protocol: SecurityProtocol::SSL,
+            correlation_info: None,
+        }))
+        .unwrap();
+        client_io.write_all(&req).await.unwrap();
+        let mut rbuf = bytes::BytesMut::with_capacity(8192);
+        let resp = read_tpkt(&mut client_io, &mut rbuf).await;
+        assert!(matches!(
+            decode::<X224<ConnectionConfirm>>(&resp).unwrap().0,
+            ConnectionConfirm::Response { .. }
+        ));
+        assert!(rbuf.is_empty());
+
+        // 2. TLS upgrade.
+        let server_name = rustls::pki_types::ServerName::try_from("vvv-streamer").unwrap();
+        let mut tls = connector.connect(server_name, client_io).await.unwrap();
+
+        // 3. MCS ConnectInitial / ErectDomain / AttachUser (SKIP_CHANNELJOIN).
+        let gcc = ClientGccBlocks {
+            core: ClientCoreData {
+                version: RdpVersion::V5_PLUS,
+                desktop_width: 800,
+                desktop_height: 600,
+                color_depth: ColorDepth::Bpp24,
+                sec_access_sequence: SecureAccessSequence::Del,
+                keyboard_layout: 0x0409,
+                client_build: 2600,
+                client_name: "duplex".into(),
+                keyboard_type: KeyboardType::IBM_ENHANCED,
+                keyboard_subtype: 0,
+                keyboard_functional_keys_count: 12,
+                ime_file_name: String::new(),
+                optional_data: ClientCoreOptionalData {
+                    post_beta2_color_depth: Some(ColorDepth::Bpp24),
+                    client_product_id: Some(1),
+                    serial_number: Some(0),
+                    high_color_depth: Some(HighColorDepth::Bpp24),
+                    supported_color_depths: Some(SupportedColorDepths::BPP24),
+                    early_capability_flags: Some(
+                        ClientEarlyCapabilityFlags::SUPPORT_ERR_INFO_PDU
+                            | ClientEarlyCapabilityFlags::SUPPORT_MONITOR_LAYOUT_PDU
+                            | ClientEarlyCapabilityFlags::SUPPORT_SKIP_CHANNELJOIN,
+                    ),
+                    dig_product_id: Some(String::new()),
+                    connection_type: Some(ConnectionType::Lan),
+                    server_selected_protocol: Some(SecurityProtocol::SSL),
+                    desktop_physical_width: None,
+                    desktop_physical_height: None,
+                    desktop_orientation: None,
+                    desktop_scale_factor: None,
+                    device_scale_factor: None,
+                },
+            },
+            security: ClientSecurityData {
+                encryption_methods: EncryptionMethod::empty(),
+                ext_encryption_methods: 0,
+            },
+            network: Some(ClientNetworkData { channels: vec![] }),
+            cluster: None,
+            monitor: None,
+            message_channel: None,
+            multi_transport_channel: None,
+            monitor_extended: None,
+        };
+        let init = encode_vec(&X224(X224Data {
+            data: Cow::Owned(encode_vec(&ConnectInitial::with_gcc_blocks(gcc).unwrap()).unwrap()),
+        }))
+        .unwrap();
+        tls.write_all(&init).await.unwrap();
+        let conn_resp_raw = read_tpkt(&mut tls, &mut rbuf).await;
+        let conn_resp_x224 = decode::<X224<X224Data<'_>>>(&conn_resp_raw).unwrap().0;
+        let gcc_resp = decode::<ConnectResponse>(conn_resp_x224.data.as_ref())
+            .unwrap()
+            .conference_create_response
+            .into_gcc_blocks();
+        let io_ch = gcc_resp.network.io_channel;
+
+        tls.write_all(
+            &encode_vec(&X224(ErectDomainPdu {
+                sub_height: 0,
+                sub_interval: 0,
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        tls.write_all(&encode_vec(&X224(AttachUserRequest)).unwrap())
+            .await
+            .unwrap();
+        let attach_raw = read_tpkt(&mut tls, &mut rbuf).await;
+        let user_id = decode::<X224<AttachUserConfirm>>(&attach_raw)
+            .unwrap()
+            .0
+            .initiator_id;
+
+        // 4. ClientInfo -> read server License/DemandActive/MonitorLayout -> ConfirmActive + Finalization.
+        let info = ClientInfoPdu {
+            security_header: BasicSecurityHeader {
+                flags: BasicSecurityHeaderFlags::INFO_PKT,
+            },
+            client_info: ClientInfo {
+                credentials: Credentials {
+                    username: String::new(),
+                    password: String::new(),
+                    domain: None,
+                },
+                code_page: 0,
+                flags: ClientInfoFlags::UNICODE,
+                compression_type: CompressionType::K8,
+                alternate_shell: String::new(),
+                work_dir: String::new(),
+                extra_info: ExtendedClientInfo {
+                    address_family: AddressFamily::INET,
+                    address: "127.0.0.1".into(),
+                    dir: String::new(),
+                    optional_data: ExtendedClientOptionalInfo::default(),
+                },
+            },
+        };
+        tls.write_all(&send_data(user_id, io_ch, &info)).await.unwrap();
+        for _ in 0..3 {
+            let _ = read_tpkt(&mut tls, &mut rbuf).await;
+        }
+        let confirm = ShareControlHeader {
+            share_id: 0,
+            pdu_source: io_ch,
+            share_control_pdu: ShareControlPdu::ClientConfirmActive(ClientConfirmActive {
+                originator_id: 1002,
+                pdu: DemandActive {
+                    source_descriptor: String::new(),
+                    capability_sets: vec![
+                        CapabilitySet::General(General {
+                            extra_flags: GeneralExtraFlags::FASTPATH_OUTPUT_SUPPORTED,
+                            ..Default::default()
+                        }),
+                        CapabilitySet::Bitmap(Bitmap {
+                            pref_bits_per_pix: 32,
+                            desktop_width: 1280,
+                            desktop_height: 720,
+                            desktop_resize_flag: true,
+                            drawing_flags: BitmapDrawingFlags::empty(),
+                        }),
+                    ],
+                },
+            }),
+        };
+        tls.write_all(&send_data(user_id, io_ch, &confirm))
+            .await
+            .unwrap();
+        for pdu in [
+            ShareDataPdu::Synchronize(SynchronizePdu {
+                target_user_id: user_id,
+            }),
+            ShareDataPdu::Control(ControlPdu {
+                action: ControlAction::Cooperate,
+                grant_id: 0,
+                control_id: 0,
+            }),
+            ShareDataPdu::Control(ControlPdu {
+                action: ControlAction::RequestControl,
+                grant_id: 0,
+                control_id: 0,
+            }),
+            ShareDataPdu::FontList(FontPdu::default()),
+        ] {
+            tls.write_all(&send_data(user_id, io_ch, &wrap_share_data(io_ch, pdu)))
+                .await
+                .unwrap();
+        }
+        for _ in 0..4 {
+            let _ = read_tpkt(&mut tls, &mut rbuf).await;
+        }
+
+        // Send a FastPath key event and verify EventHandler receives RdpEvent::Key.
+        let fp = FastPathInput::new(vec![FastPathInputEvent::KeyboardEvent(
+            KeyboardFlags::empty(),
+            0x1e,
+        )])
+        .unwrap();
+        tls.write_all(&encode_vec(&fp).unwrap()).await.unwrap();
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                if events.lock().unwrap().contains(&RdpEvent::Key {
+                    code: 0x1e,
+                    extended: false,
+                    down: true,
+                }) {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        drop(tls);
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), peer_handle)
+            .await
+            .unwrap()
+            .unwrap();
+        // Viewer retired on exit -> seat resets old primary.
+        assert!(events.lock().unwrap().contains(&RdpEvent::Reset));
     }
 }
