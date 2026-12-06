@@ -1,9 +1,10 @@
-//! Rootless per-session VMM provisioner, `crosvm` controller, and `vvv-vnc` / `vvv-rdp` supervisor.
+//! Rootless per-session VM manager, `systemd --user` integration, and `vvv-vnc` / `vvv-rdp` supervisor.
 pub mod control;
 pub mod cpio;
 pub mod provision;
 pub mod spec;
 pub mod supervisor;
+pub mod systemd;
 
 pub use control::{
     ControlCommand, ControlReply, SessionSummary, StreamerAction, StreamerName, list_sessions,
@@ -14,3 +15,7 @@ pub use spec::{
     AutoBool, DiskSpec, NetSpec, ProfileKind, RdpSpec, SessionSpec, StreamerSelection, VncSpec,
 };
 pub use supervisor::run_supervisor;
+pub use systemd::{
+    cleanup_session_unit, disable_session_service, enable_session_service, is_linger_enabled,
+    start_session_service, stop_session, unit_name, unit_state_summary,
+};

@@ -9,4 +9,4 @@ Start the VM alongside its supervised `vvv-vnc` and `vvv-rdp` streamers:
 ./target/debug/vvv up plasma -P kde --dev-login
 ```
 
-Pass `-d` to run detached in the background (`vvv ps`, `vvv logs -f plasma`, `vvv stop plasma`), `--bind ::` (or `--vnc-listen` / `--rdp-listen`) for trusted LAN testing, `--shm` for CPU SHM capture, or `-p 2222:22` to forward SSH via `passt` (`vvv ssh plasma`).
+Pass `-d` to run as a `systemd --user` unit (`vvv@plasma.service`: `vvv ps`, `vvv logs -f plasma`, `vvv enable plasma`, `vvv stop plasma`), `--bind ::` (or `--vnc-listen` / `--rdp-listen`) for trusted LAN testing, `--shm` for CPU SHM capture, or `-p 2222:22` to forward SSH via `passt` (`vvv ssh plasma`).

@@ -8,7 +8,7 @@ The tested platform is AArch64 Linux with NVIDIA GB10 (`nvidia-drm.modeset=1` an
 
 From a fresh Linux checkout with Podman, run `tools/verify/run` to build and test. See [verification](docs/verification.md) for the GPU smoke test, CPU-only Venus CI, and host DRM prerequisites, [Venus host workarounds](docs/venus-host-workarounds.md) for NVIDIA + Venus contract details, and [guest bugs and tuning](docs/guest-bugs-and-tuning.md) for guest workarounds and CPU/IRQ tuning. Run `./build.sh` to build the `vvv` supervisor CLI, `vvv-bridge`, `vvv-vnc`, `vvv-rdp`, and `vvv-xnu-presenter`. `./build.sh` builds purely with Cargo and Rust (zero C compiler needed); `libclang` is only required when running `cargo test` ABI parity checks (`vvv-nvenc-driver` and `venus-renderer`), and the reusable Apple protocol crate builds with pure Cargo. VM launch requires a stock crosvm binary (built with `--no-default-features`; no `gpu`, `virgl_renderer`, or Wayland features are needed) and host Vulkan (`libvulkan.so.1`); `virglrenderer` (`VVV_VENUS_BACKEND=virgl`) is optional for fallback/CTS comparison. Applying the optional [crosvm RTC patch](patches/crosvm/0001-virtio-rtc-vhost-user-and-counter-offset.patch) adds `--vhost-user type=rtc` support for `vhost-user-rtc` host clock sync (`vvv` detects support automatically and falls back cleanly on stock `crosvm`).
 
-Launch a complete session (guest VM, `vvv-bridge`, `passt` network backend, `vvv-vnc`, and `vvv-rdp`) from a single command in foreground or `-d` detached mode:
+Launch a complete session (guest VM, `vvv-bridge`, `passt` network backend, `vvv-vnc`, and `vvv-rdp`) either in the foreground or via `systemd --user` (`-d`, managed as `vvv@<session>.service` with `Type=notify` and `KillMode=mixed`):
 
 ```sh
 ./target/debug/vvv up demo -P kde --dev-login -p 2222:22 -d
@@ -18,7 +18,7 @@ Launch a complete session (guest VM, `vvv-bridge`, `passt` network backend, `vvv
   --dev-login -d
 ```
 
-Inspect and manage running sessions and their supervised streamers without restarting the guest:
+Inspect and manage running sessions, boot persistence (`loginctl enable-linger`), and supervised streamers without restarting the guest:
 
 ```sh
 ./target/debug/vvv ps
@@ -27,6 +27,7 @@ Inspect and manage running sessions and their supervised streamers without resta
 ./target/debug/vvv logs -f demo vnc
 ./target/debug/vvv console -f demo
 ./target/debug/vvv ssh demo
+./target/debug/vvv enable demo
 ./target/debug/vvv stop demo
 ./target/debug/vvv rm -f demo
 ```
@@ -37,7 +38,7 @@ Inspect and manage running sessions and their supervised streamers without resta
 
 | Cargo package | Integration point |
 | --- | --- |
-| `vvv` / `vvv-vmm` (`crates/vmm`) | `SessionSpec`, pure-Rust `FICLONE` + `cpio` guest provisioner, `run_supervisor`, and `control.sock` client/server managing `crosvm`, `vvv-bridge`, `passt`, `vvv-vnc`, and `vvv-rdp`. |
+| `vvv` / `vvv-vmm` (`crates/vmm`) | `SessionSpec`, pure-Rust `FICLONE` / `copy_file_range` + `cpio` guest provisioner, `systemd --user` (`vvv@.service` + `sd_notify`) unit manager, `run_supervisor`, and `control.sock` client/server managing `crosvm`, `vvv-bridge`, `passt`, `vvv-vnc`, and `vvv-rdp`. |
 | `vvv-vnc` (`crates/vnc`) | Standalone VNC / Apple Screen Sharing binary and embeddable `serve(VncConfig, shutdown)` service connected directly to `vvv-bridge` (`streamer.sock`). |
 | `vvv-rdp-streamer` (`crates/rdp`, bin `vvv-rdp`) | Standalone RDP binary and embeddable `serve(RdpConfig, shutdown)` service connected directly to `vvv-bridge` (`streamer.sock`). |
 | `vvv-bridge-client` (`crates/bridge-client`) | Shared protocol-agnostic `streamer.sock` client, auto-reconnecting capture loop, cursor decoder, `VirtioInput`, `GuestDisplay`, and cross-process seat sync. |

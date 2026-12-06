@@ -1,27 +1,26 @@
-//! Unified rootless `vvv` VMM & streamer supervisor CLI.
+//! Unified rootless `vvv` VM session manager & streamer supervisor CLI.
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::{
     env,
-    fs::{self, File, OpenOptions},
-    io::{BufRead, BufReader, Read, Seek, SeekFrom},
+    fs::{self, File},
+    io::{Read, Seek, SeekFrom},
     net::{IpAddr, SocketAddr},
-    os::{
-        fd::{FromRawFd, OwnedFd, RawFd},
-        unix::process::CommandExt,
-    },
-    path::{Path, PathBuf},
-    process::{Command as StdCommand, Stdio},
+    os::unix::process::CommandExt,
+    path::{self, Path, PathBuf},
+    process::Command as StdCommand,
     thread,
     time::Duration,
 };
 use vvv_vmm::{
     AutoBool, ControlCommand, DiskSpec, ProfileKind, SessionSpec, StreamerAction, StreamerName,
-    StreamerSelection,
+    StreamerSelection, cleanup_session_unit,
     control::probe_locked_supervisor_pid,
-    find_workspace, list_sessions,
+    disable_session_service, enable_session_service, find_workspace, is_linger_enabled,
+    list_sessions,
     provision::{ensure_private_dir, find_vnc},
-    remove_session, run_supervisor, send_control, session_dir_for,
+    remove_session, run_supervisor, send_control, session_dir_for, start_session_service,
+    stop_session, unit_name, unit_state_summary,
 };
 
 #[derive(Parser)]
@@ -94,13 +93,25 @@ enum Commands {
         #[arg(short = 't', long, default_value_t = 25)]
         timeout: u64,
     },
-    /// Restart one or more sessions in the background using their saved `session.conf`.
+    /// Restart one or more sessions as `systemd --user` units (`vvv@<session>.service`).
     Restart {
         /// Session name(s) to restart.
         #[arg(required = true, num_args = 1..)]
         sessions: Vec<String>,
         #[arg(short = 't', long, default_value_t = 25)]
         timeout: u64,
+    },
+    /// Enable autostart at login/boot via `systemctl --user enable vvv@<session>.service`.
+    Enable {
+        /// Session name(s) to enable.
+        #[arg(required = true, num_args = 1..)]
+        sessions: Vec<String>,
+    },
+    /// Disable autostart via `systemctl --user disable vvv@<session>.service`.
+    Disable {
+        /// Session name(s) to disable.
+        #[arg(required = true, num_args = 1..)]
+        sessions: Vec<String>,
     },
     /// Remove one or more session directories (pass `-f` to stop running sessions first).
     Rm {
@@ -112,13 +123,6 @@ enum Commands {
         force: bool,
         #[arg(short = 't', long, default_value_t = 15)]
         timeout: u64,
-    },
-    #[command(hide = true, name = "__supervise")]
-    InternalSupervise {
-        #[arg(long)]
-        session: String,
-        #[arg(long)]
-        ready_fd: Option<RawFd>,
     },
 }
 
@@ -141,7 +145,7 @@ struct UpArgs {
     /// Additional block devices (`PATH` or `ro:PATH`).
     #[arg(long = "extra-disk")]
     extra_disks: Vec<String>,
-    /// Run the session supervisor detached in the background.
+    /// Start and manage the session via `systemd --user` (`vvv@<session>.service`).
     #[arg(short = 'd', long)]
     detach: bool,
     /// Which streamers `vvv` should start and supervise (`both`, `vnc`, `rdp`, or `none`).
@@ -356,15 +360,18 @@ fn build_session_spec(session_dir: &Path, args: &UpArgs) -> Result<SessionSpec> 
     let mut spec = if let Some(profile) = args.profile {
         SessionSpec::for_profile(&args.session, profile)
     } else if args.kernel.is_some() || args.disk.is_some() {
-        let kernel = args
-            .kernel
-            .clone()
-            .context("supply both --kernel and --disk for a custom guest")?;
-        let disk = args
-            .disk
-            .clone()
-            .context("supply both --kernel and --disk for a custom guest")?;
-        SessionSpec::for_custom(&args.session, kernel, disk, args.initrd.clone())
+        let kernel = path::absolute(
+            args.kernel
+                .as_ref()
+                .context("supply both --kernel and --disk for a custom guest")?,
+        )?;
+        let disk = path::absolute(
+            args.disk
+                .as_ref()
+                .context("supply both --kernel and --disk for a custom guest")?,
+        )?;
+        let initrd = args.initrd.as_ref().map(path::absolute).transpose()?;
+        SessionSpec::for_custom(&args.session, kernel, disk, initrd)
     } else if conf_path.is_file() {
         SessionSpec::load(&conf_path)?
     } else if session_dir.join("kde.img").is_file() {
@@ -381,31 +388,26 @@ fn build_session_spec(session_dir: &Path, args: &UpArgs) -> Result<SessionSpec> 
     };
 
     if let Some(initrd) = &args.initrd {
-        spec.initrd = Some(initrd.clone());
+        spec.initrd = Some(path::absolute(initrd)?);
     }
     if !args.extra_disks.is_empty() {
         spec.extra_disks = args
             .extra_disks
             .iter()
-            .map(|raw| {
-                if let Some(rest) = raw.strip_prefix("ro:") {
-                    DiskSpec {
-                        path: PathBuf::from(rest),
-                        read_only: true,
-                    }
+            .map(|raw| -> Result<DiskSpec> {
+                let (p, ro) = if let Some(rest) = raw.strip_prefix("ro:") {
+                    (Path::new(rest), true)
                 } else if let Some(rest) = raw.strip_prefix("rw:") {
-                    DiskSpec {
-                        path: PathBuf::from(rest),
-                        read_only: false,
-                    }
+                    (Path::new(rest), false)
                 } else {
-                    DiskSpec {
-                        path: PathBuf::from(raw),
-                        read_only: false,
-                    }
-                }
+                    (Path::new(raw.as_str()), false)
+                };
+                Ok(DiskSpec {
+                    path: path::absolute(p)?,
+                    read_only: ro,
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>>>()?;
     }
     if let Some(streamers) = args.streamers {
         spec.apply_streamers(streamers);
@@ -488,97 +490,22 @@ fn build_session_spec(session_dir: &Path, args: &UpArgs) -> Result<SessionSpec> 
     Ok(spec)
 }
 
-fn spawn_detached_supervisor(
+fn start_systemd_session(
     workspace: &Path,
     session_dir: &Path,
     spec: &SessionSpec,
 ) -> Result<()> {
-    if let Some(pid) = probe_locked_supervisor_pid(session_dir)? {
-        bail!("session {:?} is already running (pid {pid})", spec.name);
-    }
-    ensure_private_dir(session_dir)?;
-    spec.save(&session_dir.join("session.conf"))?;
-
-    let mut fds = [0i32; 2];
-    if unsafe { libc::pipe(fds.as_mut_ptr()) } < 0 {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    unsafe {
-        libc::fcntl(fds[0], libc::F_SETFD, libc::FD_CLOEXEC);
-    }
-    let read_fd = unsafe { OwnedFd::from_raw_fd(fds[0]) };
-    let write_raw = fds[1];
-
-    let boot_log = session_dir.join("supervisor-boot.log");
-    let log_file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(&boot_log)?;
-    let log_err = log_file.try_clone()?;
-
     let exe = env::current_exe().context("resolving current vvv executable")?;
-    let mut cmd = StdCommand::new(exe);
-    cmd.current_dir(workspace)
-        .arg("__supervise")
-        .arg("--session")
-        .arg(&spec.name)
-        .arg("--ready-fd")
-        .arg(write_raw.to_string())
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(log_file))
-        .stderr(Stdio::from(log_err));
-    unsafe {
-        cmd.pre_exec(|| {
-            if libc::setsid() < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let mut child = cmd.spawn().context("spawning detached vvv supervisor")?;
-    unsafe {
-        libc::close(write_raw);
-    }
-
-    let mut reader = BufReader::new(File::from(read_fd));
-    let mut buf = String::new();
-    reader.read_line(&mut buf)?;
-    if !buf.contains("READY") {
-        let status = child.wait().ok();
-        let err_text = fs::read_to_string(&boot_log).unwrap_or_default();
-        bail!(
-            "detached session {:?} failed to start (status={status:?}): {}",
-            spec.name,
-            err_text.trim()
-        );
-    }
-    println!(
-        "Started session {:?} (supervisor pid {})",
-        spec.name,
-        child.id()
-    );
+    let unit = start_session_service(workspace, session_dir, spec, &exe)?;
+    let sup_pid = probe_locked_supervisor_pid(session_dir)?
+        .map_or_else(|| "-".into(), |p| p.to_string());
+    println!("Started {unit} (supervisor pid {sup_pid})");
     if let Ok(rep) = send_control(session_dir, &ControlCommand::Status, Duration::from_secs(2)) {
         for line in rep.lines {
             println!("  {line}");
         }
     }
     Ok(())
-}
-
-fn stop_one_session(session_dir: &Path, name: &str, timeout: u64) -> Result<bool> {
-    if probe_locked_supervisor_pid(session_dir)?.is_none() {
-        return Ok(false);
-    }
-    let reply = send_control(
-        session_dir,
-        &ControlCommand::Stop {
-            timeout_secs: timeout,
-        },
-        Duration::from_secs(timeout.saturating_add(15)),
-    )?;
-    ensure!(reply.ok, "stopping {name}: {}", reply.lines.join("\n"));
-    Ok(true)
 }
 
 fn tail_file(path: &Path, last_lines: usize, follow: bool) -> Result<()> {
@@ -677,19 +604,10 @@ async fn main() -> Result<()> {
             let session_dir = session_dir_for(&workspace, &args.session)?;
             let spec = build_session_spec(&session_dir, &args)?;
             if args.detach {
-                spawn_detached_supervisor(&workspace, &session_dir, &spec)
+                start_systemd_session(&workspace, &session_dir, &spec)
             } else {
-                run_supervisor(&workspace, &session_dir, spec, true, None).await
+                run_supervisor(&workspace, &session_dir, spec).await
             }
-        }
-        Commands::InternalSupervise { session, ready_fd } => {
-            let notify = ready_fd.map(|raw| unsafe {
-                libc::fcntl(raw, libc::F_SETFD, libc::FD_CLOEXEC);
-                OwnedFd::from_raw_fd(raw)
-            });
-            let session_dir = session_dir_for(&workspace, &session)?;
-            let spec = SessionSpec::load(&session_dir.join("session.conf"))?;
-            run_supervisor(&workspace, &session_dir, spec, false, notify).await
         }
         Commands::Ps { running } => {
             let mut sessions = list_sessions(&workspace)?;
@@ -708,11 +626,27 @@ async fn main() -> Result<()> {
         }
         Commands::Status { session } => {
             let session_dir = session_dir_for(&workspace, &session)?;
+            let unit_info = unit_state_summary(&session);
             let Some(sup_pid) = probe_locked_supervisor_pid(&session_dir)? else {
-                println!("session {session}: stopped");
+                match unit_info {
+                    Some((active, enabled)) => {
+                        println!(
+                            "session {session}: stopped (unit={} {active}/{enabled})",
+                            unit_name(&session)
+                        );
+                    }
+                    None => println!("session {session}: stopped"),
+                }
                 return Ok(());
             };
-            println!("supervisor_pid={sup_pid} dir={}", session_dir.display());
+            match unit_info {
+                Some((active, enabled)) => println!(
+                    "supervisor_pid={sup_pid} unit={} ({active}/{enabled}) dir={}",
+                    unit_name(&session),
+                    session_dir.display()
+                ),
+                None => println!("supervisor_pid={sup_pid} dir={}", session_dir.display()),
+            }
             let reply = send_control(
                 &session_dir,
                 &ControlCommand::Status,
@@ -818,7 +752,7 @@ async fn main() -> Result<()> {
         Commands::Stop { sessions, timeout } => {
             for session in sessions {
                 let session_dir = session_dir_for(&workspace, &session)?;
-                if stop_one_session(&session_dir, &session, timeout)? {
+                if stop_session(&session_dir, &session, timeout)? {
                     println!("stopped {session}");
                 } else {
                     println!("{session}: not running");
@@ -835,10 +769,31 @@ async fn main() -> Result<()> {
                         "session {session:?} has no saved configuration; run `vvv up {session} ...` first"
                     )
                 })?;
-                if stop_one_session(&session_dir, &session, timeout)? {
+                if stop_session(&session_dir, &session, timeout)? {
                     println!("stopped {session}");
                 }
-                spawn_detached_supervisor(&workspace, &session_dir, &spec)?;
+                start_systemd_session(&workspace, &session_dir, &spec)?;
+            }
+            Ok(())
+        }
+        Commands::Enable { sessions } => {
+            let exe = env::current_exe().context("resolving current vvv executable")?;
+            for session in sessions {
+                let session_dir = session_dir_for(&workspace, &session)?;
+                let unit = enable_session_service(&workspace, &session_dir, &session, &exe)?;
+                println!("enabled {unit}");
+            }
+            if is_linger_enabled() == Some(false) {
+                println!(
+                    "hint: user lingering is disabled; run `sudo loginctl enable-linger $USER` so enabled sessions start at boot and survive logout"
+                );
+            }
+            Ok(())
+        }
+        Commands::Disable { sessions } => {
+            for session in sessions {
+                let unit = disable_session_service(&session)?;
+                println!("disabled {unit}");
             }
             Ok(())
         }
@@ -849,10 +804,11 @@ async fn main() -> Result<()> {
         } => {
             for session in sessions {
                 let session_dir = session_dir_for(&workspace, &session)?;
-                if force && stop_one_session(&session_dir, &session, timeout)? {
+                if force && stop_session(&session_dir, &session, timeout)? {
                     println!("stopped {session}");
                 }
                 remove_session(&session_dir)?;
+                cleanup_session_unit(&session);
                 println!("removed {session}");
             }
             Ok(())

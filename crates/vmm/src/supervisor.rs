@@ -6,6 +6,7 @@ use crate::{
         find_vnc, prepare_session, resolve_passt, resolve_rtc_enabled,
     },
     spec::SessionSpec,
+    systemd::SdNotify,
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -59,11 +60,11 @@ fn acquire_supervisor_lock(lock_path: &Path, session_name: &str) -> Result<PidLo
 #[derive(Clone)]
 struct LogSink {
     combined: Arc<Mutex<File>>,
-    foreground: bool,
+    systemd_mode: bool,
 }
 
 impl LogSink {
-    fn new(combined_path: &Path, foreground: bool) -> Result<Self> {
+    fn new(combined_path: &Path, systemd_mode: bool) -> Result<Self> {
         let file = OpenOptions::new()
             .create(true)
             .append(true)
@@ -71,7 +72,7 @@ impl LogSink {
             .with_context(|| format!("opening {}", combined_path.display()))?;
         Ok(Self {
             combined: Arc::new(Mutex::new(file)),
-            foreground,
+            systemd_mode,
         })
     }
 
@@ -79,7 +80,9 @@ impl LogSink {
         if let Ok(mut guard) = self.combined.lock() {
             let _ = writeln!(guard, "[{tag}] {line}");
         }
-        if self.foreground && echo_fg {
+        // Under systemd, emit concise `[vvv]` supervisor events to the unit journal while keeping
+        // full child logs in `.local/sessions/<name>/logs/*.log`.
+        if (!self.systemd_mode && echo_fg) || (self.systemd_mode && tag == "vvv") {
             eprintln!("[{tag}] {line}");
         }
     }
@@ -137,6 +140,7 @@ fn pipe_child_output(
 }
 
 fn configure_isolated_child(cmd: &mut std::process::Command, affinity: Option<Vec<usize>>) {
+    cmd.env_remove("NOTIFY_SOCKET");
     cmd.process_group(0);
     unsafe {
         cmd.pre_exec(move || {
@@ -293,9 +297,8 @@ pub async fn run_supervisor(
     workspace: &Path,
     session_dir: &Path,
     spec: SessionSpec,
-    foreground: bool,
-    ready_notify: Option<OwnedFd>,
 ) -> Result<()> {
+    let sd_notify = SdNotify::take_from_env();
     ensure_private_dir(session_dir)?;
     let lock = acquire_supervisor_lock(&session_dir.join("supervisor.lock"), &spec.name)?;
 
@@ -336,7 +339,10 @@ pub async fn run_supervisor(
             .truncate(true)
             .open(logs_dir.join(f));
     }
-    let sink = LogSink::new(&logs_dir.join("session.log"), foreground)?;
+    let sink = LogSink::new(&logs_dir.join("session.log"), sd_notify.is_some())?;
+    if let Some(sd) = &sd_notify {
+        sd.notify_status("Provisioning guest session...");
+    }
 
     let prepared = prepare_session(workspace, session_dir, &spec)?;
     spec.save(&session_dir.join("session.conf"))?;
@@ -577,30 +583,29 @@ pub async fn run_supervisor(
         }
     }
 
+    let vnc_summary = if vnc_mgr.desired {
+        spec.vnc.listen.to_string()
+    } else {
+        "off".into()
+    };
+    let rdp_summary = if rdp_mgr.desired {
+        spec.rdp.listen.to_string()
+    } else {
+        "off".into()
+    };
     let started_at = Instant::now();
     sink.emit(
         "vvv",
         &format!(
-            "session {:?} running (vm_pid={:?}, vnc={}, rdp={})",
+            "session {:?} running (vm_pid={:?}, vnc={vnc_summary}, rdp={rdp_summary})",
             spec.name,
             crosvm_child.id(),
-            if vnc_mgr.desired {
-                spec.vnc.listen.to_string()
-            } else {
-                "off".into()
-            },
-            if rdp_mgr.desired {
-                spec.rdp.listen.to_string()
-            } else {
-                "off".into()
-            },
         ),
         true,
     );
 
-    if let Some(fd) = ready_notify {
-        let mut f = File::from(fd);
-        let _ = f.write_all(b"READY\n");
+    if let Some(sd) = &sd_notify {
+        sd.notify_ready(&format!("running (vnc={vnc_summary}, rdp={rdp_summary})"));
     }
 
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
@@ -710,6 +715,9 @@ pub async fn run_supervisor(
                 }
             }
             _ = sigint.recv() => {
+                if let Some(sd) = &sd_notify {
+                    sd.notify_stopping("Shutting down guest...");
+                }
                 advance_shutdown(
                     &mut shutdown_stage,
                     &mut stage_deadline,
@@ -722,6 +730,9 @@ pub async fn run_supervisor(
                 ).await;
             }
             _ = sigterm.recv() => {
+                if let Some(sd) = &sd_notify {
+                    sd.notify_stopping("Shutting down guest...");
+                }
                 advance_shutdown(
                     &mut shutdown_stage,
                     &mut stage_deadline,
@@ -753,6 +764,9 @@ pub async fn run_supervisor(
                             }
                             Ok(ControlCommand::Stop { timeout_secs }) => {
                                 if shutdown_stage == 0 {
+                                    if let Some(sd) = &sd_notify {
+                                        sd.notify_stopping("Shutting down guest...");
+                                    }
                                     advance_shutdown(
                                         &mut shutdown_stage,
                                         &mut stage_deadline,
@@ -784,6 +798,21 @@ pub async fn run_supervisor(
                                     &mut vnc_mgr,
                                     &mut rdp_mgr,
                                 ).await;
+                                if action != StreamerAction::Status
+                                    && let Some(sd) = &sd_notify
+                                {
+                                    let vnc_s = if vnc_mgr.child.is_some() {
+                                        spec.vnc.listen.to_string()
+                                    } else {
+                                        vnc_mgr.state_label().to_owned()
+                                    };
+                                    let rdp_s = if rdp_mgr.child.is_some() {
+                                        spec.rdp.listen.to_string()
+                                    } else {
+                                        rdp_mgr.state_label().to_owned()
+                                    };
+                                    sd.notify_status(&format!("running (vnc={vnc_s}, rdp={rdp_s})"));
+                                }
                                 let _ = stream.write_all(reply.encode().as_bytes()).await;
                             }
                             Err(err) => {
