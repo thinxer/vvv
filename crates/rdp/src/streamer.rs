@@ -134,7 +134,7 @@ pub async fn serve(
         Arc::new(move |event| match event {
             RdpEvent::Resize(layout) => {
                 let (w, h) = layout.backing;
-                if (320..=7680).contains(&w) && (200..=4320).contains(&h) {
+                if vvv_desktop::is_valid_display_size(w.into(), h.into()) {
                     let layout = layout.with_refresh_hz(display.default_rdp_refresh_hz());
                     if let Err(e) = display.apply_layout(layout) {
                         tracing::warn!("RDP resize: {e:#}");

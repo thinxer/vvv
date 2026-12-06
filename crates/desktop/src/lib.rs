@@ -12,7 +12,9 @@ pub const DEFAULT_AVG_BITRATE: std::num::NonZeroU32 =
 pub use audio::{AUDIO_CHANNELS, AUDIO_SAMPLE_RATE, AudioHub, AudioSubscriber};
 pub use cursor::ObserverCursor;
 pub use display::{
-    DEFAULT_REFRESH_HZ, DisplayLayout, MAX_REFRESH_HZ, MIN_REFRESH_HZ, clamp_refresh_hz,
+    DEFAULT_REFRESH_HZ, DisplayLayout, MAX_DISPLAY_HEIGHT, MAX_DISPLAY_WIDTH, MAX_REFRESH_HZ,
+    MIN_DISPLAY_HEIGHT, MIN_DISPLAY_WIDTH, MIN_REFRESH_HZ, clamp_refresh_hz,
+    is_valid_display_size,
 };
 pub use frame::{Frame, FrameBuffer, monotonic_now};
 pub use pixels::{CursorImage, Rect};

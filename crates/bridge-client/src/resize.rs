@@ -147,6 +147,20 @@ mod tests {
         assert_eq!(display.default_rdp_refresh_hz(), 60);
         let capped = GuestDisplay::new(screen, InputSender::new(), 48);
         assert_eq!(capped.default_rdp_refresh_hz(), 48);
+        assert_eq!(
+            (
+                u32::from(vvv_desktop::MIN_DISPLAY_WIDTH),
+                u32::from(vvv_desktop::MAX_DISPLAY_WIDTH),
+                u32::from(vvv_desktop::MIN_DISPLAY_HEIGHT),
+                u32::from(vvv_desktop::MAX_DISPLAY_HEIGHT),
+            ),
+            (
+                vvv_bridge_proto::protocol::MIN_DISPLAY_WIDTH,
+                vvv_bridge_proto::protocol::MAX_DISPLAY_WIDTH,
+                vvv_bridge_proto::protocol::MIN_DISPLAY_HEIGHT,
+                vvv_bridge_proto::protocol::MAX_DISPLAY_HEIGHT,
+            )
+        );
         Ok(())
     }
 }

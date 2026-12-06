@@ -9,6 +9,10 @@ use std::{
 
 pub const HEADER_LEN: usize = 8;
 pub const PROTOCOL_VERSION: u16 = 1;
+pub const MIN_DISPLAY_WIDTH: u32 = 320;
+pub const MAX_DISPLAY_WIDTH: u32 = 7680;
+pub const MIN_DISPLAY_HEIGHT: u32 = 200;
+pub const MAX_DISPLAY_HEIGHT: u32 = 4320;
 pub const MAX_PAYLOAD_LEN: usize = 256 * 1024 * 1024;
 pub const MAX_INPUT_PAYLOAD: usize = 4096;
 pub const MAX_AUDIO_PAYLOAD: usize = 65_536;
@@ -461,8 +465,8 @@ pub fn decode_streamer_command(buf: &[u8]) -> DecodeFrame<StreamerCommand> {
             let height = decode_u32(&p[4..8]);
             let dpi = decode_u32(&p[8..12]);
             let refresh_hz = decode_u32(&p[12..16]);
-            if !(320..=7680).contains(&width)
-                || !(200..=4320).contains(&height)
+            if !(MIN_DISPLAY_WIDTH..=MAX_DISPLAY_WIDTH).contains(&width)
+                || !(MIN_DISPLAY_HEIGHT..=MAX_DISPLAY_HEIGHT).contains(&height)
                 || !(48..=768).contains(&dpi)
                 || !(24..=240).contains(&refresh_hz)
             {
@@ -534,8 +538,8 @@ pub fn decode_streamer_command(buf: &[u8]) -> DecodeFrame<StreamerCommand> {
             let lw = decode_u16(&p[12..14]);
             let lh = decode_u16(&p[14..16]);
             let refresh_hz = decode_u16(&p[16..18]);
-            if !(320..=8192).contains(&bw)
-                || !(200..=8192).contains(&bh)
+            if !(MIN_DISPLAY_WIDTH..=MAX_DISPLAY_WIDTH).contains(&u32::from(bw))
+                || !(MIN_DISPLAY_HEIGHT..=MAX_DISPLAY_HEIGHT).contains(&u32::from(bh))
                 || lw == 0
                 || lh == 0
                 || !(24..=240).contains(&refresh_hz)

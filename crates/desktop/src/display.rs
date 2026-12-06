@@ -1,6 +1,19 @@
+pub const MIN_DISPLAY_WIDTH: u16 = 320;
+pub const MAX_DISPLAY_WIDTH: u16 = 7680;
+pub const MIN_DISPLAY_HEIGHT: u16 = 200;
+pub const MAX_DISPLAY_HEIGHT: u16 = 4320;
+
 pub const DEFAULT_REFRESH_HZ: u32 = 60;
 pub const MIN_REFRESH_HZ: u32 = 24;
 pub const MAX_REFRESH_HZ: u32 = 120;
+
+/// Returns whether `(width, height)` is within the display bounds accepted by `vvv-bridge`.
+pub const fn is_valid_display_size(width: u32, height: u32) -> bool {
+    width >= MIN_DISPLAY_WIDTH as u32
+        && width <= MAX_DISPLAY_WIDTH as u32
+        && height >= MIN_DISPLAY_HEIGHT as u32
+        && height <= MAX_DISPLAY_HEIGHT as u32
+}
 
 /// Clamps a client-requested refresh rate to supported integer Hz bounds.
 pub fn clamp_refresh_hz(hz: f64, max_hz: u32) -> u32 {

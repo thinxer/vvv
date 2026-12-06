@@ -139,7 +139,7 @@ impl DisplayControl for AppleDisplayControl {
             .context("missing preferred mode")?;
         let (w, h) = (mode.pixel_width, mode.pixel_height);
         ensure!(
-            (320..=7680).contains(&w) && (200..=4320).contains(&h),
+            vvv_desktop::is_valid_display_size(w, h),
             "unsupported display size {w}x{h}"
         );
         let (w, h) = (w.next_multiple_of(2), h.next_multiple_of(2));

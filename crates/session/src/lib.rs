@@ -453,9 +453,13 @@ impl Viewer {
 
     pub fn layout(&self, layout: DisplayLayout) -> bool {
         let (w, h) = layout.backing;
-        if !(320..=8192).contains(&w) || !(200..=8192).contains(&h) {
+        if !vvv_desktop::is_valid_display_size(w.into(), h.into())
+            || layout.logical.0 == 0
+            || layout.logical.1 == 0
+        {
             return false;
         }
+        let layout = layout.with_refresh_hz(layout.refresh_hz);
         let (is_primary, resize, remote) = {
             let mut state = self.seat.state.lock().unwrap();
             let Some(member_idx) = state.members.iter().position(|m| m.id == self.id) else {
