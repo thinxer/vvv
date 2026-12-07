@@ -4,7 +4,7 @@ use apple_screen_sharing::{
     audio::{AudioSource, AudioStream},
     capture::FrameBuffer,
     rfb::Config,
-    server::{ExternalScreen, HpServer},
+    server::{ExternalScreen, ExternalScreenFactory, HpServer},
     source::{self, FrameSource},
 };
 use cuda_scanout::buffer::DmabufBuffer;
@@ -46,7 +46,7 @@ impl AudioSource for DesktopAudioSource {
 #[allow(clippy::too_many_arguments)]
 pub fn configure_video_modes(
     cfg: &mut Config,
-    output: Arc<dyn ExternalScreen<ScanoutBuffer>>,
+    screens: ExternalScreenFactory<ScanoutBuffer>,
     listen: SocketAddr,
     media_port: u16,
     chroma: Chroma,
@@ -58,18 +58,19 @@ pub fn configure_video_modes(
         ..Default::default()
     };
     encoder.check_and_resolve()?;
-    let standard = output.clone();
-    cfg.frame_source = Arc::new(move || {
-        let frame = standard
+    let standard = screens.clone();
+    cfg.session_frame_source = Some(Arc::new(move |session| {
+        let screen = standard(session);
+        let frame = screen
             .next_frame(0, Duration::from_secs(10))
             .ok_or_else(|| anyhow::anyhow!("guest scanout unavailable"))?;
         Ok(Box::new(Standard {
-            screen: standard.clone(),
+            screen,
             seq: frame.seq,
             buffer: frame.buffer,
             pixels: Default::default(),
         }))
-    });
+    }));
     let hdr_encoder = hdr.then(|| EncoderConfig {
         color: ColorTags {
             primaries: Primaries::DisplayP3,
@@ -78,7 +79,14 @@ pub fn configure_video_modes(
         },
         ..encoder.clone()
     });
-    let mut hp = HpServer::new(output, listen, media_port, Arc::new(encoder), None, true);
+    let mut hp = HpServer::new_per_session(
+        screens,
+        listen,
+        media_port,
+        Arc::new(encoder),
+        None,
+        true,
+    );
     if let Some(hub) = audio {
         hp = hp.with_audio_source(Arc::new(DesktopAudioSource(hub)));
     }

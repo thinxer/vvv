@@ -16,7 +16,7 @@ use apple_screen_sharing::{
         self, AuthConfig, Config,
         srp::{DEFAULT_ITERATIONS, VerifierRecord},
     },
-    server::ExternalScreen,
+    server::{ExternalScreen, ExternalScreenFactory},
 };
 use std::sync::Arc;
 use vvv_bridge_client::{
@@ -75,11 +75,18 @@ fn configure(
     let (w, h) = screen.size_or_configured();
     let mut cfg = Config::new("vvv", w, h, auth_cfg);
     let apple_state = Arc::new(view::AppleDisplayState::default());
-    let output: Arc<dyn ExternalScreen<video::ScanoutBuffer>> =
-        Arc::new(view::AppleView::new(screen.clone(), apple_state.clone()));
+    let view_screen = screen.clone();
+    let view_state = apple_state.clone();
+    let screens: ExternalScreenFactory<video::ScanoutBuffer> = Arc::new(move |session| {
+        Arc::new(view::AppleView::new(
+            session,
+            view_screen.clone(),
+            view_state.clone(),
+        )) as Arc<dyn ExternalScreen<video::ScanoutBuffer>>
+    });
     video::configure_video_modes(
         &mut cfg,
-        output,
+        screens,
         args.listen,
         args.media_port,
         if args.apple_420 {
@@ -92,12 +99,15 @@ fn configure(
     )?;
     let cursors = screen.clone();
     let cursor_display = display.clone();
-    cfg.cursor_source = Arc::new(move || {
+    let cursor_state = apple_state.clone();
+    cfg.session_cursor_source = Some(Arc::new(move |session| {
         Box::new(cursor::GuestCursor::new(
+            session,
             cursors.clone(),
             cursor_display.clone(),
+            cursor_state.clone(),
         ))
-    });
+    }));
     let input_screen = screen;
     let input_bridge = bridge;
     let input_keyboard = keyboard;

@@ -1,3 +1,5 @@
+use crate::view::AppleDisplayState;
+use apple_screen_sharing::rfb::SessionId;
 use apple_screen_sharing::source::{CursorImage as AppleCursorImage, CursorSource};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
@@ -15,17 +17,26 @@ fn to_apple_cursor(c: &CursorImage) -> AppleCursorImage {
 }
 
 pub struct GuestCursor {
+    session: SessionId,
     screen: Arc<Screen>,
     display: Arc<GuestDisplay>,
+    state: Arc<AppleDisplayState>,
     last: Option<(u64, u16)>,
     current: Option<AppleCursorImage>,
 }
 
 impl GuestCursor {
-    pub fn new(screen: Arc<Screen>, display: Arc<GuestDisplay>) -> Self {
+    pub fn new(
+        session: SessionId,
+        screen: Arc<Screen>,
+        display: Arc<GuestDisplay>,
+        state: Arc<AppleDisplayState>,
+    ) -> Self {
         Self {
+            session,
             screen,
             display,
+            state,
             last: None,
             current: None,
         }
@@ -35,10 +46,9 @@ impl GuestCursor {
 impl CursorSource for GuestCursor {
     fn refresh(&mut self) {
         if self
-            .screen
-            .views
-            .get()
-            .is_some_and(|v| v.borrow().observing_protocol("Apple"))
+            .state
+            .viewer(self.session)
+            .is_some_and(|v| v.observing())
         {
             if self.last.take().is_some() || self.current.is_none() {
                 self.current = apple_screen_sharing::source::TestCursor::default()
