@@ -941,7 +941,11 @@ impl Session {
             }
             return;
         }
-        if !self.supports(ENC_DESKTOP_SIZE) {
+        let send_display_info2 = self.supports(pseudo::ENC_DISPLAY_INFO2)
+            && self
+                .display_applied
+                .is_some_and(|applied| applied.pixels == size);
+        if !send_display_info2 && !self.supports(ENC_DESKTOP_SIZE) {
             if self.unsupported_size != Some(size) {
                 warn!(
                     ?size,
@@ -952,8 +956,10 @@ impl Session {
             return;
         }
         self.unsupported_size = None;
-        self.outbound.send(&pseudo::desktop_size(size.0, size.1));
-        info!(?size, "sent DesktopSize");
+        if !send_display_info2 {
+            self.outbound.send(&pseudo::desktop_size(size.0, size.1));
+            info!(?size, "sent DesktopSize");
+        }
         self.input.set_extent(size.0 as u32, size.1 as u32);
         if let Some(applied) = self.display_applied.take()
             && applied.pixels == size
@@ -1379,7 +1385,7 @@ impl Session {
         // Without DesktopSize the viewer can't be told the new size, so a new stream would
         // only be stretched again.
         if let Some(resize) = hp.take_output_resize(self.id)
-            && self.supports(ENC_DESKTOP_SIZE)
+            && (self.supports(ENC_DESKTOP_SIZE) || self.supports(pseudo::ENC_DISPLAY_INFO2))
         {
             let mismatch = CaptureSizeMismatch {
                 negotiated: self.fb_size,
@@ -1981,6 +1987,45 @@ mod tests {
         if let Err(e) = server.await.unwrap() {
             assert!(!format!("{e:#}").contains("panic"), "{e:#}");
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn display_info2_resize_omits_desktop_size() {
+        let mut cfg = test_config();
+        cfg.display = Some(Arc::new(ResizingDisplay));
+        cfg.hp = Some(Arc::new(ActiveHp::new(Arc::new(Log::default()))));
+        let (mut client, server) = start(cfg).await.unwrap();
+        let mut msgs = vec![2, 0, 0, 3];
+        for e in [
+            ENC_MEDIA_STREAM,
+            ENC_DESKTOP_SIZE,
+            pseudo::ENC_DISPLAY_INFO2,
+        ] {
+            msgs.extend_from_slice(&e.to_be_bytes());
+        }
+        msgs.extend_from_slice(&media_config().encode());
+        client.write_all(&msgs).await.unwrap();
+        let answer = media::answer_update(&MediaAnswer::default());
+        read_until(&mut client, "initial answer", |got| has_seq(got, &answer)).await;
+
+        client
+            .write_all(include_bytes!("../../tests/fixtures/msg29-0.bin"))
+            .await
+            .unwrap();
+        let ports = media::ports_update(&MediaPorts::default());
+        let got = read_until(&mut client, "reoffer ports", |got| has_seq(got, &ports)).await;
+        let desktop_size = pseudo::desktop_size(80, 48);
+        assert!(
+            !has_seq(&got, &desktop_size),
+            "DesktopSize (-223) must not be sent alongside DisplayInfo2 (1105)"
+        );
+        let info2_header = [0, 0, 0, 1, 0, 0, 0, 0, 0, 80, 0, 48, 0, 0, 4, 81];
+        assert!(
+            has_seq(&got, &info2_header),
+            "expected DisplayInfo2 (1105) rect for 80x48"
+        );
+        drop(client);
+        server.await.unwrap().unwrap();
     }
 
     fn media_config() -> MediaStreamConfig {
