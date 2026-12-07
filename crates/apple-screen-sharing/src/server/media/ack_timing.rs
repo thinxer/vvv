@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: MIT
 // Linux kernel receive timestamps keep capture-loop scheduling out of the ACK measurement.
+#[cfg(test)]
 use std::io;
+#[cfg(test)]
 use std::net::UdpSocket;
+#[cfg(test)]
 use std::os::fd::AsRawFd;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
+#[cfg(test)]
+use std::time::UNIX_EPOCH;
 
+#[cfg(test)]
 pub(super) fn enable(sock: &UdpSocket) -> io::Result<()> {
     let on: libc::c_int = 1;
     let ret = unsafe {
@@ -22,6 +28,7 @@ pub(super) fn enable(sock: &UdpSocket) -> io::Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn receive(sock: &UdpSocket, buf: &mut [u8]) -> io::Result<(usize, Option<SystemTime>)> {
     let mut control = [0usize; 16];
     let mut iov = libc::iovec {

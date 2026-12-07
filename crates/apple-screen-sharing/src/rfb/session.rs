@@ -115,7 +115,11 @@ pub(crate) async fn run_stream<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let source = blocking(|| (cfg.frame_source)()).context("creating frame source")?;
+    let source = blocking(|| match &cfg.session_frame_source {
+        Some(make) => make(id),
+        None => (cfg.frame_source)(),
+    })
+    .context("creating frame source")?;
     let (w, h) = source.size();
     let cmds = cfg.server_cmds(canonical_ip(peer.ip()));
 
@@ -149,10 +153,14 @@ where
     };
     info!(%local, user = %hs.username, flags = format_args!("{:#04x}", hs.client_flags), ?cmds, "session started");
 
-    let mut cursor: Box<dyn CursorSource> = blocking(|| (cfg.cursor_source)());
-    let input: Box<dyn InputSink> = match &cfg.input {
-        Some(make) => blocking(|| make(w as u32, h as u32)).context("creating input sink")?,
-        None => Box::new(LoggingSink),
+    let mut cursor: Box<dyn CursorSource> = blocking(|| match &cfg.session_cursor_source {
+        Some(make) => make(id),
+        None => (cfg.cursor_source)(),
+    });
+    let input: Box<dyn InputSink> = match (&cfg.session_input, &cfg.input) {
+        (Some(make), _) => blocking(|| make(id, w as u32, h as u32)).context("creating input sink")?,
+        (None, Some(make)) => blocking(|| make(w as u32, h as u32)).context("creating input sink")?,
+        (None, None) => Box::new(LoggingSink),
     };
     let now = Instant::now();
     let mut s = Session::new(

@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use tracing::{debug, info, warn};
 
 use crate::capture::FrameBuffer;
@@ -17,6 +17,7 @@ use crate::hp::packetizer::{Packetizer, PacketizerConfig, rtp_timestamp};
 use crate::hp::ratecontrol::{RateConfig, RateController, RateFeedback};
 use crate::hp::rtcp::{self, RtcpEvent};
 use crate::hp::srtp::{self, SrtpContext};
+use crate::hp::udp_mux::{InboundRtcp, MuxRx, MuxTx};
 use crate::rfb::media::KEY_LEN;
 
 mod ack_timing;
@@ -30,10 +31,11 @@ const MAX_RTCP_BATCH: usize = 32;
 /// per window answers them all.
 const FIR_DEDUPE: Duration = Duration::from_millis(500);
 /// A 4K refresh is several MB sent back to back. Linux caps this at `net.core.wmem_max`.
-const SEND_BUFFER: usize = 8 << 20;
+pub(super) const SEND_BUFFER: usize = 8 << 20;
 
 pub(super) struct MediaParams<B: FrameBuffer> {
-    pub(super) bind: SocketAddr,
+    pub(super) tx: MuxTx,
+    pub(super) rx: MuxRx,
     pub(super) external: Arc<dyn super::ExternalScreen<B>>,
     pub(super) peer: SocketAddr,
     pub(super) port: u16,
@@ -82,6 +84,7 @@ struct Stats {
 }
 
 struct RtcpFeedback {
+    #[cfg(test)]
     rx: SrtpContext,
     last_received: Option<Instant>,
     received: u64,
@@ -94,9 +97,10 @@ struct RtcpFeedback {
 }
 
 impl RtcpFeedback {
-    fn new(key: &[u8; KEY_LEN]) -> Self {
+    fn new(_key: &[u8; KEY_LEN]) -> Self {
         Self {
-            rx: SrtpContext::new(key),
+            #[cfg(test)]
+            rx: SrtpContext::new(_key),
             last_received: None,
             received: 0,
             valid: 0,
@@ -108,6 +112,7 @@ impl RtcpFeedback {
         }
     }
 
+    #[cfg(test)]
     fn accept(&mut self, mut pkt: Vec<u8>, now: Instant) -> Vec<RtcpEvent> {
         self.received += 1;
         if !srtp::is_rtcp(&pkt) {
@@ -143,6 +148,44 @@ impl RtcpFeedback {
         events
     }
 
+    fn accept_decrypted(&mut self, pkt: &[u8], now: Instant) -> Vec<RtcpEvent> {
+        self.received += 1;
+        let events = match rtcp::parse(pkt) {
+            Ok(events) => events,
+            Err(e) => {
+                self.malformed += 1;
+                if self.malformed == 1 {
+                    warn!(
+                        "RTCP parse failed: {e:#}; first occurrence, cumulative count in HP stats"
+                    );
+                }
+                return Vec::new();
+            }
+        };
+        if self.last_received.is_none() {
+            info!("first RTCP from viewer");
+        }
+        self.last_received = Some(now);
+        self.valid += 1;
+        events
+    }
+
+    fn drain_mux(&mut self, mux_rx: &MuxRx) -> Vec<(RtcpEvent, Option<SystemTime>)> {
+        let mut events = Vec::new();
+        for _ in 0..MAX_RTCP_BATCH {
+            match mux_rx.try_recv() {
+                Ok(msg) => events.extend(
+                    self.accept_decrypted(&msg.bytes, Instant::now())
+                        .into_iter()
+                        .map(|ev| (ev, msg.arrival)),
+                ),
+                Err(_) => break,
+            }
+        }
+        events
+    }
+
+    #[cfg(test)]
     fn drain(&mut self, sock: &UdpSocket) -> Vec<(RtcpEvent, Option<SystemTime>)> {
         let mut events = Vec::new();
         let mut buf = [0u8; 2048];
@@ -301,7 +344,7 @@ impl Pacer {
 struct Sender {
     stop: Arc<AtomicBool>,
     sent_frames: Arc<AtomicU64>,
-    sock: UdpSocket,
+    tx_mux: MuxTx,
     pacing_bps: Arc<AtomicU32>,
     bwe_bps: Arc<AtomicU32>,
     pacing_fps: Arc<AtomicU32>,
@@ -361,7 +404,7 @@ impl Sender {
                 );
                 if self.tx.protect_rtcp(&mut sr).is_ok() {
                     let at = SystemTime::now();
-                    if self.sock.send(&sr).is_ok() {
+                    if matches!(self.tx_mux.send(&sr), Ok(Some(_))) {
                         self.sent.lock().unwrap().remember_report(
                             self.ssrc,
                             (ntp >> 16) as u32,
@@ -422,11 +465,12 @@ impl Sender {
             let marker = pkt[1] & 0x80 != 0;
             let sent_at = marker.then(SystemTime::now);
             let len = pkt.len();
-            let result = self.sock.send(&pkt);
-            if first && first_sent.is_none() && result.is_ok() {
+            let result = self.tx_mux.send(&pkt);
+            let sent_ok = matches!(result, Ok(Some(_)));
+            if first && first_sent.is_none() && sent_ok {
                 first_sent = Some(monotonic_now());
             }
-            if result.is_ok() {
+            if sent_ok {
                 let mut tracker = self.sent.lock().unwrap();
                 if let Some(at) = sent_at {
                     // RootShell echoes the full RTP timestamp for a single-picture stream.
@@ -540,24 +584,57 @@ fn video_payload_limit(sock: &UdpSocket, peer: SocketAddr) -> usize {
     (path_mtu - overhead).min(crate::hp::packetizer::DEFAULT_MTU_PAYLOAD)
 }
 
-pub(super) fn run_media<B: FrameBuffer>(p: MediaParams<B>, stop: Arc<AtomicBool>) -> Result<MediaEnd> {
-    let sock = UdpSocket::bind(p.bind).with_context(|| format!("binding UDP {}", p.port))?;
-    sock.connect(p.peer)?;
-    sock.set_nonblocking(true)?;
-    let local = sock.local_addr()?;
-    let peer = sock.peer_addr()?;
-    let sref = socket2::SockRef::from(&sock);
-    if let Err(e) = sref.set_send_buffer_size(SEND_BUFFER) {
-        warn!("SO_SNDBUF {SEND_BUFFER}: {e}");
+/// Query the route MTU to `peer` using a temporary connected UDP socket (no packets sent).
+fn video_payload_limit_for_peer(peer: SocketAddr) -> usize {
+    let bind: SocketAddr = if peer.is_ipv4() {
+        (std::net::Ipv4Addr::UNSPECIFIED, 0).into()
+    } else {
+        (std::net::Ipv6Addr::UNSPECIFIED, 0).into()
+    };
+    if let Ok(tmp) = UdpSocket::bind(bind)
+        && tmp.connect(peer).is_ok()
+    {
+        return video_payload_limit(&tmp, peer);
     }
+    let v4 = peer.ip().to_canonical().is_ipv4();
+    let overhead = (if v4 { 20 } else { 40 }) + 8 + 20 + srtp::TAG_LEN + 5;
+    (1280 - overhead).min(crate::hp::packetizer::DEFAULT_MTU_PAYLOAD)
+}
+
+/// Wait for the client's first authenticated SRTCP packet so we latch its NAT-mapped UDP address
+/// before sending video (RFC 4961 / RFC 7362).
+fn wait_for_first_rtcp(
+    mux_rx: &MuxRx,
+    stop: &AtomicBool,
+    start: Instant,
+) -> Result<Option<InboundRtcp>> {
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        let elapsed = start.elapsed();
+        if elapsed >= FIRST_RTCP_TIMEOUT {
+            anyhow::bail!("no valid video RTCP for {FIRST_RTCP_TIMEOUT:?} (initial feedback)");
+        }
+        let wait = (FIRST_RTCP_TIMEOUT - elapsed).min(Duration::from_millis(25));
+        match mux_rx.recv_timeout(wait) {
+            Ok(msg) => return Ok(Some(msg)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Ok(None),
+        }
+    }
+}
+
+pub(super) fn run_media<B: FrameBuffer>(p: MediaParams<B>, stop: Arc<AtomicBool>) -> Result<MediaEnd> {
+    let local = p.tx.local_addr()?;
     info!(
         local_bind = %local,
-        peer = %peer,
+        tcp_peer = %p.peer,
         port = p.port,
-        sndbuf = sref.send_buffer_size().ok(),
-        "HP media socket ready"
+        "HP media waiting for client UDP latch"
     );
 
+    let start = Instant::now();
     let mut cap = Source {
         screen: p.external.clone(),
         last: 0,
@@ -611,16 +688,22 @@ pub(super) fn run_media<B: FrameBuffer>(p: MediaParams<B>, stop: Arc<AtomicBool>
         "HP encoder ready"
     );
 
-    let start = Instant::now();
+    let Some(first_rtcp) = wait_for_first_rtcp(&p.rx, &stop, start)? else {
+        return Ok(MediaEnd::Stopped);
+    };
+    let peer = first_rtcp.peer;
+    let first_events = rx.accept_decrypted(&first_rtcp.bytes, Instant::now());
+    let first_arrival = first_rtcp.arrival;
+
     let send_stats = Arc::new(Mutex::new(SendStats::default()));
     let (frame_tx, frame_rx) = std::sync::mpsc::channel();
     enc.set_stream_output(frame_tx.clone());
-    ack_timing::enable(&sock)?;
     let sent = Arc::new(Mutex::new(SentTiles::new()));
     let mut packet_config =
         PacketizerConfig::new(p.ssrc, p.payload_type, p.tiles, (w as u16, h as u16));
-    packet_config.mtu_payload = video_payload_limit(&sock, peer);
+    packet_config.mtu_payload = video_payload_limit_for_peer(peer);
     info!(
+        latched_peer = %peer,
         payload_limit = packet_config.mtu_payload,
         "HP video packet sizing"
     );
@@ -641,7 +724,7 @@ pub(super) fn run_media<B: FrameBuffer>(p: MediaParams<B>, stop: Arc<AtomicBool>
         },
         pacer: Pacer::new(),
         sent: sent.clone(),
-        sock: sock.try_clone()?,
+        tx_mux: p.tx.clone(),
         pk: Packetizer::new(packet_config),
         tx: SrtpContext::new(&p.send_key),
         ssrc: p.ssrc,
@@ -663,7 +746,8 @@ pub(super) fn run_media<B: FrameBuffer>(p: MediaParams<B>, stop: Arc<AtomicBool>
 
     let r = media_loop(
         &stop,
-        &sock,
+        &p.tx,
+        &p.rx,
         &mut cap,
         &mut enc,
         &mut rc,
@@ -673,6 +757,8 @@ pub(super) fn run_media<B: FrameBuffer>(p: MediaParams<B>, stop: Arc<AtomicBool>
         &sent_frames,
         initial_fps,
         &mut rx,
+        first_events,
+        first_arrival,
         first,
         start,
         &send_stats,
@@ -737,7 +823,8 @@ fn next_capture_wait(
 #[allow(clippy::too_many_arguments)]
 fn media_loop<B: FrameBuffer>(
     stop: &AtomicBool,
-    sock: &UdpSocket,
+    tx_mux: &MuxTx,
+    mux_rx: &MuxRx,
     cap: &mut Source<B>,
     enc: &mut Encoder<B>,
     rc: &mut RateController,
@@ -747,6 +834,8 @@ fn media_loop<B: FrameBuffer>(
     sent_frames: &AtomicU64,
     initial_fps: u32,
     rx: &mut RtcpFeedback,
+    first_events: Vec<RtcpEvent>,
+    first_arrival: Option<SystemTime>,
     first: crate::capture::Frame<B>,
     start: Instant,
     send_stats: &Mutex<SendStats>,
@@ -757,6 +846,15 @@ fn media_loop<B: FrameBuffer>(
     let mut last_forced_idr: Option<Instant> = None;
     let mut current_fps = initial_fps.max(1);
     let mut last_submit: Option<Instant> = None;
+    apply_rtcp_events(
+        first_events.into_iter().map(|ev| (ev, first_arrival)),
+        tx_mux,
+        enc,
+        rc,
+        start,
+        &mut stats,
+        sent,
+    );
     // Latest-frame policy: while the encoder is busy only the newest capture is kept, so a
     // frame is never encoded after a newer one exists. Nothing is lost by dropping frames:
     // change detection compares against the last submitted frame.
@@ -823,7 +921,7 @@ fn media_loop<B: FrameBuffer>(
             anyhow::bail!("encode failed: {e}");
         }
 
-        drain_rtcp(sock, rx, enc, rc, start, &mut stats, sent);
+        drain_rtcp(tx_mux, mux_rx, rx, enc, rc, start, &mut stats, sent);
         pacing_bps.store(rc.target_bps(), Ordering::Relaxed);
         bwe_bps.store(
             stats.feedback.map_or(0, |f| f.bwe_bps),
@@ -1052,9 +1150,9 @@ fn handle_rtcp_event(
     }
 }
 
-fn drain_rtcp<B: FrameBuffer>(
-    sock: &UdpSocket,
-    rx: &mut RtcpFeedback,
+fn apply_rtcp_events<B: FrameBuffer>(
+    events: impl IntoIterator<Item = (RtcpEvent, Option<SystemTime>)>,
+    tx_mux: &MuxTx,
     enc: &mut Encoder<B>,
     rc: &mut RateController,
     start: Instant,
@@ -1063,7 +1161,7 @@ fn drain_rtcp<B: FrameBuffer>(
 ) {
     let mut actions = Vec::new();
     let tile_count = enc.layout().tile_count;
-    for (ev, arrival) in rx.drain(sock) {
+    for (ev, arrival) in events {
         let now = Instant::now();
         actions.clear();
         {
@@ -1085,7 +1183,7 @@ fn drain_rtcp<B: FrameBuffer>(
                 MediaAction::SetBitrate(bps) => enc.set_bitrate(bps),
                 MediaAction::RequestKeyframe => enc.request_keyframe(None),
                 MediaAction::SendRetransmit(packet) => {
-                    if sock.send(&packet).is_ok() {
+                    if matches!(tx_mux.send(&packet), Ok(Some(_))) {
                         stats.retransmitted += 1;
                         if let Some(delay) = arrival.and_then(|at| at.elapsed().ok()) {
                             stats.repair_ms.push(delay.as_secs_f64() * 1000.0);
@@ -1095,6 +1193,20 @@ fn drain_rtcp<B: FrameBuffer>(
             }
         }
     }
+}
+
+fn drain_rtcp<B: FrameBuffer>(
+    tx_mux: &MuxTx,
+    mux_rx: &MuxRx,
+    rx: &mut RtcpFeedback,
+    enc: &mut Encoder<B>,
+    rc: &mut RateController,
+    start: Instant,
+    stats: &mut Stats,
+    sent: &Mutex<SentTiles>,
+) {
+    let events = rx.drain_mux(mux_rx);
+    apply_rtcp_events(events, tx_mux, enc, rc, start, stats, sent);
 }
 
 #[cfg(test)]
@@ -1713,7 +1825,7 @@ mod tests {
         let mut sender = Sender {
             stop: stop.clone(),
             sent_frames: sent_frames.clone(),
-            sock,
+            tx_mux: MuxTx::for_test(sock, peer.local_addr().unwrap()),
             pacing_bps: pacing_bps.clone(),
             bwe_bps,
             pacing_fps: pacing_fps.clone(),

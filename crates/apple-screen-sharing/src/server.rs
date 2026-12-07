@@ -3,6 +3,7 @@
 
 mod media;
 
+use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -14,6 +15,7 @@ use tracing::{info, warn};
 use crate::capture::FrameBuffer;
 use crate::encode::EncoderFactory;
 use crate::hp::negotiation::{self, AnswerParams, Offer};
+use crate::hp::udp_mux::UdpMux;
 use crate::rfb::SessionId;
 use crate::rfb::media::{HpBackend, MediaAnswer, MediaPorts, MediaStreamConfig, OutputResize};
 use crate::rfb::session::canonical_ip;
@@ -57,22 +59,25 @@ pub trait ExternalScreen<B: FrameBuffer>: Send + Sync {
     ) -> Option<crate::capture::Frame<B>>;
 }
 
+pub type ExternalScreenFactory<B> =
+    Arc<dyn Fn(SessionId) -> Arc<dyn ExternalScreen<B>> + Send + Sync>;
+
 pub struct HpServer<B: FrameBuffer> {
     media_bind: SocketAddr,
-    external: Arc<dyn ExternalScreen<B>>,
+    screens: ExternalScreenFactory<B>,
     port: u16,
     encoder: Arc<dyn EncoderFactory<B>>,
     hdr_encoder: Option<Arc<dyn EncoderFactory<B>>>,
     bitrate_cap: Option<u64>,
     audio: bool,
     audio_source: Option<Arc<dyn crate::audio::AudioSource>>,
-    media: Mutex<Option<Media>>,
+    media: Mutex<HashMap<SessionId, Media>>,
+    video_muxes: Mutex<HashMap<SocketAddr, Arc<UdpMux>>>,
+    audio_muxes: Mutex<HashMap<SocketAddr, Arc<UdpMux>>>,
 }
 
 struct Media {
-    session: SessionId,
     audio: Option<crate::audio::sender::AudioSender>,
-    peer: IpAddr,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
     resized_to: Arc<Mutex<Option<OutputResize>>>,
@@ -119,8 +124,28 @@ impl<B: FrameBuffer> HpServer<B> {
         bitrate_cap: Option<u64>,
         audio: bool,
     ) -> Self {
+        Self::new_per_session(
+            Arc::new(move |_| external.clone()),
+            media_bind,
+            port,
+            encoder,
+            bitrate_cap,
+            audio,
+        )
+    }
+
+    /// Start HP media with a per-session [`ExternalScreen`] factory so primary and observer
+    /// viewers each stream their own view over shared UDP ports.
+    pub fn new_per_session(
+        screens: ExternalScreenFactory<B>,
+        media_bind: SocketAddr,
+        port: u16,
+        encoder: Arc<dyn EncoderFactory<B>>,
+        bitrate_cap: Option<u64>,
+        audio: bool,
+    ) -> Self {
         Self {
-            external,
+            screens,
             media_bind,
             port,
             encoder,
@@ -128,49 +153,65 @@ impl<B: FrameBuffer> HpServer<B> {
             bitrate_cap,
             audio,
             audio_source: None,
-            media: Mutex::new(None),
+            media: Mutex::new(HashMap::new()),
+            video_muxes: Mutex::new(HashMap::new()),
+            audio_muxes: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn video_mux(&self, bind: SocketAddr) -> Result<Arc<UdpMux>> {
+        let mut muxes = self.video_muxes.lock().unwrap();
+        if let Some(mux) = muxes.get(&bind) {
+            return Ok(mux.clone());
+        }
+        let mux = UdpMux::bind(bind, Some(media::SEND_BUFFER), true, "hp-video-mux")?;
+        muxes.insert(bind, mux.clone());
+        Ok(mux)
+    }
+
+    fn audio_mux(&self, bind: SocketAddr) -> Result<Arc<UdpMux>> {
+        let mut muxes = self.audio_muxes.lock().unwrap();
+        if let Some(mux) = muxes.get(&bind) {
+            return Ok(mux.clone());
+        }
+        let mux = UdpMux::bind(bind, None, false, "hp-audio-mux")?;
+        muxes.insert(bind, mux.clone());
+        Ok(mux)
     }
 }
 
 impl<B: FrameBuffer> HpBackend for HpServer<B> {
     fn answer_sent(&self, session: SessionId) {
-        let slot = self.media.lock().unwrap();
-        if let Some(m) = slot.as_ref()
-            && m.session == session
+        let sessions = self.media.lock().unwrap();
+        if let Some(m) = sessions.get(&session)
             && let Some(audio) = m.audio.as_ref()
         {
             audio.activate();
         }
     }
 
-    fn available(&self, peer: IpAddr) -> bool {
-        match &*self.media.lock().unwrap() {
-            Some(m) => !m.running() || m.peer == peer,
-            None => true,
-        }
+    fn available(&self, _peer: IpAddr) -> bool {
+        true
     }
 
     fn active(&self, session: SessionId) -> bool {
         self.media
             .lock()
             .unwrap()
-            .as_ref()
-            .is_some_and(|m| m.session == session && m.running())
+            .get(&session)
+            .is_some_and(Media::running)
     }
 
     fn take_output_resize(&self, session: SessionId) -> Option<OutputResize> {
-        let slot = self.media.lock().unwrap();
-        let m = slot
-            .as_ref()
-            .filter(|m| m.session == session && !m.running())?;
+        let sessions = self.media.lock().unwrap();
+        let m = sessions.get(&session).filter(|m| !m.running())?;
         m.resized_to.lock().unwrap().take()
     }
 
     fn stop(&self, session: SessionId) {
-        let mut slot = self.media.lock().unwrap();
-        if slot.as_ref().is_some_and(|m| m.session == session) {
-            slot.take();
+        let old = self.media.lock().unwrap().remove(&session);
+        if let Some(media) = old {
+            drop(media);
             info!(session, "HP media stopped for session end");
         }
     }
@@ -195,7 +236,8 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
         config: MediaStreamConfig,
         hdr_requested: bool,
     ) -> Result<Option<MediaAnswer>> {
-        let display = self.external.display();
+        let external = (self.screens)(session);
+        let display = external.display();
         let stream_size = (u32::from(display.pixels.0), u32::from(display.pixels.1));
         let video = Offer::parse(&config.video1.offer).context("parsing video offer")?;
         let audio = Offer::parse(&config.audio.offer).context("parsing audio offer")?;
@@ -227,11 +269,9 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
                 stream_size,
             },
         )?;
-        let fps = self
-            .external
-            .refresh_hz()
-            .clamp(MIN_REFRESH_HZ, MAX_REFRESH_HZ);
+        let fps = external.refresh_hz().clamp(MIN_REFRESH_HZ, MAX_REFRESH_HZ);
         info!(
+            session,
             video_mode = video.mode,
             audio_mode = audio.mode,
             ssrc = format_args!("{:#x}", v.ssrc),
@@ -264,9 +304,19 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
             };
         }
         bind.set_port(self.port);
+
+        // Stop any previous media for this same session (e.g. display resize renegotiation)
+        // before registering the new session keys on the shared UDP muxes.
+        let prev = self.media.lock().unwrap().remove(&session);
+        drop(prev);
+
+        let video_mux = self.video_mux(bind)?;
+        let (v_tx, v_rx) = video_mux.register(session, peer_ip, video_peer, v.remote_ssrc, &recv_key);
+
         let params = media::MediaParams {
-            bind,
-            external: self.external.clone(),
+            tx: v_tx,
+            rx: v_rx,
+            external,
             peer: video_peer,
             port: self.port,
             encoder: hdr.unwrap_or(&self.encoder).clone(),
@@ -282,41 +332,41 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
             recv_key,
         };
 
-        let mut slot = self.media.lock().unwrap();
-        if let Some(m) = slot.as_ref()
-            && m.running()
-            && m.peer != peer_ip
-        {
-            anyhow::bail!("HP media is in use by another viewer ({})", m.peer);
-        }
-
-        slot.take();
         let audio = if self.audio {
             let (a_send, a_recv) = (
                 config.audio.key_server_to_viewer,
                 config.audio.key_viewer_to_server,
             );
+            let mut audio_bind = bind;
+            audio_bind.set_port(self.ports().audio_port);
+            let mut audio_peer = peer;
+            audio_peer.set_port(self.ports().audio_port);
             let params = crate::audio::sender::AudioParams {
-                peer: {
-                    let mut addr = peer;
-                    addr.set_port(self.ports().audio_port);
-                    addr
-                },
-                local_port: self.port + 2,
+                peer: audio_peer,
+                local_port: self.ports().audio_port,
                 ssrc: a.ssrc,
                 remote_ssrc: a.remote_ssrc,
                 payload_type: a.payload_type,
                 send_key: a_send,
                 recv_key: a_recv,
             };
-            let sender = if let Some(source) = &self.audio_source {
-                crate::audio::sender::AudioSender::start_live(params, bind, source.clone())
-            } else {
-                crate::audio::sender::AudioSender::start_silent(params, bind)
-            };
+            let sender = self.audio_mux(audio_bind).and_then(|audio_mux| {
+                let (a_tx, a_rx) =
+                    audio_mux.register(session, peer_ip, audio_peer, a.remote_ssrc, &a_recv);
+                crate::audio::sender::AudioSender::start_muxed(
+                    params,
+                    a_tx,
+                    a_rx,
+                    self.audio_source.clone(),
+                )
+            });
             match sender {
                 Ok(sender) => {
-                    info!(ssrc = format_args!("{:#x}", a.ssrc), "HP audio prepared");
+                    info!(
+                        session,
+                        ssrc = format_args!("{:#x}", a.ssrc),
+                        "HP audio prepared"
+                    );
                     Some(sender)
                 }
                 Err(e) => {
@@ -332,7 +382,7 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
         let thread_stop = stop.clone();
         let thread_resized_to = resized_to.clone();
         let thread = std::thread::Builder::new()
-            .name("hp-media".into())
+            .name(format!("hp-media-{session}"))
             .spawn(move || match media::run_media(params, thread_stop) {
                 Ok(media::MediaEnd::Stopped) => {}
                 Ok(media::MediaEnd::OutputResized {
@@ -346,16 +396,17 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
                         first_frame_mismatch,
                     });
                 }
-                Err(e) => warn!("HP media stopped: {e:#}"),
+                Err(e) => warn!(session, "HP media stopped: {e:#}"),
             })?;
-        *slot = Some(Media {
+        self.media.lock().unwrap().insert(
             session,
-            audio,
-            peer: peer_ip,
-            stop,
-            thread: Some(thread),
-            resized_to,
-        });
+            Media {
+                audio,
+                stop,
+                thread: Some(thread),
+                resized_to,
+            },
+        );
 
         Ok(Some(MediaAnswer {
             display: Some(display),
@@ -364,5 +415,238 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
             video1: v.bytes,
             video2: Vec::new(),
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capture::{Frame, monotonic_now};
+    use crate::encode::{
+        EncodeTimings, EncodedFrame, EncodedTile, Encoder, TileLayout, VideoEncoder,
+    };
+    use crate::hp::rtcp;
+    use crate::hp::srtp::{MASTER_LEN, SrtpContext};
+    use crate::rfb::media::{KEY_LEN, StreamOffer};
+    use std::net::UdpSocket;
+    use std::sync::mpsc::Sender;
+    use std::time::Duration;
+
+    struct DummyBuf((u32, u32));
+    impl FrameBuffer for DummyBuf {
+        fn size(&self) -> (u32, u32) {
+            self.0
+        }
+    }
+
+    struct DummyScreen((u16, u16));
+    impl ExternalScreen<DummyBuf> for DummyScreen {
+        fn size(&self) -> (u16, u16) {
+            self.0
+        }
+        fn next_frame(&self, after: u64, _timeout: Duration) -> Option<Frame<DummyBuf>> {
+            if after > 0 {
+                std::thread::sleep(Duration::from_millis(20));
+                return None;
+            }
+            let now = monotonic_now();
+            Some(Frame {
+                seq: 1,
+                buffer: Arc::new(DummyBuf((self.0.0.into(), self.0.1.into()))),
+                damage: vec![],
+                presented: Some(now),
+                requested_at: std::time::Instant::now(),
+                ready_at: std::time::Instant::now(),
+            })
+        }
+    }
+
+    struct DummyEncoder {
+        layout: TileLayout,
+        tx: Option<Sender<Result<EncodedFrame>>>,
+        coded: u64,
+    }
+    impl VideoEncoder for DummyEncoder {
+        type Frame = Frame<DummyBuf>;
+        fn layout(&self) -> TileLayout {
+            self.layout
+        }
+        fn request_keyframe(&mut self, _tile: Option<usize>) {}
+        fn set_bitrate(&mut self, _bps: u64) {}
+        fn submit(&mut self, frame: &Self::Frame) -> Result<()> {
+            self.coded += 1;
+            let nal = vec![0, 0, 1, 0x26, 0x01, 0xaa, 0xbb, 0xcc];
+            let tiles = (0..self.layout.tile_count)
+                .map(|i| EncodedTile {
+                    index: i as u8,
+                    keyframe: true,
+                    data: nal.clone(),
+                })
+                .collect();
+            if let Some(tx) = &self.tx {
+                let _ = tx.send(Ok(EncodedFrame {
+                    strip: None,
+                    seq: frame.seq,
+                    changed_tiles: [true; crate::encode::TILE_COUNT],
+                    tiles,
+                    timings: EncodeTimings::default(),
+                    presented: frame.presented,
+                    frame_size: (self.layout.width as u16, self.layout.height as u16),
+                }));
+            }
+            Ok(())
+        }
+        fn coded_frames(&self) -> u64 {
+            self.coded
+        }
+        fn wants_frame(&self) -> bool {
+            false
+        }
+        fn set_stream_output(&mut self, tx: Sender<Result<EncodedFrame>>) {
+            self.tx = Some(tx);
+        }
+    }
+
+    struct DummyEncoderFactory;
+    impl EncoderFactory<DummyBuf> for DummyEncoderFactory {
+        fn open_with_config(
+            &self,
+            layout: TileLayout,
+            _fps: u32,
+            _bitrate_bps: Option<u64>,
+        ) -> Result<Encoder<DummyBuf>> {
+            Ok(Box::new(DummyEncoder {
+                layout,
+                tx: None,
+                coded: 0,
+            }))
+        }
+    }
+
+    fn make_offer_config(v_send: u8, v_recv: u8) -> MediaStreamConfig {
+        let video_offer = include_bytes!("../tests/fixtures/offer7.bin").to_vec();
+        // Build a valid audio offer plist (mode 8) by cloning offer7's envelope with audioSettings.
+        let audio_offer = {
+            let mut blob = negotiation::Offer::parse(&video_offer).unwrap().blob;
+            blob.audio = Some(negotiation::AudioSettings {
+                rtp_ssrc: 0x3344_5566,
+                ..Default::default()
+            });
+            let mut enc =
+                flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+            use std::io::Write;
+            enc.write_all(&blob.encode()).unwrap();
+            let compressed = enc.finish().unwrap();
+            let mut val: plist::Value = plist::from_bytes(&video_offer).unwrap();
+            let dict = val.as_dictionary_mut().unwrap();
+            dict.insert(
+                "avcMediaStreamNegotiatorMode".into(),
+                plist::Value::Integer(8.into()),
+            );
+            dict.insert(
+                "avcMediaStreamNegotiatorMediaBlob".into(),
+                plist::Value::Data(compressed),
+            );
+            let mut out = Vec::new();
+            val.to_writer_binary(&mut out).unwrap();
+            out
+        };
+        MediaStreamConfig {
+            version: 3,
+            flags: 0,
+            v3: 0,
+            v4: 0,
+            session_id: [0; 16],
+            audio: StreamOffer {
+                key_viewer_to_server: [v_recv.wrapping_add(1); KEY_LEN],
+                key_server_to_viewer: [v_send.wrapping_add(1); KEY_LEN],
+                offer: audio_offer,
+            },
+            video1: StreamOffer {
+                key_viewer_to_server: [v_recv; KEY_LEN],
+                key_server_to_viewer: [v_send; KEY_LEN],
+                offer: video_offer,
+            },
+            video2: None,
+        }
+    }
+
+    fn srtcp_rr(key: &[u8; MASTER_LEN], ssrc: u32) -> Vec<u8> {
+        let mut pkt = vec![0x80, rtcp::PT_RR, 0, 1];
+        pkt.extend_from_slice(&ssrc.to_be_bytes());
+        SrtpContext::new(key).protect_rtcp(&mut pkt).unwrap();
+        pkt
+    }
+
+    #[test]
+    fn multiple_hp_clients_share_one_udp_port_with_nat_latching() {
+        // Reserve a free UDP port pair by probing an ephemeral port.
+        let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let hp = HpServer::new_per_session(
+            Arc::new(|_| Arc::new(DummyScreen((640, 480))) as Arc<dyn ExternalScreen<DummyBuf>>),
+            SocketAddr::from(([127, 0, 0, 1], port)),
+            port,
+            Arc::new(DummyEncoderFactory),
+            None,
+            false,
+        );
+
+        let local: SocketAddr = format!("127.0.0.1:5990").parse().unwrap();
+        let peer1: SocketAddr = "127.0.0.1:50001".parse().unwrap();
+        let peer2: SocketAddr = "127.0.0.1:50002".parse().unwrap();
+
+        assert!(hp.available(peer1.ip()));
+        let cfg1 = make_offer_config(0x10, 0x20);
+        let ans1 = hp.configure(1, local, peer1, cfg1, false).unwrap().unwrap();
+        assert!(!ans1.video1.is_empty());
+
+        // Second client from the SAME IP is also accepted concurrently!
+        assert!(hp.available(peer2.ip()));
+        let cfg2 = make_offer_config(0x30, 0x40);
+        let ans2 = hp.configure(2, local, peer2, cfg2, false).unwrap().unwrap();
+        assert!(!ans2.video1.is_empty());
+
+        // Both clients send SRTCP from distinct ephemeral ports (simulating NAT port rewriting).
+        let server_udp = SocketAddr::from(([127, 0, 0, 1], port));
+        let offer_ssrc = negotiation::Offer::parse(include_bytes!("../tests/fixtures/offer7.bin"))
+            .unwrap()
+            .blob
+            .screen
+            .unwrap()
+            .rtp_ssrc;
+
+        let c1 = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let c2 = UdpSocket::bind("127.0.0.1:0").unwrap();
+        c1.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        c2.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+
+        c1.send_to(&srtcp_rr(&[0x20; KEY_LEN], offer_ssrc), server_udp)
+            .unwrap();
+        c2.send_to(&srtcp_rr(&[0x40; KEY_LEN], offer_ssrc), server_udp)
+            .unwrap();
+
+        // Both clients receive SRTP video packets encrypted with their own server->viewer key!
+        let mut dec1 = SrtpContext::new(&[0x10; KEY_LEN]);
+        let mut dec2 = SrtpContext::new(&[0x30; KEY_LEN]);
+        let mut buf = [0u8; 2048];
+
+        let n1 = c1.recv(&mut buf).unwrap();
+        let mut p1 = buf[..n1].to_vec();
+        assert!(dec1.unprotect_rtp(&mut p1).is_ok());
+
+        let n2 = c2.recv(&mut buf).unwrap();
+        let mut p2 = buf[..n2].to_vec();
+        assert!(dec2.unprotect_rtp(&mut p2).is_ok());
+
+        assert!(hp.active(1));
+        assert!(hp.active(2));
+        hp.stop(1);
+        assert!(!hp.active(1));
+        assert!(hp.active(2));
+        hp.stop(2);
+        assert!(!hp.active(2));
     }
 }

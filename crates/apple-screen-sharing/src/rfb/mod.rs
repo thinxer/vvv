@@ -21,6 +21,13 @@ pub use crate::input::InputFactory;
 pub use crate::source::{CursorSourceFactory, FrameSourceFactory};
 pub use handshake::AuthConfig;
 
+pub type SessionFrameSourceFactory =
+    Arc<dyn Fn(SessionId) -> Result<Box<dyn crate::source::FrameSource>> + Send + Sync>;
+pub type SessionCursorSourceFactory =
+    Arc<dyn Fn(SessionId) -> Box<dyn crate::source::CursorSource> + Send + Sync>;
+pub type SessionInputFactory =
+    Arc<dyn Fn(SessionId, u32, u32) -> Result<Box<dyn crate::input::InputSink>> + Send + Sync>;
+
 pub struct Config {
     pub viewer_slot: Option<Arc<tokio::sync::Mutex<()>>>,
     pub name: String,
@@ -32,10 +39,16 @@ pub struct Config {
     pub stream_encryption: bool,
     /// Creates the framebuffer source for each session.
     pub frame_source: FrameSourceFactory,
+    /// Optional per-session framebuffer source factory (overrides `frame_source`).
+    pub session_frame_source: Option<SessionFrameSourceFactory>,
     pub cursor_source: CursorSourceFactory,
+    /// Optional per-session cursor source factory (overrides `cursor_source`).
+    pub session_cursor_source: Option<SessionCursorSourceFactory>,
     pub display: Option<Arc<dyn DisplayControl>>,
     /// Injects viewer input. `None` logs it only.
     pub input: Option<InputFactory>,
+    /// Optional per-session input factory (overrides `input`).
+    pub session_input: Option<SessionInputFactory>,
 }
 
 /// Identifies one viewer connection; backends use it to own and release shared resources.
@@ -77,11 +90,14 @@ impl Config {
             stream_encryption: true,
             display: None,
             input: None,
+            session_input: None,
             frame_source: Arc::new(move || {
                 Ok(Box::new(crate::source::BlankFrame::new(width, height))
                     as Box<dyn crate::source::FrameSource>)
             }),
+            session_frame_source: None,
             cursor_source: Arc::new(|| Box::new(crate::source::TestCursor::default())),
+            session_cursor_source: None,
         }
     }
 
@@ -89,7 +105,7 @@ impl Config {
     /// HP (28/29) is left out when the backend is busy with another viewer.
     pub fn server_cmds(&self, peer: std::net::IpAddr) -> Vec<u8> {
         let mut cmds = handshake::BASE_CLIENT_MESSAGES.to_vec();
-        if self.input.is_some() {
+        if self.input.is_some() || self.session_input.is_some() {
             cmds.push(handshake::MSG_EVENT_MESSAGE2);
         }
         if self.stream_encryption {

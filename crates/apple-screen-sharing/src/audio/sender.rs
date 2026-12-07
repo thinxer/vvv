@@ -15,6 +15,7 @@ use super::fdk::{AacEldEncoder, EncoderConfig};
 use super::rtp::{AudioPacketizer, CHANNELS, SAMPLES_PER_FRAME};
 use crate::hp::rtcp::{self, RtcpEvent};
 use crate::hp::srtp::{MASTER_LEN, SrtpContext, is_rtcp};
+use crate::hp::udp_mux::{MuxRx, MuxTx};
 
 pub struct AudioParams {
     /// Viewer address and its audio port (the port we advertised in the 1010 type-1 message).
@@ -53,6 +54,32 @@ impl Control {
         let _guard = self.send_lock.lock().unwrap();
         (!self.stop.load(Ordering::Relaxed)).then(|| sock.send(packet))
     }
+
+    fn send_mux(&self, tx: &MuxTx, packet: &[u8]) -> Option<std::io::Result<usize>> {
+        let _guard = self.send_lock.lock().unwrap();
+        (!self.stop.load(Ordering::Relaxed)).then(|| tx.send_or_fallback(packet))
+    }
+}
+
+enum AudioTransport {
+    Direct(UdpSocket),
+    Mux(MuxTx, MuxRx),
+}
+
+impl AudioTransport {
+    fn send(&self, control: &Control, packet: &[u8]) -> Option<std::io::Result<usize>> {
+        match self {
+            Self::Direct(sock) => control.send(sock, packet),
+            Self::Mux(tx, _) => control.send_mux(tx, packet),
+        }
+    }
+
+    fn peer_display(&self, fallback: SocketAddr) -> SocketAddr {
+        match self {
+            Self::Direct(_) => fallback,
+            Self::Mux(tx, _) => tx.latched_peer().unwrap_or(fallback),
+        }
+    }
 }
 
 impl AudioSender {
@@ -62,6 +89,27 @@ impl AudioSender {
 
     pub fn start_live(p: AudioParams, bind: SocketAddr, source: Arc<dyn AudioSource>) -> Result<Self> {
         Self::start_inner(p, bind, Some(source))
+    }
+
+    pub fn start_muxed(
+        p: AudioParams,
+        tx: MuxTx,
+        rx: MuxRx,
+        source: Option<Arc<dyn AudioSource>>,
+    ) -> Result<Self> {
+        let control = Arc::new(Control::default());
+        let s = control.clone();
+        let thread = std::thread::Builder::new()
+            .name("hp-audio".into())
+            .spawn(move || {
+                if let Err(e) = run(p, AudioTransport::Mux(tx, rx), &s, source) {
+                    warn!("HP audio stopped, continuing with video only: {e:#}");
+                }
+            })?;
+        Ok(Self {
+            control,
+            thread: Some(thread),
+        })
     }
 
     fn start_inner(
@@ -80,7 +128,7 @@ impl AudioSender {
         let thread = std::thread::Builder::new()
             .name("hp-audio".into())
             .spawn(move || {
-                if let Err(e) = run(p, sock, &s, source) {
+                if let Err(e) = run(p, AudioTransport::Direct(sock), &s, source) {
                     warn!("HP audio stopped, continuing with video only: {e:#}");
                 }
             })?;
@@ -157,9 +205,43 @@ fn wait_for_receiver(
     Ok(false)
 }
 
+fn wait_for_receiver_mux(
+    mux_rx: &MuxRx,
+    stop: &AtomicBool,
+    timeout: Duration,
+) -> Result<bool> {
+    let deadline = Instant::now() + timeout;
+    while !stop.load(Ordering::Relaxed) {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            warn!("no initial audio RTCP; starting audio after readiness grace period");
+            return Ok(true);
+        }
+        match mux_rx.recv_timeout(remaining.min(Duration::from_millis(20))) {
+            Ok(msg) => {
+                let events = rtcp::parse(&msg.bytes).unwrap_or_default();
+                if events.iter().any(|e| matches!(e, RtcpEvent::Bye { .. })) {
+                    return Ok(false);
+                }
+                if events.iter().any(|e| {
+                    matches!(
+                        e,
+                        RtcpEvent::ReceiverReport { .. } | RtcpEvent::SenderReport { .. }
+                    )
+                }) {
+                    return Ok(true);
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Ok(false),
+        }
+    }
+    Ok(false)
+}
+
 fn run(
     p: AudioParams,
-    sock: UdpSocket,
+    transport: AudioTransport,
     control: &Control,
     source: Option<Arc<dyn AudioSource>>,
 ) -> Result<()> {
@@ -177,13 +259,21 @@ fn run(
     // negotiation can race socket setup. This wait starts only after the answer
     // is written.
     info!(peer = %p.peer, "waiting for HP audio receiver");
-    if !wait_for_receiver(&sock, &mut rx, stop, Duration::from_secs(5))? {
+    let ready = match &transport {
+        AudioTransport::Direct(sock) => {
+            wait_for_receiver(sock, &mut rx, stop, Duration::from_secs(5))?
+        }
+        AudioTransport::Mux(_, mux_rx) => {
+            wait_for_receiver_mux(mux_rx, stop, Duration::from_secs(5))?
+        }
+    };
+    if !ready {
         return Ok(());
     }
     if stop.load(Ordering::Relaxed) {
         return Ok(());
     }
-    info!("HP audio readiness wait complete");
+    info!(peer = %transport.peer_display(p.peer), "HP audio readiness wait complete");
     let mut sub = source.as_deref().map(AudioSource::subscribe);
     let mut enc = if source.is_some() {
         match AacEldEncoder::new(&EncoderConfig::default()) {
@@ -241,7 +331,7 @@ fn run(
         if stop.load(Ordering::Relaxed) {
             break;
         }
-        match control.send(&sock, &pkt) {
+        match transport.send(control, &pkt) {
             Some(Ok(_)) => {
                 packets = packets.wrapping_add(1);
                 octets = octets.wrapping_add(au.len() as u32);
@@ -260,7 +350,7 @@ fn run(
                 octets,
             );
             tx.protect_rtcp(&mut sr)?;
-            match control.send(&sock, &sr) {
+            match transport.send(control, &sr) {
                 Some(Err(_)) => rtcp_send_errors += 1,
                 None => break,
                 Some(Ok(_)) => {}
@@ -271,24 +361,45 @@ fn run(
                 rrs, send_errors, rtcp_send_errors, "HP audio stats"
             );
         }
-        let mut buf = [0u8; 1500];
         // A continuously readable socket must not starve capture or shutdown.
-        for _ in 0..32 {
-            if stop.load(Ordering::Relaxed) {
-                break;
-            }
-            let Ok(n) = sock.recv(&mut buf) else { break };
-            let mut pkt = buf[..n].to_vec();
-            if is_rtcp(&pkt) && rx.unprotect_rtcp(&mut pkt).is_ok() {
-                let events = rtcp::parse(&pkt).unwrap_or_default();
-                if events.iter().any(|e| matches!(e, RtcpEvent::Bye { .. })) {
-                    control.stop();
-                    break;
+        match &transport {
+            AudioTransport::Direct(sock) => {
+                let mut buf = [0u8; 1500];
+                for _ in 0..32 {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let Ok(n) = sock.recv(&mut buf) else { break };
+                    let mut pkt = buf[..n].to_vec();
+                    if is_rtcp(&pkt) && rx.unprotect_rtcp(&mut pkt).is_ok() {
+                        let events = rtcp::parse(&pkt).unwrap_or_default();
+                        if events.iter().any(|e| matches!(e, RtcpEvent::Bye { .. })) {
+                            control.stop();
+                            break;
+                        }
+                        rrs += events
+                            .iter()
+                            .filter(|e| matches!(e, RtcpEvent::ReceiverReport { .. }))
+                            .count() as u64;
+                    }
                 }
-                rrs += events
-                    .iter()
-                    .filter(|e| matches!(e, RtcpEvent::ReceiverReport { .. }))
-                    .count() as u64;
+            }
+            AudioTransport::Mux(_, mux_rx) => {
+                for _ in 0..32 {
+                    if stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let Ok(msg) = mux_rx.try_recv() else { break };
+                    let events = rtcp::parse(&msg.bytes).unwrap_or_default();
+                    if events.iter().any(|e| matches!(e, RtcpEvent::Bye { .. })) {
+                        control.stop();
+                        break;
+                    }
+                    rrs += events
+                        .iter()
+                        .filter(|e| matches!(e, RtcpEvent::ReceiverReport { .. }))
+                        .count() as u64;
+                }
             }
         }
     }

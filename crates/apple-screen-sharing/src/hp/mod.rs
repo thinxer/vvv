@@ -6,3 +6,4 @@ mod proto;
 pub mod ratecontrol;
 pub mod rtcp;
 pub mod srtp;
+pub mod udp_mux;
