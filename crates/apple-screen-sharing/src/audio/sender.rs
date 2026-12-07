@@ -218,6 +218,10 @@ fn wait_for_receiver_mux(
             return Ok(true);
         }
         match mux_rx.recv_timeout(remaining.min(Duration::from_millis(20))) {
+            Ok(msg) if !msg.authenticated => {
+                // RootShell NAT-punch keepalive latched the audio peer; start immediately.
+                return Ok(true);
+            }
             Ok(msg) => {
                 let events = rtcp::parse(&msg.bytes).unwrap_or_default();
                 if events.iter().any(|e| matches!(e, RtcpEvent::Bye { .. })) {

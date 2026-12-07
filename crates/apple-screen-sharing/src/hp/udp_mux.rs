@@ -25,12 +25,17 @@ use crate::rfb::session::canonical_ip;
 
 const RTCP_QUEUE_CAPACITY: usize = 128;
 const READ_POLL_TIMEOUT: Duration = Duration::from_millis(50);
+/// RootShell's 8-byte unauthenticated empty RTCP Receiver Report sent to open NAT pinholes
+/// before the server transmits the first RTP video packet.
+const KEEPALIVE_RR: [u8; 8] = [0x80, 0xC9, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00];
 
-/// Decrypted, authenticated RTCP payload received by [`UdpMux`].
+/// Inbound RTCP notification delivered by [`UdpMux`].
 pub struct InboundRtcp {
     pub bytes: Vec<u8>,
     pub peer: SocketAddr,
     pub arrival: Option<SystemTime>,
+    /// `true` for SRTCP-authenticated packets; `false` for unauthenticated NAT keepalive probes.
+    pub authenticated: bool,
 }
 
 struct PeerEntry {
@@ -38,6 +43,7 @@ struct PeerEntry {
     remote_ssrc: u32,
     rx_srtp: SrtpContext,
     current_addr: Option<SocketAddr>,
+    authenticated: bool,
     latched: Arc<RwLock<Option<SocketAddr>>>,
     rtcp_tx: SyncSender<InboundRtcp>,
 }
@@ -186,8 +192,23 @@ impl UdpMux {
         remote_ssrc: u32,
         recv_key: &[u8; MASTER_LEN],
     ) -> (MuxTx, MuxRx) {
+        self.register_with_hint(session, tcp_peer_ip, fallback_peer, None, remote_ssrc, recv_key)
+    }
+
+    /// Registers a session on this mux. If `known_peer` is `Some(addr)` (e.g. a renegotiated
+    /// stream within the same TCP session whose UDP socket stayed open), pre-seeds `latched`
+    /// with `addr` so media resumes through the existing NAT pinhole immediately.
+    pub fn register_with_hint(
+        &self,
+        session: SessionId,
+        tcp_peer_ip: IpAddr,
+        fallback_peer: SocketAddr,
+        known_peer: Option<SocketAddr>,
+        remote_ssrc: u32,
+        recv_key: &[u8; MASTER_LEN],
+    ) -> (MuxTx, MuxRx) {
         let (rtcp_tx, rtcp_rx) = mpsc::sync_channel(RTCP_QUEUE_CAPACITY);
-        let latched = Arc::new(RwLock::new(None));
+        let latched = Arc::new(RwLock::new(known_peer));
         {
             let mut routes = self.routes.lock().unwrap();
             if let Some(old) = routes.sessions.remove(&session)
@@ -202,16 +223,20 @@ impl UdpMux {
                     tcp_peer_ip: canonical_ip(tcp_peer_ip),
                     remote_ssrc,
                     rx_srtp: SrtpContext::new(recv_key),
-                    current_addr: None,
+                    current_addr: known_peer,
+                    authenticated: false,
                     latched: latched.clone(),
                     rtcp_tx,
                 },
             );
+            if let Some(addr) = known_peer {
+                routes.by_addr.insert(addr, session);
+            }
         }
         let tx = MuxTx {
             sock: self.sock.clone(),
             latched: latched.clone(),
-            fallback_peer,
+            fallback_peer: known_peer.unwrap_or(fallback_peer),
         };
         let rx = MuxRx {
             session,
@@ -268,16 +293,75 @@ fn route_packet(
         return;
     }
 
+    // Handle RootShell's 8-byte unauthenticated NAT-punch keepalive for an unauthenticated
+    // session from the same TCP peer IP. Never overwrite an authenticated latch.
+    if pkt == KEEPALIVE_RR {
+        let canon_ip = canonical_ip(src.ip());
+        if let Some(&existing) = routes.by_addr.get(&src)
+            && routes
+                .sessions
+                .get(&existing)
+                .is_some_and(|e| e.authenticated)
+        {
+            return;
+        }
+        let target = routes
+            .sessions
+            .iter()
+            .find(|(_, e)| !e.authenticated && e.tcp_peer_ip == canon_ip && e.current_addr.is_none())
+            .or_else(|| {
+                routes
+                    .sessions
+                    .iter()
+                    .find(|(_, e)| !e.authenticated && e.tcp_peer_ip == canon_ip)
+            })
+            .map(|(&sid, _)| sid);
+        if let Some(sid) = target {
+            let old_addr = {
+                let entry = routes.sessions.get_mut(&sid).unwrap();
+                let old = entry.current_addr.replace(src);
+                *entry.latched.write().unwrap() = Some(src);
+                let _ = entry.rtcp_tx.try_send(InboundRtcp {
+                    bytes: Vec::new(),
+                    peer: src,
+                    arrival,
+                    authenticated: false,
+                });
+                old
+            };
+            if old_addr != Some(src) {
+                if let Some(old) = old_addr
+                    && routes.by_addr.get(&old) == Some(&sid)
+                {
+                    routes.by_addr.remove(&old);
+                }
+                routes.by_addr.insert(src, sid);
+                info!(
+                    session = sid,
+                    peer = %src,
+                    old = ?old_addr,
+                    "HP UDP peer tentatively latched via keepalive"
+                );
+            }
+        }
+        return;
+    }
+
     // Fast path: packet arrived from an already-latched peer address.
     if let Some(&sid) = routes.by_addr.get(&src)
         && let Some(entry) = routes.sessions.get_mut(&sid)
     {
         let mut buf = pkt.to_vec();
         if entry.rx_srtp.unprotect_rtcp(&mut buf).is_ok() {
+            if !entry.authenticated {
+                entry.authenticated = true;
+                info!(session = sid, peer = %src, "HP UDP peer latch authenticated");
+            }
             let _ = entry.rtcp_tx.try_send(InboundRtcp {
                 bytes: buf,
                 peer: src,
                 arrival,
+                authenticated: true,
             });
             return;
         }
@@ -323,11 +407,13 @@ fn route_packet(
         let old_addr = {
             let entry = routes.sessions.get_mut(&sid).unwrap();
             let old = entry.current_addr.replace(src);
+            entry.authenticated = true;
             *entry.latched.write().unwrap() = Some(src);
             let _ = entry.rtcp_tx.try_send(InboundRtcp {
                 bytes: buf,
                 peer: src,
                 arrival,
+                authenticated: true,
             });
             old
         };
@@ -510,5 +596,44 @@ mod tests {
         assert_eq!(tx1.send(b"rebound").unwrap(), Some(7));
         let n1b = c1_rebound.recv(&mut buf).unwrap();
         assert_eq!(&buf[..n1b], b"rebound");
+    }
+
+    #[test]
+    fn keepalive_tentatively_latches_passive_nat_client_without_hijacking_authenticated_peer() {
+        let mux = UdpMux::bind("127.0.0.1:0".parse().unwrap(), None, false, "test-ka").unwrap();
+        let mux_addr = mux.local_addr().unwrap();
+
+        let key1 = [0x33; MASTER_LEN];
+        let fallback: SocketAddr = "127.0.0.1:5992".parse().unwrap();
+        let (tx1, rx1) = mux.register(1, fallback.ip(), fallback, 0x1234_5678, &key1);
+
+        // RootShell behind NAT sends 8-byte unauthenticated keepalive from ephemeral port.
+        let rootshell = UdpSocket::bind("127.0.0.1:0").unwrap();
+        rootshell
+            .set_read_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        rootshell.send_to(&KEEPALIVE_RR, mux_addr).unwrap();
+
+        let probe = rx1.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(!probe.authenticated);
+        assert_eq!(probe.peer, rootshell.local_addr().unwrap());
+        assert_eq!(tx1.latched_peer(), Some(rootshell.local_addr().unwrap()));
+
+        // Server sends video through the NAT pinhole; RootShell receives it and answers with SRTCP.
+        tx1.send_or_fallback(b"idr").unwrap();
+        let mut buf = [0u8; 32];
+        let n = rootshell.recv(&mut buf).unwrap();
+        assert_eq!(&buf[..n], b"idr");
+        rootshell
+            .send_to(&make_srtcp(&key1, 0x1234_5678), mux_addr)
+            .unwrap();
+        let auth = rx1.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(auth.authenticated);
+
+        // Once authenticated, another keepalive from a different port cannot hijack the latch.
+        let other = UdpSocket::bind("127.0.0.1:0").unwrap();
+        other.send_to(&KEEPALIVE_RR, mux_addr).unwrap();
+        assert!(rx1.recv_timeout(Duration::from_millis(80)).is_err());
+        assert_eq!(tx1.latched_peer(), Some(rootshell.local_addr().unwrap()));
     }
 }

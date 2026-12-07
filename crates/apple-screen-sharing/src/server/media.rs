@@ -26,6 +26,9 @@ use std::time::SystemTime;
 
 const FIRST_RTCP_TIMEOUT: Duration = Duration::from_secs(15);
 const RTCP_SILENCE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Brief wait for the client's initial UDP packet (native SRTCP or RootShell's NAT keepalive)
+/// before falling back to the TCP peer's advertised UDP port.
+const INITIAL_LATCH_GRACE: Duration = Duration::from_millis(250);
 const MAX_RTCP_BATCH: usize = 32;
 /// The viewer repeats FIR (one per tile, every ~250 ms) until a refresh decodes; one refresh
 /// per window answers them all.
@@ -174,11 +177,12 @@ impl RtcpFeedback {
         let mut events = Vec::new();
         for _ in 0..MAX_RTCP_BATCH {
             match mux_rx.try_recv() {
-                Ok(msg) => events.extend(
+                Ok(msg) if msg.authenticated => events.extend(
                     self.accept_decrypted(&msg.bytes, Instant::now())
                         .into_iter()
                         .map(|ev| (ev, msg.arrival)),
                 ),
+                Ok(_) => {}
                 Err(_) => break,
             }
         }
@@ -404,7 +408,7 @@ impl Sender {
                 );
                 if self.tx.protect_rtcp(&mut sr).is_ok() {
                     let at = SystemTime::now();
-                    if matches!(self.tx_mux.send(&sr), Ok(Some(_))) {
+                    if self.tx_mux.send_or_fallback(&sr).is_ok() {
                         self.sent.lock().unwrap().remember_report(
                             self.ssrc,
                             (ntp >> 16) as u32,
@@ -465,8 +469,8 @@ impl Sender {
             let marker = pkt[1] & 0x80 != 0;
             let sent_at = marker.then(SystemTime::now);
             let len = pkt.len();
-            let result = self.tx_mux.send(&pkt);
-            let sent_ok = matches!(result, Ok(Some(_)));
+            let result = self.tx_mux.send_or_fallback(&pkt);
+            let sent_ok = result.is_ok();
             if first && first_sent.is_none() && sent_ok {
                 first_sent = Some(monotonic_now());
             }
@@ -601,26 +605,28 @@ fn video_payload_limit_for_peer(peer: SocketAddr) -> usize {
     (1280 - overhead).min(crate::hp::packetizer::DEFAULT_MTU_PAYLOAD)
 }
 
-/// Wait for the client's first authenticated SRTCP packet so we latch its NAT-mapped UDP address
-/// before sending video (RFC 4961 / RFC 7362).
-fn wait_for_first_rtcp(
+/// Wait briefly for the client's first UDP packet (authenticated SRTCP or RootShell's NAT
+/// keepalive) so we latch its NAT-mapped address before sending the initial IDR. If nothing
+/// arrives within `INITIAL_LATCH_GRACE`, return `Ok(Some(None))` to start sending to the
+/// fallback address while still allowing SRTCP to re-latch once it arrives.
+fn wait_for_initial_peer(
     mux_rx: &MuxRx,
     stop: &AtomicBool,
-    start: Instant,
-) -> Result<Option<InboundRtcp>> {
+    grace: Duration,
+) -> Option<Option<InboundRtcp>> {
+    let deadline = Instant::now() + grace;
     loop {
         if stop.load(Ordering::Relaxed) {
-            return Ok(None);
+            return None;
         }
-        let elapsed = start.elapsed();
-        if elapsed >= FIRST_RTCP_TIMEOUT {
-            anyhow::bail!("no valid video RTCP for {FIRST_RTCP_TIMEOUT:?} (initial feedback)");
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Some(None);
         }
-        let wait = (FIRST_RTCP_TIMEOUT - elapsed).min(Duration::from_millis(25));
-        match mux_rx.recv_timeout(wait) {
-            Ok(msg) => return Ok(Some(msg)),
+        match mux_rx.recv_timeout(remaining.min(Duration::from_millis(25))) {
+            Ok(msg) => return Some(Some(msg)),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Ok(None),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
         }
     }
 }
@@ -688,12 +694,22 @@ pub(super) fn run_media<B: FrameBuffer>(p: MediaParams<B>, stop: Arc<AtomicBool>
         "HP encoder ready"
     );
 
-    let Some(first_rtcp) = wait_for_first_rtcp(&p.rx, &stop, start)? else {
-        return Ok(MediaEnd::Stopped);
+    let (peer, first_events, first_arrival) = if let Some(known) = p.rx.latched_peer() {
+        (known, Vec::new(), None)
+    } else {
+        let Some(initial) = wait_for_initial_peer(&p.rx, &stop, INITIAL_LATCH_GRACE) else {
+            return Ok(MediaEnd::Stopped);
+        };
+        match initial {
+            Some(msg) if msg.authenticated => (
+                msg.peer,
+                rx.accept_decrypted(&msg.bytes, Instant::now()),
+                msg.arrival,
+            ),
+            Some(msg) => (msg.peer, Vec::new(), None),
+            None => (p.peer, Vec::new(), None),
+        }
     };
-    let peer = first_rtcp.peer;
-    let first_events = rx.accept_decrypted(&first_rtcp.bytes, Instant::now());
-    let first_arrival = first_rtcp.arrival;
 
     let send_stats = Arc::new(Mutex::new(SendStats::default()));
     let (frame_tx, frame_rx) = std::sync::mpsc::channel();
@@ -1183,7 +1199,7 @@ fn apply_rtcp_events<B: FrameBuffer>(
                 MediaAction::SetBitrate(bps) => enc.set_bitrate(bps),
                 MediaAction::RequestKeyframe => enc.request_keyframe(None),
                 MediaAction::SendRetransmit(packet) => {
-                    if matches!(tx_mux.send(&packet), Ok(Some(_))) {
+                    if tx_mux.send_or_fallback(&packet).is_ok() {
                         stats.retransmitted += 1;
                         if let Some(delay) = arrival.and_then(|at| at.elapsed().ok()) {
                             stats.repair_ms.push(delay.as_secs_f64() * 1000.0);

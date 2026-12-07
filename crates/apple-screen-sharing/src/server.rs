@@ -74,9 +74,14 @@ pub struct HpServer<B: FrameBuffer> {
     media: Mutex<HashMap<SessionId, Media>>,
     video_muxes: Mutex<HashMap<SocketAddr, Arc<UdpMux>>>,
     audio_muxes: Mutex<HashMap<SocketAddr, Arc<UdpMux>>>,
+    /// Remembered NAT-latched peer addresses per session across display-change renegotiations.
+    known_video_peer: Mutex<HashMap<SessionId, SocketAddr>>,
+    known_audio_peer: Mutex<HashMap<SessionId, SocketAddr>>,
 }
 
 struct Media {
+    video_tx: crate::hp::udp_mux::MuxTx,
+    audio_tx: Option<crate::hp::udp_mux::MuxTx>,
     audio: Option<crate::audio::sender::AudioSender>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -156,6 +161,25 @@ impl<B: FrameBuffer> HpServer<B> {
             media: Mutex::new(HashMap::new()),
             video_muxes: Mutex::new(HashMap::new()),
             audio_muxes: Mutex::new(HashMap::new()),
+            known_video_peer: Mutex::new(HashMap::new()),
+            known_audio_peer: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn remember_peers(&self, session: SessionId, media: &Media) {
+        if let Some(addr) = media.video_tx.latched_peer() {
+            let mut map = self.known_video_peer.lock().unwrap();
+            if map.len() > 64 {
+                map.clear();
+            }
+            map.insert(session, addr);
+        }
+        if let Some(addr) = media.audio_tx.as_ref().and_then(|tx| tx.latched_peer()) {
+            let mut map = self.known_audio_peer.lock().unwrap();
+            if map.len() > 64 {
+                map.clear();
+            }
+            map.insert(session, addr);
         }
     }
 
@@ -211,6 +235,7 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
     fn stop(&self, session: SessionId) {
         let old = self.media.lock().unwrap().remove(&session);
         if let Some(media) = old {
+            self.remember_peers(session, &media);
             drop(media);
             info!(session, "HP media stopped for session end");
         }
@@ -308,16 +333,28 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
         // Stop any previous media for this same session (e.g. display resize renegotiation)
         // before registering the new session keys on the shared UDP muxes.
         let prev = self.media.lock().unwrap().remove(&session);
-        drop(prev);
+        if let Some(media) = prev {
+            self.remember_peers(session, &media);
+            drop(media);
+        }
 
+        let known_video = self.known_video_peer.lock().unwrap().get(&session).copied();
         let video_mux = self.video_mux(bind)?;
-        let (v_tx, v_rx) = video_mux.register(session, peer_ip, video_peer, v.remote_ssrc, &recv_key);
+        let (v_tx, v_rx) = video_mux.register_with_hint(
+            session,
+            peer_ip,
+            video_peer,
+            known_video,
+            v.remote_ssrc,
+            &recv_key,
+        );
+        let media_video_tx = v_tx.clone();
 
         let params = media::MediaParams {
             tx: v_tx,
             rx: v_rx,
             external,
-            peer: video_peer,
+            peer: known_video.unwrap_or(video_peer),
             port: self.port,
             encoder: hdr.unwrap_or(&self.encoder).clone(),
             bitrate_cap: self.bitrate_cap,
@@ -332,6 +369,7 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
             recv_key,
         };
 
+        let mut media_audio_tx = None;
         let audio = if self.audio {
             let (a_send, a_recv) = (
                 config.audio.key_server_to_viewer,
@@ -341,8 +379,9 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
             audio_bind.set_port(self.ports().audio_port);
             let mut audio_peer = peer;
             audio_peer.set_port(self.ports().audio_port);
+            let known_audio = self.known_audio_peer.lock().unwrap().get(&session).copied();
             let params = crate::audio::sender::AudioParams {
-                peer: audio_peer,
+                peer: known_audio.unwrap_or(audio_peer),
                 local_port: self.ports().audio_port,
                 ssrc: a.ssrc,
                 remote_ssrc: a.remote_ssrc,
@@ -351,8 +390,15 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
                 recv_key: a_recv,
             };
             let sender = self.audio_mux(audio_bind).and_then(|audio_mux| {
-                let (a_tx, a_rx) =
-                    audio_mux.register(session, peer_ip, audio_peer, a.remote_ssrc, &a_recv);
+                let (a_tx, a_rx) = audio_mux.register_with_hint(
+                    session,
+                    peer_ip,
+                    audio_peer,
+                    known_audio,
+                    a.remote_ssrc,
+                    &a_recv,
+                );
+                media_audio_tx = Some(a_tx.clone());
                 crate::audio::sender::AudioSender::start_muxed(
                     params,
                     a_tx,
@@ -401,6 +447,8 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
         self.media.lock().unwrap().insert(
             session,
             Media {
+                video_tx: media_video_tx,
+                audio_tx: media_audio_tx,
                 audio,
                 stop,
                 thread: Some(thread),
