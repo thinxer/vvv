@@ -159,6 +159,7 @@ async fn accept_loop(
                 tracing::warn!("IronRDP peer {peer}: {error}");
                 return;
             }
+            set_notsent_lowat(&stream);
             serve_peer(
                 stream,
                 server_config,
@@ -179,6 +180,28 @@ async fn accept_loop(
     while peers.join_next().await.is_some() {}
     Ok(())
 }
+
+/// Cap unsent bytes in the kernel TCP send queue without disabling `SO_SNDBUF` autotuning.
+#[cfg(target_os = "linux")]
+fn set_notsent_lowat(stream: &tokio::net::TcpStream) {
+    use std::os::fd::AsRawFd;
+    const NOTSENT_LOWAT: libc::c_int = 64 * 1024;
+    let ret = unsafe {
+        libc::setsockopt(
+            stream.as_raw_fd(),
+            libc::IPPROTO_TCP,
+            libc::TCP_NOTSENT_LOWAT,
+            (&NOTSENT_LOWAT as *const libc::c_int).cast(),
+            size_of_val(&NOTSENT_LOWAT) as libc::socklen_t,
+        )
+    };
+    if ret != 0 {
+        tracing::warn!("TCP_NOTSENT_LOWAT: {}", std::io::Error::last_os_error());
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn set_notsent_lowat(_stream: &tokio::net::TcpStream) {}
 
 /// Start an RDP listener on the current Tokio runtime using an ephemeral self-signed TLS certificate.
 pub fn start_on(

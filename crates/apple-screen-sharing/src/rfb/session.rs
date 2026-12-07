@@ -100,6 +100,7 @@ impl OutboundFramer {
 pub async fn run(stream: TcpStream, cfg: Arc<Config>, id: SessionId) -> Result<()> {
     stream.set_nodelay(true)?;
     set_keepalive(&stream);
+    set_notsent_lowat(&stream);
     let local = stream.local_addr()?;
     let peer = stream.peer_addr()?;
     run_stream(stream, local, peer, cfg, id).await
@@ -1471,6 +1472,29 @@ pub(crate) fn set_keepalive(stream: &TcpStream) {
         warn!("TCP keepalive: {e}");
     }
 }
+
+/// Cap unsent bytes in the kernel TCP send queue so Standard-mode `write_all` backpressures
+/// promptly without disabling `SO_SNDBUF` autotuning.
+#[cfg(target_os = "linux")]
+fn set_notsent_lowat(stream: &TcpStream) {
+    use std::os::fd::AsRawFd;
+    const NOTSENT_LOWAT: libc::c_int = 64 * 1024;
+    let ret = unsafe {
+        libc::setsockopt(
+            stream.as_raw_fd(),
+            libc::IPPROTO_TCP,
+            libc::TCP_NOTSENT_LOWAT,
+            (&NOTSENT_LOWAT as *const libc::c_int).cast(),
+            size_of_val(&NOTSENT_LOWAT) as libc::socklen_t,
+        )
+    };
+    if ret != 0 {
+        warn!("TCP_NOTSENT_LOWAT: {}", std::io::Error::last_os_error());
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn set_notsent_lowat(_stream: &TcpStream) {}
 
 fn input_result(what: &str, r: Result<()>) {
     if let Err(e) = r {
