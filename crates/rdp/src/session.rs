@@ -369,6 +369,8 @@ pub(crate) struct Display {
     pub(crate) encoder: Encoder,
 }
 
+const EGFX_NEGOTIATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 pub(crate) struct Updates {
     session: Session,
     observer_fit: cuda_scanout::overlay::ObserverFitCache,
@@ -377,14 +379,13 @@ pub(crate) struct Updates {
     gfx: Graphics,
     gfx_ready: bool,
     retry_frame: bool,
-    startup_resize_deadline: Option<tokio::time::Instant>,
+    egfx_deadline: Option<tokio::time::Instant>,
     last_sent_key: Option<SentKey>,
     last_clearcodec_bitmap: Option<BitmapUpdate>,
     select_cursor: bool,
     frames: Frames,
     cursor: Cursor,
     display_suppressed: watch::Receiver<bool>,
-    size: Arc<Mutex<DesktopSize>>,
 }
 
 impl DisplayUpdates for Updates {
@@ -395,14 +396,18 @@ impl DisplayUpdates for Updates {
         loop {
             tokio::select! {
                 _ = async {
-                    if let Some(deadline) = self.startup_resize_deadline {
+                    if let Some(deadline) = self.egfx_deadline {
                         tokio::time::sleep_until(deadline).await;
                     } else {
                         std::future::pending::<()>().await;
                     }
                 } => {
-                    self.startup_resize_deadline = None;
-                    self.frames.mark_changed();
+                    self.egfx_deadline = None;
+                    if !self.gfx.ready() {
+                        return Err(rdp_server::Error::custom(anyhow::anyhow!(
+                            "client did not negotiate EGFX within {EGFX_NEGOTIATION_TIMEOUT:?}"
+                        )));
+                    }
                 }
                 changed = self.display_suppressed.changed() => {
                     if changed.is_err() { return Ok(None); }
@@ -423,7 +428,7 @@ impl DisplayUpdates for Updates {
                 }
                 _ = self.gfx.wake.notified() => {
                     let ready = self.gfx.ready();
-                    if ready { self.startup_resize_deadline = None; }
+                    if ready { self.egfx_deadline = None; }
                     if ready != self.gfx_ready {
                         self.last_sent_key = None;
                         self.last_clearcodec_bitmap = None;
@@ -436,7 +441,7 @@ impl DisplayUpdates for Updates {
                 changed = self.frames.changed() => {
                     if changed.is_err() { return Ok(None); }
                     let latest = self.frames.borrow_and_update().clone();
-                    if *self.display_suppressed.borrow() {
+                    if *self.display_suppressed.borrow() || !self.gfx.ready() {
                         continue;
                     }
                     if let Some(frame) = latest {
@@ -552,23 +557,8 @@ impl DisplayUpdates for Updates {
                                 .map_err(rdp_server::Error::custom)?
                             {
                                 (Submission::Bitmap, _) => {
-                                    // EGFX resets its own output and surface. Only legacy
-                                    // bitmap clients need a core RDP reactivation on resize.
-                                    let (w, h) = submit.dimensions();
-                                    let actual = DesktopSize { width: w, height: h };
-                                    let mut size = self.size.lock().unwrap();
-                                    if (size.width, size.height) != (actual.width, actual.height) {
-                                        // A core reactivation during DRDYNVC startup can prevent
-                                        // both graphics and display-control channels from opening.
-                                        if self.startup_resize_deadline.is_some() {
-                                            return Ok(None);
-                                        }
-                                        *size = actual;
-                                        return Ok(Some(DisplayUpdate::Resize(actual)));
-                                    }
-                                    Ok(Some(DisplayUpdate::Bitmap(
-                                        submit.bitmap().map_err(rdp_server::Error::custom)?,
-                                    )))
+                                    // Never fall back to legacy core RDP bitmaps; wait for EGFX.
+                                    Ok(None)
                                 }
                                 (Submission::Sent, rendered_bitmap) => {
                                     self.retry_frame = false;
@@ -645,19 +635,55 @@ impl DisplayHandler for Display {
             gfx: self.gfx.clone(),
             gfx_ready: self.gfx.ready(),
             retry_frame: false,
-            startup_resize_deadline: self
-                .session
-                .seat
-                .as_ref()
-                .filter(|_| !self.gfx.ready())
-                .map(|_| tokio::time::Instant::now() + std::time::Duration::from_secs(5)),
+            egfx_deadline: (!self.gfx.ready())
+                .then(|| tokio::time::Instant::now() + EGFX_NEGOTIATION_TIMEOUT),
             last_sent_key: None,
             last_clearcodec_bitmap: None,
             select_cursor: false,
             frames,
             cursor,
             display_suppressed,
-            size: self.size.clone(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn disconnects_instead_of_sending_legacy_bitmaps_without_egfx() {
+        let bmp = make_bitmap(64, 64, 64 * 4, Bytes::from(vec![0u8; 64 * 64 * 4])).unwrap();
+        let (_frame_tx, frames) = watch::channel(Some(Frame::Bitmap(1, bmp)));
+        let (_cursor_tx, cursor) = watch::channel(DisplayUpdate::HidePointer);
+        let (_sup_tx, display_suppressed) = watch::channel(false);
+
+        let mut updates = Updates {
+            session: Session::new(None, Arc::new(|_| {})),
+            observer_fit: Default::default(),
+            observer_bitmap: None,
+            observing: false,
+            gfx: Graphics::new(
+                Encoder::ClearCodec,
+                Arc::new(std::sync::atomic::AtomicU32::new(60)),
+            ),
+            gfx_ready: false,
+            retry_frame: false,
+            egfx_deadline: Some(tokio::time::Instant::now() + Duration::from_millis(50)),
+            last_sent_key: None,
+            last_clearcodec_bitmap: None,
+            select_cursor: false,
+            frames,
+            cursor,
+            display_suppressed,
+        };
+        updates.frames.mark_changed();
+
+        let err = updates.next_update().await.unwrap_err();
+        assert!(
+            err.to_string().contains("did not negotiate EGFX"),
+            "unexpected error: {err}"
+        );
     }
 }
