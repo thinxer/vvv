@@ -1116,6 +1116,18 @@ fn handle_rtcp_event(
     sent: &mut SentTiles,
     actions: &mut Vec<MediaAction>,
 ) {
+    if let RtcpEvent::ReceiverReport { blocks, .. } | RtcpEvent::SenderReport { blocks, .. } = &ev
+        && let Some(at) = arrival
+    {
+        for block in blocks {
+            if let Some(ms) =
+                sent.report_rtt(block.ssrc, block.last_sr, block.delay_since_last_sr, at)
+            {
+                stats.report_rtt_ms.push(ms);
+                rc.on_rtt(ms);
+            }
+        }
+    }
     if let Some(bps) = rc.on_event(&ev, now.saturating_duration_since(start)) {
         debug!(bps, "rate control: new target");
         actions.push(MediaAction::SetBitrate(bps as u64));
@@ -1194,17 +1206,7 @@ fn handle_rtcp_event(
                 stats.feedback = Some(fb);
             }
         }
-        RtcpEvent::ReceiverReport { blocks, .. } | RtcpEvent::SenderReport { blocks, .. } => {
-            if let Some(at) = arrival {
-                for block in blocks {
-                    if let Some(ms) =
-                        sent.report_rtt(block.ssrc, block.last_sr, block.delay_since_last_sr, at)
-                    {
-                        stats.report_rtt_ms.push(ms);
-                    }
-                }
-            }
-        }
+        RtcpEvent::ReceiverReport { .. } | RtcpEvent::SenderReport { .. } => {}
         RtcpEvent::Sdes => {}
         other => {
             stats.other_rtcp += 1;

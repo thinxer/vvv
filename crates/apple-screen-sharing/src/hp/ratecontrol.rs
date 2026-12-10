@@ -103,6 +103,8 @@ const FIR_SAME_EVENT: Duration = Duration::from_millis(100);
 const SLI_BURST_WINDOW: Duration = Duration::from_secs(4);
 const SLI_BURST: usize = 2;
 const SLI_BURST_SAME_EVENT: Duration = Duration::from_millis(200);
+const MAX_RTT_DECREASE_GAP: f64 = 0.800;
+const MAX_RTT_SLI_SAME_EVENT: f64 = 1.000;
 const OWRD_FLOOR_WINDOW: Duration = Duration::from_secs(10);
 const RR_LOSS_HIGH: u8 = 5;
 const ACK_SAMPLE_GAP: Duration = Duration::from_millis(50);
@@ -126,6 +128,7 @@ pub struct RateController {
     ack_ewma: Option<f64>,
     last_ack_sample: Option<Duration>,
     ack_samples: VecDeque<(Duration, f64)>,
+    rtt_ewma: Option<f64>,
 }
 
 impl RateController {
@@ -146,11 +149,37 @@ impl RateController {
             ack_ewma: None,
             last_ack_sample: None,
             ack_samples: VecDeque::new(),
+            rtt_ewma: None,
         }
     }
 
     pub fn target_bps(&self) -> u32 {
         self.reported as u32
+    }
+
+    /// Feeds an RTCP SR/RR round-trip time sample in milliseconds so loss backoff and SLI
+    /// burst deduplication scale with actual path RTT on high-latency WAN/cellular links.
+    pub fn on_rtt(&mut self, rtt_ms: f64) {
+        if !rtt_ms.is_finite() || rtt_ms <= 0.0 {
+            return;
+        }
+        let rtt = (rtt_ms / 1000.0).min(2.0);
+        self.rtt_ewma = Some(match self.rtt_ewma {
+            Some(prev) => prev * 0.75 + rtt * 0.25,
+            None => rtt,
+        });
+    }
+
+    fn min_decrease_gap(&self) -> Duration {
+        MIN_DECREASE_GAP.max(Duration::from_secs_f64(
+            self.rtt_ewma.unwrap_or(0.0).min(MAX_RTT_DECREASE_GAP),
+        ))
+    }
+
+    fn sli_same_event_gap(&self) -> Duration {
+        SLI_BURST_SAME_EVENT.max(Duration::from_secs_f64(
+            (self.rtt_ewma.unwrap_or(0.0) * 1.25).min(MAX_RTT_SLI_SAME_EVENT),
+        ))
     }
 
     /// Feeds one RTCP event received at `now` (any monotonic clock). Returns the new encoder
@@ -169,11 +198,16 @@ impl RateController {
                     self.fallback_backoff(now);
                 }
             }
-            RtcpEvent::ReceiverReport { blocks, .. } if !self.seen_rctl => {
+            RtcpEvent::ReceiverReport { blocks, .. } | RtcpEvent::SenderReport { blocks, .. } => {
                 if let Some(max_loss) = blocks.iter().map(|b| b.fraction_lost).max() {
                     if max_loss >= RR_LOSS_HIGH {
-                        self.fallback_backoff(now);
-                    } else if max_loss == 0 && self.ack_queueing().is_none_or(|q| q < QUEUE_LOW) {
+                        let factor = (1.0 - f64::from(max_loss) / 256.0)
+                            .clamp(FIR_FACTOR, DECREASE_FACTOR);
+                        self.loss_backoff(factor, now);
+                    } else if !self.seen_rctl
+                        && max_loss == 0
+                        && self.ack_queueing().is_none_or(|q| q < QUEUE_LOW)
+                    {
                         self.fallback_ramp(now);
                     }
                 }
@@ -261,10 +295,11 @@ impl RateController {
     }
 
     fn adjust(&mut self, ceiling: f64, queueing: f64, dt: f64, now: Duration) {
+        let gap = self.min_decrease_gap();
         if queueing > QUEUE_HIGH || ceiling < self.target {
             if self
                 .last_decrease
-                .is_none_or(|t| now.saturating_sub(t) >= MIN_DECREASE_GAP)
+                .is_none_or(|t| now.saturating_sub(t) >= gap)
             {
                 self.decrease_to((self.target * DECREASE_FACTOR).min(ceiling), now);
             }
@@ -306,10 +341,11 @@ impl RateController {
     }
 
     fn on_sli_rctl(&mut self, now: Duration) {
+        let same_event = self.sli_same_event_gap();
         if self
             .slis
             .back()
-            .is_some_and(|&t| now.saturating_sub(t) < SLI_BURST_SAME_EVENT)
+            .is_some_and(|&t| now.saturating_sub(t) < same_event)
         {
             return;
         }
@@ -343,11 +379,16 @@ impl RateController {
     }
 
     fn fallback_backoff(&mut self, now: Duration) {
+        self.loss_backoff(DECREASE_FACTOR, now);
+    }
+
+    fn loss_backoff(&mut self, factor: f64, now: Duration) {
+        let gap = self.min_decrease_gap();
         if self
             .last_decrease
-            .is_none_or(|t| now.saturating_sub(t) >= MIN_DECREASE_GAP)
+            .is_none_or(|t| now.saturating_sub(t) >= gap)
         {
-            self.decrease_to(self.target * DECREASE_FACTOR, now);
+            self.decrease_to(self.target * factor, now);
             self.clamp();
         }
     }
@@ -742,6 +783,50 @@ mod tests {
         // Sustained SLI bursts still back off even when RCTL reports high BWE / low OWRD.
         assert_eq!(
             rc.on_event(&sli, Duration::from_millis(1600)),
+            Some(14_000_000)
+        );
+
+        // High ReceiverReport packet loss also backs off under RCTL, scaled by loss severity.
+        let heavy_loss_rr = RtcpEvent::ReceiverReport {
+            ssrc: 1,
+            blocks: vec![crate::hp::rtcp::ReportBlock {
+                ssrc: 2,
+                fraction_lost: 64, // 25% loss -> 0.75x
+                ..Default::default()
+            }],
+        };
+        assert_eq!(
+            rc.on_event(&heavy_loss_rr, Duration::from_millis(2200)),
+            Some(10_500_000)
+        );
+    }
+
+    #[test]
+    fn high_rtt_coalesces_single_drop_trailing_slis_and_paces_decreases() {
+        let mut rc = RateController::new(RateConfig::default());
+        rc.on_rtt(280.0); // 1.25 * 280 ms = 350 ms same-event SLI window
+        let rctl = RateFeedback {
+            loss_raw: 0,
+            echo_ts: 0,
+            ms_since_last_rx: 0,
+            rx_time_1024: 0,
+            owrd: 0.010,
+            bursty_loss: 0,
+            rx_packets: 0,
+            bwe_bps: 30_000_000,
+        };
+        rc.on_feedback(&rctl, Duration::from_millis(100));
+
+        let sli = RtcpEvent::SliceLoss {
+            ssrc: 1,
+            media_ssrc: 2,
+        };
+        assert_eq!(rc.on_event(&sli, Duration::from_millis(200)), None);
+        // Trailing SLI 260 ms later (< 350 ms recovery RTT) is the same in-flight drop.
+        assert_eq!(rc.on_event(&sli, Duration::from_millis(460)), None);
+        // Genuine second drop after recovery (> 350 ms later) triggers SLI burst cut.
+        assert_eq!(
+            rc.on_event(&sli, Duration::from_millis(600)),
             Some(14_000_000)
         );
     }
