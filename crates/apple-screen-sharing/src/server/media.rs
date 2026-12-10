@@ -266,7 +266,20 @@ fn effective_pace_bps(target_bps: u32, bwe_bps: u32) -> u32 {
     let raw = if bwe_bps > 0 {
         (f64::from(bwe_bps) * 0.95).clamp(min_pace, max_pace)
     } else {
-        f64::from(target_bps) * 1.50
+        f64::from(target_bps) * 1.25
+    };
+    raw.round().clamp(1.0, f64::from(u32::MAX)) as u32
+}
+
+/// Upper bound on accelerated drain pacing for oversized keyframes/strips so recovery
+/// refreshes never burst past measured link capacity (or 1.6x target when BWE is unknown).
+fn drain_pace_ceiling_bps(target_bps: u32, base_pace_bps: u32, bwe_bps: u32) -> u32 {
+    let base = f64::from(base_pace_bps);
+    let raw = if bwe_bps > 0 {
+        let max_accel = (f64::from(target_bps) * 3.0).max(base);
+        (f64::from(bwe_bps) * 0.95).clamp(base, max_accel)
+    } else {
+        (f64::from(target_bps) * 1.60).max(base)
     };
     raw.round().clamp(1.0, f64::from(u32::MAX)) as u32
 }
@@ -276,7 +289,9 @@ fn max_frame_pace_duration(fps: u32) -> Duration {
 }
 
 fn frame_drain_pace_bps(
+    target_bps: u32,
     base_pace_bps: u32,
+    bwe_bps: u32,
     coded_bytes: usize,
     frame_elapsed: Duration,
     max_frame_pace: Duration,
@@ -284,13 +299,14 @@ fn frame_drain_pace_bps(
     if coded_bytes <= PACER_BURST_BYTES as usize {
         return base_pace_bps;
     }
+    let ceiling = f64::from(drain_pace_ceiling_bps(target_bps, base_pace_bps, bwe_bps));
     let est_wire_bits = coded_bytes as f64 * 1.08 * 8.0;
     let remaining = max_frame_pace
         .saturating_sub(frame_elapsed)
         .max(Duration::from_millis(2));
     let drain_bps = est_wire_bits / remaining.as_secs_f64();
     drain_bps
-        .max(f64::from(base_pace_bps))
+        .clamp(f64::from(base_pace_bps), ceiling)
         .round()
         .clamp(1.0, f64::from(u32::MAX)) as u32
 }
@@ -334,7 +350,11 @@ impl Pacer {
         if self.tokens >= 0.0 {
             return Duration::ZERO;
         }
-        let max_wait = max_frame_pace_duration(fps).as_secs_f64();
+        // Floor the single-packet wait cap at 25 ms so a standard ~1350 B MTU packet
+        // still paces accurately at 1 Mbps even on 120-240 Hz displays.
+        let max_wait = max_frame_pace_duration(fps)
+            .max(Duration::from_millis(25))
+            .as_secs_f64();
         let raw_wait = -self.tokens / rate_bytes;
         if raw_wait > max_wait {
             self.tokens = -(max_wait * rate_bytes);
@@ -436,15 +456,16 @@ impl Sender {
         }
         let mut first_sent = None;
         let (mut bytes, mut errors) = (0u64, 0u64);
-        let base_pace_bps = effective_pace_bps(
-            self.pacing_bps.load(Ordering::Relaxed),
-            self.bwe_bps.load(Ordering::Relaxed),
-        );
+        let target_bps = self.pacing_bps.load(Ordering::Relaxed);
+        let bwe_bps = self.bwe_bps.load(Ordering::Relaxed);
+        let base_pace_bps = effective_pace_bps(target_bps, bwe_bps);
         let fps = self.pacing_fps.load(Ordering::Relaxed);
         let max_frame_pace = max_frame_pace_duration(fps);
         let coded_bytes: usize = out.tiles.iter().map(|t| t.data.len()).sum();
         let pace_bps = frame_drain_pace_bps(
+            target_bps,
             base_pace_bps,
+            bwe_bps,
             coded_bytes,
             self.frame_send_time,
             max_frame_pace,
@@ -1261,7 +1282,7 @@ mod tests {
 
     #[test]
     fn continuous_token_bucket_pacer_and_effective_rate() {
-        assert_eq!(effective_pace_bps(20_000_000, 0), 30_000_000);
+        assert_eq!(effective_pace_bps(20_000_000, 0), 25_000_000);
         assert_eq!(effective_pace_bps(6_000_000, 9_872_000), 9_378_400);
         assert_eq!(effective_pace_bps(6_000_000, 20_000_000), 12_000_000);
         assert_eq!(effective_pace_bps(1_000_000, 160_000), 1_100_000);
@@ -1272,23 +1293,54 @@ mod tests {
         assert_eq!(max_frame_pace_duration(24), Duration::from_millis(35));
 
         let max_pace = max_frame_pace_duration(60);
+        let base_no_bwe = effective_pace_bps(6_000_000, 0);
         // Normal P-frames fit under PACER_BURST_BYTES or base rate and stay unaccelerated.
         assert_eq!(
-            frame_drain_pace_bps(6_000_000, 3_600, Duration::ZERO, max_pace),
-            6_000_000
+            frame_drain_pace_bps(6_000_000, base_no_bwe, 0, 3_600, Duration::ZERO, max_pace),
+            base_no_bwe
         );
         assert_eq!(
-            frame_drain_pace_bps(6_000_000, 5_000, Duration::ZERO, max_pace),
-            6_000_000
+            frame_drain_pace_bps(6_000_000, base_no_bwe, 0, 5_000, Duration::ZERO, max_pace),
+            base_no_bwe
         );
-        // An oversized IDR (~150 KB) accelerates so it drains within 25 ms instead of ~1 s.
-        let idr_pace = frame_drain_pace_bps(6_000_000, 150_000, Duration::ZERO, max_pace);
-        assert!(idr_pace > 50_000_000);
-        // Remaining budget clamps to 2 ms even when frame_elapsed nears max_frame_pace.
-        let clamped_rem_pace =
-            frame_drain_pace_bps(6_000_000, 10_000, Duration::from_millis(24), max_pace);
-        let two_ms_pace = (10_000.0_f64 * 1.08 * 8.0 / 0.002).round() as u32;
-        assert_eq!(clamped_rem_pace, two_ms_pace);
+        // Without BWE, an oversized IDR (~150 KB) or late strip is capped at 1.6x target_bps
+        // instead of bursting at 40-170+ Mbps and overflowing constrained links.
+        let idr_no_bwe =
+            frame_drain_pace_bps(6_000_000, base_no_bwe, 0, 150_000, Duration::ZERO, max_pace);
+        assert_eq!(idr_no_bwe, 9_600_000);
+        let late_strip_no_bwe = frame_drain_pace_bps(
+            1_000_000,
+            effective_pace_bps(1_000_000, 0),
+            0,
+            40_000,
+            Duration::from_millis(24),
+            max_pace,
+        );
+        assert_eq!(late_strip_no_bwe, 1_600_000);
+        // When RCTL reports high BWE, keyframes accelerate up to min(0.95 * bwe, 3.0 * target).
+        let base_high_bwe = effective_pace_bps(6_000_000, 25_000_000);
+        let idr_high_bwe = frame_drain_pace_bps(
+            6_000_000,
+            base_high_bwe,
+            25_000_000,
+            150_000,
+            Duration::ZERO,
+            max_pace,
+        );
+        assert_eq!(idr_high_bwe, 18_000_000);
+        // When BWE matches a tight bottleneck, keyframes never burst above base_pace_bps.
+        let base_tight_bwe = effective_pace_bps(3_000_000, 3_200_000);
+        assert_eq!(
+            frame_drain_pace_bps(
+                3_000_000,
+                base_tight_bwe,
+                3_200_000,
+                150_000,
+                Duration::from_millis(24),
+                max_pace,
+            ),
+            base_tight_bwe
+        );
 
         let mut p = Pacer::new();
         let t0 = Instant::now();
@@ -1310,6 +1362,13 @@ mod tests {
         let t_idle = t1 + Duration::from_secs(1);
         assert_eq!(p.wait_for(3600, 8_000_000, 60, t_idle), Duration::ZERO);
         assert!(p.wait_for(1200, 8_000_000, 60, t_idle) > Duration::ZERO);
+
+        // High-refresh (240 Hz) at 1 Mbps still paces a 1350 B packet accurately (10.8 ms > 10 ms).
+        let mut p_240 = Pacer::new();
+        let t240 = Instant::now();
+        let _ = p_240.wait_for(3600, 1_000_000, 240, t240);
+        let w_240 = p_240.wait_for(1350, 1_000_000, 240, t240);
+        assert!((w_240.as_secs_f64() - 0.0108).abs() < 1e-6);
 
         // Sudden bandwidth drop clamps queued backlog to 1.5 frame intervals (25 ms @ 60 fps).
         let mut p_drop = Pacer::new();
