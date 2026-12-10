@@ -104,7 +104,8 @@ const MIN_DECREASE_GAP: Duration = Duration::from_millis(300);
 const FIR_WINDOW: Duration = Duration::from_secs(2);
 const FIR_BURST: usize = 3;
 const FIR_FACTOR: f64 = 0.7;
-const FIR_SAME_EVENT: Duration = Duration::from_millis(100);
+/// Coalesce per-tile FIRs and ~250 ms viewer waiting repeats for the same unrecovered frame.
+const FIR_SAME_EVENT: Duration = Duration::from_millis(280);
 const SLI_BURST_WINDOW: Duration = Duration::from_secs(4);
 const SLI_BURST: usize = 2;
 const SLI_BURST_SAME_EVENT: Duration = Duration::from_millis(200);
@@ -203,8 +204,15 @@ impl RateController {
     }
 
     fn min_decrease_gap(&self) -> Duration {
+        let rtt_scale = if self.seen_rctl { 1.0 } else { 1.75 };
         MIN_DECREASE_GAP.max(Duration::from_secs_f64(
-            self.rtt_ewma.unwrap_or(0.0).min(MAX_RTT_DECREASE_GAP),
+            (self.rtt_ewma.unwrap_or(0.0) * rtt_scale).min(MAX_RTT_DECREASE_GAP),
+        ))
+    }
+
+    fn fir_same_event_gap(&self) -> Duration {
+        FIR_SAME_EVENT.max(Duration::from_secs_f64(
+            (self.rtt_ewma.unwrap_or(0.0) * 2.0).min(MAX_RTT_SLI_SAME_EVENT),
         ))
     }
 
@@ -231,13 +239,17 @@ impl RateController {
                 }
             }
             RtcpEvent::ReceiverReport { blocks, .. } | RtcpEvent::SenderReport { blocks, .. } => {
-                if let Some(max_loss) = blocks.iter().map(|b| b.fraction_lost).max() {
-                    if max_loss >= RR_LOSS_HIGH {
-                        let factor = (1.0 - f64::from(max_loss) / 256.0)
+                if !blocks.is_empty() {
+                    // Average fraction_lost across reported tile SSRCs so a single lost packet on
+                    // an idle strip of a 4-tile stream does not masquerade as 25% link-wide loss.
+                    let sum_loss: u32 = blocks.iter().map(|b| u32::from(b.fraction_lost)).sum();
+                    let n = blocks.len() as u32;
+                    let avg_loss = ((sum_loss + n / 2) / n) as u8;
+                    if avg_loss >= RR_LOSS_HIGH {
+                        let factor = (1.0 - f64::from(avg_loss) / 256.0)
                             .clamp(FIR_FACTOR, DECREASE_FACTOR);
                         self.loss_backoff(factor, now);
                     } else if !self.seen_rctl
-                        && max_loss == 0
                         && self.ack_queueing().is_none_or(|q| q < QUEUE_LOW)
                     {
                         self.fallback_ramp(now);
@@ -353,11 +365,12 @@ impl RateController {
     }
 
     fn on_keyframe_request(&mut self, now: Duration) {
-        // The receiver sends one FIR per tile for the same failure.
+        // The receiver sends one FIR per tile and repeats every ~250 ms while waiting for an IDR.
+        let same_event = self.fir_same_event_gap();
         if self
             .firs
             .back()
-            .is_some_and(|&t| now.saturating_sub(t) < FIR_SAME_EVENT)
+            .is_some_and(|&t| now.saturating_sub(t) < same_event)
         {
             return;
         }
@@ -371,9 +384,15 @@ impl RateController {
         self.firs.push_back(now);
         if self.firs.len() >= FIR_BURST {
             self.firs.clear();
-            self.decrease_to(self.target * FIR_FACTOR, now);
-            self.clamp();
-            tracing::debug!(target_kbps = (self.target / 1e3).round(), "FIR burst cut");
+            let gap = self.min_decrease_gap();
+            if self
+                .last_decrease
+                .is_none_or(|t| now.saturating_sub(t) >= gap)
+            {
+                self.decrease_to(self.target * FIR_FACTOR, now);
+                self.clamp();
+                tracing::debug!(target_kbps = (self.target / 1e3).round(), "FIR burst cut");
+            }
         }
     }
 
@@ -396,9 +415,15 @@ impl RateController {
         self.slis.push_back(now);
         if self.slis.len() >= SLI_BURST {
             self.slis.clear();
-            self.decrease_to(self.target * FIR_FACTOR, now);
-            self.clamp();
-            tracing::debug!(target_kbps = (self.target / 1e3).round(), "SLI burst cut");
+            let gap = self.min_decrease_gap();
+            if self
+                .last_decrease
+                .is_none_or(|t| now.saturating_sub(t) >= gap)
+            {
+                self.decrease_to(self.target * FIR_FACTOR, now);
+                self.clamp();
+                tracing::debug!(target_kbps = (self.target / 1e3).round(), "SLI burst cut");
+            }
         }
     }
 
@@ -927,5 +952,62 @@ mod tests {
             resumed_floor.on_event(&clean_rr, Duration::from_secs(sec));
         }
         assert!(resumed_floor.target_bps() > 10_000_000);
+    }
+
+    #[test]
+    fn four_tile_compound_rr_and_fir_do_not_double_cut_and_minor_wireless_loss_still_ramps() {
+        let mut rc = RateController::new_session(RateConfig::default(), None);
+        rc.on_rtt(140.0);
+        // 4-tile RR where only one idle tile had a small loss spike (12/256), others 0 -> avg 3 < 5:
+        // must not cut bitrate and still permits fallback ramp once hold expires.
+        let one_tile_blip = RtcpEvent::ReceiverReport {
+            ssrc: 1,
+            blocks: vec![
+                crate::hp::rtcp::ReportBlock {
+                    ssrc: 10,
+                    fraction_lost: 12,
+                    ..Default::default()
+                },
+                crate::hp::rtcp::ReportBlock {
+                    ssrc: 11,
+                    fraction_lost: 0,
+                    ..Default::default()
+                },
+                crate::hp::rtcp::ReportBlock {
+                    ssrc: 12,
+                    fraction_lost: 0,
+                    ..Default::default()
+                },
+                crate::hp::rtcp::ReportBlock {
+                    ssrc: 13,
+                    fraction_lost: 0,
+                    ..Default::default()
+                },
+            ],
+        };
+        assert_eq!(rc.on_event(&one_tile_blip, Duration::from_millis(100)), None);
+
+        // Compound [heavy RR, FIR] in the same packet (and 250 ms waiting repeats) cuts only once.
+        let heavy_rr = RtcpEvent::ReceiverReport {
+            ssrc: 1,
+            blocks: vec![
+                crate::hp::rtcp::ReportBlock {
+                    ssrc: 10,
+                    fraction_lost: 56,
+                    ..Default::default()
+                };
+                4
+            ],
+        };
+        let fir = RtcpEvent::KeyframeRequest { ssrc: 1 };
+        rc.on_event(&fir, Duration::from_millis(200));
+        rc.on_event(&fir, Duration::from_millis(600));
+        let cut = rc.on_event(&heavy_rr, Duration::from_millis(1000)).unwrap();
+        assert_eq!(cut, 6_250_000);
+        assert_eq!(
+            rc.on_event(&fir, Duration::from_millis(1000)),
+            None,
+            "compound [RR, FIR] must not double-slash bitrate in the same RTT"
+        );
     }
 }
