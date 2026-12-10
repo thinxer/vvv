@@ -70,6 +70,10 @@ impl TileLayout {
 pub struct EncodedTile {
     pub index: u8,
     pub keyframe: bool,
+    /// Predicted solely from a viewer-acknowledged LTR frame (marked with RTP extension bit 0x20).
+    pub ltr_refresh: bool,
+    /// LTR slot index marked on this picture, to be confirmed when the viewer ACKs it.
+    pub ltr_mark_slot: Option<u8>,
     /// Annex B access unit (start-code prefixed NALs, SEI removed). IDRs carry VPS/SPS/PPS.
     pub data: Vec<u8>,
 }
@@ -115,6 +119,13 @@ pub trait VideoEncoder {
     fn layout(&self) -> TileLayout;
     /// Force an IDR on the next encode for one tile, or all tiles with `None` (FIR).
     fn request_keyframe(&mut self, tile: Option<usize>);
+    /// Request a recovery refresh (SLI): emit an LTR-predicted refresh picture when an
+    /// acknowledged LTR slot is available, or fall back to a full IDR keyframe.
+    fn request_refresh(&mut self) {
+        self.request_keyframe(None);
+    }
+    /// Notify the encoder that the viewer acknowledged the picture marked in LTR `slot`.
+    fn confirm_ltr(&mut self, _slot: u8) {}
     /// Target total bitrate (RTCP rate control). Takes effect within a frame or two.
     fn set_bitrate(&mut self, bps: u64);
     /// Target frame cadence in Hz for encoder rate-control budgeting.

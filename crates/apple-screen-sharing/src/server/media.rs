@@ -449,6 +449,9 @@ impl Sender {
             self.frame_send_time,
             max_frame_pace,
         );
+        let ltr_mark_slot = (self.tiles == 1)
+            .then(|| out.tiles.first().and_then(|t| t.ltr_mark_slot))
+            .flatten();
         let emit = |mut pkt: Vec<u8>| {
             if self.stop.load(Ordering::Relaxed) {
                 return;
@@ -483,7 +486,7 @@ impl Sender {
                     } else {
                         u32::from(don)
                     };
-                    tracker.sent(key, at);
+                    tracker.sent_with_ltr(key, at, ltr_mark_slot);
                 }
                 tracker.remember_rtp(pkt);
             }
@@ -504,12 +507,24 @@ impl Sender {
         };
         if let Some(part) = out.strip {
             let t = &out.tiles[0];
-            self.pk.packetize_strip(
+            self.pk.packetize_strip_with_ltr(
                 t.index.into(),
                 &t.data,
                 self.frame_ts,
                 part.refresh,
+                t.ltr_refresh,
                 part.last,
+                emit,
+            );
+        } else if self.tiles == 1 && out.tiles.len() == 1 && out.tiles[0].ltr_refresh {
+            let t = &out.tiles[0];
+            self.pk.packetize_strip_with_ltr(
+                t.index.into(),
+                &t.data,
+                self.frame_ts,
+                false,
+                true,
+                true,
                 emit,
             );
         } else {
@@ -1063,6 +1078,8 @@ fn repeat_frame<B: FrameBuffer>(
 enum MediaAction {
     SetBitrate(u64),
     RequestKeyframe,
+    RequestRefresh,
+    ConfirmLtr(u8),
     SendRetransmit(Vec<u8>),
 }
 
@@ -1114,7 +1131,7 @@ fn handle_rtcp_event(
             {
                 info!("viewer requested a refresh (SLI)");
                 stats.last_refresh = Some(now);
-                actions.push(MediaAction::RequestKeyframe);
+                actions.push(MediaAction::RequestRefresh);
             }
         }
         RtcpEvent::ApplicationFeedback { .. } => {}
@@ -1125,7 +1142,10 @@ fn handle_rtcp_event(
             } else {
                 u32::from(don as u16)
             };
-            if let Some(ms) = arrival.and_then(|t| sent.ack(key, t)) {
+            if let Some((ms, ltr_slot)) = arrival.and_then(|t| sent.ack_with_ltr(key, t)) {
+                if let Some(slot) = ltr_slot {
+                    actions.push(MediaAction::ConfirmLtr(slot));
+                }
                 stats.ack_ms.push(ms);
                 if let Some(bps) = rc.on_ack_delay(ms, now.saturating_duration_since(start)) {
                     debug!(bps, delay_ms = ms, "rate control: ack delay");
@@ -1206,6 +1226,8 @@ fn apply_rtcp_events<B: FrameBuffer>(
             match action {
                 MediaAction::SetBitrate(bps) => enc.set_bitrate(bps),
                 MediaAction::RequestKeyframe => enc.request_keyframe(None),
+                MediaAction::RequestRefresh => enc.request_refresh(),
+                MediaAction::ConfirmLtr(slot) => enc.confirm_ltr(slot),
                 MediaAction::SendRetransmit(packet) => {
                     if tx_mux.send_or_fallback(&packet).is_ok() {
                         stats.retransmitted += 1;
@@ -1829,7 +1851,7 @@ mod tests {
             actions,
             [
                 MediaAction::SetBitrate(17_000_000),
-                MediaAction::RequestKeyframe
+                MediaAction::RequestRefresh
             ]
         );
     }
@@ -1892,6 +1914,8 @@ mod tests {
             tiles: vec![EncodedTile {
                 index: tile,
                 keyframe: false,
+                ltr_refresh: false,
+                ltr_mark_slot: None,
                 data: nal.clone(),
             }],
             timings: EncodeTimings::default(),

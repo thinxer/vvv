@@ -2,8 +2,8 @@
 //! Single, synchronous HEVC picture sequence. CUDA and NVENC are loaded only on use.
 use anyhow::{Context, Result, ensure};
 use vvv_nvenc_driver::{
-    BitstreamBuffer, EncodeInput, InputBuffer, MappedResource, PictureParams, RegisteredResource,
-    Session, guid, sys::*,
+    BitstreamBuffer, EncodeInput, HevcLtrParams, InputBuffer, MappedResource, PictureParams,
+    RegisteredResource, Session, guid, sys::*,
 };
 
 const HEVC_PRESET: GUID = guid::PRESET_P4;
@@ -60,6 +60,7 @@ pub(super) struct Nvidia {
     input: Option<InputBuffer>,
     slots: [Slot; apple_screen_sharing::encode::TILE_COUNT],
     tile_count: u32,
+    ltr_enabled: bool,
     fps: u32,
     params: NV_ENC_INITIALIZE_PARAMS,
     config: NV_ENC_CONFIG,
@@ -77,6 +78,11 @@ impl Nvidia {
         let bitrate = u32::try_from(cfg.bitrate_bps.context("missing average bitrate")?)?;
         ensure!(picture_rate > 0 && bitrate > 0, "invalid encoder rate");
         let vbv = vbv_buffer_bits(bitrate, fps);
+        let ltr_enabled = tile_count == 1
+            && driver
+                .get_encode_caps(guid::CODEC_HEVC, NV_ENC_CAPS_NUM_MAX_LTR_FRAMES)
+                .unwrap_or(0)
+                >= 2;
         tracing::info!(
             preset = "P4",
             tuning = "LOW_LATENCY",
@@ -88,6 +94,7 @@ impl Nvidia {
             fps,
             picture_rate,
             vbv_bits = vbv,
+            ltr = ltr_enabled,
             "Apple HEVC encoder configuration"
         );
         let mut c = driver.preset_config(guid::CODEC_HEVC, HEVC_PRESET, HEVC_TUNING)?;
@@ -122,6 +129,11 @@ impl Nvidia {
         hevc.idrPeriod = u32::MAX;
         hevc.maxNumRefFramesInDPB = 4;
         hevc.numRefL0 = NV_ENC_NUM_REF_FRAMES_4;
+        if ltr_enabled {
+            hevc.set_enableLTR(1);
+            hevc.ltrNumFrames = 2;
+            hevc.ltrTrustMode = 1;
+        }
         hevc.set_repeatSPSPPS(1);
         hevc.set_chromaFormatIDC(if full_chroma { 3 } else { 1 });
         let vui = &mut hevc.hevcVUIParameters;
@@ -176,11 +188,16 @@ impl Nvidia {
             input: None,
             slots,
             tile_count,
+            ltr_enabled,
             fps,
             config: c,
             params,
             pts: 0,
         })
+    }
+
+    pub(super) fn ltr_enabled(&self) -> bool {
+        self.ltr_enabled
     }
 
     fn ensure_cpu_input(&mut self) -> Result<&mut InputBuffer> {
@@ -231,7 +248,7 @@ impl Nvidia {
         u: &[u8],
         v: &[u8],
         rows: usize,
-        kind: super::PicKind,
+        pic: &super::TilePic,
     ) -> Result<Vec<u8>> {
         let w = self.params.encodeWidth as usize;
         let h = self.params.encodeHeight as usize;
@@ -286,7 +303,7 @@ impl Nvidia {
             &mut self.slots[0],
             EncodeInput::Cpu(input),
             0,
-            kind,
+            pic,
         )?;
         self.finish(0)
     }
@@ -296,7 +313,7 @@ impl Nvidia {
         &mut self,
         rgb: &[u32],
         rows: usize,
-        kind: super::PicKind,
+        pic: &super::TilePic,
     ) -> Result<Vec<u8>> {
         let w = self.params.encodeWidth as usize;
         let h = self.params.encodeHeight as usize;
@@ -358,7 +375,7 @@ impl Nvidia {
             &mut self.slots[0],
             EncodeInput::Cpu(input),
             0,
-            kind,
+            pic,
         )?;
         self.finish(0)
     }
@@ -434,7 +451,7 @@ impl Nvidia {
             slot,
             EncodeInput::Mapped(&mapped),
             pitch,
-            pic.kind,
+            pic,
         )?;
         slot.mapped = Some(mapped);
         Ok(())
@@ -449,11 +466,15 @@ impl Nvidia {
         slot: &mut Slot,
         input: EncodeInput<'_>,
         pitch: u32,
-        kind: super::PicKind,
+        pic: &super::TilePic,
     ) -> Result<()> {
         let ts = *pts;
         *pts += 1;
-        driver.encode_picture(
+        let ltr = HevcLtrParams {
+            mark_frame_idx: pic.ltr_mark_slot.map(u32::from),
+            use_frame_bitmap: pic.ltr_use_slot.map(|s| 1u32 << s),
+        };
+        driver.encode_picture_with_hevc_ltr(
             input,
             &slot.output,
             PictureParams {
@@ -461,13 +482,14 @@ impl Nvidia {
                 height: params.encodeHeight,
                 pitch,
                 format,
-                flags: match kind {
+                flags: match pic.kind {
                     super::PicKind::Idr => NV_ENC_PIC_FLAG_FORCEIDR | NV_ENC_PIC_FLAG_OUTPUT_SPSPPS,
                     super::PicKind::Intra => NV_ENC_PIC_FLAG_FORCEINTRA,
                     super::PicKind::Inter => 0,
                 },
                 timestamp: ts,
             },
+            ltr,
         )?;
         slot.pending = true;
         Ok(())

@@ -5,6 +5,8 @@ use std::borrow::Cow;
 
 pub const CLOCK_RATE: u32 = 24_000;
 pub const EXT_PROFILE: u16 = 0x9311;
+/// RTP header extension profile for an LTR-predicted refresh picture (bit 0x20 isRefresh | 0x10 wantsAck).
+pub const EXT_PROFILE_REFRESH: u16 = 0x9331;
 pub const DEFAULT_MTU_PAYLOAD: usize = 1300;
 // Control-trailer header bits (VideoProcessing control byte).
 const CB_SCREEN_WINDOW: u8 = 0x01;
@@ -172,7 +174,7 @@ impl Packetizer {
             .any(|n| (NAL_IRAP_FIRST..=NAL_IRAP_LAST).contains(&nal_type(n)));
         for (i, nals) in nals.into_iter().enumerate() {
             let Some(nals) = nals else { continue };
-            self.emit_tile(i, nals, rtp_ts, refresh, Some(i) == last, &mut emit);
+            self.emit_tile(i, nals, rtp_ts, refresh, false, Some(i) == last, &mut emit);
         }
         self.frame = self.frame.wrapping_add(1);
     }
@@ -187,18 +189,43 @@ impl Packetizer {
         last: bool,
         mut emit: impl FnMut(Vec<u8>),
     ) {
-        self.emit_tile(tile, split_annexb(au), rtp_ts, refresh, last, &mut emit);
+        self.packetize_strip_with_ltr(tile, au, rtp_ts, refresh, false, last, &mut emit);
+    }
+
+    /// Packetizes one strip, optionally marking the RTP extension as an LTR refresh picture.
+    #[allow(clippy::too_many_arguments)]
+    pub fn packetize_strip_with_ltr(
+        &mut self,
+        tile: usize,
+        au: &[u8],
+        rtp_ts: u32,
+        refresh: bool,
+        ltr_refresh: bool,
+        last: bool,
+        mut emit: impl FnMut(Vec<u8>),
+    ) {
+        self.emit_tile(
+            tile,
+            split_annexb(au),
+            rtp_ts,
+            refresh,
+            ltr_refresh,
+            last,
+            &mut emit,
+        );
         if last {
             self.frame = self.frame.wrapping_add(1);
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn emit_tile(
         &mut self,
         i: usize,
         nals: Vec<&[u8]>,
         rtp_ts: u32,
         refresh: bool,
+        ltr_refresh: bool,
         last: bool,
         emit: &mut impl FnMut(Vec<u8>),
     ) {
@@ -207,6 +234,11 @@ impl Packetizer {
         let count = payloads.len() as u16;
         let fnum = self.cfg.frame_number_base.wrapping_add(self.frame as u16);
         let ssrc = self.cfg.ssrc_base.wrapping_add(i as u32);
+        let ext_profile = if ltr_refresh {
+            EXT_PROFILE_REFRESH
+        } else {
+            EXT_PROFILE
+        };
         let len = payloads.len();
         for (k, mut p) in payloads.into_iter().enumerate() {
             let marker = if k + 1 == len { 0x80 } else { 0 };
@@ -214,7 +246,7 @@ impl Packetizer {
             p[2..4].copy_from_slice(&self.seq[i].to_be_bytes());
             p[4..8].copy_from_slice(&rtp_ts.to_be_bytes());
             p[8..12].copy_from_slice(&ssrc.to_be_bytes());
-            p[12..14].copy_from_slice(&EXT_PROFILE.to_be_bytes());
+            p[12..14].copy_from_slice(&ext_profile.to_be_bytes());
             p[14..16].copy_from_slice(&1u16.to_be_bytes());
             p[16..18].copy_from_slice(&count.to_be_bytes());
             p[18..20].copy_from_slice(&fnum.to_be_bytes());

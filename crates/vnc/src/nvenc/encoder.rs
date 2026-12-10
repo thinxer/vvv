@@ -17,6 +17,9 @@ use nvidia::Nvidia;
 /// ~5 s without video, which a static screen would otherwise trigger.
 const HEARTBEAT: Duration = Duration::from_secs(1);
 
+/// Refresh the inactive LTR slot after this many coded inter frames once the previous mark is ACKed.
+const LTR_MARK_INTERVAL: u32 = 30;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PicKind {
     Idr,
@@ -28,6 +31,95 @@ pub(super) enum PicKind {
 pub(super) struct TilePic {
     pub(super) tile: usize,
     pub(super) kind: PicKind,
+    pub(super) ltr_mark_slot: Option<u8>,
+    pub(super) ltr_use_slot: Option<u8>,
+}
+
+/// 2-slot ping-pong LTR tracker for single-tile HEVC streams.
+/// Never overwrites the viewer-acknowledged slot while a newer candidate is in flight.
+#[derive(Debug, Default)]
+struct LtrState {
+    enabled: bool,
+    acked: Option<u8>,
+    in_flight: Option<u8>,
+    refresh_pending: bool,
+    frames_since_mark: u32,
+}
+
+impl LtrState {
+    fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            ..Default::default()
+        }
+    }
+
+    fn reset_for_idr(&mut self) {
+        self.acked = None;
+        self.in_flight = None;
+        self.refresh_pending = false;
+        self.frames_since_mark = 0;
+    }
+
+    fn on_idr(&mut self) -> Option<u8> {
+        self.reset_for_idr();
+        if !self.enabled {
+            return None;
+        }
+        self.in_flight = Some(0);
+        Some(0)
+    }
+
+    fn confirm(&mut self, slot: u8) {
+        if !self.enabled || slot >= 2 {
+            return;
+        }
+        self.acked = Some(slot);
+        if self.in_flight == Some(slot) {
+            self.in_flight = None;
+        }
+    }
+
+    /// Returns `true` if an LTR refresh can be scheduled, or `false` if the caller must fall back to IDR.
+    fn request_refresh(&mut self) -> bool {
+        if self.enabled && self.acked.is_some() {
+            self.refresh_pending = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn plan_inter(&mut self) -> (Option<u8>, Option<u8>) {
+        if !self.enabled {
+            return (None, None);
+        }
+        if self.refresh_pending {
+            self.refresh_pending = false;
+            if let Some(use_slot) = self.acked {
+                let mark_slot = if self.in_flight.is_none() {
+                    let next = 1 - use_slot;
+                    self.in_flight = Some(next);
+                    self.frames_since_mark = 0;
+                    Some(next)
+                } else {
+                    None
+                };
+                return (mark_slot, Some(use_slot));
+            }
+        }
+        self.frames_since_mark = self.frames_since_mark.saturating_add(1);
+        if self.in_flight.is_none() && self.frames_since_mark >= LTR_MARK_INTERVAL {
+            let next = match self.acked {
+                Some(0) => 1,
+                _ => 0,
+            };
+            self.in_flight = Some(next);
+            self.frames_since_mark = 0;
+            return (Some(next), None);
+        }
+        (None, None)
+    }
 }
 
 struct RateState {
@@ -74,6 +166,7 @@ pub struct NvencEncoder {
     v: Vec<u8>,
     rate: RateState,
     refresh: bool,
+    ltr: LtrState,
     seq: u64,
     coded_frames: u64,
     last_coded: Instant,
@@ -94,6 +187,7 @@ impl NvencEncoder {
             "PQ encoding requires P3-D65 primaries and limited-range YCbCr"
         );
         let handle = Nvidia::open(layout, cfg)?;
+        let ltr = LtrState::new(handle.ltr_enabled());
         Ok(Self {
             handle,
             layout,
@@ -111,6 +205,7 @@ impl NvencEncoder {
                 min_interval: Duration::from_secs(1),
             },
             refresh: true,
+            ltr,
             seq: 0,
             coded_frames: 0,
             last_coded: Instant::now(),
@@ -121,20 +216,26 @@ impl NvencEncoder {
     fn plan_pics(&mut self, changed: u8, heartbeat: bool) -> Vec<TilePic> {
         if self.refresh {
             self.refresh = false;
+            let ltr_mark_slot = self.ltr.on_idr();
             return (0..self.layout.tile_count)
                 .map(|tile| TilePic {
                     tile,
                     kind: if tile == 0 { PicKind::Idr } else { PicKind::Intra },
+                    ltr_mark_slot: (tile == 0).then_some(ltr_mark_slot).flatten(),
+                    ltr_use_slot: None,
                 })
                 .collect();
         }
-        if changed == 0 && !heartbeat {
+        if changed == 0 && !heartbeat && !self.ltr.refresh_pending {
             return Vec::new();
         }
+        let (ltr_mark_slot, ltr_use_slot) = self.ltr.plan_inter();
         (0..self.layout.tile_count)
             .map(|tile| TilePic {
                 tile,
                 kind: PicKind::Inter,
+                ltr_mark_slot: (tile == 0).then_some(ltr_mark_slot).flatten(),
+                ltr_use_slot: (tile == 0).then_some(ltr_use_slot).flatten(),
             })
             .collect()
     }
@@ -204,7 +305,7 @@ impl NvencEncoder {
                 self.handle.encode_pq(
                     &rgb[offset..],
                     self.layout.tile_rows(pic.tile) as usize,
-                    pic.kind,
+                    pic,
                 )?
             } else {
                 let offset = self.layout.tile_y(pic.tile) as usize * width;
@@ -213,12 +314,14 @@ impl NvencEncoder {
                     &self.u[offset / (subsampling * subsampling)..],
                     &self.v[offset / (subsampling * subsampling)..],
                     self.layout.tile_rows(pic.tile) as usize,
-                    pic.kind,
+                    pic,
                 )?
             };
             let tile = EncodedTile {
                 index: pic.tile as u8,
                 keyframe: pic.kind != PicKind::Inter,
+                ltr_refresh: pic.ltr_use_slot.is_some(),
+                ltr_mark_slot: pic.ltr_mark_slot,
                 data,
             };
             if let Some(tx) = stream {
@@ -260,6 +363,17 @@ impl VideoEncoder for NvencEncoder {
 
     fn request_keyframe(&mut self, _tile: Option<usize>) {
         self.refresh = true;
+        self.ltr.reset_for_idr();
+    }
+
+    fn request_refresh(&mut self) {
+        if !self.refresh && !self.ltr.request_refresh() {
+            self.refresh = true;
+        }
+    }
+
+    fn confirm_ltr(&mut self, slot: u8) {
+        self.ltr.confirm(slot);
     }
 
     fn set_bitrate(&mut self, bps: u64) {
@@ -319,7 +433,7 @@ impl VideoEncoder for NvencEncoder {
     }
 
     fn wants_frame(&self) -> bool {
-        self.refresh || self.last_coded.elapsed() >= HEARTBEAT
+        self.refresh || self.ltr.refresh_pending || self.last_coded.elapsed() >= HEARTBEAT
     }
 
     fn set_stream_output(&mut self, tx: mpsc::Sender<Result<EncodedFrame>>) {
@@ -351,5 +465,28 @@ mod tests {
         // Decrease applies immediately.
         r.pending = Some(15_000_000);
         assert_eq!(r.take_due(), Some(15_000_000));
+    }
+
+    #[test]
+    fn ltr_ping_pong_falls_back_before_ack_and_refreshes_after_ack() {
+        let mut ltr = LtrState::new(true);
+        // Before any ACK, refresh falls back to IDR.
+        assert!(!ltr.request_refresh());
+        assert_eq!(ltr.on_idr(), Some(0));
+        assert!(!ltr.request_refresh());
+
+        // Once slot 0 is ACKed, SLI schedules an LTR refresh using slot 0 and marking slot 1.
+        ltr.confirm(0);
+        assert!(ltr.request_refresh());
+        assert_eq!(ltr.plan_inter(), (Some(1), Some(0)));
+
+        // While slot 1 is still in flight, another SLI reuses slot 0 without clobbering slot 1.
+        assert!(ltr.request_refresh());
+        assert_eq!(ltr.plan_inter(), (None, Some(0)));
+
+        // Once slot 1 is ACKed, the next SLI uses slot 1 and marks slot 0.
+        ltr.confirm(1);
+        assert!(ltr.request_refresh());
+        assert_eq!(ltr.plan_inter(), (Some(0), Some(1)));
     }
 }

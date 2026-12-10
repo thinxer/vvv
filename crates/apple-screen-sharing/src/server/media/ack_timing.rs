@@ -76,7 +76,7 @@ pub(super) struct SentTiles {
     // Only server-generated SSRCs enter this map. Keep a bounded ring per strip.
     packets: std::collections::HashMap<u32, Vec<Option<CachedRtp>>>,
     reports: std::collections::VecDeque<(u32, u32, SystemTime)>,
-    slots: Vec<Option<(u32, SystemTime)>>,
+    slots: Vec<Option<(u32, SystemTime, Option<u8>)>>,
 }
 
 impl SentTiles {
@@ -141,19 +141,31 @@ impl SentTiles {
         let peer_delay = Duration::from_secs_f64(f64::from(dlsr) / 65536.0);
         Some(elapsed.checked_sub(peer_delay)?.as_secs_f64() * 1000.0)
     }
+    #[cfg(test)]
     pub(super) fn sent(&mut self, key: u32, time: SystemTime) {
-        let index = key as usize % self.slots.len();
-        self.slots[index] = Some((key, time));
+        self.sent_with_ltr(key, time, None);
     }
-    pub(super) fn ack(&mut self, key: u32, arrival: SystemTime) -> Option<f64> {
+    pub(super) fn sent_with_ltr(&mut self, key: u32, time: SystemTime, ltr_mark_slot: Option<u8>) {
         let index = key as usize % self.slots.len();
-        let (stored, sent) = self.slots[index]?;
+        self.slots[index] = Some((key, time, ltr_mark_slot));
+    }
+    #[cfg(test)]
+    pub(super) fn ack(&mut self, key: u32, arrival: SystemTime) -> Option<f64> {
+        self.ack_with_ltr(key, arrival).map(|(ms, _)| ms)
+    }
+    pub(super) fn ack_with_ltr(
+        &mut self,
+        key: u32,
+        arrival: SystemTime,
+    ) -> Option<(f64, Option<u8>)> {
+        let index = key as usize % self.slots.len();
+        let (stored, sent, ltr_slot) = self.slots[index]?;
         if stored != key {
             return None;
         }
         let delay = arrival.duration_since(sent).ok()?;
         self.slots[index] = None;
-        Some(delay.as_secs_f64() * 1000.0)
+        Some((delay.as_secs_f64() * 1000.0, ltr_slot))
     }
 }
 

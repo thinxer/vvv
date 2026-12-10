@@ -140,6 +140,15 @@ impl EncodeInput<'_> {
     }
 }
 
+/// Optional HEVC Long-Term Reference (LTR) directives for one frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HevcLtrParams {
+    /// Mark this picture as an LTR frame at `0..ltrNumFrames`.
+    pub mark_frame_idx: Option<u32>,
+    /// Restrict prediction of this picture to the LTR slots in this bitmask.
+    pub use_frame_bitmap: Option<u32>,
+}
+
 /// Parameters describing one frame submitted to [`Session::encode_picture`].
 pub struct PictureParams {
     pub width: u32,
@@ -622,6 +631,16 @@ impl Session {
         output: &BitstreamBuffer,
         params: PictureParams,
     ) -> Result<()> {
+        self.encode_picture_with_hevc_ltr(input, output, params, HevcLtrParams::default())
+    }
+
+    pub fn encode_picture_with_hevc_ltr(
+        &self,
+        input: EncodeInput<'_>,
+        output: &BitstreamBuffer,
+        params: PictureParams,
+        ltr: HevcLtrParams,
+    ) -> Result<()> {
         let mut pic = NV_ENC_PIC_PARAMS {
             version: RUST_NV_ENC_PIC_PARAMS_VER,
             inputWidth: params.width,
@@ -635,6 +654,18 @@ impl Session {
             inputTimeStamp: params.timestamp,
             ..Default::default()
         };
+        if ltr.mark_frame_idx.is_some() || ltr.use_frame_bitmap.is_some() {
+            let hevc = unsafe { &mut pic.codecPicParams.hevcPicParams };
+            if let Some(idx) = ltr.mark_frame_idx {
+                hevc.set_ltrMarkFrame(1);
+                hevc.ltrMarkFrameIdx = idx;
+            }
+            if let Some(bitmap) = ltr.use_frame_bitmap {
+                hevc.set_ltrUseFrames(1);
+                hevc.ltrUseFrameBitmap = bitmap;
+                hevc.ltrUsageMode = 0;
+            }
+        }
         nvenc_call!(self.inner, nvEncEncodePicture, &mut pic);
         Ok(())
     }

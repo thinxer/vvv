@@ -528,6 +528,8 @@ mod tests {
                 .map(|i| EncodedTile {
                     index: i as u8,
                     keyframe: true,
+                    ltr_refresh: false,
+                    ltr_mark_slot: None,
                     data: nal.clone(),
                 })
                 .collect();
