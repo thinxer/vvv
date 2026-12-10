@@ -304,6 +304,41 @@ fn pct(v: &mut [f64], q: f64) -> Option<f64> {
 
 const PACER_BURST_BYTES: u64 = 3600;
 const MAX_IN_FLIGHT_FRAMES: u64 = 2;
+const FPS_STEP_DOWN_BPP: f64 = 0.015;
+const FPS_STEP_UP_BPP: f64 = 0.019;
+const MIN_ADAPTIVE_FPS: u32 = 20;
+const FPS_UPGRADE_HOLD: Duration = Duration::from_secs(1);
+
+/// Selects an effective capture/encode frame rate in `[min(display_fps, 20), display_fps]`
+/// so bitrate-starved high-DPI streams step down cleanly (e.g. 120 -> 60 -> 30 -> 20 Hz)
+/// with hysteresis instead of starving every frame below `FPS_STEP_DOWN_BPP` bits/pixel.
+fn adaptive_fps(display_fps: u32, current_fps: u32, pixels: u64, target_bps: u32) -> u32 {
+    let cap = display_fps.clamp(1, 240);
+    if cap <= MIN_ADAPTIVE_FPS || pixels == 0 {
+        return cap;
+    }
+    let mut tiers = [MIN_ADAPTIVE_FPS, 30, 60, cap];
+    tiers.sort_unstable();
+    let bpp_at = |fps: u32| f64::from(target_bps) / (pixels as f64 * f64::from(fps.max(1)));
+
+    let mut chosen = current_fps.clamp(MIN_ADAPTIVE_FPS, cap);
+    if bpp_at(chosen) < FPS_STEP_DOWN_BPP {
+        chosen = MIN_ADAPTIVE_FPS;
+        for &tier in tiers.iter().rev() {
+            if tier <= cap && bpp_at(tier) >= FPS_STEP_DOWN_BPP {
+                chosen = tier;
+                break;
+            }
+        }
+        return chosen;
+    }
+    for &tier in &tiers {
+        if tier > chosen && tier <= cap && bpp_at(tier) >= FPS_STEP_UP_BPP {
+            chosen = tier;
+        }
+    }
+    chosen
+}
 
 /// Compute the wire pacing rate in bps: allow small headroom above CBR `target_bps`
 /// for VBV variance and RTP/SRTP/IP/UDP overhead while tracking 95% of `bwe_bps`
@@ -907,6 +942,7 @@ fn first_frame<B: FrameBuffer>(
 
 fn next_capture_wait(
     busy: bool,
+    pace_until_next_slot: bool,
     recent_input: bool,
     last_submit: Option<Instant>,
     frame_interval: Duration,
@@ -915,13 +951,30 @@ fn next_capture_wait(
     if busy {
         return Duration::from_millis(2);
     }
-    if recent_input {
+    if pace_until_next_slot || recent_input {
         let remaining = last_submit
             .map(|t| frame_interval.saturating_sub(now.saturating_duration_since(t)))
             .unwrap_or(frame_interval);
         return remaining.clamp(Duration::from_millis(1), Duration::from_millis(20));
     }
     Duration::from_millis(20)
+}
+
+/// Replaces any held unsubmitted frame with `newer`, unioning incremental damage rectangles
+/// when the resolution matches so skipped intermediate captures never lose dirty regions.
+fn replace_held_frame<B: FrameBuffer>(
+    held: &mut Option<crate::capture::Frame<B>>,
+    mut newer: crate::capture::Frame<B>,
+) -> bool {
+    let Some(prev) = held.take() else {
+        *held = Some(newer);
+        return false;
+    };
+    if prev.buffer.size() == newer.buffer.size() && !prev.damage.is_empty() {
+        newer.damage.extend(prev.damage);
+    }
+    *held = Some(newer);
+    true
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -948,7 +1001,21 @@ fn media_loop<B: FrameBuffer>(
     let mut stats = Stats::default();
     let mut last_log = Instant::now();
     let mut last_forced_idr: Option<Instant> = None;
-    let mut current_fps = initial_fps.max(1);
+    let layout_pixels = {
+        let l = enc.layout();
+        u64::from(l.width) * u64::from(l.height)
+    };
+    let mut current_fps = adaptive_fps(
+        initial_fps.max(1),
+        initial_fps.max(1),
+        layout_pixels,
+        rc.target_bps(),
+    );
+    if current_fps != initial_fps.max(1) {
+        pacing_fps.store(current_fps, Ordering::Relaxed);
+        enc.set_fps(current_fps);
+    }
+    let mut last_fps_change: Option<Instant> = None;
     let mut last_submit: Option<Instant> = None;
     apply_rtcp_events(
         first_events.into_iter().map(|ev| (ev, first_arrival)),
@@ -968,27 +1035,44 @@ fn media_loop<B: FrameBuffer>(
     let mut last: Option<crate::capture::Frame<B>> = None;
 
     while !stop.load(Ordering::Relaxed) {
-        let live_fps = cap.screen.refresh_hz().clamp(1, 240);
-        if live_fps != current_fps {
-            current_fps = live_fps;
-            pacing_fps.store(live_fps, Ordering::Relaxed);
-            enc.set_fps(live_fps);
+        let display_fps = cap.screen.refresh_hz().clamp(1, 240);
+        let desired_fps = adaptive_fps(display_fps, current_fps, layout_pixels, rc.target_bps());
+        if desired_fps != current_fps
+            && (desired_fps < current_fps
+                || desired_fps > display_fps
+                || last_fps_change.is_none_or(|t| t.elapsed() >= FPS_UPGRADE_HOLD))
+        {
+            debug!(
+                from_fps = current_fps,
+                to_fps = desired_fps,
+                display_fps,
+                target_bps = rc.target_bps(),
+                "adaptive FPS adjusted"
+            );
+            current_fps = desired_fps;
+            last_fps_change = Some(Instant::now());
+            pacing_fps.store(current_fps, Ordering::Relaxed);
+            enc.set_fps(current_fps);
         }
         let frame_interval = Duration::from_secs_f64(1.0 / f64::from(current_fps));
         let in_flight = enc
             .coded_frames()
             .saturating_sub(sent_frames.load(Ordering::Acquire));
         let can_submit = enc.can_submit() && in_flight < MAX_IN_FLIGHT_FRAMES;
+        let throttled = current_fps < display_fps;
+        let urgent = enc.wants_frame();
+        let cadence_due =
+            !throttled || urgent || last_submit.is_none_or(|t| t.elapsed() >= frame_interval);
         let recent_input = cap
             .screen
             .last_input_elapsed()
             .is_some_and(|e| e < Duration::from_millis(250));
         let repeat_due =
             recent_input && last_submit.is_some_and(|t| t.elapsed() >= frame_interval);
-        if held.is_none() && can_submit && (enc.wants_frame() || repeat_due) {
+        if held.is_none() && can_submit && (urgent || repeat_due) {
             held = last.as_ref().map(|f| repeat_frame(f, repeat_due));
         }
-        if held.is_some() && can_submit {
+        if held.is_some() && can_submit && cadence_due {
             let frame = held.take().unwrap();
             let l = enc.layout();
             let size = frame.buffer.size();
@@ -1094,12 +1178,16 @@ fn media_loop<B: FrameBuffer>(
             last_log = Instant::now();
         }
 
-        // Poll quickly while a frame waits for the encoder or the send thread has backlog.
+        // Poll quickly while a frame waits on encoder/send backlog, or sleep until the next
+        // throttled frame slot when holding an early capture under low-bitrate FPS scaling.
         let repairing = stats
             .last_nack
             .is_some_and(|at| at.elapsed() < Duration::from_secs(1));
+        let encoder_blocked = !can_submit && (held.is_some() || urgent || repeat_due);
+        let waiting_for_slot = held.is_some() && can_submit && !cadence_due;
         let wait = next_capture_wait(
-            held.is_some() || repairing || (!can_submit && (enc.wants_frame() || repeat_due)),
+            encoder_blocked || repairing,
+            waiting_for_slot,
             recent_input,
             last_submit,
             frame_interval,
@@ -1112,7 +1200,7 @@ fn media_loop<B: FrameBuffer>(
                     .present_to_ready_ms
                     .push(ready.saturating_sub(p).as_secs_f64() * 1e3);
             }
-            if held.replace(f).is_some() {
+            if replace_held_frame(&mut held, f) && !can_submit {
                 stats.dropped += 1;
             }
         }
@@ -1434,25 +1522,114 @@ mod tests {
     fn post_input_wait_tracks_active_frame_interval() {
         let now = Instant::now();
         assert_eq!(
-            next_capture_wait(true, true, Some(now), Duration::from_millis(8), now),
+            next_capture_wait(true, false, true, Some(now), Duration::from_millis(8), now),
             Duration::from_millis(2)
         );
         assert_eq!(
-            next_capture_wait(false, false, Some(now), Duration::from_millis(8), now),
+            next_capture_wait(false, false, false, Some(now), Duration::from_millis(8), now),
             Duration::from_millis(20)
         );
         assert_eq!(
-            next_capture_wait(false, true, Some(now - Duration::from_millis(3)), Duration::from_millis(8), now),
+            next_capture_wait(
+                false,
+                false,
+                true,
+                Some(now - Duration::from_millis(3)),
+                Duration::from_millis(8),
+                now,
+            ),
             Duration::from_millis(5)
         );
+        // Throttled FPS slot pacing wakes at remaining frame_interval even without recent input.
         assert_eq!(
-            next_capture_wait(false, true, Some(now), Duration::from_millis(33), now),
+            next_capture_wait(
+                false,
+                true,
+                false,
+                Some(now - Duration::from_millis(21)),
+                Duration::from_millis(33),
+                now,
+            ),
+            Duration::from_millis(12)
+        );
+        assert_eq!(
+            next_capture_wait(false, false, true, Some(now), Duration::from_millis(33), now),
             Duration::from_millis(20)
         );
         assert_eq!(
-            next_capture_wait(false, true, Some(now - Duration::from_millis(10)), Duration::from_millis(8), now),
+            next_capture_wait(
+                false,
+                false,
+                true,
+                Some(now - Duration::from_millis(10)),
+                Duration::from_millis(8),
+                now,
+            ),
             Duration::from_millis(1)
         );
+    }
+
+    #[test]
+    fn adaptive_fps_scales_with_bpp_and_preserves_hysteresis_and_held_damage() {
+        let retina_px = 1600_u64 * 3474; // 5.56 MP
+        // Cold-start 8 Mbps on Retina keeps full 60 fps.
+        assert_eq!(adaptive_fps(60, 60, retina_px, 8_000_000), 60);
+        // Dropping to 4 Mbps (< 0.015 bpp @ 60 Hz) steps down to 30 fps.
+        assert_eq!(adaptive_fps(60, 60, retina_px, 4_000_000), 30);
+        // Hysteresis holds 30 fps at 5.8 Mbps (< 0.019 bpp @ 60 Hz) and restores 60 fps at 6.5 Mbps.
+        assert_eq!(adaptive_fps(60, 30, retina_px, 5_800_000), 30);
+        assert_eq!(adaptive_fps(60, 30, retina_px, 6_500_000), 60);
+        // Severe 1.0-2.0 Mbps congestion steps down to 20 fps, restoring 30 fps at 3.3 Mbps.
+        assert_eq!(adaptive_fps(60, 30, retina_px, 1_500_000), 20);
+        assert_eq!(adaptive_fps(60, 20, retina_px, 2_800_000), 20);
+        assert_eq!(adaptive_fps(60, 20, retina_px, 3_300_000), 30);
+
+        // 1080p @ 120 Hz steps 120 -> 60 -> 30 cleanly.
+        let fhd_px = 1920_u64 * 1080;
+        assert_eq!(adaptive_fps(120, 120, fhd_px, 8_000_000), 120);
+        assert_eq!(adaptive_fps(120, 120, fhd_px, 3_000_000), 60);
+        assert_eq!(adaptive_fps(120, 60, fhd_px, 1_200_000), 30);
+
+        // Replacing a held frame merges incremental damage rects across coalesced captures.
+        let now = Instant::now();
+        let r1 = crate::encode::Rect {
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 100,
+        };
+        let r2 = crate::encode::Rect {
+            x: 200,
+            y: 300,
+            width: 50,
+            height: 50,
+        };
+        let mut held = None;
+        assert!(!replace_held_frame(
+            &mut held,
+            crate::capture::Frame {
+                seq: 1,
+                buffer: Arc::new(DummyBuffer(1600, 3474)),
+                damage: vec![r1],
+                presented: None,
+                requested_at: now,
+                ready_at: now,
+            },
+        ));
+        assert!(replace_held_frame(
+            &mut held,
+            crate::capture::Frame {
+                seq: 2,
+                buffer: Arc::new(DummyBuffer(1600, 3474)),
+                damage: vec![r2],
+                presented: None,
+                requested_at: now,
+                ready_at: now,
+            },
+        ));
+        let merged = held.unwrap();
+        assert_eq!(merged.seq, 2);
+        assert_eq!(merged.damage, vec![r2, r1]);
     }
 
     fn protected_report(tx: &mut SrtpContext, malformed: bool) -> Vec<u8> {
