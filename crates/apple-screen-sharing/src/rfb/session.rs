@@ -33,6 +33,14 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 const ENCRYPTION_METHOD: u32 = 1;
 const MAX_RECTS: usize = 64;
 const HP_OFFER_GRACE: Duration = Duration::from_secs(2);
+/// Window after offering HP ports during which RFB MVS frames use compact coarse encoding so
+/// high-resolution desktops do not clog slow cellular TCP sockets ahead of HP negotiation.
+const HP_BOOTSTRAP_COARSE_WINDOW: Duration = Duration::from_secs(10);
+const HP_BOOTSTRAP_DEDUP_WINDOW: Duration = Duration::from_secs(3);
+/// Spacing and cap for tiny 8x8 AutoFramebufferUpdate nudges to `app_id = 0` viewers (Ferry)
+/// so they upgrade from Standard RFB to HP UDP promptly even on an idle desktop.
+const HP_BOOTSTRAP_NUDGE_INTERVAL: Duration = Duration::from_millis(180);
+const HP_BOOTSTRAP_MAX_NUDGES: u8 = 6;
 const ENCRYPTION_OFFER_GRACE: Duration = Duration::from_millis(500);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Apple MiscStatus (msg 20) heartbeat (version 1, status 4), sent during TCP silence.
@@ -100,6 +108,10 @@ impl OutboundFramer {
 
     fn pop_front(&mut self) -> Option<OutboundAction> {
         self.actions.pop_front()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.actions.is_empty()
     }
 }
 
@@ -380,9 +392,14 @@ struct Session {
     next_cursor_id: u32,
     cursor_serial: Option<u64>,
     cursor_pos: Option<(u16, u16)>,
+    viewer_app_id: Option<u32>,
     hp_offered: bool,
+    hp_offered_at: Option<Instant>,
     hp_offer_deadline: Option<Instant>,
     hp_offer_wait_encryption_until: Option<Instant>,
+    hp_bootstrap_full_sent: bool,
+    hp_bootstrap_nudges: u8,
+    coarse_baseline: bool,
     deferred_frame: bool,
     /// HP media was stopped on purpose for a display change; a new msg 28 is expected.
     hp_restarting: bool,
@@ -443,9 +460,14 @@ impl Session {
             next_cursor_id: pseudo::FIRST_CURSOR_ID,
             cursor_serial: None,
             cursor_pos: None,
+            viewer_app_id: None,
             hp_offered: false,
+            hp_offered_at: None,
             hp_offer_deadline: None,
             hp_offer_wait_encryption_until: None,
+            hp_bootstrap_full_sent: false,
+            hp_bootstrap_nudges: 0,
+            coarse_baseline: false,
             deferred_frame: false,
             hp_restarting: false,
             last_first_frame_mismatch: None,
@@ -531,6 +553,22 @@ impl Session {
                         self.poll_and_maybe_send(now)?;
                     }
                 } else {
+                    let full = (0, 0, self.fb_size.0, self.fb_size.1);
+                    if self.viewer_app_id == Some(0)
+                        && self.hp_offered
+                        && !self.media_active
+                        && (x, y, w, h) == full
+                    {
+                        self.hp_offer_deadline = None;
+                        self.deferred_frame = false;
+                        let in_dedup = self.hp_offered_at.is_some_and(|t| {
+                            now.saturating_duration_since(t) < HP_BOOTSTRAP_DEDUP_WINDOW
+                        });
+                        if self.hp_bootstrap_full_sent && in_dedup {
+                            return Ok(());
+                        }
+                        self.hp_bootstrap_full_sent = true;
+                    }
                     self.pending = None;
                     self.send_frame(&[rect], now)?;
                 }
@@ -620,6 +658,7 @@ impl Session {
                 }
             }
             ClientMessage::ViewerInfo(v) => {
+                self.viewer_app_id = Some(v.app_id);
                 self.keycode_needs_bit1 = v.app_version[0] > 10;
                 self.supports_status = v.features[MSG_MISC_STATUS as usize / 8]
                     & (0x80 >> (MSG_MISC_STATUS % 8))
@@ -802,6 +841,21 @@ impl Session {
                 self.send_frame(&[(0, 0, self.fb_size.0, self.fb_size.1)], now)?;
             }
         }
+        if self.viewer_app_id == Some(0)
+            && self.hp_offered
+            && !self.media_active
+            && self.hp_offer_deadline.is_none()
+            && self.auto.is_some()
+            && self.outbound.is_empty()
+            && self.hp_bootstrap_nudges < HP_BOOTSTRAP_MAX_NUDGES
+            && self
+                .last_frame_sent
+                .is_some_and(|t| now.saturating_duration_since(t) >= HP_BOOTSTRAP_NUDGE_INTERVAL)
+        {
+            self.hp_bootstrap_nudges += 1;
+            let nudge = (0, 0, 8.min(self.fb_size.0), 8.min(self.fb_size.1));
+            self.send_frame(&[nudge], now)?;
+        }
         if self.outbound.sent_count != self.last_outbound_count {
             self.last_outbound_count = self.outbound.sent_count;
             self.last_outbound_at = now;
@@ -893,10 +947,32 @@ impl Session {
             );
         };
         let rects = &rects[..];
+        let coarse_mvs = self.hp_offered
+            && !self.media_active
+            && encoding == ENC_MVS
+            && self
+                .hp_offered_at
+                .is_some_and(|t| now.saturating_duration_since(t) < HP_BOOTSTRAP_COARSE_WINDOW);
+        let full_upgrade;
+        let rects = if !coarse_mvs && self.coarse_baseline {
+            self.coarse_baseline = false;
+            self.encoder.forget_damage();
+            full_upgrade = [(0, 0, fw, fh)];
+            &full_upgrade[..]
+        } else {
+            if coarse_mvs {
+                self.coarse_baseline = true;
+            }
+            rects
+        };
         let t0 = Instant::now();
-        let msg = self
-            .encoder
-            .update_rects(self.source.frame(), &self.pf, encoding, rects)?;
+        let msg = self.encoder.update_rects_with_mode(
+            self.source.frame(),
+            &self.pf,
+            encoding,
+            rects,
+            coarse_mvs,
+        )?;
         self.stats.encode += t0.elapsed();
         let mvs_budget = (encoding == ENC_MVS).then(|| self.frame_budget());
         self.outbound.send_frame(&msg, mvs_budget);
@@ -1015,6 +1091,9 @@ impl Session {
             self.send_display_info(applied);
         }
         self.encoder.forget_damage();
+        self.coarse_baseline = false;
+        self.hp_bootstrap_full_sent = false;
+        self.hp_bootstrap_nudges = 0;
         self.fb_size = size;
         self.pending = Some((0, 0, size.0, size.1));
         if let Some(auto) = &mut self.auto {
@@ -1136,6 +1215,9 @@ impl Session {
         self.outbound.send(&media::ports_update(&ports));
         info!(?ports, "sent media stream ports (1010 type 1)");
         self.hp_offered = true;
+        self.hp_offered_at = Some(now);
+        self.hp_bootstrap_full_sent = false;
+        self.hp_bootstrap_nudges = 0;
         if !self.media_active {
             self.hp_offer_deadline = Some(now + HP_OFFER_GRACE);
         }
@@ -1189,6 +1271,7 @@ impl Session {
                         let resume = self.media_active;
                         self.media_active = false;
                         self.hp_restarting = false;
+                        self.hp_offered_at = None;
                         self.outbound.send(&media::error_update(2, 0));
                         if !resume {
                             return Ok(());
@@ -1455,6 +1538,7 @@ impl Session {
         warn!("HP media stopped; falling back to Standard mode");
         blocking(|| hp.stop(self.id));
         self.media_active = false;
+        self.hp_offered_at = None;
         self.outbound.send(&media::error_update(3, 0));
         self.pending = Some((0, 0, self.fb_size.0, self.fb_size.1));
         if let Err(e) = self.send_frame(&[(0, 0, self.fb_size.0, self.fb_size.1)], now) {
@@ -3325,5 +3409,149 @@ mod tests {
         };
         assert_eq!(bytes, STATUS_HEARTBEAT);
         assert!(s.outbound.pop_front().is_none());
+    }
+
+    #[test]
+    fn sans_io_ferry_skips_hp_grace_with_coarse_bootstrap_and_nudges() {
+        fn viewer_info_msg(app_id: u32) -> Vec<u8> {
+            let mut vi = vec![33, 0, 0, 62];
+            vi.extend_from_slice(&1u16.to_be_bytes());
+            vi.extend_from_slice(&app_id.to_be_bytes());
+            vi.extend_from_slice(&[0u8; 56]);
+            vi
+        }
+
+        // 1) app_id = 2 (RootShell / Marionette) still defers non-incremental full pulls during HP_OFFER_GRACE.
+        let mut cfg_rs = test_config();
+        cfg_rs.hp = Some(Arc::new(FakeHp(Arc::new(Log::default()))));
+        let t0 = Instant::now();
+        let (mut s_rs, _) = make_sans_io_session(cfg_rs, t0);
+        s_rs.handle_bytes(&viewer_info_msg(2), true, t0).unwrap();
+        let mut set_enc = vec![2, 0, 0, 2];
+        set_enc.extend_from_slice(&ENC_MVS.to_be_bytes());
+        set_enc.extend_from_slice(&ENC_MEDIA_STREAM.to_be_bytes());
+        s_rs.handle_bytes(&set_enc, true, t0).unwrap();
+        assert!(matches!(s_rs.outbound.pop_front(), Some(OutboundAction::Send { .. })));
+        s_rs.handle_bytes(&[3, 0, 0, 0, 0, 0, 0, 16, 0, 16], true, t0)
+            .unwrap();
+        assert!(s_rs.outbound.pop_front().is_none());
+
+        // 2) app_id = 0 (Ferry) ignores pre-resize stale dimensions, answers the first matching
+        // full-screen pull immediately with compact coarse MVS, deduplicates back-to-back / retry
+        // pulls, and emits tiny 8x8 housekeeping nudges until MediaStreamConfig arrives.
+        let (w, h) = (320u16, 240u16);
+        let mut pixels = Vec::with_capacity(usize::from(w) * usize::from(h));
+        for y in 0..u32::from(h) {
+            for x in 0..u32::from(w) {
+                let grain = ((x.wrapping_mul(17) ^ y.wrapping_mul(31)) & 15) * 2;
+                let r = ((x * 160 / u32::from(w)) + grain).min(255);
+                let g = ((y * 140 / u32::from(h)) + (grain / 2)).min(255);
+                let b = (70 + grain).min(255);
+                pixels.push((r << 16) | (g << 8) | b);
+            }
+        }
+        let noisy_frame = crate::source::Frame {
+            width: w,
+            height: h,
+            pixels: pixels.clone(),
+        };
+        let full_mvs_len = Encoder::default()
+            .update_rects_with_mode(&noisy_frame, &PixelFormat::NATIVE, ENC_MVS, &[(0, 0, w, h)], false)
+            .unwrap()
+            .len();
+
+        struct FixedFrameSource(crate::source::Frame);
+        impl FrameSource for FixedFrameSource {
+            fn size(&self) -> (u16, u16) {
+                (self.0.width, self.0.height)
+            }
+            fn advance(&mut self) -> bool {
+                false
+            }
+            fn frame(&self) -> &crate::source::Frame {
+                &self.0
+            }
+        }
+
+        let hp = Arc::new(ActiveHp::new(Arc::new(Log::default())));
+        let mut cfg = test_config();
+        cfg.hp = Some(hp.clone());
+        let (mut s, _) = make_sans_io_session(cfg, t0);
+        s.source = Box::new(FixedFrameSource(noisy_frame));
+        s.fb_size = (w, h);
+
+        s.handle_bytes(&viewer_info_msg(0), true, t0).unwrap();
+        s.handle_bytes(&set_enc, true, t0).unwrap();
+        // Consumes ports_update (1010 type 1).
+        assert!(matches!(s.outbound.pop_front(), Some(OutboundAction::Send { .. })));
+
+        // Stale pre-resize pull (wrong dimensions) stays deferred during HP_OFFER_GRACE.
+        let mut stale_pull = vec![3, 0, 0, 0, 0, 0];
+        stale_pull.extend_from_slice(&640u16.to_be_bytes());
+        stale_pull.extend_from_slice(&480u16.to_be_bytes());
+        s.handle_bytes(&stale_pull, true, t0).unwrap();
+        assert!(s.outbound.pop_front().is_none());
+
+        // Matching full-screen pull + AutoFramebufferUpdate + duplicate pull.
+        let mut batch = vec![3, 0, 0, 0, 0, 0];
+        batch.extend_from_slice(&w.to_be_bytes());
+        batch.extend_from_slice(&h.to_be_bytes());
+        batch.extend_from_slice(&[9, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]);
+        batch.extend_from_slice(&w.to_be_bytes());
+        batch.extend_from_slice(&h.to_be_bytes());
+        batch.extend_from_slice(&[3, 0, 0, 0, 0, 0]);
+        batch.extend_from_slice(&w.to_be_bytes());
+        batch.extend_from_slice(&h.to_be_bytes());
+        s.handle_bytes(&batch, true, t0 + Duration::from_millis(50))
+            .unwrap();
+
+        let OutboundAction::Send { bytes: bootstrap, .. } = s.outbound.pop_front().unwrap() else {
+            panic!("expected immediate coarse MVS bootstrap frame");
+        };
+        assert!(
+            bootstrap.len() * 6 < full_mvs_len,
+            "expected coarse bootstrap ({}) to be >6x smaller than full MVS ({full_mvs_len})",
+            bootstrap.len()
+        );
+        // Duplicate pull in the same batch was deduplicated.
+        assert!(s.outbound.pop_front().is_none());
+
+        // Retry pull at +1.2s is also deduplicated while HP bootstrap is in flight.
+        let mut retry_pull = vec![3, 0, 0, 0, 0, 0];
+        retry_pull.extend_from_slice(&w.to_be_bytes());
+        retry_pull.extend_from_slice(&h.to_be_bytes());
+        s.handle_bytes(&retry_pull, true, t0 + Duration::from_millis(1200))
+            .unwrap();
+        assert!(s.outbound.pop_front().is_none());
+
+        // Housekeeping emits a tiny 8x8 MVS nudge once >= 180 ms has elapsed with an empty queue.
+        s.housekeeping(&StaticCursor::default(), t0 + Duration::from_millis(250))
+            .unwrap();
+        let OutboundAction::Send { bytes: nudge, .. } = s.outbound.pop_front().unwrap() else {
+            panic!("expected tiny 8x8 HP upgrade nudge");
+        };
+        assert!(nudge.len() < 120, "expected tiny nudge, got {} bytes", nudge.len());
+        assert_eq!(s.hp_bootstrap_nudges, 1);
+
+        // Once MediaStreamConfig activates HP, housekeeping stops emitting RFB nudges.
+        s.handle_bytes(&media_config().encode(), true, t0 + Duration::from_millis(300))
+            .unwrap();
+        while s.outbound.pop_front().is_some() {}
+        s.housekeeping(&StaticCursor::default(), t0 + Duration::from_millis(600))
+            .unwrap();
+        assert!(s.outbound.pop_front().is_none());
+        assert_eq!(s.hp_bootstrap_nudges, 1);
+
+        // If HP later fails and falls back to Standard RFB, coarse_baseline upgrades back to full MVS.
+        use crate::rfb::media::HpBackend;
+        hp.stop(s.id);
+        s.housekeeping(&StaticCursor::default(), t0 + Duration::from_millis(900))
+            .unwrap();
+        // error_update(3, 0) followed by full-sharpness MVS fallback frame.
+        let _ = s.outbound.pop_front().unwrap();
+        let OutboundAction::Send { bytes: fallback, .. } = s.outbound.pop_front().unwrap() else {
+            panic!("expected full-sharpness Standard fallback frame");
+        };
+        assert_eq!(fallback.len(), full_mvs_len);
     }
 }
