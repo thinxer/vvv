@@ -72,11 +72,19 @@ struct CachedRtp {
     last_retry: Option<std::time::Instant>,
 }
 
+#[derive(Clone, Copy)]
+struct SentMeta {
+    key: u32,
+    sent: SystemTime,
+    ltr_slot: Option<u8>,
+    refresh: bool,
+}
+
 pub(super) struct SentTiles {
     // Only server-generated SSRCs enter this map. Keep a bounded ring per strip.
     packets: std::collections::HashMap<u32, Vec<Option<CachedRtp>>>,
     reports: std::collections::VecDeque<(u32, u32, SystemTime)>,
-    slots: Vec<Option<(u32, SystemTime, Option<u8>)>>,
+    slots: Vec<Option<SentMeta>>,
 }
 
 impl SentTiles {
@@ -143,29 +151,40 @@ impl SentTiles {
     }
     #[cfg(test)]
     pub(super) fn sent(&mut self, key: u32, time: SystemTime) {
-        self.sent_with_ltr(key, time, None);
+        self.sent_with_meta(key, time, None, false);
     }
-    pub(super) fn sent_with_ltr(&mut self, key: u32, time: SystemTime, ltr_mark_slot: Option<u8>) {
+    pub(super) fn sent_with_meta(
+        &mut self,
+        key: u32,
+        time: SystemTime,
+        ltr_mark_slot: Option<u8>,
+        refresh: bool,
+    ) {
         let index = key as usize % self.slots.len();
-        self.slots[index] = Some((key, time, ltr_mark_slot));
+        self.slots[index] = Some(SentMeta {
+            key,
+            sent: time,
+            ltr_slot: ltr_mark_slot,
+            refresh,
+        });
     }
     #[cfg(test)]
     pub(super) fn ack(&mut self, key: u32, arrival: SystemTime) -> Option<f64> {
-        self.ack_with_ltr(key, arrival).map(|(ms, _)| ms)
+        self.ack_with_meta(key, arrival).map(|(ms, _, _)| ms)
     }
-    pub(super) fn ack_with_ltr(
+    pub(super) fn ack_with_meta(
         &mut self,
         key: u32,
         arrival: SystemTime,
-    ) -> Option<(f64, Option<u8>)> {
+    ) -> Option<(f64, Option<u8>, bool)> {
         let index = key as usize % self.slots.len();
-        let (stored, sent, ltr_slot) = self.slots[index]?;
-        if stored != key {
+        let entry = self.slots[index]?;
+        if entry.key != key {
             return None;
         }
-        let delay = arrival.duration_since(sent).ok()?;
+        let delay = arrival.duration_since(entry.sent).ok()?;
         self.slots[index] = None;
-        Some((delay.as_secs_f64() * 1000.0, ltr_slot))
+        Some((delay.as_secs_f64() * 1000.0, entry.ltr_slot, entry.refresh))
     }
 }
 

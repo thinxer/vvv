@@ -31,8 +31,11 @@ const RTCP_SILENCE_TIMEOUT: Duration = Duration::from_secs(10);
 const INITIAL_LATCH_GRACE: Duration = Duration::from_millis(250);
 const MAX_RTCP_BATCH: usize = 32;
 /// The viewer repeats FIR (one per tile, every ~250 ms) until a refresh decodes; one refresh
-/// per window answers them all.
+/// per window answers them all. Consecutive unacknowledged refreshes back off up to
+/// `FIR_DEDUPE_MAX`, and high-RTT links floor the window at `2.5 * RTT`.
 const FIR_DEDUPE: Duration = Duration::from_millis(500);
+const FIR_DEDUPE_MAX: Duration = Duration::from_millis(1600);
+const FIR_BACKOFF_RESET: Duration = Duration::from_secs(4);
 /// A 4K refresh is several MB sent back to back. Linux caps this at `net.core.wmem_max`.
 pub(super) const SEND_BUFFER: usize = 8 << 20;
 
@@ -77,6 +80,8 @@ struct Stats {
     /// Latest receiver feedback (RCTL): bandwidth estimate and one-way relative delay.
     feedback: Option<RateFeedback>,
     last_refresh: Option<Instant>,
+    rtt_ewma_ms: Option<f64>,
+    unacked_refreshes: u32,
     /// Time from the capture being ready to `submit` returning (waiting for the encoder,
     /// diff and conversion).
     submit_ms: Vec<f64>,
@@ -84,6 +89,47 @@ struct Stats {
     present_to_ready_ms: Vec<f64>,
     /// Captured frames replaced by a newer one while the encoder was busy.
     dropped: u64,
+}
+
+impl Stats {
+    fn on_rtt(&mut self, rtt_ms: f64) {
+        if !rtt_ms.is_finite() || rtt_ms <= 0.0 {
+            return;
+        }
+        let clamped = rtt_ms.min(2000.0);
+        self.rtt_ewma_ms = Some(match self.rtt_ewma_ms {
+            Some(prev) => prev * 0.75 + clamped * 0.25,
+            None => clamped,
+        });
+    }
+
+    fn refresh_dedupe_window(&self) -> Duration {
+        let base_ms = (FIR_DEDUPE.as_secs_f64() * 1000.0)
+            .max(self.rtt_ewma_ms.map_or(0.0, |rtt| rtt * 2.5));
+        let scale = match self.unacked_refreshes {
+            0 | 1 => 1.0,
+            2 => 1.6,
+            3 => 2.4,
+            _ => 3.2,
+        };
+        let cap_ms = (FIR_DEDUPE_MAX.as_secs_f64() * 1000.0).max(base_ms);
+        Duration::from_secs_f64((base_ms * scale).min(cap_ms) / 1000.0)
+    }
+
+    fn allow_refresh(&mut self, now: Instant) -> bool {
+        if let Some(last) = self.last_refresh {
+            let elapsed = now.saturating_duration_since(last);
+            if elapsed < self.refresh_dedupe_window() {
+                return false;
+            }
+            if elapsed >= FIR_BACKOFF_RESET {
+                self.unacked_refreshes = 0;
+            }
+        }
+        self.last_refresh = Some(now);
+        self.unacked_refreshes = self.unacked_refreshes.saturating_add(1);
+        true
+    }
 }
 
 struct RtcpFeedback {
@@ -473,6 +519,8 @@ impl Sender {
         let ltr_mark_slot = (self.tiles == 1)
             .then(|| out.tiles.first().and_then(|t| t.ltr_mark_slot))
             .flatten();
+        let is_refresh = out.strip.is_some_and(|p| p.refresh)
+            || out.tiles.iter().any(|t| t.keyframe || t.ltr_refresh);
         let emit = |mut pkt: Vec<u8>| {
             if self.stop.load(Ordering::Relaxed) {
                 return;
@@ -507,7 +555,7 @@ impl Sender {
                     } else {
                         u32::from(don)
                     };
-                    tracker.sent_with_ltr(key, at, ltr_mark_slot);
+                    tracker.sent_with_meta(key, at, ltr_mark_slot, is_refresh);
                 }
                 tracker.remember_rtp(pkt);
             }
@@ -1124,6 +1172,7 @@ fn handle_rtcp_event(
                 sent.report_rtt(block.ssrc, block.last_sr, block.delay_since_last_sr, at)
             {
                 stats.report_rtt_ms.push(ms);
+                stats.on_rtt(ms);
                 rc.on_rtt(ms);
             }
         }
@@ -1147,23 +1196,15 @@ fn handle_rtcp_event(
         }
         RtcpEvent::KeyframeRequest { .. } => {
             stats.firs += 1;
-            if stats
-                .last_refresh
-                .is_none_or(|t| now.saturating_duration_since(t) >= FIR_DEDUPE)
-            {
+            if stats.allow_refresh(now) {
                 info!("viewer requested a keyframe");
-                stats.last_refresh = Some(now);
                 actions.push(MediaAction::RequestKeyframe);
             }
         }
         RtcpEvent::SliceLoss { .. } => {
             stats.sli += 1;
-            if stats
-                .last_refresh
-                .is_none_or(|t| now.saturating_duration_since(t) >= FIR_DEDUPE)
-            {
+            if stats.allow_refresh(now) {
                 info!("viewer requested a refresh (SLI)");
-                stats.last_refresh = Some(now);
                 actions.push(MediaAction::RequestRefresh);
             }
         }
@@ -1175,7 +1216,12 @@ fn handle_rtcp_event(
             } else {
                 u32::from(don as u16)
             };
-            if let Some((ms, ltr_slot)) = arrival.and_then(|t| sent.ack_with_ltr(key, t)) {
+            if let Some((ms, ltr_slot, refreshed)) =
+                arrival.and_then(|t| sent.ack_with_meta(key, t))
+            {
+                if refreshed {
+                    stats.unacked_refreshes = 0;
+                }
                 if let Some(slot) = ltr_slot {
                     actions.push(MediaAction::ConfirmLtr(slot));
                 }
@@ -1705,6 +1751,93 @@ mod tests {
                 MediaAction::RequestKeyframe,
             ]
         );
+
+        // Consecutive unacked refreshes back off (next window = 800 ms, so +1000 ms is suppressed,
+        // +1300 ms fires), then reset immediately once a refresh DonAck arrives.
+        actions.clear();
+        handle_rtcp_event(
+            RtcpEvent::KeyframeRequest { ssrc: 7 },
+            None,
+            start + Duration::from_millis(1000),
+            start,
+            1,
+            &mut rc,
+            &mut stats,
+            &mut sent,
+            &mut actions,
+        );
+        assert!(actions.is_empty());
+
+        handle_rtcp_event(
+            RtcpEvent::KeyframeRequest { ssrc: 7 },
+            None,
+            start + Duration::from_millis(1300),
+            start,
+            1,
+            &mut rc,
+            &mut stats,
+            &mut sent,
+            &mut actions,
+        );
+        assert_eq!(actions, [MediaAction::RequestKeyframe]);
+
+        let t_sent = SystemTime::UNIX_EPOCH + Duration::from_secs(10);
+        sent.sent_with_meta(0x5555, t_sent, None, true);
+        actions.clear();
+        handle_rtcp_event(
+            RtcpEvent::DonAck {
+                ssrc: 7,
+                don: 0x5555,
+            },
+            Some(t_sent + Duration::from_millis(20)),
+            start + Duration::from_millis(1350),
+            start,
+            1,
+            &mut rc,
+            &mut stats,
+            &mut sent,
+            &mut actions,
+        );
+        assert_eq!(stats.unacked_refreshes, 0);
+
+        // With high RTT (300 ms -> 2.5x = 750 ms base), refresh dedupes at +600 ms and fires at +750 ms.
+        stats.on_rtt(300.0);
+        stats.rtt_ewma_ms = Some(300.0);
+        actions.clear();
+        handle_rtcp_event(
+            RtcpEvent::SliceLoss {
+                ssrc: 7,
+                media_ssrc: 2,
+            },
+            None,
+            start + Duration::from_millis(1900),
+            start,
+            1,
+            &mut rc,
+            &mut stats,
+            &mut sent,
+            &mut actions,
+        );
+        assert!(
+            !actions.contains(&MediaAction::RequestRefresh),
+            "suppressed within 2.5 * RTT (750 ms): {actions:?}"
+        );
+        actions.clear();
+        handle_rtcp_event(
+            RtcpEvent::SliceLoss {
+                ssrc: 7,
+                media_ssrc: 2,
+            },
+            None,
+            start + Duration::from_millis(2050),
+            start,
+            1,
+            &mut rc,
+            &mut stats,
+            &mut sent,
+            &mut actions,
+        );
+        assert!(actions.contains(&MediaAction::RequestRefresh));
     }
 
     #[test]
