@@ -310,10 +310,12 @@ const FPS_STEP_DOWN_BPP: f64 = 0.0045;
 const FPS_STEP_UP_BPP: f64 = 0.0065;
 const MIN_ADAPTIVE_FPS: u32 = 30;
 const FPS_UPGRADE_HOLD: Duration = Duration::from_secs(1);
-/// Minimum drain pace for multi-tile IDR refreshes when receiver BWE is absent (`bwe_bps == 0`),
-/// ensuring all 4 tiles of a Retina keyframe arrive within the viewer's assembly window (~60 ms).
-const NON_RCTL_MIN_REFRESH_DRAIN_BPS: f64 = 16_000_000.0;
-const NON_RCTL_MAX_REFRESH_DRAIN_BPS: f64 = 32_000_000.0;
+/// Drain pace bounds and assembly window for multi-tile IDR refreshes when receiver BWE is absent
+/// (`bwe_bps == 0`), pacing all 4 tiles evenly across `MAX_REFRESH_PACE` (~60 ms) so 4-tile
+/// viewers (e.g. Ferry) assemble keyframes reliably without microbursting cellular queues.
+const MAX_REFRESH_PACE: Duration = Duration::from_millis(60);
+const NON_RCTL_MIN_REFRESH_DRAIN_BPS: f64 = 8_000_000.0;
+const NON_RCTL_MAX_REFRESH_DRAIN_BPS: f64 = 16_000_000.0;
 
 /// Selects an effective capture/encode frame rate in `[min(display_fps, 30), display_fps]`
 /// so severely bitrate-starved high-DPI streams step down cleanly (e.g. 120 -> 60 -> 30 Hz)
@@ -363,8 +365,8 @@ fn effective_pace_bps(target_bps: u32, bwe_bps: u32) -> u32 {
 /// Upper bound on accelerated drain pacing for oversized frames/strips:
 /// - With `RCTL` (`bwe_bps > 0`), bound bursts to `95%` of measured link BWE.
 /// - Without `RCTL` (`bwe_bps == 0`), keep normal P-frames within `1.6x target_bps`, while
-///   allowing infrequent IDR refreshes at least `NON_RCTL_MIN_REFRESH_DRAIN_BPS` (16 Mbps) so
-///   4-tile viewers (e.g. Ferry) receive all 4 tiles before their per-timestamp assembly timeout.
+///   allowing infrequent IDR refreshes `[8 Mbps, 16 Mbps]` (`2.5x target_bps`) so 4-tile viewers
+///   receive all 4 tiles within `MAX_REFRESH_PACE` without overflowing cellular buffers.
 fn drain_pace_ceiling_bps(
     target_bps: u32,
     base_pace_bps: u32,
@@ -377,7 +379,7 @@ fn drain_pace_ceiling_bps(
         let max_accel = (f64::from(target_bps) * factor).max(base);
         (f64::from(bwe_bps) * 0.95).clamp(base, max_accel)
     } else if is_refresh {
-        (f64::from(target_bps) * 4.0)
+        (f64::from(target_bps) * 2.5)
             .clamp(NON_RCTL_MIN_REFRESH_DRAIN_BPS, NON_RCTL_MAX_REFRESH_DRAIN_BPS)
             .max(base)
     } else {
@@ -397,7 +399,8 @@ fn frame_drain_pace_bps(
     is_refresh: bool,
     coded_bytes: usize,
     frame_elapsed: Duration,
-    max_frame_pace: Duration,
+    pace_window: Duration,
+    tiles_left: usize,
 ) -> u32 {
     if coded_bytes <= PACER_BURST_BYTES as usize {
         return base_pace_bps;
@@ -409,9 +412,8 @@ fn frame_drain_pace_bps(
         is_refresh,
     ));
     let est_wire_bits = coded_bytes as f64 * 1.08 * 8.0;
-    let remaining = max_frame_pace
-        .saturating_sub(frame_elapsed)
-        .max(Duration::from_millis(2));
+    let total_remaining = pace_window.saturating_sub(frame_elapsed);
+    let remaining = (total_remaining / (tiles_left.max(1) as u32)).max(Duration::from_millis(2));
     let drain_bps = est_wire_bits / remaining.as_secs_f64();
     drain_bps
         .clamp(f64::from(base_pace_bps), ceiling)
@@ -575,6 +577,17 @@ impl Sender {
         let is_refresh = out.strip.is_some_and(|p| p.refresh)
             || out.tiles.iter().any(|t| t.keyframe || t.ltr_refresh);
         let coded_bytes: usize = out.tiles.iter().map(|t| t.data.len()).sum();
+        let pace_window = if is_refresh && self.tiles > 1 {
+            MAX_REFRESH_PACE.max(max_frame_pace)
+        } else {
+            max_frame_pace
+        };
+        let tiles_left = if out.strip.is_some() && out.tiles.len() < usize::from(self.tiles) {
+            let max_idx = out.tiles.iter().map(|t| usize::from(t.index)).max().unwrap_or(0);
+            usize::from(self.tiles).saturating_sub(max_idx).max(1)
+        } else {
+            1
+        };
         let pace_bps = frame_drain_pace_bps(
             target_bps,
             base_pace_bps,
@@ -582,7 +595,8 @@ impl Sender {
             is_refresh,
             coded_bytes,
             self.frame_send_time,
-            max_frame_pace,
+            pace_window,
+            tiles_left,
         );
         let emit = |mut pkt: Vec<u8>| {
             if self.stop.load(Ordering::Relaxed) {
@@ -1478,7 +1492,8 @@ mod tests {
                 false,
                 3_600,
                 Duration::ZERO,
-                max_pace
+                max_pace,
+                1,
             ),
             base_no_bwe
         );
@@ -1490,12 +1505,14 @@ mod tests {
                 false,
                 5_000,
                 Duration::ZERO,
-                max_pace
+                max_pace,
+                1,
             ),
             base_no_bwe
         );
-        // Without BWE, an oversized inter strip is capped at 1.6x target_bps, whereas an IDR
-        // refresh accelerates up to max(4x target_bps, 16 Mbps) so all 4 tiles assemble on time.
+        // Without BWE, an oversized inter strip is capped at 1.6x target_bps, whereas a 4-tile
+        // IDR refresh divides MAX_REFRESH_PACE (60 ms) evenly across remaining tiles within
+        // [8 Mbps, 16 Mbps] so keyframes assemble smoothly on 5G without 30+ Mbps microbursts.
         let inter_no_bwe = frame_drain_pace_bps(
             6_000_000,
             base_no_bwe,
@@ -1504,6 +1521,7 @@ mod tests {
             150_000,
             Duration::ZERO,
             max_pace,
+            1,
         );
         assert_eq!(inter_no_bwe, 9_600_000);
         let idr_low_target_no_bwe = frame_drain_pace_bps(
@@ -1511,11 +1529,24 @@ mod tests {
             effective_pace_bps(1_000_000, 0),
             0,
             true,
-            100_000,
+            20_000,
             Duration::ZERO,
-            max_pace,
+            MAX_REFRESH_PACE,
+            4,
         );
-        assert_eq!(idr_low_target_no_bwe, 16_000_000);
+        assert_eq!(idr_low_target_no_bwe, 8_000_000);
+        // Tile 3 (last of 4, 45 ms elapsed -> 15 ms remaining) paces a 12.5 KB strip at ~7.2 Mbps.
+        let idr_tile3_smooth = frame_drain_pace_bps(
+            2_000_000,
+            effective_pace_bps(2_000_000, 0),
+            0,
+            true,
+            12_500,
+            Duration::from_millis(45),
+            MAX_REFRESH_PACE,
+            1,
+        );
+        assert_eq!(idr_tile3_smooth, 7_200_000);
         let late_strip_no_bwe = frame_drain_pace_bps(
             1_000_000,
             effective_pace_bps(1_000_000, 0),
@@ -1524,6 +1555,7 @@ mod tests {
             40_000,
             Duration::from_millis(24),
             max_pace,
+            1,
         );
         assert_eq!(late_strip_no_bwe, 1_600_000);
         // When RCTL reports high BWE, keyframes accelerate up to min(0.95 * bwe, 4.0 * target).
@@ -1536,6 +1568,7 @@ mod tests {
             150_000,
             Duration::ZERO,
             max_pace,
+            1,
         );
         assert_eq!(idr_high_bwe, 23_750_000);
         // When BWE matches a tight bottleneck, keyframes never burst above base_pace_bps.
@@ -1549,6 +1582,7 @@ mod tests {
                 150_000,
                 Duration::from_millis(24),
                 max_pace,
+                1,
             ),
             base_tight_bwe
         );
