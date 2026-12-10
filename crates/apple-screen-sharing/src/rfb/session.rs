@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tracing::{debug, info, warn};
@@ -12,7 +12,7 @@ use tracing::{debug, info, warn};
 use super::Config;
 use super::crypt::{self, RecordWriter};
 use super::dh::ecb_decrypt;
-use super::encode::{ENC_MVS, ENC_RAW, ENC_ZLIB, Encoder};
+use super::encode::{ENC_MVS, ENC_ZLIB, Encoder};
 use super::handshake;
 use super::media::{self, ENC_MEDIA_STREAM, MediaStreamConfig};
 use super::messages::{ClientMessage, EventBlock, InboundFramer};
@@ -35,6 +35,10 @@ const MAX_RECTS: usize = 64;
 const HP_OFFER_GRACE: Duration = Duration::from_secs(2);
 const ENCRYPTION_OFFER_GRACE: Duration = Duration::from_millis(500);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Apple MiscStatus (msg 20) heartbeat (version 1, status 4), sent during TCP silence.
+const STATUS_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
+const MSG_MISC_STATUS: u8 = 20;
+const STATUS_HEARTBEAT: [u8; 8] = [MSG_MISC_STATUS, 0, 0, 4, 0, 1, 0, 4];
 
 type Rect = (u16, u16, u16, u16);
 
@@ -64,6 +68,7 @@ enum OutboundAction {
 struct OutboundFramer {
     enc: Option<RecordWriter>,
     actions: VecDeque<OutboundAction>,
+    sent_count: u64,
 }
 
 impl OutboundFramer {
@@ -80,6 +85,7 @@ impl OutboundFramer {
             }
             None => msg.to_vec(),
         };
+        self.sent_count += 1;
         self.actions
             .push_back(OutboundAction::Send { bytes, mvs_budget });
     }
@@ -358,8 +364,11 @@ struct Session {
     next_encryption_keys: fn() -> ([u8; 16], [u8; 16]),
     pf: PixelFormat,
     encodings: Vec<i32>,
-    encoding: i32,
+    encoding: Option<i32>,
     encoder: Encoder,
+    supports_status: bool,
+    last_outbound_count: u64,
+    last_outbound_at: Instant,
     skipped_standard_frame: bool,
     pending: Option<Rect>,
     auto: Option<AutoUpdate>,
@@ -418,8 +427,11 @@ impl Session {
             next_encryption_keys: random_encryption_keys,
             pf: PixelFormat::NATIVE,
             encodings: Vec::new(),
-            encoding: ENC_RAW,
+            encoding: None,
             encoder: Encoder::default(),
+            supports_status: false,
+            last_outbound_count: 0,
+            last_outbound_at: now,
             skipped_standard_frame: false,
             pending: None,
             auto: None,
@@ -446,10 +458,7 @@ impl Session {
             .encodings
             .iter()
             .copied()
-            .find(|&id| {
-                id == ENC_RAW || id == ENC_ZLIB || (id == ENC_MVS && self.pf.bits_per_pixel == 32)
-            })
-            .unwrap_or(ENC_RAW);
+            .find(|&id| id == ENC_ZLIB || (id == ENC_MVS && self.pf.bits_per_pixel == 32));
     }
 
     fn supports(&self, encoding: i32) -> bool {
@@ -504,7 +513,7 @@ impl Session {
                 if let Some(display) = self.pending_display_info.take() {
                     self.send_display_info(display);
                 }
-                debug!(encoding = self.encoding, "selected encoding");
+                debug!(encoding = ?self.encoding, "selected encoding");
                 self.offer_media_stream(now);
             }
             ClientMessage::FramebufferUpdateRequest {
@@ -597,6 +606,9 @@ impl Session {
             }
             ClientMessage::ViewerInfo(v) => {
                 self.keycode_needs_bit1 = v.app_version[0] > 10;
+                self.supports_status = v.features[MSG_MISC_STATUS as usize / 8]
+                    & (0x80 >> (MSG_MISC_STATUS % 8))
+                    != 0;
                 info!(
                     version = v.version,
                     app_id = v.app_id,
@@ -772,8 +784,18 @@ impl Session {
             if !self.media_active {
                 self.pending = None;
                 self.skipped_standard_frame = false;
-                return self.send_frame(&[(0, 0, self.fb_size.0, self.fb_size.1)], now);
+                self.send_frame(&[(0, 0, self.fb_size.0, self.fb_size.1)], now)?;
             }
+        }
+        if self.outbound.sent_count != self.last_outbound_count {
+            self.last_outbound_count = self.outbound.sent_count;
+            self.last_outbound_at = now;
+        } else if self.supports_status
+            && now.saturating_duration_since(self.last_outbound_at) >= STATUS_HEARTBEAT_INTERVAL
+        {
+            self.outbound.send(&STATUS_HEARTBEAT);
+            self.last_outbound_count = self.outbound.sent_count;
+            self.last_outbound_at = now;
         }
         Ok(())
     }
@@ -844,13 +866,21 @@ impl Session {
         if rects.is_empty() {
             return Ok(());
         }
+        let Some(encoding) = self.encoding else {
+            if self.supports(ENC_MEDIA_STREAM) {
+                return Ok(());
+            }
+            bail!(
+                "client does not support compressed RFB encodings (MVS or Zlib); Raw encoding is disabled"
+            );
+        };
         let rects = &rects[..];
         let t0 = Instant::now();
         let msg = self
             .encoder
-            .update_rects(self.source.frame(), &self.pf, self.encoding, rects)?;
+            .update_rects(self.source.frame(), &self.pf, encoding, rects)?;
         self.stats.encode += t0.elapsed();
-        let mvs_budget = (self.encoding == ENC_MVS).then(|| self.frame_budget());
+        let mvs_budget = (encoding == ENC_MVS).then(|| self.frame_budget());
         self.outbound.send_frame(&msg, mvs_budget);
         self.last_frame_sent = Some(now);
         self.stats.updates += 1;
@@ -860,7 +890,7 @@ impl Session {
         if secs >= 5.0 {
             let s = &self.stats;
             info!(
-                encoding = self.encoding,
+                encoding,
                 fps = format_args!("{:.1}", s.updates as f64 / secs),
                 mbps = format_args!("{:.1}", s.bytes as f64 * 8.0 / secs / 1e6),
                 rects_per_update = format_args!("{:.1}", s.rects as f64 / s.updates as f64),
@@ -872,7 +902,7 @@ impl Session {
         }
         debug!(
             bytes = msg.len(),
-            encoding = self.encoding,
+            encoding,
             rects = rects.len(),
             first = ?rects.first(),
             "sent FramebufferUpdate"
@@ -1955,7 +1985,8 @@ mod tests {
         cfg.display = Some(Arc::new(ResizingDisplay));
         cfg.hp = Some(Arc::new(ActiveHp::new(Arc::new(Log::default()))));
         let (mut client, server) = start(cfg).await.unwrap();
-        let mut msgs = vec![2, 0, 0, 1];
+        let mut msgs = vec![2, 0, 0, 2];
+        msgs.extend_from_slice(&ENC_ZLIB.to_be_bytes());
         msgs.extend_from_slice(&ENC_DESKTOP_SIZE.to_be_bytes());
         msgs.extend_from_slice(include_bytes!("../../tests/fixtures/msg29-0.bin"));
         let offer = |seed| StreamOffer {
@@ -1981,8 +2012,8 @@ mod tests {
             .write_all(&[3, 0, 0, 0, 0, 0, 0, 80, 0, 48])
             .await
             .unwrap();
-        let raw = [0, 0, 0, 0, 0, 64, 0, 48, 0, 0, 0, 0];
-        read_until(&mut client, "full update", |got| has_seq(got, &raw)).await;
+        let zlib = [0, 0, 0, 0, 0, 64, 0, 48, 0, 0, 0, 6];
+        read_until(&mut client, "full update", |got| has_seq(got, &zlib)).await;
         drop(client);
         if let Err(e) = server.await.unwrap() {
             assert!(!format!("{e:#}").contains("panic"), "{e:#}");
@@ -2306,8 +2337,8 @@ mod tests {
             persistent_mismatch: true,
         }));
         let (mut client, server) = start(cfg).await.unwrap();
-        let mut msgs = vec![2, 0, 0, 2];
-        for e in [ENC_MEDIA_STREAM, ENC_DESKTOP_SIZE] {
+        let mut msgs = vec![2, 0, 0, 3];
+        for e in [ENC_ZLIB, ENC_MEDIA_STREAM, ENC_DESKTOP_SIZE] {
             msgs.extend_from_slice(&e.to_be_bytes());
         }
         msgs.extend_from_slice(&media_config().encode());
@@ -2322,7 +2353,7 @@ mod tests {
         assert_eq!(log.0.lock().unwrap().len(), 2, "offered HP again");
         assert_eq!(got.windows(err.len()).filter(|w| *w == err).count(), 1);
         assert!(
-            has_seq(&got, &[0, 0, 0, 1, 0, 0, 0, 0, 0, 64, 0, 48, 0, 0, 0, 0]),
+            has_seq(&got, &[0, 0, 0, 1, 0, 0, 0, 0, 0, 64, 0, 48, 0, 0, 0, 6]),
             "no Standard framebuffer update"
         );
         drop(client);
@@ -2383,7 +2414,7 @@ mod tests {
         cfg.hp = Some(hp.clone());
         let (mut client, server) = start(cfg).await.unwrap();
         let mut msgs = vec![2, 0, 0, 3];
-        msgs.extend_from_slice(&ENC_RAW.to_be_bytes());
+        msgs.extend_from_slice(&ENC_ZLIB.to_be_bytes());
         msgs.extend_from_slice(&ENC_MEDIA_STREAM.to_be_bytes());
         msgs.extend_from_slice(&ENC_DESKTOP_SIZE.to_be_bytes());
         msgs.extend_from_slice(&media_config().encode());
@@ -2400,11 +2431,11 @@ mod tests {
         hp.2.store(true, std::sync::atomic::Ordering::Relaxed);
         client.write_all(&media_config().encode()).await.unwrap();
         let err = media::error_update(2, 0);
-        let raw = [0, 0, 0, 0, 0, 64, 0, 48, 0, 0, 0, 0];
+        let zlib = [0, 0, 0, 0, 0, 64, 0, 48, 0, 0, 0, 6];
         read_until(&mut client, "Standard update after media error", |got| {
             got.windows(err.len())
                 .position(|w| w == err)
-                .is_some_and(|at| has_seq(&got[at..], &raw))
+                .is_some_and(|at| has_seq(&got[at..], &zlib))
         })
         .await;
         drop(client);
@@ -2529,13 +2560,36 @@ mod tests {
         msg
     }
 
-    async fn read_raw_fbu(client: &mut TcpStream, w: u16, h: u16) -> Vec<u8> {
+    fn set_zlib_encoding_msg() -> Vec<u8> {
+        let mut msg = vec![2, 0, 0, 1];
+        msg.extend_from_slice(&ENC_ZLIB.to_be_bytes());
+        msg
+    }
+
+    async fn read_zlib_fbu(
+        client: &mut TcpStream,
+        decomp: &mut flate2::Decompress,
+        w: u16,
+        h: u16,
+    ) -> Vec<u8> {
         let hdr = read_msg(client, 16).await;
         assert_eq!(hdr[0], 0, "expected FramebufferUpdate header, got {hdr:?}");
+        assert_eq!(
+            i32::from_be_bytes(hdr[12..16].try_into().unwrap()),
+            ENC_ZLIB
+        );
         let rw = u16::from_be_bytes([hdr[8], hdr[9]]) as usize;
         let rh = u16::from_be_bytes([hdr[10], hdr[11]]) as usize;
         assert!(rw <= w as usize && rh <= h as usize);
-        read_msg(client, rw * rh * 4).await
+        let len = u32::from_be_bytes(read_msg(client, 4).await.try_into().unwrap()) as usize;
+        let compressed = read_msg(client, len).await;
+        let mut out = vec![0u8; rw * rh * 4];
+        let before = decomp.total_out();
+        decomp
+            .decompress(&compressed, &mut out, flate2::FlushDecompress::Sync)
+            .unwrap();
+        out.truncate((decomp.total_out() - before) as usize);
+        out
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2546,6 +2600,8 @@ mod tests {
         cfg.height = 16;
         cfg.frame_source = factory;
         let (mut client, server) = start(cfg).await.unwrap();
+        client.write_all(&set_zlib_encoding_msg()).await.unwrap();
+        let mut decomp = flate2::Decompress::new(true);
 
         let t0 = std::time::Instant::now();
         for i in 1..=5u32 {
@@ -2554,7 +2610,7 @@ mod tests {
                 .await
                 .unwrap();
             handle.publish(i);
-            let pixels = read_raw_fbu(&mut client, 16, 16).await;
+            let pixels = read_zlib_fbu(&mut client, &mut decomp, 16, 16).await;
             assert_eq!(&pixels[..4], &(i.to_le_bytes()));
         }
         assert!(
@@ -2574,6 +2630,8 @@ mod tests {
         cfg.height = 16;
         cfg.frame_source = factory;
         let (mut client, server) = start(cfg).await.unwrap();
+        client.write_all(&set_zlib_encoding_msg()).await.unwrap();
+        let mut decomp = flate2::Decompress::new(true);
 
         // interval = 0 pushes immediately on each publish.
         client.write_all(&auto_msg(0, 0, 16, 16)).await.unwrap();
@@ -2581,7 +2639,7 @@ mod tests {
         for i in 1..=4u32 {
             tokio::time::sleep(Duration::from_millis(2)).await;
             handle.publish(i);
-            let pixels = read_raw_fbu(&mut client, 16, 16).await;
+            let pixels = read_zlib_fbu(&mut client, &mut decomp, 16, 16).await;
             assert_eq!(&pixels[..4], &(i.to_le_bytes()));
         }
         assert!(t0.elapsed() < Duration::from_millis(100));
@@ -2591,13 +2649,13 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(90)).await;
         handle.publish(10);
         let first_at = std::time::Instant::now();
-        let p1 = read_raw_fbu(&mut client, 16, 16).await;
+        let p1 = read_zlib_fbu(&mut client, &mut decomp, 16, 16).await;
         assert_eq!(&p1[..4], &10u32.to_le_bytes());
         for i in 11..=14u32 {
             tokio::time::sleep(Duration::from_millis(8)).await;
             handle.publish(i);
         }
-        let p2 = read_raw_fbu(&mut client, 16, 16).await;
+        let p2 = read_zlib_fbu(&mut client, &mut decomp, 16, 16).await;
         let spacing = first_at.elapsed();
         assert_eq!(&p2[..4], &14u32.to_le_bytes());
         assert!(spacing >= Duration::from_millis(60), "spacing={spacing:?}");
@@ -2623,11 +2681,13 @@ mod tests {
         cfg.height = 16;
         cfg.frame_source = factory;
         let (mut client, server) = start(cfg).await.unwrap();
+        client.write_all(&set_zlib_encoding_msg()).await.unwrap();
+        let mut decomp = flate2::Decompress::new(true);
 
         // noVNC-ARD flags=1 enables, flags=0 disables.
         client.write_all(&auto_msg(1, 5000, 16, 16)).await.unwrap();
         handle.publish(1);
-        let _ = read_raw_fbu(&mut client, 16, 16).await;
+        let _ = read_zlib_fbu(&mut client, &mut decomp, 16, 16).await;
 
         client.write_all(&auto_msg(0, 0, 16, 16)).await.unwrap();
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -2770,10 +2830,11 @@ mod tests {
         assert_eq!(bytes, crypt::encryption_update(&[0x77; 16], &key, &iv));
         assert!(s.outbound.pop_front().is_none());
 
-        // Client confirms switch (cmd=2, param=1) and immediately pipelines encrypted KeyEvent + FBUR.
+        // Client confirms switch (cmd=2, param=1) and immediately pipelines encrypted SetEncodings + KeyEvent + FBUR.
         let mut client_writer = RecordWriter::new(&key, &iv);
         let mut payload = vec![18, 0, 0, 2, 0, 1, 0, 0];
         let mut encrypted = Vec::new();
+        client_writer.seal(&set_zlib_encoding_msg(), &mut encrypted);
         client_writer.seal(&[4, 1, 0, 0, 0, 0, 0, b'a'], &mut encrypted);
         client_writer.seal(&[3, 0, 0, 0, 0, 0, 0, 16, 0, 16], &mut encrypted);
         payload.extend_from_slice(&encrypted);
@@ -2790,8 +2851,8 @@ mod tests {
         let t = u16::from_be_bytes([sealed[0], sealed[1]]) as usize;
         assert_eq!(sealed.len(), 2 + t);
         let plain = client_reader.open(&sealed[2..]).unwrap();
-        assert_eq!(&plain[..16], &[0, 0, 0, 1, 0, 0, 0, 0, 0, 16, 0, 16, 0, 0, 0, 0]);
-        assert_eq!(plain.len(), 16 + 16 * 16 * 4);
+        assert_eq!(&plain[..16], &[0, 0, 0, 1, 0, 0, 0, 0, 0, 16, 0, 16, 0, 0, 0, 6]);
+        assert!(plain.len() > 20);
     }
 
     #[test]
@@ -2828,6 +2889,7 @@ mod tests {
         cfg.hp = Some(Arc::new(FakeHp(Arc::new(Log::default()))));
         let t0 = Instant::now();
         let (mut s, _) = make_sans_io_session(cfg, t0);
+        s.handle_bytes(&set_zlib_encoding_msg(), true, t0).unwrap();
 
         let mut msgs = vec![2, 0, 0, 2];
         msgs.extend_from_slice(&ENC_MEDIA_STREAM.to_be_bytes());
@@ -2885,6 +2947,7 @@ mod tests {
         cfg.hp = Some(Arc::new(FakeHp(Arc::new(Log::default()))));
         let t0 = Instant::now();
         let (mut s, _) = make_sans_io_session(cfg, t0);
+        s.handle_bytes(&set_zlib_encoding_msg(), true, t0).unwrap();
 
         let mut msgs = vec![18, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1];
         msgs.extend_from_slice(&[2, 0, 0, 1]);
@@ -2917,8 +2980,10 @@ mod tests {
         cfg.hp = Some(Arc::new(FakeHp(log)));
         let t0 = Instant::now();
         let (mut s, _) = make_sans_io_session(cfg, t0);
+        s.handle_bytes(&set_zlib_encoding_msg(), true, t0).unwrap();
 
-        let mut set_enc = vec![2, 0, 0, 1];
+        let mut set_enc = vec![2, 0, 0, 2];
+        set_enc.extend_from_slice(&ENC_ZLIB.to_be_bytes());
         set_enc.extend_from_slice(&ENC_MEDIA_STREAM.to_be_bytes());
         s.handle_bytes(&set_enc, true, t0).unwrap();
         // Consumes ports_update (1010 type 1).
@@ -2953,6 +3018,7 @@ mod tests {
         let mut cfg = test_config();
         cfg.frame_source = Arc::new(|| Ok(Box::new(StaticSource::new(16, 16, 0x0001_0203))));
         let (mut s, _) = make_sans_io_session(cfg, t0);
+        s.handle_bytes(&set_zlib_encoding_msg(), true, t0).unwrap();
 
         // Enable 100 ms AutoFramebufferUpdate.
         let mut msg = vec![9, 0, 0, 1];
@@ -3187,5 +3253,56 @@ mod tests {
         assert!(events.lock().unwrap().is_empty());
         assert_eq!(s.input_stats.encrypted, 2);
         assert_eq!(s.input_stats.enc_keys, 0);
+    }
+
+    #[test]
+    fn sans_io_forbids_raw_and_prefers_compressed_encodings() {
+        let t0 = Instant::now();
+        let (mut s, _) = make_sans_io_session(test_config(), t0);
+
+        // Raw-only SetEncodings must be rejected when a Standard frame is requested.
+        let mut raw_only = vec![2, 0, 0, 1];
+        raw_only.extend_from_slice(&0i32.to_be_bytes());
+        s.handle_bytes(&raw_only, true, t0).unwrap();
+        assert_eq!(s.encoding, None);
+        let fbur = [3, 0, 0, 0, 0, 0, 0, 64, 0, 48];
+        assert!(s.handle_bytes(&fbur, true, t0).is_err());
+
+        // When Raw is listed ahead of MVS and Zlib (as Marionette does), pick MVS.
+        let mut mixed = vec![2, 0, 0, 3];
+        for e in [0i32, ENC_MVS, ENC_ZLIB] {
+            mixed.extend_from_slice(&e.to_be_bytes());
+        }
+        s.handle_bytes(&mixed, true, t0).unwrap();
+        assert_eq!(s.encoding, Some(ENC_MVS));
+        s.handle_bytes(&fbur, true, t0).unwrap();
+        assert!(s.outbound.pop_front().is_some());
+    }
+
+    #[test]
+    fn sans_io_sends_status_heartbeat_when_idle() {
+        let t0 = Instant::now();
+        let (mut s, _) = make_sans_io_session(test_config(), t0);
+
+        // ViewerInfo (msg 33) with feature bit 20 (MiscStatus) set.
+        let mut vi = vec![33, 0, 0, 62];
+        vi.extend_from_slice(&[0u8; 30]);
+        let mut features = [0u8; 32];
+        features[MSG_MISC_STATUS as usize / 8] |= 0x80 >> (MSG_MISC_STATUS % 8);
+        vi.extend_from_slice(&features);
+        s.handle_bytes(&vi, true, t0).unwrap();
+        assert!(s.supports_status);
+
+        s.housekeeping(&StaticCursor::default(), t0 + Duration::from_secs(1))
+            .unwrap();
+        assert!(s.outbound.pop_front().is_none());
+
+        s.housekeeping(&StaticCursor::default(), t0 + STATUS_HEARTBEAT_INTERVAL)
+            .unwrap();
+        let OutboundAction::Send { bytes, .. } = s.outbound.pop_front().unwrap() else {
+            panic!("expected MiscStatus heartbeat");
+        };
+        assert_eq!(bytes, STATUS_HEARTBEAT);
+        assert!(s.outbound.pop_front().is_none());
     }
 }
