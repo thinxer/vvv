@@ -50,6 +50,7 @@ pub(super) struct MediaParams<B: FrameBuffer> {
     pub(super) bitrate_cap: Option<u64>,
     pub(super) remembered_target_bps: Option<u32>,
     pub(super) live_target_bps: Arc<AtomicU32>,
+    pub(super) activated: Arc<AtomicBool>,
     pub(super) low_bandwidth: bool,
     pub(super) ssrc: u32,
     pub(super) remote_ssrc: u32,
@@ -815,6 +816,15 @@ pub(super) fn run_media<B: FrameBuffer>(p: MediaParams<B>, stop: Arc<AtomicBool>
         layout = ?enc.layout(),
         "HP encoder ready"
     );
+
+    // Overlap encoder initialization with the TCP flush, then wait until the 1010 type-2
+    // MediaAnswer has actually been written before emitting SRTP packets with the new SSRC/key.
+    while !p.activated.load(Ordering::Acquire) {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(MediaEnd::Stopped);
+        }
+        std::thread::park_timeout(Duration::from_millis(10));
+    }
 
     let (peer, first_events, first_arrival) = if let Some(known) = p.rx.latched_peer() {
         (known, Vec::new(), None)

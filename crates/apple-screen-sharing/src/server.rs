@@ -85,6 +85,7 @@ struct Media {
     video_tx: crate::hp::udp_mux::MuxTx,
     audio_tx: Option<crate::hp::udp_mux::MuxTx>,
     target_bps: Arc<AtomicU32>,
+    activated: Arc<AtomicBool>,
     audio: Option<crate::audio::sender::AudioSender>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -106,6 +107,7 @@ impl Drop for Media {
             audio.stop();
         }
         if let Some(t) = self.thread.take() {
+            t.thread().unpark();
             let _ = t.join();
         }
     }
@@ -219,10 +221,14 @@ impl<B: FrameBuffer> HpServer<B> {
 impl<B: FrameBuffer> HpBackend for HpServer<B> {
     fn answer_sent(&self, session: SessionId) {
         let sessions = self.media.lock().unwrap();
-        if let Some(m) = sessions.get(&session)
-            && let Some(audio) = m.audio.as_ref()
-        {
-            audio.activate();
+        if let Some(m) = sessions.get(&session) {
+            m.activated.store(true, Ordering::Release);
+            if let Some(t) = m.thread.as_ref() {
+                t.thread().unpark();
+            }
+            if let Some(audio) = m.audio.as_ref() {
+                audio.activate();
+            }
         }
     }
 
@@ -358,6 +364,7 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
             .get(&session)
             .copied();
         let live_target_bps = Arc::new(AtomicU32::new(0));
+        let activated = Arc::new(AtomicBool::new(false));
         let video_mux = self.video_mux(bind)?;
         let (v_tx, v_rx) = video_mux.register_with_hint(
             session,
@@ -379,6 +386,7 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
             bitrate_cap: self.bitrate_cap,
             remembered_target_bps,
             live_target_bps: live_target_bps.clone(),
+            activated: activated.clone(),
             low_bandwidth: video.mode == negotiation::MODE_LOW_BANDWIDTH_VIDEO,
             ssrc: v.ssrc,
             remote_ssrc: v.remote_ssrc,
@@ -471,6 +479,7 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
                 video_tx: media_video_tx,
                 audio_tx: media_audio_tx,
                 target_bps: live_target_bps,
+                activated,
                 audio,
                 stop,
                 thread: Some(thread),
@@ -692,7 +701,7 @@ mod tests {
 
         let c1 = UdpSocket::bind("127.0.0.1:0").unwrap();
         let c2 = UdpSocket::bind("127.0.0.1:0").unwrap();
-        c1.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        c1.set_read_timeout(Some(Duration::from_millis(60))).unwrap();
         c2.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
 
         c1.send_to(&srtcp_rr(&[0x20; KEY_LEN], offer_ssrc), server_udp)
@@ -700,10 +709,17 @@ mod tests {
         c2.send_to(&srtcp_rr(&[0x40; KEY_LEN], offer_ssrc), server_udp)
             .unwrap();
 
+        let mut buf = [0u8; 2048];
+        // No SRTP video is emitted before the 1010 type-2 TCP answer has flushed.
+        assert!(c1.recv(&mut buf).is_err());
+
+        c1.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        hp.answer_sent(1);
+        hp.answer_sent(2);
+
         // Both clients receive SRTP video packets encrypted with their own server->viewer key!
         let mut dec1 = SrtpContext::new(&[0x10; KEY_LEN]);
         let mut dec2 = SrtpContext::new(&[0x30; KEY_LEN]);
-        let mut buf = [0u8; 2048];
 
         let n1 = c1.recv(&mut buf).unwrap();
         let mut p1 = buf[..n1].to_vec();
