@@ -209,20 +209,90 @@ fn command(bits: &mut Bits, opcode: u32, count: u32) {
     }
 }
 
+/// Quantizes low-contrast 8x8 background/gradient blocks to a snapped solid color with neighbor
+/// hysteresis so noisy desktop wallpapers collapse into 0.5-bit repeat-left/above runs during
+/// initial HP bootstrap, while preserving high-contrast text and UI edges.
+fn coarsen_tile(tile: &mut [u32; 64], left_solid: Option<u32>, above_solid: Option<u32>) -> Option<u32> {
+    let (mut r_min, mut g_min, mut b_min) = (255u32, 255u32, 255u32);
+    let (mut r_max, mut g_max, mut b_max) = (0u32, 0u32, 0u32);
+    let (mut r_sum, mut g_sum, mut b_sum) = (0u32, 0u32, 0u32);
+    for &px in tile.iter() {
+        let r = (px >> 16) & 0xff;
+        let g = (px >> 8) & 0xff;
+        let b = px & 0xff;
+        r_min = r_min.min(r);
+        g_min = g_min.min(g);
+        b_min = b_min.min(b);
+        r_max = r_max.max(r);
+        g_max = g_max.max(g);
+        b_max = b_max.max(b);
+        r_sum += r;
+        g_sum += g;
+        b_sum += b;
+    }
+    let snap_bg = |v: u32| if v >= 247 { 255 } else { (v + 8) & !15 };
+    let snap_fg = |v: u32| if v >= 250 { 255 } else { (v + 4) & !7 };
+    let spread = (r_max - r_min).max(g_max - g_min).max(b_max - b_min);
+    if spread <= 48 {
+        let (ra, ga, ba) = (r_sum / 64, g_sum / 64, b_sum / 64);
+        let close_to = |c: u32| {
+            ra.abs_diff((c >> 16) & 0xff) <= 12
+                && ga.abs_diff((c >> 8) & 0xff) <= 12
+                && ba.abs_diff(c & 0xff) <= 12
+        };
+        let solid = left_solid
+            .filter(|&c| close_to(c))
+            .or_else(|| above_solid.filter(|&c| close_to(c)))
+            .unwrap_or_else(|| (snap_bg(ra) << 16) | (snap_bg(ga) << 8) | snap_bg(ba));
+        tile.fill(solid);
+        Some(solid)
+    } else {
+        for px in tile.iter_mut() {
+            let r = snap_fg((*px >> 16) & 0xff);
+            let g = snap_fg((*px >> 8) & 0xff);
+            let b = snap_fg(*px & 0xff);
+            *px = (r << 16) | (g << 8) | b;
+        }
+        None
+    }
+}
+
 pub(super) fn encode(
+    out: &mut Vec<u8>,
+    frame: &Frame,
+    rect: (u16, u16, u16, u16),
+    coefficients: usize,
+) {
+    encode_inner(out, frame, rect, coefficients, false);
+}
+
+pub(super) fn encode_coarse(out: &mut Vec<u8>, frame: &Frame, rect: (u16, u16, u16, u16)) {
+    encode_inner(out, frame, rect, 4, true);
+}
+
+fn encode_inner(
     out: &mut Vec<u8>,
     frame: &Frame,
     (x, y, w, h): (u16, u16, u16, u16),
     coefficients: usize,
+    coarse: bool,
 ) {
     let mut header = Bits::default();
     let mut body = Bits::default();
     header.put(0, 1);
     let mut predictor = [0; 3];
     let mut previous = [0; 64];
+    let cols = usize::from(w).div_ceil(8);
+    let mut above_row = if coarse {
+        vec![[0u32; 64]; cols]
+    } else {
+        Vec::new()
+    };
+    let mut above_solid = if coarse { vec![None; cols] } else { Vec::new() };
     let (mut opcode, mut run) = (0, 0);
     for ty in (0..usize::from(h)).step_by(8) {
-        for tx in (0..usize::from(w)).step_by(8) {
+        let mut prev_solid = None;
+        for (col, tx) in (0..usize::from(w)).step_by(8).enumerate() {
             let mut tile = [0; 64];
             for (dy, row) in tile.chunks_exact_mut(8).enumerate() {
                 let start = (usize::from(y) + (ty + dy).min(usize::from(h) - 1))
@@ -233,21 +303,37 @@ pub(super) fn encode(
                 row[..n].copy_from_slice(&frame.pixels[start..start + n]);
                 row[n..].fill(frame.pixels[start + n - 1]);
             }
+            if coarse {
+                let solid = coarsen_tile(
+                    &mut tile,
+                    (tx != 0).then_some(prev_solid).flatten(),
+                    (ty >= 8).then_some(above_solid[col]).flatten(),
+                );
+                prev_solid = solid;
+                above_solid[col] = solid;
+            }
+            let same_above = if coarse {
+                ty >= 8 && tile == above_row[col]
+            } else {
+                ty >= 8
+                    && tile.chunks_exact(8).enumerate().all(|(dy, row)| {
+                        let n = (usize::from(w) - tx).min(8);
+                        let start = (usize::from(y) + ty - 8 + dy) * usize::from(frame.width)
+                            + usize::from(x)
+                            + tx;
+                        row[..n] == frame.pixels[start..start + n]
+                    })
+            };
             let op = if tx != 0 && previous == tile {
                 1
-            } else if ty >= 8
-                && tile.chunks_exact(8).enumerate().all(|(dy, row)| {
-                    let n = (usize::from(w) - tx).min(8);
-                    let start = (usize::from(y) + ty - 8 + dy) * usize::from(frame.width)
-                        + usize::from(x)
-                        + tx;
-                    row[..n] == frame.pixels[start..start + n]
-                })
-            {
+            } else if same_above {
                 2
             } else {
                 encode_tile(&tile, &mut body, &mut predictor, coefficients)
             };
+            if coarse {
+                above_row[col] = tile;
+            }
             if run > 0 && (op != opcode || run == 16) {
                 command(&mut header, opcode, run);
                 run = 0;

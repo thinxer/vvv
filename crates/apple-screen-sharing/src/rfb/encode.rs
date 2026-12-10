@@ -52,6 +52,19 @@ impl Encoder {
         encoding: i32,
         rects: &[(u16, u16, u16, u16)],
     ) -> Result<Vec<u8>> {
+        self.update_rects_with_mode(frame, pf, encoding, rects, false)
+    }
+
+    /// Encodes a compact coarse MVS FramebufferUpdate when bridging a slow WAN/5G viewer past
+    /// its initial RFB frame into High Performance UDP mode.
+    pub(super) fn update_rects_with_mode(
+        &mut self,
+        frame: &Frame,
+        pf: &PixelFormat,
+        encoding: i32,
+        rects: &[(u16, u16, u16, u16)],
+        coarse_mvs: bool,
+    ) -> Result<Vec<u8>> {
         let send_tables = encoding == ENC_MVS && !self.mvs_tables_sent && !rects.is_empty();
         let count = u16::try_from(rects.len() + usize::from(send_tables))?;
         let pixels: usize = rects.iter().map(|r| r.2 as usize * r.3 as usize).sum();
@@ -93,6 +106,7 @@ impl Encoder {
             };
             out.extend_from_slice(&encoding.to_be_bytes());
             match encoding {
+                ENC_MVS if coarse_mvs => mvs::encode_coarse(&mut out, frame, (x, y, w, h)),
                 ENC_MVS => mvs::encode(&mut out, frame, (x, y, w, h), [64, 24, 6][self.mvs_detail]),
                 ENC_ZLIB => {
                     self.scratch.clear();
@@ -269,6 +283,44 @@ mod tests {
             .update(&frame, &PixelFormat::NATIVE, ENC_MVS, (0, 0, 3, 4))
             .unwrap();
         assert_eq!(&partial[12..16], &ENC_RAW.to_be_bytes());
+    }
+
+    #[test]
+    fn coarse_mvs_bootstrap_shrinks_gradient_desktop_dramatically() {
+        let (w, h) = (800u16, 600u16);
+        let mut pixels = Vec::with_capacity(usize::from(w) * usize::from(h));
+        for y in 0..u32::from(h) {
+            for x in 0..u32::from(w) {
+                // Noisy photographic gradient wallpaper + crisp high-contrast UI/text bar.
+                let px = if (40..72).contains(&y) && (x % 9 < 5) {
+                    0xf2f2f2
+                } else {
+                    let grain = ((x.wrapping_mul(17) ^ y.wrapping_mul(31)) & 15) * 2;
+                    let r = ((x * 160 / u32::from(w)) + grain).min(255);
+                    let g = ((y * 140 / u32::from(h)) + (grain / 2)).min(255);
+                    let b = (70 + grain).min(255);
+                    (r << 16) | (g << 8) | b
+                };
+                pixels.push(px);
+            }
+        }
+        let frame = Frame {
+            width: w,
+            height: h,
+            pixels,
+        };
+        let full = Encoder::default()
+            .update_rects_with_mode(&frame, &PixelFormat::NATIVE, ENC_MVS, &[(0, 0, w, h)], false)
+            .unwrap();
+        let coarse = Encoder::default()
+            .update_rects_with_mode(&frame, &PixelFormat::NATIVE, ENC_MVS, &[(0, 0, w, h)], true)
+            .unwrap();
+        assert!(
+            coarse.len() * 6 < full.len(),
+            "expected >6x reduction on noisy gradient desktop: coarse={} full={}",
+            coarse.len(),
+            full.len()
+        );
     }
 
     #[test]
