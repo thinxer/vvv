@@ -5,7 +5,7 @@ mod media;
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
@@ -74,14 +74,17 @@ pub struct HpServer<B: FrameBuffer> {
     media: Mutex<HashMap<SessionId, Media>>,
     video_muxes: Mutex<HashMap<SocketAddr, Arc<UdpMux>>>,
     audio_muxes: Mutex<HashMap<SocketAddr, Arc<UdpMux>>>,
-    /// Remembered NAT-latched peer addresses per session across display-change renegotiations.
+    /// Remembered NAT-latched peer addresses and converged bitrates per session across
+    /// display-change and `MediaStreamConfiguration` renegotiations.
     known_video_peer: Mutex<HashMap<SessionId, SocketAddr>>,
     known_audio_peer: Mutex<HashMap<SessionId, SocketAddr>>,
+    known_target_bps: Mutex<HashMap<SessionId, u32>>,
 }
 
 struct Media {
     video_tx: crate::hp::udp_mux::MuxTx,
     audio_tx: Option<crate::hp::udp_mux::MuxTx>,
+    target_bps: Arc<AtomicU32>,
     audio: Option<crate::audio::sender::AudioSender>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -163,6 +166,7 @@ impl<B: FrameBuffer> HpServer<B> {
             audio_muxes: Mutex::new(HashMap::new()),
             known_video_peer: Mutex::new(HashMap::new()),
             known_audio_peer: Mutex::new(HashMap::new()),
+            known_target_bps: Mutex::new(HashMap::new()),
         }
     }
 
@@ -180,6 +184,14 @@ impl<B: FrameBuffer> HpServer<B> {
                 map.clear();
             }
             map.insert(session, addr);
+        }
+        let bps = media.target_bps.load(Ordering::Relaxed);
+        if bps > 0 {
+            let mut map = self.known_target_bps.lock().unwrap();
+            if map.len() > 64 {
+                map.clear();
+            }
+            map.insert(session, bps);
         }
     }
 
@@ -339,6 +351,13 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
         }
 
         let known_video = self.known_video_peer.lock().unwrap().get(&session).copied();
+        let remembered_target_bps = self
+            .known_target_bps
+            .lock()
+            .unwrap()
+            .get(&session)
+            .copied();
+        let live_target_bps = Arc::new(AtomicU32::new(0));
         let video_mux = self.video_mux(bind)?;
         let (v_tx, v_rx) = video_mux.register_with_hint(
             session,
@@ -358,6 +377,8 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
             port: self.port,
             encoder: hdr.unwrap_or(&self.encoder).clone(),
             bitrate_cap: self.bitrate_cap,
+            remembered_target_bps,
+            live_target_bps: live_target_bps.clone(),
             low_bandwidth: video.mode == negotiation::MODE_LOW_BANDWIDTH_VIDEO,
             ssrc: v.ssrc,
             remote_ssrc: v.remote_ssrc,
@@ -449,6 +470,7 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
             Media {
                 video_tx: media_video_tx,
                 audio_tx: media_audio_tx,
+                target_bps: live_target_bps,
                 audio,
                 stop,
                 thread: Some(thread),
@@ -698,5 +720,93 @@ mod tests {
         assert!(hp.active(2));
         hp.stop(2);
         assert!(!hp.active(2));
+    }
+
+    #[test]
+    fn renegotiation_preserves_session_target_bitrate_with_cold_slow_start() {
+        use crate::hp::ratecontrol::{COLD_START_BPS, RESUME_FLOOR_BPS};
+
+        struct RecordingFactory(Arc<Mutex<Vec<Option<u64>>>>);
+        impl EncoderFactory<DummyBuf> for RecordingFactory {
+            fn open_with_config(
+                &self,
+                layout: TileLayout,
+                _fps: u32,
+                bitrate_bps: Option<u64>,
+            ) -> Result<Encoder<DummyBuf>> {
+                self.0.lock().unwrap().push(bitrate_bps);
+                Ok(Box::new(DummyEncoder {
+                    layout,
+                    tx: None,
+                    coded: 0,
+                }))
+            }
+        }
+
+        let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        let hp = HpServer::new_per_session(
+            Arc::new(|_| Arc::new(DummyScreen((640, 480))) as Arc<dyn ExternalScreen<DummyBuf>>),
+            SocketAddr::from(([127, 0, 0, 1], port)),
+            port,
+            Arc::new(RecordingFactory(opened.clone())),
+            None,
+            false,
+        );
+
+        let local: SocketAddr = "127.0.0.1:5990".parse().unwrap();
+        let peer: SocketAddr = "127.0.0.1:50010".parse().unwrap();
+
+        let wait_opened = |n: usize| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            while opened.lock().unwrap().len() < n {
+                assert!(std::time::Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+
+        hp.configure(7, local, peer, make_offer_config(0x11, 0x22), false)
+            .unwrap();
+        wait_opened(1);
+        assert_eq!(
+            opened.lock().unwrap()[0],
+            Some(u64::from(COLD_START_BPS)),
+            "cold MODE_VIDEO session slow-starts at 8 Mbps instead of 20 Mbps"
+        );
+
+        // Simulate rate controller converging down to 4.2 Mbps before client renegotiates.
+        hp.media
+            .lock()
+            .unwrap()
+            .get(&7)
+            .unwrap()
+            .target_bps
+            .store(4_200_000, Ordering::Relaxed);
+        hp.configure(7, local, peer, make_offer_config(0x33, 0x44), false)
+            .unwrap();
+        wait_opened(2);
+        assert_eq!(opened.lock().unwrap()[1], Some(4_200_000));
+
+        // Simulate crash to 1.0 Mbps floor followed by display-change stop + configure.
+        hp.media
+            .lock()
+            .unwrap()
+            .get(&7)
+            .unwrap()
+            .target_bps
+            .store(1_000_000, Ordering::Relaxed);
+        hp.stop(7);
+        hp.configure(7, local, peer, make_offer_config(0x55, 0x66), false)
+            .unwrap();
+        wait_opened(3);
+        assert_eq!(
+            opened.lock().unwrap()[2],
+            Some(u64::from(RESUME_FLOOR_BPS)),
+            "resumed bitrate floors at 2.5 Mbps instead of pinning at 1 Mbps or resetting to 20 Mbps"
+        );
+        hp.stop(7);
     }
 }

@@ -48,6 +48,8 @@ pub(super) struct MediaParams<B: FrameBuffer> {
     pub(super) encoder: Arc<dyn EncoderFactory<B>>,
     /// Optional ceiling for the adaptive encoder target.
     pub(super) bitrate_cap: Option<u64>,
+    pub(super) remembered_target_bps: Option<u32>,
+    pub(super) live_target_bps: Arc<AtomicU32>,
     pub(super) low_bandwidth: bool,
     pub(super) ssrc: u32,
     pub(super) remote_ssrc: u32,
@@ -752,7 +754,8 @@ pub(super) fn run_media<B: FrameBuffer>(p: MediaParams<B>, stop: Arc<AtomicBool>
         RateConfig::default()
     };
     let rate_cfg = base.with_cap(p.bitrate_cap);
-    let mut rc = RateController::new(rate_cfg);
+    let mut rc = RateController::new_session(rate_cfg, p.remembered_target_bps);
+    p.live_target_bps.store(rc.target_bps(), Ordering::Relaxed);
     let mut enc = p
         .encoder
         .open_with_config(layout, initial_fps, Some(u64::from(rc.target_bps())))?;
@@ -807,7 +810,8 @@ pub(super) fn run_media<B: FrameBuffer>(p: MediaParams<B>, stop: Arc<AtomicBool>
         payload_limit = packet_config.mtu_payload,
         "HP video packet sizing"
     );
-    let pacing_bps = Arc::new(AtomicU32::new(rc.target_bps()));
+    let pacing_bps = p.live_target_bps;
+    pacing_bps.store(rc.target_bps(), Ordering::Relaxed);
     let bwe_bps = Arc::new(AtomicU32::new(0));
     let pacing_fps = Arc::new(AtomicU32::new(initial_fps));
     let sent_frames = Arc::new(AtomicU64::new(0));

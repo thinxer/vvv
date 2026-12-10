@@ -95,6 +95,11 @@ const QUEUE_LOW: f64 = 0.020;
 const DECREASE_FACTOR: f64 = 0.85;
 const BWE_HEADROOM: f64 = 0.9;
 const RAMP_PER_SEC: f64 = 0.08;
+const SLOW_START_RAMP_PER_SEC: f64 = 0.35;
+/// Conservative initial bitrate for a cold `MODE_VIDEO` session before link capacity is proven.
+pub const COLD_START_BPS: u32 = 8_000_000;
+/// Minimum resumed target across in-session renegotiations unless `cfg.max_bps` is lower.
+pub const RESUME_FLOOR_BPS: u32 = 2_500_000;
 const MIN_DECREASE_GAP: Duration = Duration::from_millis(300);
 const FIR_WINDOW: Duration = Duration::from_secs(2);
 const FIR_BURST: usize = 3;
@@ -118,6 +123,7 @@ pub struct RateController {
     target: f64,
     reported: f64,
     seen_rctl: bool,
+    slow_start: bool,
     fallback_max: f64,
     last_feedback: Option<Duration>,
     last_decrease: Option<Duration>,
@@ -134,12 +140,38 @@ pub struct RateController {
 impl RateController {
     pub fn new(cfg: RateConfig) -> Self {
         let start = f64::from(cfg.start_bps.clamp(cfg.min_bps, cfg.max_bps));
+        Self::build(cfg, start, start, false)
+    }
+
+    /// Creates a session rate controller: cold sessions slow-start conservatively at up to
+    /// [`COLD_START_BPS`] and probe quickly once clean feedback arrives, while renegotiated
+    /// streams within the same session resume at their last converged target (floored at
+    /// [`RESUME_FLOOR_BPS`]) instead of resetting to 20 Mbps.
+    pub fn new_session(cfg: RateConfig, remembered_bps: Option<u32>) -> Self {
+        let fallback_max = f64::from(cfg.start_bps.clamp(cfg.min_bps, cfg.max_bps));
+        let (initial, slow_start) = match remembered_bps {
+            Some(prev) => (
+                prev.max(RESUME_FLOOR_BPS).clamp(cfg.min_bps, cfg.max_bps),
+                false,
+            ),
+            None => (
+                cfg.start_bps
+                    .min(COLD_START_BPS)
+                    .clamp(cfg.min_bps, cfg.max_bps),
+                true,
+            ),
+        };
+        Self::build(cfg, f64::from(initial), fallback_max, slow_start)
+    }
+
+    fn build(cfg: RateConfig, start: f64, fallback_max: f64, slow_start: bool) -> Self {
         RateController {
             cfg,
             target: start,
             reported: start,
             seen_rctl: false,
-            fallback_max: start,
+            slow_start,
+            fallback_max,
             last_feedback: None,
             last_decrease: None,
             last_fallback_ramp: None,
@@ -282,7 +314,7 @@ impl RateController {
                 .clamp(f64::from(self.cfg.min_bps), f64::from(self.cfg.max_bps))
         };
         let before = self.target;
-        self.adjust(ceiling, queueing, dt, now);
+        self.adjust(ceiling, fb.bwe_bps > 0, queueing, dt, now);
         tracing::debug!(
             bwe_kbps = fb.bwe_bps / 1000,
             owrd_ms = (fb.owrd * 1e3).round(),
@@ -294,7 +326,7 @@ impl RateController {
         );
     }
 
-    fn adjust(&mut self, ceiling: f64, queueing: f64, dt: f64, now: Duration) {
+    fn adjust(&mut self, ceiling: f64, has_bwe: bool, queueing: f64, dt: f64, now: Duration) {
         let gap = self.min_decrease_gap();
         if queueing > QUEUE_HIGH || ceiling < self.target {
             if self
@@ -308,7 +340,12 @@ impl RateController {
                 .last_decrease
                 .is_none_or(|t| now.saturating_sub(t) >= FALLBACK_RAMP_HOLD)
         {
-            self.target = (self.target * (1.0 + RAMP_PER_SEC * dt))
+            let ramp = if self.slow_start && has_bwe {
+                SLOW_START_RAMP_PER_SEC
+            } else {
+                RAMP_PER_SEC
+            };
+            self.target = (self.target * (1.0 + ramp * dt))
                 .min(ceiling)
                 .max(self.target);
         }
@@ -406,13 +443,19 @@ impl RateController {
             .map_or(0.0, |t| now.saturating_sub(t).as_secs_f64().min(1.0));
         self.last_fallback_ramp = Some(now);
         let ceiling = self.fallback_max.min(f64::from(self.cfg.max_bps));
-        self.target = (self.target * (1.0 + RAMP_PER_SEC * dt))
+        let ramp = if self.slow_start && self.ack_queueing().is_some_and(|q| q < QUEUE_LOW) {
+            SLOW_START_RAMP_PER_SEC
+        } else {
+            RAMP_PER_SEC
+        };
+        self.target = (self.target * (1.0 + ramp * dt))
             .min(ceiling)
             .max(self.target);
         self.clamp();
     }
 
     fn decrease_to(&mut self, bps: f64, now: Duration) {
+        self.slow_start = false;
         if bps < self.target {
             self.target = bps;
             self.last_decrease = Some(now);
@@ -829,5 +872,60 @@ mod tests {
             rc.on_event(&sli, Duration::from_millis(600)),
             Some(14_000_000)
         );
+    }
+
+    #[test]
+    fn session_slow_start_probes_fast_once_bwe_arrives_and_renegotiation_preserves_target() {
+        let cfg = RateConfig::default();
+        let mut cold = RateController::new_session(cfg, None);
+        assert_eq!(cold.target_bps(), COLD_START_BPS);
+
+        // Before BWE arrives (bwe_bps == 0), slow-start does not sprint past 8 Mbps.
+        let warmup = RateFeedback {
+            loss_raw: 0,
+            echo_ts: 0,
+            ms_since_last_rx: 0,
+            rx_time_1024: 0,
+            owrd: 0.005,
+            bursty_loss: 0,
+            rx_packets: 0,
+            bwe_bps: 0,
+        };
+        for ms in (0..=1000).step_by(50) {
+            cold.on_feedback(&warmup, Duration::from_millis(ms));
+            cold.report();
+        }
+        assert!(cold.target_bps() < 9_000_000, "{}", cold.target_bps());
+
+        // Once high BWE arrives with low queueing, slow-start reaches >25 Mbps within ~3.5 s.
+        let fast_lan = RateFeedback {
+            bwe_bps: 60_000_000,
+            ..warmup
+        };
+        for ms in (1050..=4500).step_by(50) {
+            cold.on_feedback(&fast_lan, Duration::from_millis(ms));
+            cold.report();
+        }
+        assert!(cold.target_bps() > 25_000_000, "{}", cold.target_bps());
+
+        // Renegotiation preserves converged rate, floors 1 Mbps crash to RESUME_FLOOR_BPS,
+        // and still allows non-RCTL fallback ramp back up toward 20 Mbps.
+        let resumed_mid = RateController::new_session(cfg, Some(6_500_000));
+        assert_eq!(resumed_mid.target_bps(), 6_500_000);
+
+        let mut resumed_floor = RateController::new_session(cfg, Some(1_000_000));
+        assert_eq!(resumed_floor.target_bps(), RESUME_FLOOR_BPS);
+        let clean_rr = RtcpEvent::ReceiverReport {
+            ssrc: 1,
+            blocks: vec![crate::hp::rtcp::ReportBlock {
+                ssrc: 2,
+                fraction_lost: 0,
+                ..Default::default()
+            }],
+        };
+        for sec in 1..=30 {
+            resumed_floor.on_event(&clean_rr, Duration::from_secs(sec));
+        }
+        assert!(resumed_floor.target_bps() > 10_000_000);
     }
 }
