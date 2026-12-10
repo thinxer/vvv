@@ -26,6 +26,14 @@ pub trait InputSink: Send {
     fn scroll(&mut self, ev: &ScrollEvent) -> Result<()>;
     /// Pointer coordinate space; call when the framebuffer is resized.
     fn set_extent(&mut self, width: u32, height: u32);
+    /// EventMessage2 trackpad gestures (subtypes 1-9).
+    fn gesture(&mut self, _ev: &Gesture) -> Result<()> {
+        Ok(())
+    }
+    /// UniversalHID multitouch digitizer report (msg 38 / 0x26, report ID 9).
+    fn touch(&mut self, _report: &TouchReport) -> Result<()> {
+        Ok(())
+    }
     /// Client msg 26. Unknown sources are ignored.
     fn set_input_source(&mut self, _id: &str) -> Result<()> {
         Ok(())
@@ -53,20 +61,120 @@ pub struct ScrollEvent {
     pub y: u16,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Single contact slot in a UniversalHID Digitizer Report (msg 38 / 0x26, report ID 9).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TouchContact {
+    pub id: u8,
+    pub resting: bool,
+    pub touching: bool,
+    pub in_range: bool,
+    /// Normalized X in `0..=65535`.
+    pub x: u16,
+    /// Normalized Y in `0..=65535`.
+    pub y: u16,
+}
+
+/// Decoded UniversalHID 5-finger digitizer report (report ID 9, 28 bytes).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TouchReport {
+    pub display: u32,
+    pub count: u8,
+    pub max_contacts: u8,
+    pub slots: [TouchContact; 5],
+}
+
+impl TouchReport {
+    pub const REPORT_ID: u8 = 9;
+    pub const REPORT_LEN: usize = 28;
+
+    pub fn parse(display: u32, report: &[u8]) -> Option<Self> {
+        if report.len() < Self::REPORT_LEN || report[0] != Self::REPORT_ID {
+            return None;
+        }
+        let mut slots = [TouchContact::default(); 5];
+        for (i, slot) in slots.iter_mut().enumerate() {
+            let o = 3 + i * 5;
+            let flags = report[o];
+            *slot = TouchContact {
+                id: flags & 0x1f,
+                resting: flags & 0x20 != 0,
+                touching: flags & 0x40 != 0,
+                in_range: flags & 0x80 != 0,
+                x: u16::from_le_bytes([report[o + 1], report[o + 2]]),
+                y: u16::from_le_bytes([report[o + 3], report[o + 4]]),
+            };
+        }
+        Some(Self {
+            display,
+            count: report[1].min(5),
+            max_contacts: report[2],
+            slots,
+        })
+    }
+
+    pub fn touching(&self) -> impl Iterator<Item = TouchContact> + '_ {
+        self.slots
+            .iter()
+            .copied()
+            .filter(|c| c.touching && !c.resting)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Gesture {
-    Begin,
-    End,
-    Magnify,
-    SmartZoom,
-    Rotate,
-    Swipe,
-    Lookup,
-    GestureScroll,
+    Begin {
+        series: u32,
+        x: u16,
+        y: u16,
+    },
+    End {
+        series: u32,
+        x: u16,
+        y: u16,
+    },
+    Magnify {
+        magnification: f64,
+        x: u16,
+        y: u16,
+        phase: u64,
+        mask: u64,
+    },
+    SmartZoom {
+        x: u16,
+        y: u16,
+    },
+    Rotate {
+        rotation: f64,
+        x: u16,
+        y: u16,
+        phase: u64,
+        mask: u64,
+    },
+    Swipe {
+        motion: u32,
+        swipe_mask: u32,
+        progress: f32,
+        x: u16,
+        y: u16,
+    },
+    Lookup {
+        x: u16,
+        y: u16,
+    },
+    GestureScroll {
+        dx: f32,
+        dy: f32,
+        dz: f32,
+        natural: bool,
+        phase: u32,
+        mask: u32,
+        x: u16,
+        y: u16,
+    },
     LegacyScroll,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 pub enum Event2 {
     Scroll(ScrollEvent),
     /// Subtype 12: `block` is still AES-ECB encrypted.
@@ -75,7 +183,6 @@ pub enum Event2 {
         block: [u8; 16],
         timestamp: Option<u64>,
     },
-    /// No Wayland equivalent the virtual pointer can express; dropped.
     Gesture(Gesture),
     Other(u16),
 }
@@ -88,6 +195,7 @@ impl Event2 {
             "EventMessage2 body too short ({})",
             body.len()
         );
+        let version = u16::from_be_bytes([body[0], body[1]]);
         let kind = u16::from_be_bytes([body[2], body[3]]);
         let extra = match kind {
             1 | 2 => 8,
@@ -109,6 +217,17 @@ impl Event2 {
         let i16_at = |o: usize| i16::from_be_bytes([body[o], body[o + 1]]);
         let i32_at = |o: usize| i32::from_be_bytes(body[o..o + 4].try_into().unwrap());
         let u16_at = |o: usize| u16::from_be_bytes([body[o], body[o + 1]]);
+        let u32_at = |o: usize| u32::from_be_bytes(body[o..o + 4].try_into().unwrap());
+        let u64_at = |o: usize| u64::from_be_bytes(body[o..o + 8].try_into().unwrap());
+        let f32_at = |o: usize| f32::from_be_bytes(body[o..o + 4].try_into().unwrap());
+        let f64_at = |o: usize| f64::from_be_bytes(body[o..o + 8].try_into().unwrap());
+        let phase_mask = || {
+            if version >= 2 && body.len() >= 32 + ts {
+                (u64_at(16), u64_at(24))
+            } else {
+                (0, 4)
+            }
+        };
         Ok(match kind {
             11 => Event2::Scroll(ScrollEvent {
                 lines_x: i16_at(4),
@@ -129,14 +248,61 @@ impl Event2 {
                 block: body[6..22].try_into().unwrap(),
                 timestamp: (ts != 0).then(|| u64::from_be_bytes(body[22..30].try_into().unwrap())),
             },
-            1 => Event2::Gesture(Gesture::Begin),
-            2 => Event2::Gesture(Gesture::End),
-            3 => Event2::Gesture(Gesture::Magnify),
-            4 => Event2::Gesture(Gesture::SmartZoom),
-            5 => Event2::Gesture(Gesture::Rotate),
-            6 => Event2::Gesture(Gesture::Swipe),
-            7 => Event2::Gesture(Gesture::Lookup),
-            8 => Event2::Gesture(Gesture::GestureScroll),
+            1 => Event2::Gesture(Gesture::Begin {
+                series: u32_at(4),
+                x: u16_at(8),
+                y: u16_at(10),
+            }),
+            2 => Event2::Gesture(Gesture::End {
+                series: u32_at(4),
+                x: u16_at(8),
+                y: u16_at(10),
+            }),
+            3 => {
+                let (phase, mask) = phase_mask();
+                Event2::Gesture(Gesture::Magnify {
+                    magnification: f64_at(4),
+                    x: u16_at(12),
+                    y: u16_at(14),
+                    phase,
+                    mask,
+                })
+            }
+            4 => Event2::Gesture(Gesture::SmartZoom {
+                x: u16_at(4),
+                y: u16_at(6),
+            }),
+            5 => {
+                let (phase, mask) = phase_mask();
+                Event2::Gesture(Gesture::Rotate {
+                    rotation: f64_at(4),
+                    x: u16_at(12),
+                    y: u16_at(14),
+                    phase,
+                    mask,
+                })
+            }
+            6 => Event2::Gesture(Gesture::Swipe {
+                motion: u32_at(4),
+                swipe_mask: u32_at(8),
+                progress: f32_at(12),
+                x: u16_at(44),
+                y: u16_at(46),
+            }),
+            7 => Event2::Gesture(Gesture::Lookup {
+                x: u16_at(4),
+                y: u16_at(6),
+            }),
+            8 => Event2::Gesture(Gesture::GestureScroll {
+                dx: f32_at(4),
+                dy: f32_at(8),
+                dz: f32_at(12),
+                natural: u32_at(16) != 0,
+                phase: u32_at(20),
+                mask: u32_at(24),
+                x: u16_at(28),
+                y: u16_at(30),
+            }),
             9 => Event2::Gesture(Gesture::LegacyScroll),
             k => Event2::Other(k),
         })
@@ -204,6 +370,14 @@ impl InputSink for LoggingSink {
     }
     fn scroll(&mut self, ev: &ScrollEvent) -> Result<()> {
         debug!(?ev, "scroll");
+        Ok(())
+    }
+    fn gesture(&mut self, ev: &Gesture) -> Result<()> {
+        debug!(?ev, "gesture");
+        Ok(())
+    }
+    fn touch(&mut self, report: &TouchReport) -> Result<()> {
+        debug!(?report, "touch");
         Ok(())
     }
     fn set_extent(&mut self, _: u32, _: u32) {}
@@ -311,14 +485,85 @@ mod tests {
                 timestamp: Some(9)
             }
         );
-        let mut g = vec![0u8; 16];
-        g[3] = 3;
+        let mut g = vec![0u8; 32];
+        g[1] = 2; // version 2
+        g[3] = 3; // Magnify
+        g[4..12].copy_from_slice(&0.25f64.to_be_bytes());
+        g[12..14].copy_from_slice(&320u16.to_be_bytes());
+        g[14..16].copy_from_slice(&240u16.to_be_bytes());
+        g[16..24].copy_from_slice(&2u64.to_be_bytes());
+        g[24..32].copy_from_slice(&4u64.to_be_bytes());
         assert_eq!(
             Event2::parse(0, &g).unwrap(),
-            Event2::Gesture(Gesture::Magnify)
+            Event2::Gesture(Gesture::Magnify {
+                magnification: 0.25,
+                x: 320,
+                y: 240,
+                phase: 2,
+                mask: 4,
+            })
         );
+
+        let mut gs = vec![0u8; 32];
+        gs[1] = 1;
+        gs[3] = 8; // GestureScroll
+        gs[4..8].copy_from_slice(&1.5f32.to_be_bytes());
+        gs[8..12].copy_from_slice(&(-2.5f32).to_be_bytes());
+        gs[16..20].copy_from_slice(&1u32.to_be_bytes());
+        gs[20..24].copy_from_slice(&2u32.to_be_bytes());
+        gs[28..30].copy_from_slice(&100u16.to_be_bytes());
+        gs[30..32].copy_from_slice(&200u16.to_be_bytes());
+        assert_eq!(
+            Event2::parse(0, &gs).unwrap(),
+            Event2::Gesture(Gesture::GestureScroll {
+                dx: 1.5,
+                dy: -2.5,
+                dz: 0.0,
+                natural: true,
+                phase: 2,
+                mask: 0,
+                x: 100,
+                y: 200,
+            })
+        );
+
         g[3] = 10;
         assert_eq!(Event2::parse(0, &g).unwrap(), Event2::Other(10));
+    }
+
+    #[test]
+    fn touch_report_parse() {
+        let mut raw = [0u8; 28];
+        raw[0] = 9;
+        raw[1] = 2;
+        raw[2] = 5;
+        // Slot 0: id=3, touching + in_range
+        raw[3] = 3 | 0x40 | 0x80;
+        raw[4..6].copy_from_slice(&32768u16.to_le_bytes());
+        raw[6..8].copy_from_slice(&16384u16.to_le_bytes());
+        // Slot 1: id=4, resting + touching + in_range (excluded from touching())
+        raw[8] = 4 | 0x20 | 0x40 | 0x80;
+        raw[9..11].copy_from_slice(&1000u16.to_le_bytes());
+        raw[11..13].copy_from_slice(&2000u16.to_le_bytes());
+
+        let rep = TouchReport::parse(1, &raw).unwrap();
+        assert_eq!(rep.display, 1);
+        assert_eq!(rep.count, 2);
+        assert_eq!(rep.max_contacts, 5);
+        assert_eq!(
+            rep.touching().collect::<Vec<_>>(),
+            vec![TouchContact {
+                id: 3,
+                resting: false,
+                touching: true,
+                in_range: true,
+                x: 32768,
+                y: 16384,
+            }]
+        );
+        raw[0] = 7;
+        assert!(TouchReport::parse(1, &raw).is_none());
+        assert!(TouchReport::parse(1, &[9; 10]).is_none());
     }
 
     #[test]

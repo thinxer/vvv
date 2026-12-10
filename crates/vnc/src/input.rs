@@ -1,7 +1,7 @@
 use anyhow::Result;
 use apple_screen_sharing::input::{
-    InputSink, ScrollEvent,
-    evdev::{KEY_LEFTSHIFT, KEY_RIGHTSHIFT},
+    Gesture, InputSink, ScrollEvent, TouchReport,
+    evdev::{BTN_EXTRA, BTN_LEFT, BTN_SIDE, KEY_0, KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_RIGHTSHIFT},
     keyboard::{KbAction, KeyboardEngine, MOD_SHIFT},
     pointer::{Axis, PointerEngine, PtrAction},
 };
@@ -113,6 +113,16 @@ fn send_pointer_actions(
     tablet.report_events(&events)
 }
 
+const MAGNIFY_STEP: f64 = 0.08;
+const TOUCH_SCROLL_DIVISOR: f32 = 40.0;
+
+#[derive(Default)]
+struct GestureState {
+    magnify_accum: f64,
+    touch_down: bool,
+    two_finger_centroid: Option<(f32, f32)>,
+}
+
 pub struct GuestInput {
     screen: Arc<Screen>,
     bridge: InputSender,
@@ -122,6 +132,7 @@ pub struct GuestInput {
     pointer: PointerEngine,
     wheel: vvv_desktop::wheel::Wheel,
     tablet: Arc<VirtioInput>,
+    gesture: GestureState,
 }
 
 impl GuestInput {
@@ -149,7 +160,29 @@ impl GuestInput {
                 h,
             ),
             wheel: Default::default(),
+            gesture: GestureState::default(),
         }
+    }
+
+    fn emit_wheel(&mut self, dx: i32, dy: i32) -> Result<()> {
+        if dx == 0 && dy == 0 {
+            return Ok(());
+        }
+        let mut events = Vec::new();
+        self.wheel.report(dx, dy, |kind, code, val| {
+            events.push(VirtioInputEvent::new(kind, code, val));
+        });
+        if events.is_empty() {
+            return Ok(());
+        }
+        self.tablet.report_events(&events)
+    }
+
+    fn emit_zoom_step(&mut self, zoom_in: bool) -> Result<()> {
+        self.keys.key(KEY_LEFTCTRL, true)?;
+        let res = self.emit_wheel(0, if zoom_in { 120 } else { -120 });
+        let up = self.keys.key(KEY_LEFTCTRL, false);
+        res.and(up)
     }
 }
 
@@ -179,8 +212,127 @@ impl InputSink for GuestInput {
         self.pointer.set_extent(w, h);
     }
 
+    fn gesture(&mut self, ev: &Gesture) -> Result<()> {
+        *self.screen.last_input.lock().unwrap() = Some(Instant::now());
+        match *ev {
+            Gesture::GestureScroll {
+                dx, dy, natural, ..
+            } => {
+                let sign = if natural { 1.0 } else { -1.0 };
+                let x_units = (dx * 8.0 * sign).round() as i32;
+                let y_units = (dy * 8.0 * sign).round() as i32;
+                self.emit_wheel(x_units, y_units)
+            }
+            Gesture::Magnify {
+                magnification,
+                phase,
+                ..
+            } => {
+                if phase == 1 || phase == 4 || phase == 8 {
+                    self.gesture.magnify_accum = 0.0;
+                }
+                self.gesture.magnify_accum += magnification;
+                while self.gesture.magnify_accum >= MAGNIFY_STEP {
+                    self.gesture.magnify_accum -= MAGNIFY_STEP;
+                    self.emit_zoom_step(true)?;
+                }
+                while self.gesture.magnify_accum <= -MAGNIFY_STEP {
+                    self.gesture.magnify_accum += MAGNIFY_STEP;
+                    self.emit_zoom_step(false)?;
+                }
+                if phase == 4 || phase == 8 {
+                    self.gesture.magnify_accum = 0.0;
+                }
+                Ok(())
+            }
+            Gesture::SmartZoom { .. } => {
+                self.keys.key(KEY_LEFTCTRL, true)?;
+                let r1 = self.keys.key(KEY_0, true);
+                let r2 = self.keys.key(KEY_0, false);
+                let r3 = self.keys.key(KEY_LEFTCTRL, false);
+                r1.and(r2).and(r3)
+            }
+            Gesture::Swipe {
+                motion,
+                swipe_mask,
+                progress,
+                ..
+            } => {
+                // Emit browser back/forward on completed swipe gesture.
+                if motion != 2 && swipe_mask == 4 && progress.abs() >= 0.5 {
+                    let btn = if progress > 0.0 { BTN_SIDE } else { BTN_EXTRA } as u16;
+                    self.tablet.report_events(&[
+                        VirtioInputEvent::key(btn, true),
+                        VirtioInputEvent::key(btn, false),
+                    ])?;
+                }
+                Ok(())
+            }
+            Gesture::Begin { .. } | Gesture::End { .. } => {
+                self.gesture.magnify_accum = 0.0;
+                Ok(())
+            }
+            Gesture::Rotate { .. } | Gesture::Lookup { .. } | Gesture::LegacyScroll => Ok(()),
+        }
+    }
+
+    fn touch(&mut self, report: &TouchReport) -> Result<()> {
+        *self.screen.last_input.lock().unwrap() = Some(Instant::now());
+        let active: Vec<_> = report.touching().collect();
+        match active.len() {
+            0 => {
+                self.gesture.two_finger_centroid = None;
+                if self.gesture.touch_down {
+                    self.gesture.touch_down = false;
+                    self.tablet
+                        .report_events(&[VirtioInputEvent::key(BTN_LEFT as u16, false)])?;
+                }
+                Ok(())
+            }
+            1 => {
+                self.gesture.two_finger_centroid = None;
+                let c = active[0];
+                let abs_x = i32::from(c.x >> 1);
+                let abs_y = i32::from(c.y >> 1);
+                let mut events = vec![
+                    VirtioInputEvent::abs(ABS_X, abs_x),
+                    VirtioInputEvent::abs(ABS_Y, abs_y),
+                ];
+                if !self.gesture.touch_down {
+                    self.gesture.touch_down = true;
+                    events.push(VirtioInputEvent::key(BTN_LEFT as u16, true));
+                }
+                self.tablet.report_events(&events)
+            }
+            _ => {
+                if self.gesture.touch_down {
+                    self.gesture.touch_down = false;
+                    self.tablet
+                        .report_events(&[VirtioInputEvent::key(BTN_LEFT as u16, false)])?;
+                }
+                let cx = (f32::from(active[0].x) + f32::from(active[1].x)) * 0.5;
+                let cy = (f32::from(active[0].y) + f32::from(active[1].y)) * 0.5;
+                let prev = self.gesture.two_finger_centroid.replace((cx, cy));
+                if let Some((px, py)) = prev {
+                    let dx = ((cx - px) / TOUCH_SCROLL_DIVISOR).round() as i32;
+                    let dy = ((cy - py) / TOUCH_SCROLL_DIVISOR).round() as i32;
+                    self.emit_wheel(dx, dy)?;
+                }
+                Ok(())
+            }
+        }
+    }
+
     fn release_all(&mut self) -> Result<()> {
         self.wheel = Default::default();
+        self.gesture.magnify_accum = 0.0;
+        self.gesture.two_finger_centroid = None;
+        if self.gesture.touch_down {
+            self.gesture.touch_down = false;
+            let _ = self
+                .tablet
+                .report_events(&[VirtioInputEvent::key(BTN_LEFT as u16, false)]);
+        }
         let actions = self.keyboard.release_all();
         self.shift.apply(actions, |c, d| self.keys.key(c, d))?;
         send_pointer_actions(&self.tablet, &mut self.wheel, self.pointer.release_all())

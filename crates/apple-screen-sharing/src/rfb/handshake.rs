@@ -19,10 +19,12 @@ pub const CLIENT_FLAG_APPLE: u8 = 0x80;
 
 /// Client message types always advertised in the extended ServerInit bitmap.
 pub const BASE_CLIENT_MESSAGES: &[u8] = &[0, 2, 3, 4, 5, 6, 9, 33];
+pub const MSG_ENCRYPTED_EVENT: u8 = 16;
 pub const MSG_SET_ENCRYPTION: u8 = 18;
 pub const MSG_EVENT_MESSAGE2: u8 = 23;
 pub const MSG_MEDIA_STREAM_CONFIG: u8 = 28;
 pub const MSG_SET_DISPLAY_CONFIG: u8 = 29;
+pub const MSG_HID_REPORT: u8 = 38;
 pub const MAX_DISPLAYS: u32 = 1;
 
 const EXT_HEADER_LEN: usize = 22;

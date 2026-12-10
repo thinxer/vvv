@@ -23,7 +23,7 @@ use crate::display::apple::{
     self, DISPLAY_INFO2_ON_CONSOLE, DISPLAY_INFO2_VIRTUAL, DisplayInfo2Entry,
     SCREEN_FLAG_DYNAMIC_RESOLUTION, SCREEN_FLAG_MAIN,
 };
-use crate::input::{self, Event2, InputSink, LoggingSink};
+use crate::input::{self, Event2, InputSink, LoggingSink, TouchReport};
 use crate::source::{CursorSource, FrameSource};
 
 const HOUSEKEEPING_INTERVAL: Duration = Duration::from_millis(33);
@@ -591,10 +591,25 @@ impl Session {
                             });
                         self.apply_encrypted_event("EventMessage2/V2", flags, block, true, meta);
                     }
+                    Ok(Event2::Gesture(ev)) => {
+                        input_result("gesture", self.input.gesture(&ev));
+                    }
                     Ok(other) => debug!(?other, "EventMessage2 dropped"),
                     Err(e) => warn!("EventMessage2: {e:#}"),
                 }
             }
+            ClientMessage::HidReport {
+                display: display_id,
+                report,
+            } => match TouchReport::parse(display_id, &report) {
+                Some(touch) => input_result("touch", self.input.touch(&touch)),
+                None => debug!(
+                    display_id,
+                    len = report.len(),
+                    report_id = report.first().copied(),
+                    "HidReport ignored"
+                ),
+            },
             ClientMessage::SetKeyboardInputSource(payload) => {
                 match input::parse_input_source(&payload) {
                     Some(id) => {

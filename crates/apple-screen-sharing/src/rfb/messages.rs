@@ -76,6 +76,11 @@ pub enum ClientMessage {
     SetDisplayConfiguration(Vec<u8>),
     /// Msg 26 payload after the u16 size field.
     SetKeyboardInputSource(Vec<u8>),
+    /// Msg 38 (`0x26`): little-endian HID report for a display's virtual touch screen.
+    HidReport {
+        display: u32,
+        report: Vec<u8>,
+    },
     ViewerInfo(ViewerInfo),
     Ignored {
         kind: u8,
@@ -472,6 +477,30 @@ pub fn decode(buf: &[u8]) -> Result<DecodeResult> {
                 ClientMessage::Ignored {
                     kind,
                     len: 17 + n,
+                },
+                total,
+            )
+        }
+        38 => {
+            if buf.len() < 4 {
+                return Ok(DecodeResult::Incomplete);
+            }
+            let body_len = le_u16(buf, 2) as usize;
+            ensure!(body_len >= 16, "HidReport body length {body_len} < 16");
+            let total = 4 + body_len;
+            if buf.len() < total {
+                return Ok(DecodeResult::Incomplete);
+            }
+            let display = u32::from_le_bytes(buf[14..18].try_into().unwrap());
+            let report_len = le_u16(buf, 18) as usize;
+            ensure!(
+                16 + report_len <= body_len,
+                "HidReport payload {report_len} exceeds body {body_len}"
+            );
+            (
+                ClientMessage::HidReport {
+                    display,
+                    report: buf[20..20 + report_len].to_vec(),
                 },
                 total,
             )
@@ -1131,5 +1160,38 @@ mod tests {
         let mut non_zero_empty = [0u8; 16];
         non_zero_empty[7] = 1;
         assert!(EventBlock::parse_strict(&non_zero_empty).is_none());
+    }
+
+    #[test]
+    fn hid_report_decode() {
+        let mut report = vec![0u8; 28];
+        report[0] = 9;
+        report[1] = 1;
+        report[2] = 5;
+        report[3] = 0x41;
+        let body_len = (16 + report.len()) as u16;
+        let mut wire = Vec::new();
+        wire.extend_from_slice(&[38, 0]);
+        wire.extend_from_slice(&body_len.to_le_bytes());
+        wire.extend_from_slice(&1u16.to_le_bytes()); // version
+        wire.extend_from_slice(&[0u8; 8]); // reserved
+        wire.extend_from_slice(&2u32.to_le_bytes()); // display
+        wire.extend_from_slice(&(report.len() as u16).to_le_bytes());
+        wire.extend_from_slice(&report);
+
+        let mut framer = InboundFramer::default();
+        framer.push(&wire[..10]);
+        assert!(framer.next_message().unwrap().is_none());
+        framer.push(&wire[10..]);
+        let Some(ClientMessage::HidReport {
+            display,
+            report: got,
+        }) = framer.next_message().unwrap()
+        else {
+            panic!("expected HidReport");
+        };
+        assert_eq!(display, 2);
+        assert_eq!(got, report);
+        assert!(framer.next_message().unwrap().is_none());
     }
 }

@@ -106,7 +106,9 @@ impl Config {
     pub fn server_cmds(&self, peer: std::net::IpAddr) -> Vec<u8> {
         let mut cmds = handshake::BASE_CLIENT_MESSAGES.to_vec();
         if self.input.is_some() || self.session_input.is_some() {
+            cmds.push(handshake::MSG_ENCRYPTED_EVENT);
             cmds.push(handshake::MSG_EVENT_MESSAGE2);
+            cmds.push(handshake::MSG_HID_REPORT);
         }
         if self.stream_encryption {
             cmds.push(handshake::MSG_SET_ENCRYPTION);
@@ -215,7 +217,7 @@ mod tests {
         cfg.stream_encryption = true;
         assert_eq!(
             cfg.server_cmds(std::net::Ipv4Addr::LOCALHOST.into()),
-            [0, 2, 3, 4, 5, 6, 9, 18, 23, 28, 29, 33]
+            [0, 2, 3, 4, 5, 6, 9, 16, 18, 23, 28, 29, 33, 38]
         );
     }
 }
