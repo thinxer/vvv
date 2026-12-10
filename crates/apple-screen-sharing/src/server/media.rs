@@ -1108,6 +1108,14 @@ fn handle_rtcp_event(
         }
         RtcpEvent::SliceLoss { .. } => {
             stats.sli += 1;
+            if stats
+                .last_refresh
+                .is_none_or(|t| now.saturating_duration_since(t) >= FIR_DEDUPE)
+            {
+                info!("viewer requested a refresh (SLI)");
+                stats.last_refresh = Some(now);
+                actions.push(MediaAction::RequestKeyframe);
+            }
         }
         RtcpEvent::ApplicationFeedback { .. } => {}
         RtcpEvent::DonAck { don, .. } => {
@@ -1817,7 +1825,13 @@ mod tests {
         );
         assert_eq!(stats.sli, 1);
         assert_eq!(stats.other_rtcp, 0);
-        assert_eq!(actions, [MediaAction::SetBitrate(17_000_000)]);
+        assert_eq!(
+            actions,
+            [
+                MediaAction::SetBitrate(17_000_000),
+                MediaAction::RequestKeyframe
+            ]
+        );
     }
 
     #[test]
