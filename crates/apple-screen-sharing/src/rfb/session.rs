@@ -383,7 +383,6 @@ struct Session {
     hp_offered: bool,
     hp_offer_deadline: Option<Instant>,
     hp_offer_wait_encryption_until: Option<Instant>,
-    hp_grace_initial_sent: bool,
     deferred_frame: bool,
     /// HP media was stopped on purpose for a display change; a new msg 28 is expected.
     hp_restarting: bool,
@@ -447,7 +446,6 @@ impl Session {
             hp_offered: false,
             hp_offer_deadline: None,
             hp_offer_wait_encryption_until: None,
-            hp_grace_initial_sent: false,
             deferred_frame: false,
             hp_restarting: false,
             last_first_frame_mismatch: None,
@@ -534,16 +532,7 @@ impl Session {
                     }
                 } else {
                     self.pending = None;
-                    let full = (0, 0, self.fb_size.0, self.fb_size.1);
-                    let allow_hp_grace = self.hp_offer_deadline.is_some()
-                        && !self.hp_grace_initial_sent
-                        && self.encoding.is_some()
-                        && rect == full;
-                    if allow_hp_grace {
-                        self.hp_grace_initial_sent = true;
-                        self.deferred_frame = false;
-                    }
-                    self.send_frame_with_grace(&[rect], now, allow_hp_grace)?;
+                    self.send_frame(&[rect], now)?;
                 }
             }
             ClientMessage::AutoFramebufferUpdate {
@@ -874,18 +863,11 @@ impl Session {
     }
 
     fn send_frame(&mut self, rects: &[Rect], now: Instant) -> Result<()> {
-        self.send_frame_with_grace(rects, now, false)
-    }
-
-    fn send_frame_with_grace(
-        &mut self,
-        rects: &[Rect],
-        now: Instant,
-        allow_hp_grace: bool,
-    ) -> Result<()> {
-        // Defer subsequent updates and auto-pushes while HP negotiation is pending, after
-        // answering at most one explicit full-screen non-incremental pull for hybrid clients.
-        if self.hp_offer_deadline.is_some() && !allow_hp_grace {
+        // Defer all Standard updates during HP_OFFER_GRACE: an immediate 600+ KB MVS frame
+        // stalls synchronous TCP writes for seconds on slow links under TCP_NOTSENT_LOWAT, and
+        // adaptive viewers (e.g. Ferry / app_id=0) remain in Standard RFB mode instead of
+        // sending MediaStreamConfiguration if their initial RFB pull succeeds right away.
+        if self.hp_offer_deadline.is_some() {
             self.deferred_frame = true;
             return Ok(());
         }
@@ -1138,9 +1120,8 @@ impl Session {
                 .hp_offer_wait_encryption_until
                 .get_or_insert(now + ENCRYPTION_OFFER_GRACE);
             if now < deadline {
-                if !self.media_active && self.hp_offer_deadline.is_none() {
-                    self.hp_grace_initial_sent = false;
-                    self.hp_offer_deadline = Some(now + HP_OFFER_GRACE);
+                if !self.media_active {
+                    self.hp_offer_deadline.get_or_insert(now + HP_OFFER_GRACE);
                 }
                 debug!("deferring media stream ports (1010 type 1) until stream encryption completes");
                 return;
@@ -1156,9 +1137,6 @@ impl Session {
         info!(?ports, "sent media stream ports (1010 type 1)");
         self.hp_offered = true;
         if !self.media_active {
-            if self.hp_offer_deadline.is_none() {
-                self.hp_grace_initial_sent = false;
-            }
             self.hp_offer_deadline = Some(now + HP_OFFER_GRACE);
         }
     }
@@ -3030,23 +3008,9 @@ mod tests {
         // Consumes ports_update (1010 type 1).
         assert!(matches!(s.outbound.pop_front(), Some(OutboundAction::Send { .. })));
 
-        // Stale pre-resize partial non-incremental request (8x8 on 16x16) is deferred without
-        // consuming the initial full-frame allowance.
-        s.handle_bytes(&[3, 0, 0, 0, 0, 0, 0, 8, 0, 8], true, t0)
-            .unwrap();
-        assert!(s.outbound.pop_front().is_none());
-
-        // First full-screen non-incremental pull during HP_OFFER_GRACE flushes immediately so
-        // hybrid viewers that gate MediaStreamConfiguration on their first RFB frame don't stall 2 s.
-        s.handle_bytes(&[3, 0, 0, 0, 0, 0, 0, 16, 0, 16], true, t0)
-            .unwrap();
-        let OutboundAction::Send { bytes, .. } = s.outbound.pop_front().unwrap() else {
-            panic!("expected immediate initial FramebufferUpdate");
-        };
-        assert_eq!(&bytes[..4], &[0, 0, 0, 1]);
-
-        // Subsequent non-incremental / auto-update requests during HP_OFFER_GRACE are deferred
-        // so back-to-back multi-MB TCP updates don't compete with HP UDP startup.
+        // Non-incremental update requests during HP_OFFER_GRACE are deferred so large RFB
+        // frames neither block TCP under TCP_NOTSENT_LOWAT nor keep adaptive viewers (Ferry)
+        // in Standard RFB mode.
         s.handle_bytes(&[3, 0, 0, 0, 0, 0, 0, 16, 0, 16], true, t0)
             .unwrap();
         assert!(s.outbound.pop_front().is_none());
