@@ -104,8 +104,8 @@ const MIN_DECREASE_GAP: Duration = Duration::from_millis(300);
 const FIR_WINDOW: Duration = Duration::from_secs(2);
 const FIR_BURST: usize = 3;
 const FIR_FACTOR: f64 = 0.7;
-/// Coalesce per-tile FIRs and ~250 ms viewer waiting repeats for the same unrecovered frame.
-const FIR_SAME_EVENT: Duration = Duration::from_millis(280);
+/// Coalesce per-tile FIRs and in-flight repeats for the same unrecovered frame (scaled by RTT).
+const FIR_SAME_EVENT: Duration = Duration::from_millis(180);
 const SLI_BURST_WINDOW: Duration = Duration::from_secs(4);
 const SLI_BURST: usize = 2;
 const SLI_BURST_SAME_EVENT: Duration = Duration::from_millis(200);

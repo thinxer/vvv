@@ -31,11 +31,11 @@ const RTCP_SILENCE_TIMEOUT: Duration = Duration::from_secs(10);
 const INITIAL_LATCH_GRACE: Duration = Duration::from_millis(250);
 const MAX_RTCP_BATCH: usize = 32;
 /// The viewer repeats FIR (one per tile, every ~250 ms) until a refresh decodes; one refresh
-/// per window answers them all. Consecutive unacknowledged refreshes back off up to
-/// `FIR_DEDUPE_MAX`, and high-RTT links floor the window at `2.5 * RTT`.
-const FIR_DEDUPE: Duration = Duration::from_millis(500);
-const FIR_DEDUPE_MAX: Duration = Duration::from_millis(1600);
-const FIR_BACKOFF_RESET: Duration = Duration::from_secs(4);
+/// per window answers them all. Consecutive unacknowledged refreshes back off gently up to
+/// `FIR_DEDUPE_MAX` (750 ms) so non-NACK 4-tile viewers recover quickly without multi-second freezes.
+const FIR_DEDUPE: Duration = Duration::from_millis(400);
+const FIR_DEDUPE_MAX: Duration = Duration::from_millis(750);
+const FIR_BACKOFF_RESET: Duration = Duration::from_secs(3);
 /// A 4K refresh is several MB sent back to back. Linux caps this at `net.core.wmem_max`.
 pub(super) const SEND_BUFFER: usize = 8 << 20;
 
@@ -108,12 +108,11 @@ impl Stats {
 
     fn refresh_dedupe_window(&self) -> Duration {
         let base_ms = (FIR_DEDUPE.as_secs_f64() * 1000.0)
-            .max(self.rtt_ewma_ms.map_or(0.0, |rtt| rtt * 2.5));
+            .max(self.rtt_ewma_ms.map_or(0.0, |rtt| rtt * 1.75));
         let scale = match self.unacked_refreshes {
             0 | 1 => 1.0,
-            2 => 1.6,
-            3 => 2.4,
-            _ => 3.2,
+            2 => 1.35,
+            _ => 1.75,
         };
         let cap_ms = (FIR_DEDUPE_MAX.as_secs_f64() * 1000.0).max(base_ms);
         Duration::from_secs_f64((base_ms * scale).min(cap_ms) / 1000.0)
@@ -305,20 +304,26 @@ fn pct(v: &mut [f64], q: f64) -> Option<f64> {
 
 const PACER_BURST_BYTES: u64 = 3600;
 const MAX_IN_FLIGHT_FRAMES: u64 = 2;
-const FPS_STEP_DOWN_BPP: f64 = 0.015;
-const FPS_STEP_UP_BPP: f64 = 0.019;
-const MIN_ADAPTIVE_FPS: u32 = 20;
+/// Desktop HEVC P-frames are dominated by skip CTUs, so step down capture FPS only under severe
+/// bitrate starvation (~1.5 Mbps @ 1600x3474x60, ~4.5 Mbps @ 4Kx120) and floor at 30 Hz.
+const FPS_STEP_DOWN_BPP: f64 = 0.0045;
+const FPS_STEP_UP_BPP: f64 = 0.0065;
+const MIN_ADAPTIVE_FPS: u32 = 30;
 const FPS_UPGRADE_HOLD: Duration = Duration::from_secs(1);
+/// Minimum drain pace for multi-tile IDR refreshes when receiver BWE is absent (`bwe_bps == 0`),
+/// ensuring all 4 tiles of a Retina keyframe arrive within the viewer's assembly window (~60 ms).
+const NON_RCTL_MIN_REFRESH_DRAIN_BPS: f64 = 16_000_000.0;
+const NON_RCTL_MAX_REFRESH_DRAIN_BPS: f64 = 32_000_000.0;
 
-/// Selects an effective capture/encode frame rate in `[min(display_fps, 20), display_fps]`
-/// so bitrate-starved high-DPI streams step down cleanly (e.g. 120 -> 60 -> 30 -> 20 Hz)
-/// with hysteresis instead of starving every frame below `FPS_STEP_DOWN_BPP` bits/pixel.
+/// Selects an effective capture/encode frame rate in `[min(display_fps, 30), display_fps]`
+/// so severely bitrate-starved high-DPI streams step down cleanly (e.g. 120 -> 60 -> 30 Hz)
+/// with hysteresis while keeping interactive 60 Hz desktop responsiveness at normal bitrates.
 fn adaptive_fps(display_fps: u32, current_fps: u32, pixels: u64, target_bps: u32) -> u32 {
     let cap = display_fps.clamp(1, 240);
     if cap <= MIN_ADAPTIVE_FPS || pixels == 0 {
         return cap;
     }
-    let mut tiers = [MIN_ADAPTIVE_FPS, 30, 60, cap];
+    let mut tiers = [MIN_ADAPTIVE_FPS, 60, cap];
     tiers.sort_unstable();
     let bpp_at = |fps: u32| f64::from(target_bps) / (pixels as f64 * f64::from(fps.max(1)));
 
@@ -355,13 +360,26 @@ fn effective_pace_bps(target_bps: u32, bwe_bps: u32) -> u32 {
     raw.round().clamp(1.0, f64::from(u32::MAX)) as u32
 }
 
-/// Upper bound on accelerated drain pacing for oversized keyframes/strips so recovery
-/// refreshes never burst past measured link capacity (or 1.6x target when BWE is unknown).
-fn drain_pace_ceiling_bps(target_bps: u32, base_pace_bps: u32, bwe_bps: u32) -> u32 {
+/// Upper bound on accelerated drain pacing for oversized frames/strips:
+/// - With `RCTL` (`bwe_bps > 0`), bound bursts to `95%` of measured link BWE.
+/// - Without `RCTL` (`bwe_bps == 0`), keep normal P-frames within `1.6x target_bps`, while
+///   allowing infrequent IDR refreshes at least `NON_RCTL_MIN_REFRESH_DRAIN_BPS` (16 Mbps) so
+///   4-tile viewers (e.g. Ferry) receive all 4 tiles before their per-timestamp assembly timeout.
+fn drain_pace_ceiling_bps(
+    target_bps: u32,
+    base_pace_bps: u32,
+    bwe_bps: u32,
+    is_refresh: bool,
+) -> u32 {
     let base = f64::from(base_pace_bps);
     let raw = if bwe_bps > 0 {
-        let max_accel = (f64::from(target_bps) * 3.0).max(base);
+        let factor = if is_refresh { 4.0 } else { 2.0 };
+        let max_accel = (f64::from(target_bps) * factor).max(base);
         (f64::from(bwe_bps) * 0.95).clamp(base, max_accel)
+    } else if is_refresh {
+        (f64::from(target_bps) * 4.0)
+            .clamp(NON_RCTL_MIN_REFRESH_DRAIN_BPS, NON_RCTL_MAX_REFRESH_DRAIN_BPS)
+            .max(base)
     } else {
         (f64::from(target_bps) * 1.60).max(base)
     };
@@ -376,6 +394,7 @@ fn frame_drain_pace_bps(
     target_bps: u32,
     base_pace_bps: u32,
     bwe_bps: u32,
+    is_refresh: bool,
     coded_bytes: usize,
     frame_elapsed: Duration,
     max_frame_pace: Duration,
@@ -383,7 +402,12 @@ fn frame_drain_pace_bps(
     if coded_bytes <= PACER_BURST_BYTES as usize {
         return base_pace_bps;
     }
-    let ceiling = f64::from(drain_pace_ceiling_bps(target_bps, base_pace_bps, bwe_bps));
+    let ceiling = f64::from(drain_pace_ceiling_bps(
+        target_bps,
+        base_pace_bps,
+        bwe_bps,
+        is_refresh,
+    ));
     let est_wire_bits = coded_bytes as f64 * 1.08 * 8.0;
     let remaining = max_frame_pace
         .saturating_sub(frame_elapsed)
@@ -545,20 +569,21 @@ impl Sender {
         let base_pace_bps = effective_pace_bps(target_bps, bwe_bps);
         let fps = self.pacing_fps.load(Ordering::Relaxed);
         let max_frame_pace = max_frame_pace_duration(fps);
-        let coded_bytes: usize = out.tiles.iter().map(|t| t.data.len()).sum();
-        let pace_bps = frame_drain_pace_bps(
-            target_bps,
-            base_pace_bps,
-            bwe_bps,
-            coded_bytes,
-            self.frame_send_time,
-            max_frame_pace,
-        );
         let ltr_mark_slot = (self.tiles == 1)
             .then(|| out.tiles.first().and_then(|t| t.ltr_mark_slot))
             .flatten();
         let is_refresh = out.strip.is_some_and(|p| p.refresh)
             || out.tiles.iter().any(|t| t.keyframe || t.ltr_refresh);
+        let coded_bytes: usize = out.tiles.iter().map(|t| t.data.len()).sum();
+        let pace_bps = frame_drain_pace_bps(
+            target_bps,
+            base_pace_bps,
+            bwe_bps,
+            is_refresh,
+            coded_bytes,
+            self.frame_send_time,
+            max_frame_pace,
+        );
         let emit = |mut pkt: Vec<u8>| {
             if self.stop.load(Ordering::Relaxed) {
                 return;
@@ -1446,38 +1471,73 @@ mod tests {
         let base_no_bwe = effective_pace_bps(6_000_000, 0);
         // Normal P-frames fit under PACER_BURST_BYTES or base rate and stay unaccelerated.
         assert_eq!(
-            frame_drain_pace_bps(6_000_000, base_no_bwe, 0, 3_600, Duration::ZERO, max_pace),
+            frame_drain_pace_bps(
+                6_000_000,
+                base_no_bwe,
+                0,
+                false,
+                3_600,
+                Duration::ZERO,
+                max_pace
+            ),
             base_no_bwe
         );
         assert_eq!(
-            frame_drain_pace_bps(6_000_000, base_no_bwe, 0, 5_000, Duration::ZERO, max_pace),
+            frame_drain_pace_bps(
+                6_000_000,
+                base_no_bwe,
+                0,
+                false,
+                5_000,
+                Duration::ZERO,
+                max_pace
+            ),
             base_no_bwe
         );
-        // Without BWE, an oversized IDR (~150 KB) or late strip is capped at 1.6x target_bps
-        // instead of bursting at 40-170+ Mbps and overflowing constrained links.
-        let idr_no_bwe =
-            frame_drain_pace_bps(6_000_000, base_no_bwe, 0, 150_000, Duration::ZERO, max_pace);
-        assert_eq!(idr_no_bwe, 9_600_000);
+        // Without BWE, an oversized inter strip is capped at 1.6x target_bps, whereas an IDR
+        // refresh accelerates up to max(4x target_bps, 16 Mbps) so all 4 tiles assemble on time.
+        let inter_no_bwe = frame_drain_pace_bps(
+            6_000_000,
+            base_no_bwe,
+            0,
+            false,
+            150_000,
+            Duration::ZERO,
+            max_pace,
+        );
+        assert_eq!(inter_no_bwe, 9_600_000);
+        let idr_low_target_no_bwe = frame_drain_pace_bps(
+            1_000_000,
+            effective_pace_bps(1_000_000, 0),
+            0,
+            true,
+            100_000,
+            Duration::ZERO,
+            max_pace,
+        );
+        assert_eq!(idr_low_target_no_bwe, 16_000_000);
         let late_strip_no_bwe = frame_drain_pace_bps(
             1_000_000,
             effective_pace_bps(1_000_000, 0),
             0,
+            false,
             40_000,
             Duration::from_millis(24),
             max_pace,
         );
         assert_eq!(late_strip_no_bwe, 1_600_000);
-        // When RCTL reports high BWE, keyframes accelerate up to min(0.95 * bwe, 3.0 * target).
+        // When RCTL reports high BWE, keyframes accelerate up to min(0.95 * bwe, 4.0 * target).
         let base_high_bwe = effective_pace_bps(6_000_000, 25_000_000);
         let idr_high_bwe = frame_drain_pace_bps(
             6_000_000,
             base_high_bwe,
             25_000_000,
+            true,
             150_000,
             Duration::ZERO,
             max_pace,
         );
-        assert_eq!(idr_high_bwe, 18_000_000);
+        assert_eq!(idr_high_bwe, 23_750_000);
         // When BWE matches a tight bottleneck, keyframes never burst above base_pace_bps.
         let base_tight_bwe = effective_pace_bps(3_000_000, 3_200_000);
         assert_eq!(
@@ -1485,6 +1545,7 @@ mod tests {
                 3_000_000,
                 base_tight_bwe,
                 3_200_000,
+                true,
                 150_000,
                 Duration::from_millis(24),
                 max_pace,
@@ -1582,23 +1643,22 @@ mod tests {
     #[test]
     fn adaptive_fps_scales_with_bpp_and_preserves_hysteresis_and_held_damage() {
         let retina_px = 1600_u64 * 3474; // 5.56 MP
-        // Cold-start 8 Mbps on Retina keeps full 60 fps.
+        // Normal 2.5-8 Mbps on Retina keeps full 60 fps for responsive touch/pointer tracking.
         assert_eq!(adaptive_fps(60, 60, retina_px, 8_000_000), 60);
-        // Dropping to 4 Mbps (< 0.015 bpp @ 60 Hz) steps down to 30 fps.
-        assert_eq!(adaptive_fps(60, 60, retina_px, 4_000_000), 30);
-        // Hysteresis holds 30 fps at 5.8 Mbps (< 0.019 bpp @ 60 Hz) and restores 60 fps at 6.5 Mbps.
-        assert_eq!(adaptive_fps(60, 30, retina_px, 5_800_000), 30);
-        assert_eq!(adaptive_fps(60, 30, retina_px, 6_500_000), 60);
-        // Severe 1.0-2.0 Mbps congestion steps down to 20 fps, restoring 30 fps at 3.3 Mbps.
-        assert_eq!(adaptive_fps(60, 30, retina_px, 1_500_000), 20);
-        assert_eq!(adaptive_fps(60, 20, retina_px, 2_800_000), 20);
-        assert_eq!(adaptive_fps(60, 20, retina_px, 3_300_000), 30);
+        assert_eq!(adaptive_fps(60, 60, retina_px, 2_500_000), 60);
+        // Severe starvation at 1.2 Mbps (< 0.0045 bpp @ 60 Hz = 1.50 Mbps) steps down to 30 fps
+        // and never drops below the 30 fps interactive floor.
+        assert_eq!(adaptive_fps(60, 60, retina_px, 1_200_000), 30);
+        assert_eq!(adaptive_fps(60, 30, retina_px, 1_000_000), 30);
+        // Hysteresis holds 30 fps at 1.9 Mbps (< 0.0065 bpp @ 60 Hz = 2.17 Mbps) and restores 60 fps at 2.3 Mbps.
+        assert_eq!(adaptive_fps(60, 30, retina_px, 1_900_000), 30);
+        assert_eq!(adaptive_fps(60, 30, retina_px, 2_300_000), 60);
 
-        // 1080p @ 120 Hz steps 120 -> 60 -> 30 cleanly.
-        let fhd_px = 1920_u64 * 1080;
-        assert_eq!(adaptive_fps(120, 120, fhd_px, 8_000_000), 120);
-        assert_eq!(adaptive_fps(120, 120, fhd_px, 3_000_000), 60);
-        assert_eq!(adaptive_fps(120, 60, fhd_px, 1_200_000), 30);
+        // 4K @ 120 Hz steps 120 -> 60 -> 30 cleanly under tight bitrates.
+        let uhd_px = 3840_u64 * 2160;
+        assert_eq!(adaptive_fps(120, 120, uhd_px, 8_000_000), 120);
+        assert_eq!(adaptive_fps(120, 120, uhd_px, 3_000_000), 60);
+        assert_eq!(adaptive_fps(120, 60, uhd_px, 1_500_000), 30);
 
         // Replacing a held frame merges incremental damage rects across coalesced captures.
         let now = Instant::now();
@@ -1943,13 +2003,13 @@ mod tests {
             ]
         );
 
-        // Consecutive unacked refreshes back off (next window = 800 ms, so +1000 ms is suppressed,
-        // +1300 ms fires), then reset immediately once a refresh DonAck arrives.
+        // Consecutive unacked refreshes back off (next window = 540 ms, so +900 ms is suppressed,
+        // +1050 ms fires), then reset immediately once a refresh DonAck arrives.
         actions.clear();
         handle_rtcp_event(
             RtcpEvent::KeyframeRequest { ssrc: 7 },
             None,
-            start + Duration::from_millis(1000),
+            start + Duration::from_millis(900),
             start,
             1,
             &mut rc,
@@ -1962,7 +2022,7 @@ mod tests {
         handle_rtcp_event(
             RtcpEvent::KeyframeRequest { ssrc: 7 },
             None,
-            start + Duration::from_millis(1300),
+            start + Duration::from_millis(1050),
             start,
             1,
             &mut rc,
@@ -1981,7 +2041,7 @@ mod tests {
                 don: 0x5555,
             },
             Some(t_sent + Duration::from_millis(20)),
-            start + Duration::from_millis(1350),
+            start + Duration::from_millis(1100),
             start,
             1,
             &mut rc,
@@ -1991,9 +2051,9 @@ mod tests {
         );
         assert_eq!(stats.unacked_refreshes, 0);
 
-        // With high RTT (300 ms -> 2.5x = 750 ms base), refresh dedupes at +600 ms and fires at +750 ms.
-        stats.on_rtt(300.0);
-        stats.rtt_ewma_ms = Some(300.0);
+        // With high RTT (360 ms -> 1.75x = 630 ms base), refresh dedupes at +500 ms and fires at +650 ms.
+        stats.on_rtt(360.0);
+        stats.rtt_ewma_ms = Some(360.0);
         actions.clear();
         handle_rtcp_event(
             RtcpEvent::SliceLoss {
@@ -2001,7 +2061,7 @@ mod tests {
                 media_ssrc: 2,
             },
             None,
-            start + Duration::from_millis(1900),
+            start + Duration::from_millis(1550),
             start,
             1,
             &mut rc,
@@ -2011,7 +2071,7 @@ mod tests {
         );
         assert!(
             !actions.contains(&MediaAction::RequestRefresh),
-            "suppressed within 2.5 * RTT (750 ms): {actions:?}"
+            "suppressed within 1.75 * RTT (630 ms): {actions:?}"
         );
         actions.clear();
         handle_rtcp_event(
@@ -2020,7 +2080,7 @@ mod tests {
                 media_ssrc: 2,
             },
             None,
-            start + Duration::from_millis(2050),
+            start + Duration::from_millis(1700),
             start,
             1,
             &mut rc,
