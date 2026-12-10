@@ -374,8 +374,19 @@ impl VideoEncoder for NvencEncoder {
     }
 
     fn request_refresh(&mut self) {
-        if !self.refresh && !self.ltr.request_refresh() {
-            self.refresh = true;
+        if self.refresh {
+            return;
+        }
+        if self.ltr.request_refresh() {
+            tracing::debug!(acked = ?self.ltr.acked, "scheduling NVENC LTR refresh");
+        } else {
+            tracing::debug!(
+                enabled = self.ltr.enabled,
+                acked = ?self.ltr.acked,
+                awaiting = self.ltr.awaiting_recovery,
+                "escalating refresh to NVENC IDR"
+            );
+            self.request_keyframe(None);
         }
     }
 

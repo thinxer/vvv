@@ -100,6 +100,9 @@ const FIR_WINDOW: Duration = Duration::from_secs(2);
 const FIR_BURST: usize = 3;
 const FIR_FACTOR: f64 = 0.7;
 const FIR_SAME_EVENT: Duration = Duration::from_millis(100);
+const SLI_BURST_WINDOW: Duration = Duration::from_secs(4);
+const SLI_BURST: usize = 2;
+const SLI_BURST_SAME_EVENT: Duration = Duration::from_millis(200);
 const OWRD_FLOOR_WINDOW: Duration = Duration::from_secs(10);
 const RR_LOSS_HIGH: u8 = 5;
 const ACK_SAMPLE_GAP: Duration = Duration::from_millis(50);
@@ -118,6 +121,7 @@ pub struct RateController {
     last_decrease: Option<Duration>,
     last_fallback_ramp: Option<Duration>,
     firs: VecDeque<Duration>,
+    slis: VecDeque<Duration>,
     owrd_samples: VecDeque<(Duration, f64)>,
     ack_ewma: Option<f64>,
     last_ack_sample: Option<Duration>,
@@ -137,6 +141,7 @@ impl RateController {
             last_decrease: None,
             last_fallback_ramp: None,
             firs: VecDeque::new(),
+            slis: VecDeque::new(),
             owrd_samples: VecDeque::new(),
             ack_ewma: None,
             last_ack_sample: None,
@@ -157,7 +162,13 @@ impl RateController {
                 self.on_feedback(&fb, now);
             }
             RtcpEvent::KeyframeRequest { .. } => self.on_keyframe_request(now),
-            RtcpEvent::SliceLoss { .. } if !self.seen_rctl => self.fallback_backoff(now),
+            RtcpEvent::SliceLoss { .. } => {
+                if self.seen_rctl {
+                    self.on_sli_rctl(now);
+                } else {
+                    self.fallback_backoff(now);
+                }
+            }
             RtcpEvent::ReceiverReport { blocks, .. } if !self.seen_rctl => {
                 if let Some(max_loss) = blocks.iter().map(|b| b.fraction_lost).max() {
                     if max_loss >= RR_LOSS_HIGH {
@@ -257,7 +268,11 @@ impl RateController {
             {
                 self.decrease_to((self.target * DECREASE_FACTOR).min(ceiling), now);
             }
-        } else if queueing < QUEUE_LOW {
+        } else if queueing < QUEUE_LOW
+            && self
+                .last_decrease
+                .is_none_or(|t| now.saturating_sub(t) >= FALLBACK_RAMP_HOLD)
+        {
             self.target = (self.target * (1.0 + RAMP_PER_SEC * dt))
                 .min(ceiling)
                 .max(self.target);
@@ -287,6 +302,30 @@ impl RateController {
             self.decrease_to(self.target * FIR_FACTOR, now);
             self.clamp();
             tracing::debug!(target_kbps = (self.target / 1e3).round(), "FIR burst cut");
+        }
+    }
+
+    fn on_sli_rctl(&mut self, now: Duration) {
+        if self
+            .slis
+            .back()
+            .is_some_and(|&t| now.saturating_sub(t) < SLI_BURST_SAME_EVENT)
+        {
+            return;
+        }
+        while self
+            .slis
+            .front()
+            .is_some_and(|&t| now.saturating_sub(t) > SLI_BURST_WINDOW)
+        {
+            self.slis.pop_front();
+        }
+        self.slis.push_back(now);
+        if self.slis.len() >= SLI_BURST {
+            self.slis.clear();
+            self.decrease_to(self.target * FIR_FACTOR, now);
+            self.clamp();
+            tracing::debug!(target_kbps = (self.target / 1e3).round(), "SLI burst cut");
         }
     }
 
@@ -695,8 +734,15 @@ mod tests {
             ssrc: 1,
             media_ssrc: 2,
         };
+        // A single isolated SLI does not override RCTL.
         assert_eq!(rc.on_event(&sli, Duration::from_millis(500)), None);
         assert_eq!(rc.on_ack_delay(200.0, Duration::from_millis(600)), None);
         assert_eq!(rc.target_bps(), 20_000_000);
+
+        // Sustained SLI bursts still back off even when RCTL reports high BWE / low OWRD.
+        assert_eq!(
+            rc.on_event(&sli, Duration::from_millis(1600)),
+            Some(14_000_000)
+        );
     }
 }
