@@ -625,6 +625,11 @@ impl Session {
         })
     }
 
+    pub fn invalidate_ref_frames(&self, invalid_ref_timestamp: u64) -> Result<()> {
+        nvenc_call!(self.inner, nvEncInvalidateRefFrames, invalid_ref_timestamp);
+        Ok(())
+    }
+
     pub fn encode_picture(
         &self,
         input: EncodeInput<'_>,

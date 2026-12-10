@@ -61,6 +61,7 @@ pub(super) struct Nvidia {
     slots: [Slot; apple_screen_sharing::encode::TILE_COUNT],
     tile_count: u32,
     ltr_enabled: bool,
+    ltr_pts: [Option<u64>; 2],
     fps: u32,
     params: NV_ENC_INITIALIZE_PARAMS,
     config: NV_ENC_CONFIG,
@@ -132,7 +133,8 @@ impl Nvidia {
         if ltr_enabled {
             hevc.set_enableLTR(1);
             hevc.ltrNumFrames = 2;
-            hevc.ltrTrustMode = 1;
+            // LTR Per Picture mode: client controls marking via ltrMarkFrame/ltrMarkFrameIdx.
+            hevc.ltrTrustMode = 0;
         }
         hevc.set_repeatSPSPPS(1);
         hevc.set_chromaFormatIDC(if full_chroma { 3 } else { 1 });
@@ -189,6 +191,7 @@ impl Nvidia {
             slots,
             tile_count,
             ltr_enabled,
+            ltr_pts: [None; 2],
             fps,
             config: c,
             params,
@@ -300,6 +303,7 @@ impl Nvidia {
             &self.params,
             self.format,
             &mut self.pts,
+            &mut self.ltr_pts,
             &mut self.slots[0],
             EncodeInput::Cpu(input),
             0,
@@ -372,6 +376,7 @@ impl Nvidia {
             &self.params,
             self.format,
             &mut self.pts,
+            &mut self.ltr_pts,
             &mut self.slots[0],
             EncodeInput::Cpu(input),
             0,
@@ -448,6 +453,7 @@ impl Nvidia {
             &self.params,
             self.format,
             &mut self.pts,
+            &mut self.ltr_pts,
             slot,
             EncodeInput::Mapped(&mapped),
             pitch,
@@ -463,11 +469,25 @@ impl Nvidia {
         params: &NV_ENC_INITIALIZE_PARAMS,
         format: NV_ENC_BUFFER_FORMAT,
         pts: &mut u64,
+        ltr_pts: &mut [Option<u64>; 2],
         slot: &mut Slot,
         input: EncodeInput<'_>,
         pitch: u32,
         pic: &super::TilePic,
     ) -> Result<()> {
+        if pic.kind == super::PicKind::Idr {
+            *ltr_pts = [None; 2];
+        }
+        if let Some(use_slot) = pic.ltr_use_slot
+            && let Some(marked_ts) = ltr_pts.get(usize::from(use_slot)).copied().flatten()
+            && *pts > marked_ts + 1
+        {
+            // Invalidate short-term frames encoded after the confirmed LTR slot so NVENC's
+            // HEVC RPS drops them and references only the confirmed LTR frame.
+            for invalid_ts in (marked_ts + 1)..*pts {
+                let _ = driver.invalidate_ref_frames(invalid_ts);
+            }
+        }
         let ts = *pts;
         *pts += 1;
         let ltr = HevcLtrParams {
@@ -491,6 +511,11 @@ impl Nvidia {
             },
             ltr,
         )?;
+        if let Some(mark_slot) = pic.ltr_mark_slot
+            && let Some(entry) = ltr_pts.get_mut(usize::from(mark_slot))
+        {
+            *entry = Some(ts);
+        }
         slot.pending = true;
         Ok(())
     }
@@ -520,7 +545,10 @@ impl Drop for Nvidia {
 
 #[cfg(test)]
 mod tests {
-    use super::vbv_buffer_bits;
+    use super::{Nvidia, vbv_buffer_bits};
+    use crate::nvenc::EncoderConfig;
+    use crate::nvenc::encoder::{PicKind, TilePic};
+    use apple_screen_sharing::encode::TileLayout;
 
     #[test]
     fn vbv_buffer_covers_one_and_half_display_frames_without_overflow() {
@@ -529,5 +557,100 @@ mod tests {
         assert_eq!(vbv_buffer_bits(20_000_000, 120), 250_000);
         assert_eq!(vbv_buffer_bits(20_000_000, 0), 30_000_000);
         assert_eq!(vbv_buffer_bits(u32::MAX, 1), u32::MAX);
+    }
+
+    #[test]
+    #[ignore = "requires an NVIDIA GPU and ffmpeg"]
+    fn ltr_refresh_decodes_after_dropped_inter_frames() {
+        let layout = TileLayout::single(256, 256);
+        let cfg = EncoderConfig::default();
+        let mut nv = Nvidia::open(layout, &cfg).expect("open NVENC");
+        assert!(nv.ltr_enabled(), "GPU did not enable LTR");
+
+        let y = vec![128u8; 256 * 256];
+        let u = vec![128u8; 256 * 256];
+        let v = vec![128u8; 256 * 256];
+
+        // Frame 0: IDR marked as LTR slot 0.
+        let f0 = nv
+            .encode(
+                &y,
+                &u,
+                &v,
+                256,
+                &TilePic {
+                    tile: 0,
+                    kind: PicKind::Idr,
+                    ltr_mark_slot: Some(0),
+                    ltr_use_slot: None,
+                },
+            )
+            .expect("encode IDR");
+        // Frames 1..4: inter frames that will be dropped before the decoder sees them.
+        for _ in 0..4 {
+            nv.encode(
+                &y,
+                &u,
+                &v,
+                256,
+                &TilePic {
+                    tile: 0,
+                    kind: PicKind::Inter,
+                    ltr_mark_slot: None,
+                    ltr_use_slot: None,
+                },
+            )
+            .expect("encode dropped inter");
+        }
+        // Frame 5: LTR refresh referencing slot 0 and marking slot 1.
+        let f5 = nv
+            .encode(
+                &y,
+                &u,
+                &v,
+                256,
+                &TilePic {
+                    tile: 0,
+                    kind: PicKind::Inter,
+                    ltr_mark_slot: Some(1),
+                    ltr_use_slot: Some(0),
+                },
+            )
+            .expect("encode LTR refresh");
+        // Frame 6: normal inter frame after the refresh.
+        let f6 = nv
+            .encode(
+                &y,
+                &u,
+                &v,
+                256,
+                &TilePic {
+                    tile: 0,
+                    kind: PicKind::Inter,
+                    ltr_mark_slot: None,
+                    ltr_use_slot: None,
+                },
+            )
+            .expect("encode post-refresh inter");
+
+        let mut bitstream = Vec::new();
+        bitstream.extend_from_slice(&f0);
+        bitstream.extend_from_slice(&f5);
+        bitstream.extend_from_slice(&f6);
+
+        let mut child = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-f", "hevc", "-i", "pipe:0", "-f", "null", "-"])
+            .stdin(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn ffmpeg");
+        use std::io::Write;
+        child.stdin.take().unwrap().write_all(&bitstream).unwrap();
+        let out = child.wait_with_output().unwrap();
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success() && stderr.is_empty(),
+            "ffmpeg reported HEVC LTR decode errors:\n{stderr}"
+        );
     }
 }

@@ -43,6 +43,9 @@ struct LtrState {
     acked: Option<u8>,
     in_flight: Option<u8>,
     refresh_pending: bool,
+    /// Set once an LTR refresh frame is emitted; cleared on the next confirmed LTR ACK.
+    /// A second SLI while this is set escalates to a full IDR keyframe.
+    awaiting_recovery: bool,
     frames_since_mark: u32,
 }
 
@@ -58,6 +61,7 @@ impl LtrState {
         self.acked = None;
         self.in_flight = None;
         self.refresh_pending = false;
+        self.awaiting_recovery = false;
         self.frames_since_mark = 0;
     }
 
@@ -75,6 +79,7 @@ impl LtrState {
             return;
         }
         self.acked = Some(slot);
+        self.awaiting_recovery = false;
         if self.in_flight == Some(slot) {
             self.in_flight = None;
         }
@@ -82,7 +87,7 @@ impl LtrState {
 
     /// Returns `true` if an LTR refresh can be scheduled, or `false` if the caller must fall back to IDR.
     fn request_refresh(&mut self) -> bool {
-        if self.enabled && self.acked.is_some() {
+        if self.enabled && self.acked.is_some() && !self.awaiting_recovery {
             self.refresh_pending = true;
             true
         } else {
@@ -97,18 +102,20 @@ impl LtrState {
         if self.refresh_pending {
             self.refresh_pending = false;
             if let Some(use_slot) = self.acked {
-                let mark_slot = if self.in_flight.is_none() {
-                    let next = 1 - use_slot;
-                    self.in_flight = Some(next);
-                    self.frames_since_mark = 0;
-                    Some(next)
-                } else {
-                    None
-                };
-                return (mark_slot, Some(use_slot));
+                // Always mark the other slot on a refresh frame so its DonAck confirms recovery,
+                // even if an earlier periodic mark in `in_flight` was lost on the wire.
+                let next = 1 - use_slot;
+                self.in_flight = Some(next);
+                self.awaiting_recovery = true;
+                self.frames_since_mark = 0;
+                return (Some(next), Some(use_slot));
             }
         }
         self.frames_since_mark = self.frames_since_mark.saturating_add(1);
+        if self.in_flight.is_some() && self.frames_since_mark >= LTR_MARK_INTERVAL * 2 {
+            // The in-flight LTR frame was likely lost; allow re-marking the unacked slot.
+            self.in_flight = None;
+        }
         if self.in_flight.is_none() && self.frames_since_mark >= LTR_MARK_INTERVAL {
             let next = match self.acked {
                 Some(0) => 1,
@@ -480,11 +487,10 @@ mod tests {
         assert!(ltr.request_refresh());
         assert_eq!(ltr.plan_inter(), (Some(1), Some(0)));
 
-        // While slot 1 is still in flight, another SLI reuses slot 0 without clobbering slot 1.
-        assert!(ltr.request_refresh());
-        assert_eq!(ltr.plan_inter(), (None, Some(0)));
+        // A second SLI while recovery is still unconfirmed escalates to IDR.
+        assert!(!ltr.request_refresh());
 
-        // Once slot 1 is ACKed, the next SLI uses slot 1 and marks slot 0.
+        // Once slot 1 is ACKed, recovery is confirmed and the next SLI uses slot 1 and marks slot 0.
         ltr.confirm(1);
         assert!(ltr.request_refresh());
         assert_eq!(ltr.plan_inter(), (Some(0), Some(1)));
