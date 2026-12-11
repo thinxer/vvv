@@ -1,4 +1,5 @@
 //! All joined viewers receive frames. Only the primary may affect the guest.
+use crate::clipboard::ClipboardHub;
 use std::sync::{Arc, Condvar, Mutex};
 use vvv_desktop::DisplayLayout;
 
@@ -121,6 +122,7 @@ pub struct ViewerSeat {
     actions: Dispatcher,
     views: tokio::sync::watch::Sender<Views>,
     pub observer_cursor: Mutex<Option<vvv_desktop::ObserverCursor>>,
+    pub clipboard: ClipboardHub,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -197,6 +199,7 @@ impl ViewerSeat {
     }
 
     pub fn detach_remote(&self) {
+        self.clipboard.detach();
         let mut state = self.state.lock().unwrap();
         state.remote = None;
         state.has_remote_snapshot = false;
@@ -366,6 +369,19 @@ impl ViewerSeat {
 }
 
 impl Viewer {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn is_primary(&self) -> bool {
+        self.seat
+            .views
+            .borrow()
+            .entries
+            .first()
+            .is_some_and(|v| v.local_id == Some(self.id))
+    }
+
     pub fn observing(&self) -> bool {
         self.seat
             .views
@@ -496,6 +512,7 @@ impl Viewer {
 
     /// Release this viewer now. Dropping it also releases ownership.
     pub fn leave(&self) {
+        self.seat.clipboard.unsubscribe(self.id);
         let mut state = self.seat.state.lock().unwrap();
         let Some(member_idx) = state.members.iter().position(|m| m.id == self.id) else {
             return;

@@ -9,7 +9,7 @@ publish = false
 anyhow = { workspace = true }
 cuda-scanout = { path = "../cuda-scanout" }
 rustix = { workspace = true }
-tokio = { workspace = true, features = ["rt", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tracing = { workspace = true }
 vvv-bridge-proto = { path = "../bridge-proto" }
 vvv-desktop = { path = "../desktop" }

@@ -1,13 +1,14 @@
 //! Streamer-side client for `vvv-bridge`'s `streamer.sock`.
 use vvv_bridge_proto::{
-    Dmabuf,
+    ClipboardFormat, Dmabuf, MAX_CLIPBOARD_PAYLOAD,
     protocol::{
         self, CURSOR_FLAG_HOTSPOT, IMPORT_FLAG_OPAQUE_OPTIMAL, InputDevice, MAX_AUDIO_PAYLOAD,
         MAX_SEAT_MEMBERS, SEAT_FLAG_PROMOTING, SEAT_MEMBER_WIRE_LEN, SeatLayoutWire,
-        SeatMemberWire, SeatProtocol, TAG_AUDIO_PCM, TAG_CURSOR_DMABUF, TAG_CURSOR_HIDE,
-        TAG_CURSOR_SHM, TAG_DESTROY_DMABUF, TAG_DISPLAY_CONFIG, TAG_IMPORT_DMABUF,
-        TAG_PRIMARY_POINTER, TAG_PRESENT, TAG_SCANOUT_REMOVED, TAG_SEAT_STATE, TAG_SHM_FRAME,
-        decode_i32, decode_u16, decode_u32, decode_u64,
+        SeatMemberWire, SeatProtocol, TAG_AUDIO_PCM, TAG_CLIPBOARD_DATA, TAG_CLIPBOARD_GRAB,
+        TAG_CLIPBOARD_REQUEST, TAG_CURSOR_DMABUF, TAG_CURSOR_HIDE, TAG_CURSOR_SHM,
+        TAG_DESTROY_DMABUF, TAG_DISPLAY_CONFIG, TAG_IMPORT_DMABUF, TAG_PRESENT,
+        TAG_PRIMARY_POINTER, TAG_SCANOUT_REMOVED, TAG_SEAT_STATE, TAG_SHM_FRAME, decode_i32,
+        decode_u16, decode_u32, decode_u64,
     },
 };
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
@@ -78,6 +79,21 @@ pub enum BridgeEvent {
     PrimaryPointer {
         x: i32,
         y: i32,
+    },
+    ClipboardGrab {
+        target_viewer_id: u64,
+        formats_mask: u8,
+    },
+    ClipboardRequest {
+        target_viewer_id: u64,
+        request_id: u32,
+        format: ClipboardFormat,
+    },
+    ClipboardData {
+        target_viewer_id: u64,
+        request_id: u32,
+        format: Option<ClipboardFormat>,
+        data: Vec<u8>,
     },
 }
 
@@ -165,6 +181,52 @@ impl InputSender {
 
     pub fn pointer_pos(&self, x: i32, y: i32) -> io::Result<()> {
         self.send_best_effort(protocol::encode_pointer_pos(x, y))
+    }
+
+    pub fn clipboard_grab(&self, client_viewer_id: u64, formats_mask: u8) -> io::Result<()> {
+        self.send_best_effort(protocol::encode_viewer_clipboard_grab(
+            client_viewer_id,
+            formats_mask,
+        ))
+    }
+
+    pub fn clipboard_request(
+        &self,
+        client_viewer_id: u64,
+        request_id: u32,
+        format: ClipboardFormat,
+    ) -> io::Result<()> {
+        let mut guard = self.stream.lock().unwrap();
+        let stream = guard
+            .as_ref()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "bridge disconnected"))?;
+        let msg = protocol::encode_viewer_clipboard_request(client_viewer_id, request_id, format);
+        if let Err(err) = protocol::send_msg_blocking(stream.as_fd(), msg) {
+            *guard = None;
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    pub fn clipboard_data(
+        &self,
+        client_viewer_id: u64,
+        request_id: u32,
+        format: Option<ClipboardFormat>,
+        data: &[u8],
+    ) -> io::Result<()> {
+        if data.len() > MAX_CLIPBOARD_PAYLOAD {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "clipboard payload exceeds maximum",
+            ));
+        }
+        self.send_best_effort(protocol::encode_viewer_clipboard_data(
+            client_viewer_id,
+            request_id,
+            format,
+            data,
+        ))
     }
 }
 
@@ -418,6 +480,50 @@ fn decode_event(
             Ok(BridgeEvent::PrimaryPointer {
                 x: decode_i32(&payload[0..4]),
                 y: decode_i32(&payload[4..8]),
+            })
+        }
+        TAG_CLIPBOARD_GRAB => {
+            if flags != 0 || payload.len() != 9 {
+                return Err(invalid("bad ClipboardGrab frame"));
+            }
+            Ok(BridgeEvent::ClipboardGrab {
+                target_viewer_id: decode_u64(&payload[0..8]),
+                formats_mask: payload[8] & ClipboardFormat::ALL_MASK,
+            })
+        }
+        TAG_CLIPBOARD_REQUEST => {
+            if flags != 0 || payload.len() != 13 {
+                return Err(invalid("bad ClipboardRequest frame"));
+            }
+            let format = ClipboardFormat::from_u8(payload[12])
+                .ok_or_else(|| invalid("unknown ClipboardRequest format"))?;
+            Ok(BridgeEvent::ClipboardRequest {
+                target_viewer_id: decode_u64(&payload[0..8]),
+                request_id: decode_u32(&payload[8..12]),
+                format,
+            })
+        }
+        TAG_CLIPBOARD_DATA => {
+            if flags != 0 || payload.len() < 13 || (payload.len() - 13) > MAX_CLIPBOARD_PAYLOAD {
+                return Err(invalid("bad ClipboardData frame"));
+            }
+            let format = match payload[12] {
+                0 => {
+                    if payload.len() != 13 {
+                        return Err(invalid("ClipboardData NONE must have empty payload"));
+                    }
+                    None
+                }
+                raw => Some(
+                    ClipboardFormat::from_u8(raw)
+                        .ok_or_else(|| invalid("unknown ClipboardData format"))?,
+                ),
+            };
+            Ok(BridgeEvent::ClipboardData {
+                target_viewer_id: decode_u64(&payload[0..8]),
+                request_id: decode_u32(&payload[8..12]),
+                format,
+                data: payload[13..].to_vec(),
             })
         }
         other => Err(io::Error::new(

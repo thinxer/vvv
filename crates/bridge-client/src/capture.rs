@@ -1,4 +1,4 @@
-use crate::{BridgeClient, BridgeEvent, InputSender, Screen, cursor};
+use crate::{BridgeClient, BridgeEvent, ClipboardEvent, InputSender, Screen, cursor};
 use anyhow::{Context, Result};
 use cuda_scanout::{buffer::DmabufBuffer, dmabuf::DmabufImporter};
 use std::{
@@ -65,6 +65,7 @@ impl GuestCapture {
         }
         self.last_shm_size = None;
         self.screen.reset_scanouts();
+        self.seat.clipboard.detach();
     }
 
     fn handle(&mut self, event: BridgeEvent) -> Result<()> {
@@ -233,6 +234,39 @@ impl GuestCapture {
             BridgeEvent::PrimaryPointer { x, y } => {
                 self.screen.set_pointer((x, y));
             }
+            BridgeEvent::ClipboardGrab {
+                target_viewer_id,
+                formats_mask,
+            } => {
+                self.seat
+                    .clipboard
+                    .dispatch(target_viewer_id, ClipboardEvent::Grab { formats_mask });
+            }
+            BridgeEvent::ClipboardRequest {
+                target_viewer_id,
+                request_id,
+                format,
+            } => {
+                self.seat.clipboard.dispatch(
+                    target_viewer_id,
+                    ClipboardEvent::Request { request_id, format },
+                );
+            }
+            BridgeEvent::ClipboardData {
+                target_viewer_id,
+                request_id,
+                format,
+                data,
+            } => {
+                self.seat.clipboard.dispatch(
+                    target_viewer_id,
+                    ClipboardEvent::Data {
+                        request_id,
+                        format,
+                        data,
+                    },
+                );
+            }
         }
         Ok(())
     }
@@ -357,6 +391,7 @@ impl Capture {
                             }
                         };
                         input.attach(client.try_clone_stream()?);
+                        seat.clipboard.attach(input.clone());
                         seat.attach_remote(Arc::new(BridgeSeatRemote(input.clone())));
                         let _detach = DetachGuard {
                             input: input.clone(),

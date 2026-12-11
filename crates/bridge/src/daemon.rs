@@ -79,6 +79,7 @@ struct BridgeState {
     gamepad_stream: Option<VirtioStream>,
     touch_stream: Option<VirtioStream>,
     keyboard_stream: Option<VirtioStream>,
+    vdagent_stream: Option<UnixStream>,
     streamer_streams: BTreeMap<u64, UnixStream>,
 }
 
@@ -91,6 +92,7 @@ impl BridgeState {
             gamepad_stream: None,
             touch_stream: None,
             keyboard_stream: None,
+            vdagent_stream: None,
             streamer_streams: BTreeMap::new(),
         }
     }
@@ -126,6 +128,85 @@ impl BridgeState {
             {
                 *slot = None;
             }
+        }
+        self.flush_vdagent();
+    }
+
+    fn connect_vdagent(&mut self, stream: UnixStream) -> io::Result<()> {
+        stream.set_nonblocking(true)?;
+        if self.vdagent_stream.take().is_some() {
+            let writes = self.core.disconnect_vdagent();
+            self.sync_closed_streams();
+            self.apply_writes(writes);
+        }
+        self.vdagent_stream = Some(stream);
+        self.core.connect_vdagent();
+        self.flush_vdagent();
+        Ok(())
+    }
+
+    fn disconnect_vdagent(&mut self) {
+        if self.vdagent_stream.take().is_some() {
+            let writes = self.core.disconnect_vdagent();
+            self.sync_closed_streams();
+            self.apply_writes(writes);
+        }
+    }
+
+    fn flush_vdagent(&mut self) {
+        let Some(stream) = self.vdagent_stream.as_mut() else {
+            self.core.vdagent_out.clear();
+            return;
+        };
+        while !self.core.vdagent_out.is_empty() {
+            let slice = self.core.vdagent_out.as_slices().0;
+            match stream.write(slice) {
+                Ok(0) => {
+                    self.disconnect_vdagent();
+                    return;
+                }
+                Ok(n) => {
+                    self.core.vdagent_out.drain(..n);
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return,
+                Err(_) => {
+                    self.disconnect_vdagent();
+                    return;
+                }
+            }
+        }
+    }
+
+    fn read_vdagent_input(&mut self) {
+        let mut tmp = [0u8; 16384];
+        let mut received = Vec::new();
+        let mut eof = false;
+        if let Some(stream) = self.vdagent_stream.as_mut() {
+            loop {
+                match stream.read(&mut tmp) {
+                    Ok(0) => {
+                        eof = true;
+                        break;
+                    }
+                    Ok(n) => received.extend_from_slice(&tmp[..n]),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => {
+                        eof = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if !received.is_empty() {
+            let writes = self.core.feed_vdagent_bytes(&received, monotonic_ns());
+            self.sync_closed_streams();
+            self.apply_writes(writes);
+            self.flush_vdagent();
+        }
+        if eof {
+            self.disconnect_vdagent();
         }
     }
 
@@ -240,6 +321,7 @@ impl BridgeState {
             }
             self.sync_closed_streams();
             self.apply_writes(res.writes);
+            self.flush_vdagent();
             resizes = res.resizes;
         }
         if eof && self.core.is_connected(conn_id) {
@@ -472,6 +554,7 @@ pub fn run_with_options(
     let gamepad_path = dir.join("gamepad.sock");
     let touch_path = dir.join("touch.sock");
     let keyboard_path = dir.join("keyboard.sock");
+    let vdagent_path = dir.join("vdagent.sock");
     let streamer_path = dir.join("streamer.sock");
     let _cleanup = SocketCleanup(vec![
         gpu_path,
@@ -482,6 +565,7 @@ pub fn run_with_options(
         gamepad_path.clone(),
         touch_path.clone(),
         keyboard_path.clone(),
+        vdagent_path.clone(),
         streamer_path.clone(),
     ]);
 
@@ -506,6 +590,7 @@ pub fn run_with_options(
     let gamepad_listener = bind_unix(&gamepad_path)?;
     let touch_listener = bind_unix(&touch_path)?;
     let keyboard_listener = bind_unix(&keyboard_path)?;
+    let vdagent_listener = bind_unix(&vdagent_path)?;
     // Bind streamer.sock last so startup probes and `--ready-fd` see all sockets ready.
     let streamer_listener = bind_unix(&streamer_path)?;
 
@@ -541,9 +626,9 @@ pub fn run_with_options(
             }
         }
 
-        let (readable_streamers, writable_streamers) = {
+        let (readable_streamers, writable_streamers, vdagent_readable) = {
             let st = state.borrow();
-            let mut fds = Vec::with_capacity(20 + st.streamer_streams.len());
+            let mut fds = Vec::with_capacity(22 + st.streamer_streams.len());
             vhost_gpu.push_poll_fds(&mut fds);
             fds.push(PollFd::new(audio_channel.wake_fd(), PollFlags::IN));
             fds.push(PollFd::new(&mouse_listener, PollFlags::IN));
@@ -551,6 +636,7 @@ pub fn run_with_options(
             fds.push(PollFd::new(&gamepad_listener, PollFlags::IN));
             fds.push(PollFd::new(&touch_listener, PollFlags::IN));
             fds.push(PollFd::new(&keyboard_listener, PollFlags::IN));
+            fds.push(PollFd::new(&vdagent_listener, PollFlags::IN));
             fds.push(PollFd::new(&streamer_listener, PollFlags::IN));
             for slot in [
                 &st.mouse_stream,
@@ -565,6 +651,15 @@ pub fn run_with_options(
                     fds.push(PollFd::new(&conn.stream, PollFlags::OUT));
                 }
             }
+            let vdagent_idx = st.vdagent_stream.as_ref().map(|stream| {
+                let idx = fds.len();
+                let mut flags = PollFlags::IN;
+                if !st.core.vdagent_out.is_empty() {
+                    flags |= PollFlags::OUT;
+                }
+                fds.push(PollFd::new(stream, flags));
+                idx
+            });
             let mut streamer_slots = Vec::with_capacity(st.streamer_streams.len());
             for (&conn_id, stream) in &st.streamer_streams {
                 let idx = fds.len();
@@ -581,6 +676,12 @@ pub fn run_with_options(
                 }
                 return Err(err.into());
             }
+            let vd_read = vdagent_idx
+                .and_then(|idx| fds.get(idx))
+                .is_some_and(|sfd| {
+                    sfd.revents()
+                        .intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR)
+                });
             let mut readable = Vec::new();
             let mut writable = Vec::new();
             for (conn_id, idx) in streamer_slots {
@@ -594,7 +695,7 @@ pub fn run_with_options(
                     }
                 }
             }
-            (readable, writable)
+            (readable, writable, vd_read)
         };
 
         let iter_t0 = (stall_thresh > 0).then(Instant::now);
@@ -606,6 +707,21 @@ pub fn run_with_options(
             accept_latest(&gamepad_listener, &mut st.gamepad_stream)?;
             accept_latest(&touch_listener, &mut st.touch_stream)?;
             accept_latest(&keyboard_listener, &mut st.keyboard_stream)?;
+            loop {
+                match vdagent_listener.accept() {
+                    Ok((stream, _)) => {
+                        if let Err(err) = st.connect_vdagent(stream) {
+                            eprintln!("vvv-bridge: vdagent attach failed: {err}");
+                        }
+                    }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e.into()),
+                }
+            }
+            if vdagent_readable {
+                st.read_vdagent_input();
+            }
             st.flush_virtio();
             st.expire_seat_promotion();
             let mut resizes = Vec::new();
@@ -1364,6 +1480,199 @@ mod tests {
             drained[MAX_AUDIO_QUEUE - 1].pcm,
             &[(MAX_AUDIO_QUEUE + 2) as u8; 4]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn clipboard_routes_bidirectionally_and_enforces_primary_seat() -> io::Result<()> {
+        use vvv_bridge_proto::{
+            ClipboardFormat,
+            vdagent::{
+                VD_AGENT_CLIPBOARD_IMAGE_PNG, VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD,
+                VD_AGENT_CLIPBOARD_UTF8_TEXT, VDP_CLIENT_PORT, VdagentCodec, VdagentMessage,
+                default_linux_guest_caps,
+            },
+        };
+
+        let mut st = BridgeState::new();
+        let (vd_bridge, mut vd_guest) = UnixStream::pair()?;
+        vd_guest.set_nonblocking(true)?;
+        st.connect_vdagent(vd_bridge)?;
+
+        let mut guest_codec = VdagentCodec::new(default_linux_guest_caps());
+        let mut raw = [0u8; 4096];
+        let n = vd_guest.read(&mut raw)?;
+        let init_msgs = guest_codec.feed(&raw[..n]).unwrap();
+        assert!(matches!(
+            init_msgs.as_slice(),
+            [VdagentMessage::AnnounceCapabilities { request: true, .. }]
+        ));
+
+        // Guest announces capabilities.
+        let guest_hello = guest_codec.encode_announce(VDP_CLIENT_PORT, true);
+        vd_guest.write_all(&guest_hello)?;
+        st.read_vdagent_input();
+        let n = vd_guest.read(&mut raw)?;
+        let host_replies = guest_codec.feed(&raw[..n]).unwrap();
+        assert!(host_replies
+            .iter()
+            .any(|m| matches!(m, VdagentMessage::AnnounceCapabilities { request: false, .. })));
+
+        // Connect two streamers: primary (Apple viewer 10) and observer (RDP viewer 20).
+        let (s1_bridge, s1_client) = UnixStream::pair()?;
+        let (s2_bridge, s2_client) = UnixStream::pair()?;
+        let c1 = st.connect_streamer(s1_bridge)?;
+        let c2 = st.connect_streamer(s2_bridge)?;
+        protocol::send_msg_blocking(
+            s1_client.as_fd(),
+            protocol::encode_seat_join(10, SeatProtocol::Apple),
+        )?;
+        protocol::send_msg_blocking(
+            s2_client.as_fd(),
+            protocol::encode_seat_join(20, SeatProtocol::Rdp),
+        )?;
+        st.read_all_streamer_input();
+        st.flush_all_streamers();
+        let _ = drain_available(&s1_client)?;
+        let _ = drain_available(&s2_client)?;
+
+        // 1. Observer attempts to grab guest clipboard -> ignored.
+        protocol::send_msg_blocking(
+            s2_client.as_fd(),
+            protocol::encode_viewer_clipboard_grab(20, ClipboardFormat::Utf8Text.bit()),
+        )?;
+        st.read_all_streamer_input();
+        assert!(matches!(
+            vd_guest.read(&mut raw),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock
+        ));
+
+        // 2. Primary grabs guest clipboard -> guest receives VD_AGENT_CLIPBOARD_GRAB, requests UTF8, gets data.
+        let both_mask = ClipboardFormat::Utf8Text.bit() | ClipboardFormat::ImagePng.bit();
+        protocol::send_msg_blocking(
+            s1_client.as_fd(),
+            protocol::encode_viewer_clipboard_grab(10, both_mask),
+        )?;
+        st.read_all_streamer_input();
+        let n = vd_guest.read(&mut raw)?;
+        let g_msgs = guest_codec.feed(&raw[..n]).unwrap();
+        assert_eq!(
+            g_msgs,
+            vec![VdagentMessage::ClipboardGrab {
+                selection: VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD,
+                types: vec![VD_AGENT_CLIPBOARD_UTF8_TEXT, VD_AGENT_CLIPBOARD_IMAGE_PNG],
+            }]
+        );
+
+        let g_req = guest_codec.encode(
+            VDP_CLIENT_PORT,
+            &VdagentMessage::ClipboardRequest {
+                selection: 0,
+                data_type: VD_AGENT_CLIPBOARD_UTF8_TEXT,
+            },
+        );
+        vd_guest.write_all(&g_req)?;
+        st.read_vdagent_input();
+        st.flush_all_streamers();
+
+        let s1_msgs = drain_available(&s1_client)?;
+        assert_eq!(s1_msgs.len(), 1);
+        assert_eq!(s1_msgs[0].0, protocol::TAG_CLIPBOARD_REQUEST);
+        assert_eq!(protocol::decode_u64(&s1_msgs[0].2[0..8]), 10);
+        let bridge_req_id = protocol::decode_u32(&s1_msgs[0].2[8..12]);
+        assert_eq!(s1_msgs[0].2[12], ClipboardFormat::Utf8Text as u8);
+
+        protocol::send_msg_blocking(
+            s1_client.as_fd(),
+            protocol::encode_viewer_clipboard_data(
+                10,
+                bridge_req_id,
+                Some(ClipboardFormat::Utf8Text),
+                b"hello\r\nworld\0",
+            ),
+        )?;
+        st.read_all_streamer_input();
+        let n = vd_guest.read(&mut raw)?;
+        assert_eq!(
+            guest_codec.feed(&raw[..n]).unwrap(),
+            vec![VdagentMessage::ClipboardData {
+                selection: 0,
+                data_type: VD_AGENT_CLIPBOARD_UTF8_TEXT,
+                data: b"hello\nworld".to_vec(),
+            }]
+        );
+
+        // 3. Guest grabs clipboard -> primary receives TAG_CLIPBOARD_GRAB (observer gets nothing).
+        let g_grab = guest_codec.encode(
+            VDP_CLIENT_PORT,
+            &VdagentMessage::ClipboardGrab {
+                selection: 0,
+                types: vec![VD_AGENT_CLIPBOARD_IMAGE_PNG],
+            },
+        );
+        vd_guest.write_all(&g_grab)?;
+        st.read_vdagent_input();
+        st.flush_all_streamers();
+
+        let s1_msgs = drain_available(&s1_client)?;
+        assert_eq!(s1_msgs.len(), 1);
+        assert_eq!(s1_msgs[0].0, protocol::TAG_CLIPBOARD_GRAB);
+        assert_eq!(protocol::decode_u64(&s1_msgs[0].2[0..8]), 10);
+        assert_eq!(s1_msgs[0].2[8], ClipboardFormat::ImagePng.bit());
+        assert!(drain_available(&s2_client)?.is_empty());
+
+        // 4. Observer takes control -> old primary gets grab(0), new primary gets grab(PNG) and fetches PNG!
+        protocol::send_msg_blocking(s2_client.as_fd(), protocol::encode_seat_take_control(20))?;
+        st.read_all_streamer_input();
+        st.flush_all_streamers();
+
+        let s1_after = drain_available(&s1_client)?;
+        assert!(s1_after
+            .iter()
+            .any(|(t, _, p, _)| *t == protocol::TAG_CLIPBOARD_GRAB && p[8] == 0));
+        let s2_after = drain_available(&s2_client)?;
+        assert!(s2_after.iter().any(|(t, _, p, _)| {
+            *t == protocol::TAG_CLIPBOARD_GRAB
+                && protocol::decode_u64(&p[0..8]) == 20
+                && p[8] == ClipboardFormat::ImagePng.bit()
+        }));
+
+        protocol::send_msg_blocking(
+            s2_client.as_fd(),
+            protocol::encode_viewer_clipboard_request(20, 99, ClipboardFormat::ImagePng),
+        )?;
+        st.read_all_streamer_input();
+        let n = vd_guest.read(&mut raw)?;
+        assert_eq!(
+            guest_codec.feed(&raw[..n]).unwrap(),
+            vec![VdagentMessage::ClipboardRequest {
+                selection: 0,
+                data_type: VD_AGENT_CLIPBOARD_IMAGE_PNG,
+            }]
+        );
+
+        let png_bytes = vec![0x89, b'P', b'N', b'G', 1, 2, 3, 4];
+        let g_data = guest_codec.encode(
+            VDP_CLIENT_PORT,
+            &VdagentMessage::ClipboardData {
+                selection: 0,
+                data_type: VD_AGENT_CLIPBOARD_IMAGE_PNG,
+                data: png_bytes.clone(),
+            },
+        );
+        vd_guest.write_all(&g_data)?;
+        st.read_vdagent_input();
+        st.flush_all_streamers();
+
+        let s2_data = drain_available(&s2_client)?;
+        assert_eq!(s2_data.len(), 1);
+        assert_eq!(s2_data[0].0, protocol::TAG_CLIPBOARD_DATA);
+        assert_eq!(protocol::decode_u64(&s2_data[0].2[0..8]), 20);
+        assert_eq!(protocol::decode_u32(&s2_data[0].2[8..12]), 99);
+        assert_eq!(s2_data[0].2[12], ClipboardFormat::ImagePng as u8);
+        assert_eq!(&s2_data[0].2[13..], png_bytes.as_slice());
+
+        let _ = (c1, c2);
         Ok(())
     }
 }

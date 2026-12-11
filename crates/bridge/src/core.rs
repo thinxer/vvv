@@ -3,15 +3,57 @@ use crate::audio::MAX_AUDIO_QUEUE;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use vvv_bridge_proto::{
-    Dmabuf, SeatLayoutWire, SeatMemberWire, SeatProtocol, VirtioInputEvent,
+    ClipboardFormat, Dmabuf, MAX_CLIPBOARD_PAYLOAD, SeatLayoutWire, SeatMemberWire, SeatProtocol,
+    VirtioInputEvent,
     input::{ABS_MT_SLOT, ABS_MT_TRACKING_ID, EV_ABS, EV_KEY, encode_report, iter_events},
     protocol::{
         self, DecodeFrame, InputDevice, OutMsg, StreamerCommand, decode_streamer_command,
+    },
+    vdagent::{
+        self, VD_AGENT_CAP_CLIPBOARD_BY_DEMAND, VD_AGENT_CLIPBOARD_NONE,
+        VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD, VDP_CLIENT_PORT, VdagentCodec, VdagentMessage,
+        default_host_caps, normalize_utf8_lf,
     },
 };
 
 pub(crate) const MAX_CONTROL_QUEUE: usize = 256;
 const PROMOTION_TIMEOUT_NS: u64 = 4_000_000_000;
+const CLIPBOARD_TIMEOUT_NS: u64 = 4_000_000_000;
+const MAX_VDAGENT_OUT_BYTES: usize = MAX_CLIPBOARD_PAYLOAD + 1024 * 1024;
+const MAX_PENDING_CLIPBOARD_REQS: usize = 32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ClipboardOwner {
+    None,
+    Guest {
+        formats: u8,
+    },
+    Viewer {
+        conn_id: u64,
+        client_viewer_id: u64,
+        formats: u8,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PendingGuestReq {
+    conn_id: u64,
+    client_viewer_id: u64,
+    viewer_req_id: u32,
+    format: ClipboardFormat,
+    deadline_ns: u64,
+    sent_to_guest: bool,
+    abandoned: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PendingViewerReq {
+    bridge_req_id: u32,
+    conn_id: u64,
+    client_viewer_id: u64,
+    format: ClipboardFormat,
+    deadline_ns: u64,
+}
 
 struct LiveDmabuf<F> {
     info: Dmabuf,
@@ -182,6 +224,13 @@ pub(crate) struct BridgeCore<F> {
     primary_pointer: Option<(i32, i32)>,
     pub(crate) streamers: BTreeMap<u64, StreamerCore<F>>,
     last_now_ns: u64,
+    vdagent_connected: bool,
+    vdagent_codec: VdagentCodec,
+    pub(crate) vdagent_out: VecDeque<u8>,
+    clipboard_owner: ClipboardOwner,
+    next_clipboard_req_id: u32,
+    pending_guest_reqs: VecDeque<PendingGuestReq>,
+    pending_viewer_reqs: VecDeque<PendingViewerReq>,
 }
 
 impl<F: Clone> BridgeCore<F> {
@@ -198,6 +247,13 @@ impl<F: Clone> BridgeCore<F> {
             primary_pointer: None,
             streamers: BTreeMap::new(),
             last_now_ns: 0,
+            vdagent_connected: false,
+            vdagent_codec: VdagentCodec::new(default_host_caps()),
+            vdagent_out: VecDeque::new(),
+            clipboard_owner: ClipboardOwner::None,
+            next_clipboard_req_id: 0,
+            pending_guest_reqs: VecDeque::new(),
+            pending_viewer_reqs: VecDeque::new(),
         }
     }
 
@@ -223,6 +279,16 @@ impl<F: Clone> BridgeCore<F> {
         self.seat_members
             .first()
             .is_none_or(|m| m.conn_id == conn_id)
+    }
+
+    fn primary_member(&self) -> Option<(u64, u64)> {
+        self.seat_members
+            .first()
+            .map(|m| (m.conn_id, m.client_viewer_id))
+    }
+
+    fn is_primary_member(&self, conn_id: u64, client_viewer_id: u64) -> bool {
+        self.primary_member() == Some((conn_id, client_viewer_id))
     }
 
     fn current_active_dimensions(&self) -> (u32, u32) {
@@ -270,13 +336,15 @@ impl<F: Clone> BridgeCore<F> {
 
     pub(crate) fn expire_seat_promotion(&mut self, now_ns: u64) -> Vec<VirtioWrite> {
         self.last_now_ns = now_ns;
+        let mut writes = Vec::new();
         if let Some((_, _, deadline)) = self.seat_promoting
             && now_ns >= deadline
         {
             self.seat_promoting = None;
-            return self.broadcast_seat_state();
+            writes.extend(self.broadcast_seat_state());
         }
-        Vec::new()
+        writes.extend(self.expire_clipboard_requests(now_ns));
+        writes
     }
 
     fn broadcast_seat_state(&mut self) -> Vec<VirtioWrite> {
@@ -345,6 +413,7 @@ impl<F: Clone> BridgeCore<F> {
 
     pub(crate) fn disconnect_streamer(&mut self, conn_id: u64, now_ns: u64) -> Vec<VirtioWrite> {
         self.last_now_ns = now_ns;
+        let old_primary = self.primary_member();
         let Some(mut removed) = self.streamers.remove(&conn_id) else {
             return Vec::new();
         };
@@ -361,6 +430,7 @@ impl<F: Clone> BridgeCore<F> {
             }
             writes.extend(self.broadcast_seat_state());
         }
+        writes.extend(self.on_primary_changed(old_primary));
         writes
     }
 
@@ -691,6 +761,7 @@ impl<F: Clone> BridgeCore<F> {
         if self.seat_members.len() >= protocol::MAX_SEAT_MEMBERS {
             return Vec::new();
         }
+        let old_primary = self.primary_member();
         self.next_seat_id += 1;
         let global_id = self.next_seat_id;
         self.seat_members.push(SeatMemberWire {
@@ -700,7 +771,7 @@ impl<F: Clone> BridgeCore<F> {
             protocol,
             preferred: None,
         });
-        let writes = self.broadcast_seat_state();
+        let mut writes = self.broadcast_seat_state();
         if self.seat_members.len() > 1
             && let Some((x, y)) = self.primary_pointer
         {
@@ -710,6 +781,7 @@ impl<F: Clone> BridgeCore<F> {
                 }
             }
         }
+        writes.extend(self.on_primary_changed(old_primary));
         writes
     }
 
@@ -719,6 +791,7 @@ impl<F: Clone> BridgeCore<F> {
         client_viewer_id: u64,
         now_ns: u64,
     ) -> Vec<VirtioWrite> {
+        let old_primary = self.primary_member();
         let Some(idx) = self
             .seat_members
             .iter()
@@ -735,6 +808,7 @@ impl<F: Clone> BridgeCore<F> {
             self.update_promotion_for_new_primary(now_ns);
         }
         writes.extend(self.broadcast_seat_state());
+        writes.extend(self.on_primary_changed(old_primary));
         writes
     }
 
@@ -774,6 +848,7 @@ impl<F: Clone> BridgeCore<F> {
         if idx == 0 {
             return Vec::new();
         }
+        let old_primary = self.primary_member();
         let old_primary_conn = self.seat_members[0].conn_id;
         let promoted = self.seat_members.remove(idx);
         self.seat_members.insert(0, promoted);
@@ -783,6 +858,537 @@ impl<F: Clone> BridgeCore<F> {
         }
         self.update_promotion_for_new_primary(now_ns);
         writes.extend(self.broadcast_seat_state());
+        writes.extend(self.on_primary_changed(old_primary));
+        writes
+    }
+
+    fn queue_vdagent_bytes(&mut self, bytes: &[u8]) {
+        if !self.vdagent_connected {
+            return;
+        }
+        if self.vdagent_out.len() + bytes.len() <= MAX_VDAGENT_OUT_BYTES {
+            self.vdagent_out.extend(bytes);
+        } else {
+            eprintln!("vvv-bridge: vdagent output queue full, dropping message");
+        }
+    }
+
+    fn queue_vdagent_msg(&mut self, msg: &VdagentMessage) {
+        if !self.vdagent_connected {
+            return;
+        }
+        let encoded = self.vdagent_codec.encode(VDP_CLIENT_PORT, msg);
+        self.queue_vdagent_bytes(&encoded);
+    }
+
+    pub(crate) fn connect_vdagent(&mut self) {
+        self.vdagent_connected = true;
+        self.vdagent_codec.reset();
+        self.vdagent_out.clear();
+        let announce = self.vdagent_codec.encode_announce(VDP_CLIENT_PORT, true);
+        self.queue_vdagent_bytes(&announce);
+    }
+
+    pub(crate) fn disconnect_vdagent(&mut self) -> Vec<VirtioWrite> {
+        self.vdagent_connected = false;
+        self.vdagent_codec.reset();
+        self.vdagent_out.clear();
+        let mut writes = Vec::new();
+        while let Some(req) = self.pending_guest_reqs.pop_front() {
+            if !req.abandoned && self.streamers.contains_key(&req.conn_id) {
+                let msg =
+                    protocol::encode_clipboard_data(req.client_viewer_id, req.viewer_req_id, None, &[])
+                        .cast_no_fd();
+                writes.extend(self.enqueue_control_to(req.conn_id, msg));
+            }
+        }
+        self.pending_viewer_reqs.clear();
+        if matches!(self.clipboard_owner, ClipboardOwner::Guest { .. }) {
+            self.clipboard_owner = ClipboardOwner::None;
+            if let Some((c, v)) = self.primary_member() {
+                let msg = protocol::encode_clipboard_grab(v, 0).cast_no_fd();
+                writes.extend(self.enqueue_control_to(c, msg));
+            }
+        }
+        writes
+    }
+
+    fn pump_next_guest_clipboard_req(&mut self) {
+        if !self.vdagent_connected
+            || !self
+                .vdagent_codec
+                .negotiated_cap(VD_AGENT_CAP_CLIPBOARD_BY_DEMAND)
+        {
+            return;
+        }
+        if let Some(front) = self.pending_guest_reqs.front_mut()
+            && !front.sent_to_guest
+        {
+            front.sent_to_guest = true;
+            let data_type = front.format.vdagent_type();
+            self.queue_vdagent_msg(&VdagentMessage::ClipboardRequest {
+                selection: VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD,
+                data_type,
+            });
+        }
+    }
+
+    fn expire_clipboard_requests(&mut self, now_ns: u64) -> Vec<VirtioWrite> {
+        let mut writes = Vec::new();
+        let mut front_popped = false;
+        while let Some(front) = self.pending_guest_reqs.front() {
+            if now_ns < front.deadline_ns {
+                break;
+            }
+            let req = self.pending_guest_reqs.pop_front().unwrap();
+            front_popped = true;
+            if !req.abandoned && self.streamers.contains_key(&req.conn_id) {
+                let msg =
+                    protocol::encode_clipboard_data(req.client_viewer_id, req.viewer_req_id, None, &[])
+                        .cast_no_fd();
+                writes.extend(self.enqueue_control_to(req.conn_id, msg));
+            }
+        }
+        if front_popped {
+            self.pump_next_guest_clipboard_req();
+        }
+
+        let mut i = 0;
+        while i < self.pending_viewer_reqs.len() {
+            if now_ns >= self.pending_viewer_reqs[i].deadline_ns {
+                self.pending_viewer_reqs.remove(i);
+                self.queue_vdagent_msg(&VdagentMessage::ClipboardData {
+                    selection: VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD,
+                    data_type: VD_AGENT_CLIPBOARD_NONE,
+                    data: Vec::new(),
+                });
+            } else {
+                i += 1;
+            }
+        }
+        writes
+    }
+
+    fn on_primary_changed(&mut self, old_primary: Option<(u64, u64)>) -> Vec<VirtioWrite> {
+        let new_primary = self.primary_member();
+        if old_primary == new_primary {
+            return Vec::new();
+        }
+        let mut writes = Vec::new();
+
+        // Cancel any viewer->guest clipboard fetches belonging to non-primary viewers.
+        let mut idx = 0;
+        while idx < self.pending_guest_reqs.len() {
+            let req = self.pending_guest_reqs[idx];
+            if Some((req.conn_id, req.client_viewer_id)) != new_primary {
+                if !req.abandoned && self.streamers.contains_key(&req.conn_id) {
+                    let msg = protocol::encode_clipboard_data(
+                        req.client_viewer_id,
+                        req.viewer_req_id,
+                        None,
+                        &[],
+                    )
+                    .cast_no_fd();
+                    writes.extend(self.enqueue_control_to(req.conn_id, msg));
+                }
+                if req.sent_to_guest {
+                    // Keep placeholder until guest answers or times out so FIFO stays aligned.
+                    self.pending_guest_reqs[idx].abandoned = true;
+                    idx += 1;
+                } else {
+                    self.pending_guest_reqs.remove(idx);
+                }
+            } else {
+                idx += 1;
+            }
+        }
+        self.pump_next_guest_clipboard_req();
+
+        // Cancel any guest->viewer fetches waiting on the old primary.
+        while self.pending_viewer_reqs.pop_front().is_some() {
+            self.queue_vdagent_msg(&VdagentMessage::ClipboardData {
+                selection: VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD,
+                data_type: VD_AGENT_CLIPBOARD_NONE,
+                data: Vec::new(),
+            });
+        }
+
+        match self.clipboard_owner {
+            ClipboardOwner::Viewer {
+                conn_id,
+                client_viewer_id,
+                ..
+            } if Some((conn_id, client_viewer_id)) != new_primary => {
+                self.clipboard_owner = ClipboardOwner::None;
+                if self.vdagent_codec.peer_announced() {
+                    self.queue_vdagent_msg(&VdagentMessage::ClipboardRelease {
+                        selection: VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD,
+                    });
+                }
+            }
+            ClipboardOwner::Guest { formats } if formats != 0 => {
+                if let Some((old_c, old_v)) = old_primary
+                    && self.streamers.contains_key(&old_c)
+                {
+                    let msg = protocol::encode_clipboard_grab(old_v, 0).cast_no_fd();
+                    writes.extend(self.enqueue_control_to(old_c, msg));
+                }
+                if let Some((new_c, new_v)) = new_primary {
+                    let msg = protocol::encode_clipboard_grab(new_v, formats).cast_no_fd();
+                    writes.extend(self.enqueue_control_to(new_c, msg));
+                }
+            }
+            _ => {}
+        }
+
+        writes
+    }
+
+    fn handle_viewer_clipboard_grab(
+        &mut self,
+        conn_id: u64,
+        client_viewer_id: u64,
+        formats_mask: u8,
+    ) {
+        if !self.is_primary_member(conn_id, client_viewer_id) {
+            return;
+        }
+        let mask = formats_mask & ClipboardFormat::ALL_MASK;
+
+        // Supersede any stale guest->viewer requests from an earlier grab.
+        while self.pending_viewer_reqs.pop_front().is_some() {
+            self.queue_vdagent_msg(&VdagentMessage::ClipboardData {
+                selection: VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD,
+                data_type: VD_AGENT_CLIPBOARD_NONE,
+                data: Vec::new(),
+            });
+        }
+
+        if mask == 0 {
+            if matches!(
+                self.clipboard_owner,
+                ClipboardOwner::Viewer {
+                    conn_id: c,
+                    client_viewer_id: v,
+                    ..
+                } if (c, v) == (conn_id, client_viewer_id)
+            ) {
+                self.clipboard_owner = ClipboardOwner::None;
+                if self.vdagent_codec.peer_announced() {
+                    self.queue_vdagent_msg(&VdagentMessage::ClipboardRelease {
+                        selection: VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD,
+                    });
+                }
+            }
+            return;
+        }
+
+        self.clipboard_owner = ClipboardOwner::Viewer {
+            conn_id,
+            client_viewer_id,
+            formats: mask,
+        };
+        if self.vdagent_codec.peer_announced()
+            && self
+                .vdagent_codec
+                .negotiated_cap(VD_AGENT_CAP_CLIPBOARD_BY_DEMAND)
+        {
+            let types: Vec<u32> = ClipboardFormat::formats_from_mask(mask)
+                .into_iter()
+                .map(ClipboardFormat::vdagent_type)
+                .collect();
+            self.queue_vdagent_msg(&VdagentMessage::ClipboardGrab {
+                selection: VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD,
+                types,
+            });
+        }
+    }
+
+    fn handle_viewer_clipboard_request(
+        &mut self,
+        conn_id: u64,
+        client_viewer_id: u64,
+        request_id: u32,
+        format: ClipboardFormat,
+        now_ns: u64,
+    ) -> Vec<VirtioWrite> {
+        let valid = self.is_primary_member(conn_id, client_viewer_id)
+            && self.vdagent_connected
+            && self
+                .vdagent_codec
+                .negotiated_cap(VD_AGENT_CAP_CLIPBOARD_BY_DEMAND)
+            && self.pending_guest_reqs.len() < MAX_PENDING_CLIPBOARD_REQS
+            && matches!(
+                self.clipboard_owner,
+                ClipboardOwner::Guest { formats } if (formats & format.bit()) != 0
+            );
+        if !valid {
+            let msg =
+                protocol::encode_clipboard_data(client_viewer_id, request_id, None, &[]).cast_no_fd();
+            return self.enqueue_control_to(conn_id, msg);
+        }
+        self.pending_guest_reqs.push_back(PendingGuestReq {
+            conn_id,
+            client_viewer_id,
+            viewer_req_id: request_id,
+            format,
+            deadline_ns: now_ns.saturating_add(CLIPBOARD_TIMEOUT_NS),
+            sent_to_guest: false,
+            abandoned: false,
+        });
+        self.pump_next_guest_clipboard_req();
+        Vec::new()
+    }
+
+    fn handle_viewer_clipboard_data(
+        &mut self,
+        conn_id: u64,
+        client_viewer_id: u64,
+        request_id: u32,
+        format: Option<ClipboardFormat>,
+        data: Vec<u8>,
+    ) {
+        let Some(pos) = self.pending_viewer_reqs.iter().position(|r| {
+            r.bridge_req_id == request_id
+                && r.conn_id == conn_id
+                && r.client_viewer_id == client_viewer_id
+        }) else {
+            return;
+        };
+        let req = self.pending_viewer_reqs.remove(pos).unwrap();
+        match format {
+            Some(fmt) if fmt == req.format && data.len() <= MAX_CLIPBOARD_PAYLOAD => {
+                let payload = if fmt == ClipboardFormat::Utf8Text {
+                    normalize_utf8_lf(&data)
+                } else {
+                    data
+                };
+                self.queue_vdagent_msg(&VdagentMessage::ClipboardData {
+                    selection: VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD,
+                    data_type: fmt.vdagent_type(),
+                    data: payload,
+                });
+            }
+            _ => {
+                self.queue_vdagent_msg(&VdagentMessage::ClipboardData {
+                    selection: VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD,
+                    data_type: VD_AGENT_CLIPBOARD_NONE,
+                    data: Vec::new(),
+                });
+            }
+        }
+    }
+
+    pub(crate) fn feed_vdagent_bytes(&mut self, chunk: &[u8], now_ns: u64) -> Vec<VirtioWrite> {
+        self.last_now_ns = now_ns;
+        let messages = match self.vdagent_codec.feed(chunk) {
+            Ok(msgs) => msgs,
+            Err(err) => {
+                eprintln!("vvv-bridge: malformed guest vdagent stream ({err}), resetting");
+                return self.disconnect_vdagent();
+            }
+        };
+        let mut writes = Vec::new();
+        for msg in messages {
+            match msg {
+                VdagentMessage::AnnounceCapabilities { request, .. } => {
+                    // Guest agent (re)started: fail stale pending guest fetches.
+                    while let Some(req) = self.pending_guest_reqs.pop_front() {
+                        if !req.abandoned && self.streamers.contains_key(&req.conn_id) {
+                            let m = protocol::encode_clipboard_data(
+                                req.client_viewer_id,
+                                req.viewer_req_id,
+                                None,
+                                &[],
+                            )
+                            .cast_no_fd();
+                            writes.extend(self.enqueue_control_to(req.conn_id, m));
+                        }
+                    }
+                    self.pending_viewer_reqs.clear();
+                    if request {
+                        let reply = self.vdagent_codec.encode_announce(VDP_CLIENT_PORT, false);
+                        self.queue_vdagent_bytes(&reply);
+                    }
+                    if self
+                        .vdagent_codec
+                        .negotiated_cap(vdagent::VD_AGENT_CAP_MAX_CLIPBOARD)
+                    {
+                        self.queue_vdagent_msg(&VdagentMessage::MaxClipboard {
+                            max: MAX_CLIPBOARD_PAYLOAD as i32,
+                        });
+                    }
+                    // Replay active primary viewer grab if a viewer currently holds the clipboard.
+                    if let ClipboardOwner::Viewer { formats, .. } = self.clipboard_owner
+                        && formats != 0
+                        && self
+                            .vdagent_codec
+                            .negotiated_cap(VD_AGENT_CAP_CLIPBOARD_BY_DEMAND)
+                    {
+                        let types: Vec<u32> = ClipboardFormat::formats_from_mask(formats)
+                            .into_iter()
+                            .map(ClipboardFormat::vdagent_type)
+                            .collect();
+                        self.queue_vdagent_msg(&VdagentMessage::ClipboardGrab {
+                            selection: VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD,
+                            types,
+                        });
+                    } else if matches!(self.clipboard_owner, ClipboardOwner::Guest { .. }) {
+                        // Previous guest agent owned clipboard before restarting; clear stale offer.
+                        self.clipboard_owner = ClipboardOwner::None;
+                        if let Some((c, v)) = self.primary_member() {
+                            let m = protocol::encode_clipboard_grab(v, 0).cast_no_fd();
+                            writes.extend(self.enqueue_control_to(c, m));
+                        }
+                    }
+                }
+                VdagentMessage::ClipboardGrab { selection, types } => {
+                    if selection != VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD {
+                        continue;
+                    }
+                    let mask = ClipboardFormat::mask_from_vdagent_types(&types);
+                    if mask == 0 {
+                        if matches!(self.clipboard_owner, ClipboardOwner::Guest { .. }) {
+                            self.clipboard_owner = ClipboardOwner::None;
+                            if let Some((c, v)) = self.primary_member() {
+                                let m = protocol::encode_clipboard_grab(v, 0).cast_no_fd();
+                                writes.extend(self.enqueue_control_to(c, m));
+                            }
+                        }
+                        continue;
+                    }
+                    self.clipboard_owner = ClipboardOwner::Guest { formats: mask };
+                    if let Some((c, v)) = self.primary_member() {
+                        let m = protocol::encode_clipboard_grab(v, mask).cast_no_fd();
+                        writes.extend(self.enqueue_control_to(c, m));
+                    }
+                }
+                VdagentMessage::ClipboardRelease { selection } => {
+                    if selection != VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD {
+                        continue;
+                    }
+                    if matches!(self.clipboard_owner, ClipboardOwner::Guest { .. }) {
+                        self.clipboard_owner = ClipboardOwner::None;
+                        if let Some((c, v)) = self.primary_member() {
+                            let m = protocol::encode_clipboard_grab(v, 0).cast_no_fd();
+                            writes.extend(self.enqueue_control_to(c, m));
+                        }
+                    }
+                }
+                VdagentMessage::ClipboardRequest {
+                    selection,
+                    data_type,
+                } => {
+                    if selection != VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD {
+                        self.queue_vdagent_msg(&VdagentMessage::ClipboardData {
+                            selection,
+                            data_type: VD_AGENT_CLIPBOARD_NONE,
+                            data: Vec::new(),
+                        });
+                        continue;
+                    }
+                    let Some(format) = ClipboardFormat::from_vdagent_type(data_type) else {
+                        self.queue_vdagent_msg(&VdagentMessage::ClipboardData {
+                            selection,
+                            data_type: VD_AGENT_CLIPBOARD_NONE,
+                            data: Vec::new(),
+                        });
+                        continue;
+                    };
+                    let target = match self.clipboard_owner {
+                        ClipboardOwner::Viewer {
+                            conn_id,
+                            client_viewer_id,
+                            formats,
+                        } if self.is_primary_member(conn_id, client_viewer_id)
+                            && (formats & format.bit()) != 0
+                            && self.pending_viewer_reqs.len() < MAX_PENDING_CLIPBOARD_REQS =>
+                        {
+                            Some((conn_id, client_viewer_id))
+                        }
+                        _ => None,
+                    };
+                    let Some((conn_id, client_viewer_id)) = target else {
+                        self.queue_vdagent_msg(&VdagentMessage::ClipboardData {
+                            selection,
+                            data_type: VD_AGENT_CLIPBOARD_NONE,
+                            data: Vec::new(),
+                        });
+                        continue;
+                    };
+                    self.next_clipboard_req_id = self.next_clipboard_req_id.wrapping_add(1).max(1);
+                    let req_id = self.next_clipboard_req_id;
+                    self.pending_viewer_reqs.push_back(PendingViewerReq {
+                        bridge_req_id: req_id,
+                        conn_id,
+                        client_viewer_id,
+                        format,
+                        deadline_ns: now_ns.saturating_add(CLIPBOARD_TIMEOUT_NS),
+                    });
+                    let m = protocol::encode_clipboard_request(client_viewer_id, req_id, format)
+                        .cast_no_fd();
+                    writes.extend(self.enqueue_control_to(conn_id, m));
+                }
+                VdagentMessage::ClipboardData {
+                    selection,
+                    data_type,
+                    data,
+                } => {
+                    if selection != VD_AGENT_CLIPBOARD_SELECTION_CLIPBOARD {
+                        continue;
+                    }
+                    let Some(req) = self.pending_guest_reqs.front().copied() else {
+                        continue;
+                    };
+                    if !req.sent_to_guest {
+                        continue;
+                    }
+                    self.pending_guest_reqs.pop_front();
+                    self.pump_next_guest_clipboard_req();
+                    if req.abandoned || !self.streamers.contains_key(&req.conn_id) {
+                        continue;
+                    }
+                    let fmt = ClipboardFormat::from_vdagent_type(data_type)
+                        .filter(|&f| f == req.format && data.len() <= MAX_CLIPBOARD_PAYLOAD);
+                    let payload = match fmt {
+                        Some(ClipboardFormat::Utf8Text) => normalize_utf8_lf(&data),
+                        Some(_) => data,
+                        None => Vec::new(),
+                    };
+                    let m = protocol::encode_clipboard_data(
+                        req.client_viewer_id,
+                        req.viewer_req_id,
+                        fmt,
+                        &payload,
+                    )
+                    .cast_no_fd();
+                    writes.extend(self.enqueue_control_to(req.conn_id, m));
+                }
+                VdagentMessage::ClientDisconnected => {
+                    while let Some(req) = self.pending_guest_reqs.pop_front() {
+                        if !req.abandoned && self.streamers.contains_key(&req.conn_id) {
+                            let m = protocol::encode_clipboard_data(
+                                req.client_viewer_id,
+                                req.viewer_req_id,
+                                None,
+                                &[],
+                            )
+                            .cast_no_fd();
+                            writes.extend(self.enqueue_control_to(req.conn_id, m));
+                        }
+                    }
+                    self.pending_viewer_reqs.clear();
+                    if matches!(self.clipboard_owner, ClipboardOwner::Guest { .. }) {
+                        self.clipboard_owner = ClipboardOwner::None;
+                        if let Some((c, v)) = self.primary_member() {
+                            let m = protocol::encode_clipboard_grab(v, 0).cast_no_fd();
+                            writes.extend(self.enqueue_control_to(c, m));
+                        }
+                    }
+                }
+                VdagentMessage::MaxClipboard { .. } | VdagentMessage::Unknown { .. } => {}
+            }
+        }
         writes
     }
 
@@ -877,6 +1483,43 @@ impl<F: Clone> BridgeCore<F> {
                         }
                         StreamerCommand::PointerPos { x, y } => {
                             self.update_pointer_pos(conn_id, x, y);
+                        }
+                        StreamerCommand::ClipboardGrab {
+                            client_viewer_id,
+                            formats_mask,
+                        } => {
+                            self.handle_viewer_clipboard_grab(
+                                conn_id,
+                                client_viewer_id,
+                                formats_mask,
+                            );
+                        }
+                        StreamerCommand::ClipboardRequest {
+                            client_viewer_id,
+                            request_id,
+                            format,
+                        } => {
+                            out.writes.extend(self.handle_viewer_clipboard_request(
+                                conn_id,
+                                client_viewer_id,
+                                request_id,
+                                format,
+                                now_ns,
+                            ));
+                        }
+                        StreamerCommand::ClipboardData {
+                            client_viewer_id,
+                            request_id,
+                            format,
+                            data,
+                        } => {
+                            self.handle_viewer_clipboard_data(
+                                conn_id,
+                                client_viewer_id,
+                                request_id,
+                                format,
+                                data,
+                            );
                         }
                     }
                 }

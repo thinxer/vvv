@@ -1,5 +1,8 @@
 //! Framed AF_UNIX stream protocol with SCM_RIGHTS FD passing between `vvv-bridge` and `vvv-remote`.
-use crate::Dmabuf;
+use crate::{
+    Dmabuf,
+    vdagent::{ClipboardFormat, MAX_CLIPBOARD_PAYLOAD},
+};
 use rustix::event::{PollFd, PollFlags, poll};
 use std::{
     io, mem,
@@ -32,6 +35,9 @@ pub const TAG_AUDIO_PCM: u8 = 10;
 pub const TAG_SEAT_STATE: u8 = 11;
 pub const SEAT_FLAG_PROMOTING: u8 = 1;
 pub const TAG_PRIMARY_POINTER: u8 = 12;
+pub const TAG_CLIPBOARD_GRAB: u8 = 13;
+pub const TAG_CLIPBOARD_REQUEST: u8 = 14;
+pub const TAG_CLIPBOARD_DATA: u8 = 15;
 pub const TAG_INPUT: u8 = 16;
 pub const TAG_RESIZE: u8 = 17;
 pub const TAG_SEAT_JOIN: u8 = 18;
@@ -39,6 +45,9 @@ pub const TAG_SEAT_LEAVE: u8 = 19;
 pub const TAG_SEAT_LAYOUT: u8 = 20;
 pub const TAG_SEAT_TAKE_CONTROL: u8 = 21;
 pub const TAG_POINTER_POS: u8 = 22;
+pub const TAG_VIEWER_CLIPBOARD_GRAB: u8 = 23;
+pub const TAG_VIEWER_CLIPBOARD_REQUEST: u8 = 24;
+pub const TAG_VIEWER_CLIPBOARD_DATA: u8 = 25;
 
 pub const MAX_SEAT_MEMBERS: usize = 64;
 pub const SEAT_MEMBER_WIRE_LEN: usize = 36;
@@ -362,6 +371,83 @@ pub fn encode_pointer_pos(x: i32, y: i32) -> OutMsg {
     msg
 }
 
+pub fn encode_clipboard_grab(target_viewer_id: u64, formats_mask: u8) -> OutMsg {
+    let mut msg = OutMsg::new(TAG_CLIPBOARD_GRAB, 0, 9, None);
+    msg.bytes.extend_from_slice(&target_viewer_id.to_le_bytes());
+    msg.bytes.push(formats_mask & ClipboardFormat::ALL_MASK);
+    msg
+}
+
+pub fn encode_clipboard_request(
+    target_viewer_id: u64,
+    request_id: u32,
+    format: ClipboardFormat,
+) -> OutMsg {
+    let mut msg = OutMsg::new(TAG_CLIPBOARD_REQUEST, 0, 13, None);
+    msg.bytes.extend_from_slice(&target_viewer_id.to_le_bytes());
+    msg.bytes.extend_from_slice(&request_id.to_le_bytes());
+    msg.bytes.push(format as u8);
+    msg
+}
+
+pub fn encode_clipboard_data(
+    target_viewer_id: u64,
+    request_id: u32,
+    format: Option<ClipboardFormat>,
+    data: &[u8],
+) -> OutMsg {
+    let (fmt_byte, payload_slice) = match format {
+        Some(f) => (f as u8, data),
+        None => (0u8, &[][..]),
+    };
+    let mut msg = OutMsg::new(TAG_CLIPBOARD_DATA, 0, 13 + payload_slice.len(), None);
+    msg.bytes.extend_from_slice(&target_viewer_id.to_le_bytes());
+    msg.bytes.extend_from_slice(&request_id.to_le_bytes());
+    msg.bytes.push(fmt_byte);
+    msg.bytes.extend_from_slice(payload_slice);
+    msg
+}
+
+pub fn encode_viewer_clipboard_grab(client_viewer_id: u64, formats_mask: u8) -> OutMsg {
+    let mut msg = OutMsg::new(TAG_VIEWER_CLIPBOARD_GRAB, 0, 9, None);
+    msg.bytes
+        .extend_from_slice(&client_viewer_id.to_le_bytes());
+    msg.bytes.push(formats_mask & ClipboardFormat::ALL_MASK);
+    msg
+}
+
+pub fn encode_viewer_clipboard_request(
+    client_viewer_id: u64,
+    request_id: u32,
+    format: ClipboardFormat,
+) -> OutMsg {
+    let mut msg = OutMsg::new(TAG_VIEWER_CLIPBOARD_REQUEST, 0, 13, None);
+    msg.bytes
+        .extend_from_slice(&client_viewer_id.to_le_bytes());
+    msg.bytes.extend_from_slice(&request_id.to_le_bytes());
+    msg.bytes.push(format as u8);
+    msg
+}
+
+pub fn encode_viewer_clipboard_data(
+    client_viewer_id: u64,
+    request_id: u32,
+    format: Option<ClipboardFormat>,
+    data: &[u8],
+) -> OutMsg {
+    let (fmt_byte, payload_slice) = match format {
+        Some(f) => (f as u8, data),
+        None => (0u8, &[][..]),
+    };
+    let mut msg = OutMsg::new(TAG_VIEWER_CLIPBOARD_DATA, 0, 13 + payload_slice.len(), None);
+    msg.bytes
+        .extend_from_slice(&client_viewer_id.to_le_bytes());
+    msg.bytes.extend_from_slice(&request_id.to_le_bytes());
+    msg.bytes.push(fmt_byte);
+    msg.bytes.extend_from_slice(payload_slice);
+    msg
+}
+
 pub fn decode_header(hdr: &[u8; HEADER_LEN]) -> io::Result<(u8, u8, usize)> {
     let tag = hdr[0];
     let flags = hdr[1];
@@ -411,6 +497,21 @@ pub enum StreamerCommand {
     PointerPos {
         x: i32,
         y: i32,
+    },
+    ClipboardGrab {
+        client_viewer_id: u64,
+        formats_mask: u8,
+    },
+    ClipboardRequest {
+        client_viewer_id: u64,
+        request_id: u32,
+        format: ClipboardFormat,
+    },
+    ClipboardData {
+        client_viewer_id: u64,
+        request_id: u32,
+        format: Option<ClipboardFormat>,
+        data: Vec<u8>,
     },
 }
 
@@ -594,6 +695,92 @@ pub fn decode_streamer_command(buf: &[u8]) -> DecodeFrame<StreamerCommand> {
                 value: StreamerCommand::PointerPos {
                     x: decode_i32(&p[0..4]),
                     y: decode_i32(&p[4..8]),
+                },
+                consumed: total,
+            }
+        }
+        TAG_VIEWER_CLIPBOARD_GRAB => {
+            if flags != 0 || len != 9 {
+                return DecodeFrame::Invalid(format!(
+                    "invalid ViewerClipboardGrab frame flags={flags} len={len}"
+                ));
+            }
+            let total = HEADER_LEN + len;
+            if buf.len() < total {
+                return DecodeFrame::Incomplete;
+            }
+            let p = &buf[HEADER_LEN..total];
+            DecodeFrame::Complete {
+                value: StreamerCommand::ClipboardGrab {
+                    client_viewer_id: decode_u64(&p[0..8]),
+                    formats_mask: p[8] & ClipboardFormat::ALL_MASK,
+                },
+                consumed: total,
+            }
+        }
+        TAG_VIEWER_CLIPBOARD_REQUEST => {
+            if flags != 0 || len != 13 {
+                return DecodeFrame::Invalid(format!(
+                    "invalid ViewerClipboardRequest frame flags={flags} len={len}"
+                ));
+            }
+            let total = HEADER_LEN + len;
+            if buf.len() < total {
+                return DecodeFrame::Incomplete;
+            }
+            let p = &buf[HEADER_LEN..total];
+            let Some(format) = ClipboardFormat::from_u8(p[12]) else {
+                return DecodeFrame::Invalid(format!(
+                    "unknown ViewerClipboardRequest format {}",
+                    p[12]
+                ));
+            };
+            DecodeFrame::Complete {
+                value: StreamerCommand::ClipboardRequest {
+                    client_viewer_id: decode_u64(&p[0..8]),
+                    request_id: decode_u32(&p[8..12]),
+                    format,
+                },
+                consumed: total,
+            }
+        }
+        TAG_VIEWER_CLIPBOARD_DATA => {
+            if flags != 0 || len < 13 || (len - 13) > MAX_CLIPBOARD_PAYLOAD {
+                return DecodeFrame::Invalid(format!(
+                    "invalid ViewerClipboardData frame flags={flags} len={len}"
+                ));
+            }
+            let Some(total) = HEADER_LEN.checked_add(len) else {
+                return DecodeFrame::Invalid("ViewerClipboardData length overflow".into());
+            };
+            if buf.len() < total {
+                return DecodeFrame::Incomplete;
+            }
+            let p = &buf[HEADER_LEN..total];
+            let format = match p[12] {
+                0 => {
+                    if len != 13 {
+                        return DecodeFrame::Invalid(
+                            "ViewerClipboardData NONE must have empty payload".into(),
+                        );
+                    }
+                    None
+                }
+                raw => match ClipboardFormat::from_u8(raw) {
+                    Some(f) => Some(f),
+                    None => {
+                        return DecodeFrame::Invalid(format!(
+                            "unknown ViewerClipboardData format {raw}"
+                        ));
+                    }
+                },
+            };
+            DecodeFrame::Complete {
+                value: StreamerCommand::ClipboardData {
+                    client_viewer_id: decode_u64(&p[0..8]),
+                    request_id: decode_u32(&p[8..12]),
+                    format,
+                    data: p[13..].to_vec(),
                 },
                 consumed: total,
             }
@@ -1030,5 +1217,55 @@ mod tests {
                 }
             );
         }
+
+        let grab = encode_viewer_clipboard_grab(42, ClipboardFormat::Utf8Text.bit());
+        assert_eq!(
+            decode_streamer_command(&grab.bytes),
+            DecodeFrame::Complete {
+                value: StreamerCommand::ClipboardGrab {
+                    client_viewer_id: 42,
+                    formats_mask: ClipboardFormat::Utf8Text.bit(),
+                },
+                consumed: HEADER_LEN + 9,
+            }
+        );
+        let req = encode_viewer_clipboard_request(42, 7, ClipboardFormat::ImagePng);
+        assert_eq!(
+            decode_streamer_command(&req.bytes),
+            DecodeFrame::Complete {
+                value: StreamerCommand::ClipboardRequest {
+                    client_viewer_id: 42,
+                    request_id: 7,
+                    format: ClipboardFormat::ImagePng,
+                },
+                consumed: HEADER_LEN + 13,
+            }
+        );
+        let data = encode_viewer_clipboard_data(42, 7, Some(ClipboardFormat::Utf8Text), b"hello");
+        assert_eq!(
+            decode_streamer_command(&data.bytes),
+            DecodeFrame::Complete {
+                value: StreamerCommand::ClipboardData {
+                    client_viewer_id: 42,
+                    request_id: 7,
+                    format: Some(ClipboardFormat::Utf8Text),
+                    data: b"hello".to_vec(),
+                },
+                consumed: HEADER_LEN + 18,
+            }
+        );
+        let nack = encode_viewer_clipboard_data(42, 7, None, b"ignored");
+        assert_eq!(
+            decode_streamer_command(&nack.bytes),
+            DecodeFrame::Complete {
+                value: StreamerCommand::ClipboardData {
+                    client_viewer_id: 42,
+                    request_id: 7,
+                    format: None,
+                    data: Vec::new(),
+                },
+                consumed: HEADER_LEN + 13,
+            }
+        );
     }
 }
