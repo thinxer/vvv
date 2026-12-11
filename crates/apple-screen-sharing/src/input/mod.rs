@@ -115,6 +115,7 @@ impl TouchReport {
     pub fn touching(&self) -> impl Iterator<Item = TouchContact> + '_ {
         self.slots
             .iter()
+            .take(usize::from(self.count))
             .copied()
             .filter(|c| c.touching && !c.resting)
     }

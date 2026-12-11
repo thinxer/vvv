@@ -103,6 +103,7 @@ pub enum InputDevice {
     Tablet = 1,
     Mouse = 2,
     Gamepad = 3,
+    Touch = 4,
 }
 
 impl InputDevice {
@@ -112,6 +113,7 @@ impl InputDevice {
             1 => Ok(Self::Tablet),
             2 => Ok(Self::Mouse),
             3 => Ok(Self::Gamepad),
+            4 => Ok(Self::Touch),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("unknown input device flag {flags}"),
@@ -1015,7 +1017,7 @@ mod tests {
             DecodeFrame::Invalid(_)
         ));
 
-        for dev in [InputDevice::Mouse, InputDevice::Gamepad] {
+        for dev in [InputDevice::Mouse, InputDevice::Gamepad, InputDevice::Touch] {
             let msg = encode_input(dev, &[2, 0, 0, 0, 5, 0, 0, 0]);
             assert_eq!(
                 decode_streamer_command(&msg.bytes),

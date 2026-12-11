@@ -10,10 +10,15 @@ pub const REL_X: u16 = 0;
 
 pub const ABS_X: u16 = 0;
 pub const ABS_Y: u16 = 1;
+pub const ABS_MT_SLOT: u16 = 0x2f;
+pub const ABS_MT_POSITION_X: u16 = 0x35;
+pub const ABS_MT_POSITION_Y: u16 = 0x36;
+pub const ABS_MT_TRACKING_ID: u16 = 0x39;
 
 pub const KEY_POWER: u16 = 116;
 
 pub const BTN_SOUTH: u16 = 304;
+pub const BTN_TOUCH: u16 = 0x14a;
 
 /// One 8-byte little-endian `virtio_input_event` (`type`, `code`, `value`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

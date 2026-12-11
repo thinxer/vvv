@@ -523,6 +523,11 @@ pub async fn run_supervisor(
         .arg(format!(
             "mouse[path={}]",
             session_dir.join("mouse-rel.sock").display()
+        ))
+        .arg("--input")
+        .arg(format!(
+            "multi-touch[path={},width=65535,height=65535]",
+            session_dir.join("touch.sock").display()
         ));
     if spec.gamepad {
         crosvm_std.arg("--input").arg(format!(

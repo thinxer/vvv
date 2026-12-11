@@ -15,5 +15,8 @@ pub use session::{Viewer, ViewerSeat, Views};
 pub use virtio_input::VirtioInput;
 pub use vvv_bridge_proto::{
     InputDevice, VirtioInputEvent,
-    input::{ABS_X, ABS_Y},
+    input::{
+        ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_SLOT, ABS_MT_TRACKING_ID, ABS_X, ABS_Y,
+        BTN_TOUCH,
+    },
 };

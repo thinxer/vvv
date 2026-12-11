@@ -77,6 +77,7 @@ struct BridgeState {
     mouse_stream: Option<VirtioStream>,
     mouse_rel_stream: Option<VirtioStream>,
     gamepad_stream: Option<VirtioStream>,
+    touch_stream: Option<VirtioStream>,
     keyboard_stream: Option<VirtioStream>,
     streamer_streams: BTreeMap<u64, UnixStream>,
 }
@@ -88,6 +89,7 @@ impl BridgeState {
             mouse_stream: None,
             mouse_rel_stream: None,
             gamepad_stream: None,
+            touch_stream: None,
             keyboard_stream: None,
             streamer_streams: BTreeMap::new(),
         }
@@ -105,6 +107,7 @@ impl BridgeState {
                 InputDevice::Tablet => &mut self.mouse_stream,
                 InputDevice::Mouse => &mut self.mouse_rel_stream,
                 InputDevice::Gamepad => &mut self.gamepad_stream,
+                InputDevice::Touch => &mut self.touch_stream,
             };
             write_virtio(slot, &w.bytes);
         }
@@ -115,6 +118,7 @@ impl BridgeState {
             &mut self.mouse_stream,
             &mut self.mouse_rel_stream,
             &mut self.gamepad_stream,
+            &mut self.touch_stream,
             &mut self.keyboard_stream,
         ] {
             if let Some(conn) = slot
@@ -466,6 +470,7 @@ pub fn run_with_options(
     let mouse_path = dir.join("mouse.sock");
     let mouse_rel_path = dir.join("mouse-rel.sock");
     let gamepad_path = dir.join("gamepad.sock");
+    let touch_path = dir.join("touch.sock");
     let keyboard_path = dir.join("keyboard.sock");
     let streamer_path = dir.join("streamer.sock");
     let _cleanup = SocketCleanup(vec![
@@ -475,6 +480,7 @@ pub fn run_with_options(
         mouse_path.clone(),
         mouse_rel_path.clone(),
         gamepad_path.clone(),
+        touch_path.clone(),
         keyboard_path.clone(),
         streamer_path.clone(),
     ]);
@@ -498,6 +504,7 @@ pub fn run_with_options(
     let mouse_listener = bind_unix(&mouse_path)?;
     let mouse_rel_listener = bind_unix(&mouse_rel_path)?;
     let gamepad_listener = bind_unix(&gamepad_path)?;
+    let touch_listener = bind_unix(&touch_path)?;
     let keyboard_listener = bind_unix(&keyboard_path)?;
     // Bind streamer.sock last so startup probes and `--ready-fd` see all sockets ready.
     let streamer_listener = bind_unix(&streamer_path)?;
@@ -542,12 +549,14 @@ pub fn run_with_options(
             fds.push(PollFd::new(&mouse_listener, PollFlags::IN));
             fds.push(PollFd::new(&mouse_rel_listener, PollFlags::IN));
             fds.push(PollFd::new(&gamepad_listener, PollFlags::IN));
+            fds.push(PollFd::new(&touch_listener, PollFlags::IN));
             fds.push(PollFd::new(&keyboard_listener, PollFlags::IN));
             fds.push(PollFd::new(&streamer_listener, PollFlags::IN));
             for slot in [
                 &st.mouse_stream,
                 &st.mouse_rel_stream,
                 &st.gamepad_stream,
+                &st.touch_stream,
                 &st.keyboard_stream,
             ] {
                 if let Some(conn) = slot
@@ -595,6 +604,7 @@ pub fn run_with_options(
             accept_latest(&mouse_listener, &mut st.mouse_stream)?;
             accept_latest(&mouse_rel_listener, &mut st.mouse_rel_stream)?;
             accept_latest(&gamepad_listener, &mut st.gamepad_stream)?;
+            accept_latest(&touch_listener, &mut st.touch_stream)?;
             accept_latest(&keyboard_listener, &mut st.keyboard_stream)?;
             st.flush_virtio();
             st.expire_seat_promotion();
@@ -1280,6 +1290,49 @@ mod tests {
             &buf[0..8],
             &VirtioInputEvent::key(vvv_bridge_proto::input::BTN_SOUTH, false).to_le_bytes()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn routes_touch_and_releases_active_mt_slots_on_disconnect() -> io::Result<()> {
+        use vvv_bridge_proto::input::{
+            ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_SLOT, ABS_MT_TRACKING_ID, BTN_TOUCH,
+        };
+        let mut st = BridgeState::new();
+        let (touch_tx, mut touch_rx) = UnixStream::pair()?;
+        touch_rx.set_nonblocking(true)?;
+        st.touch_stream = Some(VirtioStream::new(touch_tx));
+
+        let (tx, _rx) = UnixStream::pair()?;
+        let c1 = st.connect_streamer(tx)?;
+
+        let touch_pkt = encode_report(&[
+            VirtioInputEvent::abs(ABS_MT_SLOT, 0),
+            VirtioInputEvent::abs(ABS_MT_TRACKING_ID, 0),
+            VirtioInputEvent::abs(ABS_MT_POSITION_X, 1000),
+            VirtioInputEvent::abs(ABS_MT_POSITION_Y, 2000),
+            VirtioInputEvent::abs(ABS_MT_SLOT, 2),
+            VirtioInputEvent::abs(ABS_MT_TRACKING_ID, 2),
+            VirtioInputEvent::abs(ABS_MT_POSITION_X, 3000),
+            VirtioInputEvent::abs(ABS_MT_POSITION_Y, 4000),
+            VirtioInputEvent::key(BTN_TOUCH, true),
+        ]);
+        st.forward_input(c1, InputDevice::Touch, &touch_pkt);
+
+        let mut buf = [0u8; 256];
+        let n = touch_rx.read(&mut buf)?;
+        assert_eq!(&buf[..n], touch_pkt.as_slice());
+
+        st.disconnect_streamer(c1);
+        let n_rel = touch_rx.read(&mut buf)?;
+        let expected_release = encode_report(&[
+            VirtioInputEvent::abs(ABS_MT_SLOT, 0),
+            VirtioInputEvent::abs(ABS_MT_TRACKING_ID, -1),
+            VirtioInputEvent::abs(ABS_MT_SLOT, 2),
+            VirtioInputEvent::abs(ABS_MT_TRACKING_ID, -1),
+            VirtioInputEvent::key(BTN_TOUCH, false),
+        ]);
+        assert_eq!(&buf[..n_rel], expected_release.as_slice());
         Ok(())
     }
 

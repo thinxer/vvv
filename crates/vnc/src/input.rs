@@ -1,13 +1,16 @@
 use anyhow::Result;
 use apple_screen_sharing::input::{
     Gesture, InputSink, ScrollEvent, TouchReport,
-    evdev::{BTN_EXTRA, BTN_LEFT, BTN_SIDE, KEY_0, KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_RIGHTSHIFT},
+    evdev::{BTN_EXTRA, BTN_SIDE, KEY_0, KEY_LEFTCTRL, KEY_LEFTSHIFT, KEY_RIGHTSHIFT},
     keyboard::{KbAction, KeyboardEngine, MOD_SHIFT},
     pointer::{Axis, PointerEngine, PtrAction},
 };
 use std::sync::Arc;
 use std::time::Instant;
-use vvv_bridge_client::{ABS_X, ABS_Y, InputSender, Screen, VirtioInput, VirtioInputEvent};
+use vvv_bridge_client::{
+    ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_SLOT, ABS_MT_TRACKING_ID, ABS_X, ABS_Y,
+    BTN_TOUCH, InputSender, Screen, VirtioInput, VirtioInputEvent,
+};
 
 #[derive(Default)]
 struct ShiftBridge {
@@ -114,13 +117,125 @@ fn send_pointer_actions(
 }
 
 const MAGNIFY_STEP: f64 = 0.08;
-const TOUCH_SCROLL_DIVISOR: f32 = 40.0;
+const MT_SLOTS: usize = 11;
 
 #[derive(Default)]
 struct GestureState {
     magnify_accum: f64,
-    touch_down: bool,
-    two_finger_centroid: Option<(f32, f32)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ActiveTouch {
+    contact_id: u8,
+    x: u16,
+    y: u16,
+}
+
+#[derive(Default)]
+struct TouchState {
+    slots: [Option<ActiveTouch>; MT_SLOTS],
+    primary_slot: Option<usize>,
+    last_st_pos: Option<(u16, u16)>,
+    btn_touch: bool,
+    next_tracking_id: i32,
+}
+
+impl TouchState {
+    fn update(&mut self, report: &TouchReport) -> Vec<VirtioInputEvent> {
+        let mut active = Vec::with_capacity(5);
+        for c in report.touching() {
+            if !active.iter().any(|existing: &apple_screen_sharing::input::TouchContact| existing.id == c.id) {
+                active.push(c);
+            }
+        }
+        let mut events = Vec::new();
+
+        for (s, entry) in self.slots.iter_mut().enumerate() {
+            if let Some(cur) = *entry
+                && !active.iter().any(|c| c.id == cur.contact_id)
+            {
+                *entry = None;
+                events.push(VirtioInputEvent::abs(ABS_MT_SLOT, s as i32));
+                events.push(VirtioInputEvent::abs(ABS_MT_TRACKING_ID, -1));
+            }
+        }
+
+        for c in active {
+            if let Some(s) = self
+                .slots
+                .iter()
+                .position(|e| e.is_some_and(|cur| cur.contact_id == c.id))
+            {
+                let cur = self.slots[s].as_mut().unwrap();
+                if (cur.x, cur.y) != (c.x, c.y) {
+                    cur.x = c.x;
+                    cur.y = c.y;
+                    events.push(VirtioInputEvent::abs(ABS_MT_SLOT, s as i32));
+                    events.push(VirtioInputEvent::abs(ABS_MT_POSITION_X, i32::from(c.x)));
+                    events.push(VirtioInputEvent::abs(ABS_MT_POSITION_Y, i32::from(c.y)));
+                }
+            } else {
+                let preferred = usize::from(c.id);
+                let slot = if preferred < MT_SLOTS && self.slots[preferred].is_none() {
+                    Some(preferred)
+                } else {
+                    self.slots.iter().position(Option::is_none)
+                };
+                if let Some(s) = slot {
+                    let tid = self.next_tracking_id;
+                    self.next_tracking_id = (tid + 1) % (MT_SLOTS as i32);
+                    self.slots[s] = Some(ActiveTouch {
+                        contact_id: c.id,
+                        x: c.x,
+                        y: c.y,
+                    });
+                    events.push(VirtioInputEvent::abs(ABS_MT_SLOT, s as i32));
+                    events.push(VirtioInputEvent::abs(ABS_MT_TRACKING_ID, tid));
+                    events.push(VirtioInputEvent::abs(ABS_MT_POSITION_X, i32::from(c.x)));
+                    events.push(VirtioInputEvent::abs(ABS_MT_POSITION_Y, i32::from(c.y)));
+                }
+            }
+        }
+
+        if self.primary_slot.is_none_or(|p| self.slots[p].is_none()) {
+            self.primary_slot = self.slots.iter().position(Option::is_some);
+        }
+        let now_touching = self.primary_slot.is_some();
+        if now_touching != self.btn_touch {
+            self.btn_touch = now_touching;
+            events.push(VirtioInputEvent::key(BTN_TOUCH, now_touching));
+        }
+        if let Some(p) = self.primary_slot
+            && let Some(cur) = self.slots[p]
+            && self.last_st_pos != Some((cur.x, cur.y))
+        {
+            self.last_st_pos = Some((cur.x, cur.y));
+            events.push(VirtioInputEvent::abs(ABS_X, i32::from(cur.x)));
+            events.push(VirtioInputEvent::abs(ABS_Y, i32::from(cur.y)));
+        }
+        if !now_touching {
+            self.last_st_pos = None;
+        }
+
+        events
+    }
+
+    fn release_all(&mut self) -> Vec<VirtioInputEvent> {
+        let mut events = Vec::new();
+        for (s, entry) in self.slots.iter_mut().enumerate() {
+            if entry.take().is_some() {
+                events.push(VirtioInputEvent::abs(ABS_MT_SLOT, s as i32));
+                events.push(VirtioInputEvent::abs(ABS_MT_TRACKING_ID, -1));
+            }
+        }
+        if self.btn_touch {
+            self.btn_touch = false;
+            events.push(VirtioInputEvent::key(BTN_TOUCH, false));
+        }
+        self.primary_slot = None;
+        self.last_st_pos = None;
+        events
+    }
 }
 
 pub struct GuestInput {
@@ -132,7 +247,9 @@ pub struct GuestInput {
     pointer: PointerEngine,
     wheel: vvv_desktop::wheel::Wheel,
     tablet: Arc<VirtioInput>,
+    touch: Arc<VirtioInput>,
     gesture: GestureState,
+    touch_state: TouchState,
 }
 
 impl GuestInput {
@@ -141,6 +258,7 @@ impl GuestInput {
         bridge: InputSender,
         keys: Arc<VirtioInput>,
         tablet: Arc<VirtioInput>,
+        touch: Arc<VirtioInput>,
         w: u32,
         h: u32,
     ) -> Self {
@@ -149,6 +267,7 @@ impl GuestInput {
             bridge,
             keys,
             tablet,
+            touch,
             keyboard: KeyboardEngine::new(Default::default()),
             shift: ShiftBridge::default(),
             pointer: PointerEngine::new(
@@ -161,6 +280,7 @@ impl GuestInput {
             ),
             wheel: Default::default(),
             gesture: GestureState::default(),
+            touch_state: TouchState::default(),
         }
     }
 
@@ -278,60 +398,19 @@ impl InputSink for GuestInput {
 
     fn touch(&mut self, report: &TouchReport) -> Result<()> {
         *self.screen.last_input.lock().unwrap() = Some(Instant::now());
-        let active: Vec<_> = report.touching().collect();
-        match active.len() {
-            0 => {
-                self.gesture.two_finger_centroid = None;
-                if self.gesture.touch_down {
-                    self.gesture.touch_down = false;
-                    self.tablet
-                        .report_events(&[VirtioInputEvent::key(BTN_LEFT as u16, false)])?;
-                }
-                Ok(())
-            }
-            1 => {
-                self.gesture.two_finger_centroid = None;
-                let c = active[0];
-                let abs_x = i32::from(c.x >> 1);
-                let abs_y = i32::from(c.y >> 1);
-                let mut events = vec![
-                    VirtioInputEvent::abs(ABS_X, abs_x),
-                    VirtioInputEvent::abs(ABS_Y, abs_y),
-                ];
-                if !self.gesture.touch_down {
-                    self.gesture.touch_down = true;
-                    events.push(VirtioInputEvent::key(BTN_LEFT as u16, true));
-                }
-                self.tablet.report_events(&events)
-            }
-            _ => {
-                if self.gesture.touch_down {
-                    self.gesture.touch_down = false;
-                    self.tablet
-                        .report_events(&[VirtioInputEvent::key(BTN_LEFT as u16, false)])?;
-                }
-                let cx = (f32::from(active[0].x) + f32::from(active[1].x)) * 0.5;
-                let cy = (f32::from(active[0].y) + f32::from(active[1].y)) * 0.5;
-                let prev = self.gesture.two_finger_centroid.replace((cx, cy));
-                if let Some((px, py)) = prev {
-                    let dx = ((cx - px) / TOUCH_SCROLL_DIVISOR).round() as i32;
-                    let dy = ((cy - py) / TOUCH_SCROLL_DIVISOR).round() as i32;
-                    self.emit_wheel(dx, dy)?;
-                }
-                Ok(())
-            }
+        let events = self.touch_state.update(report);
+        if events.is_empty() {
+            return Ok(());
         }
+        self.touch.report_events(&events)
     }
 
     fn release_all(&mut self) -> Result<()> {
         self.wheel = Default::default();
         self.gesture.magnify_accum = 0.0;
-        self.gesture.two_finger_centroid = None;
-        if self.gesture.touch_down {
-            self.gesture.touch_down = false;
-            let _ = self
-                .tablet
-                .report_events(&[VirtioInputEvent::key(BTN_LEFT as u16, false)]);
+        let touch_release = self.touch_state.release_all();
+        if !touch_release.is_empty() {
+            let _ = self.touch.report_events(&touch_release);
         }
         let actions = self.keyboard.release_all();
         self.shift.apply(actions, |c, d| self.keys.key(c, d))?;
@@ -435,5 +514,92 @@ mod tests {
         assert_eq!(&report[8..16], &[2, 0, 12, 0, 248, 255, 255, 255]);
         assert_eq!(&report[16..], &[0; 8]);
         Ok(())
+    }
+
+    fn make_report(contacts: &[(u8, bool, u16, u16)]) -> TouchReport {
+        let mut slots = [apple_screen_sharing::input::TouchContact::default(); 5];
+        for (i, &(id, touching, x, y)) in contacts.iter().enumerate() {
+            slots[i] = apple_screen_sharing::input::TouchContact {
+                id,
+                resting: false,
+                touching,
+                in_range: touching,
+                x,
+                y,
+            };
+        }
+        TouchReport {
+            display: 1,
+            count: contacts.len() as u8,
+            max_contacts: 5,
+            slots,
+        }
+    }
+
+    #[test]
+    fn multitouch_protocol_b_tracks_packed_contacts_and_lifts() {
+        let mut st = TouchState::default();
+
+        // Finger 0 and Finger 1 touch down.
+        let ev1 = st.update(&make_report(&[
+            (0, true, 1000, 2000),
+            (1, true, 3000, 4000),
+        ]));
+        assert_eq!(
+            ev1,
+            vec![
+                VirtioInputEvent::abs(ABS_MT_SLOT, 0),
+                VirtioInputEvent::abs(ABS_MT_TRACKING_ID, 0),
+                VirtioInputEvent::abs(ABS_MT_POSITION_X, 1000),
+                VirtioInputEvent::abs(ABS_MT_POSITION_Y, 2000),
+                VirtioInputEvent::abs(ABS_MT_SLOT, 1),
+                VirtioInputEvent::abs(ABS_MT_TRACKING_ID, 1),
+                VirtioInputEvent::abs(ABS_MT_POSITION_X, 3000),
+                VirtioInputEvent::abs(ABS_MT_POSITION_Y, 4000),
+                VirtioInputEvent::key(BTN_TOUCH, true),
+                VirtioInputEvent::abs(ABS_X, 1000),
+                VirtioInputEvent::abs(ABS_Y, 2000),
+            ]
+        );
+
+        // Finger 0 lifts while Finger 1 stays down (and moves on the next packed report).
+        let ev2 = st.update(&make_report(&[
+            (0, false, 1000, 2000),
+            (1, true, 3000, 4000),
+        ]));
+        assert_eq!(
+            ev2,
+            vec![
+                VirtioInputEvent::abs(ABS_MT_SLOT, 0),
+                VirtioInputEvent::abs(ABS_MT_TRACKING_ID, -1),
+                VirtioInputEvent::abs(ABS_X, 3000),
+                VirtioInputEvent::abs(ABS_Y, 4000),
+            ]
+        );
+
+        // Next report packs Finger 1 into array index 0; slot 1 must update without reopening slot 0.
+        let ev3 = st.update(&make_report(&[(1, true, 3500, 4500)]));
+        assert_eq!(
+            ev3,
+            vec![
+                VirtioInputEvent::abs(ABS_MT_SLOT, 1),
+                VirtioInputEvent::abs(ABS_MT_POSITION_X, 3500),
+                VirtioInputEvent::abs(ABS_MT_POSITION_Y, 4500),
+                VirtioInputEvent::abs(ABS_X, 3500),
+                VirtioInputEvent::abs(ABS_Y, 4500),
+            ]
+        );
+
+        // Release all lifts slot 1 and clears BTN_TOUCH.
+        let rel = st.release_all();
+        assert_eq!(
+            rel,
+            vec![
+                VirtioInputEvent::abs(ABS_MT_SLOT, 1),
+                VirtioInputEvent::abs(ABS_MT_TRACKING_ID, -1),
+                VirtioInputEvent::key(BTN_TOUCH, false),
+            ]
+        );
+        assert!(st.release_all().is_empty());
     }
 }

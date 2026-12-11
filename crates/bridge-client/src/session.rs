@@ -417,7 +417,7 @@ impl Viewer {
         state.members[member_idx].suppressed &= state.members[member_idx].held;
 
         if eff_idx != 0 {
-            if pressed & 1 != 0 && vvv_desktop::take_control::hit(position.0, position.1) {
+            if pressed & 0x09 != 0 && vvv_desktop::take_control::hit(position.0, position.1) {
                 let prev_local_primary = state.local_primary_id();
                 let release = prev_local_primary.and_then(|old_id| {
                     let old = state.members.iter_mut().find(|m| m.id == old_id)?;

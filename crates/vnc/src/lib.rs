@@ -62,6 +62,7 @@ pub fn auth(args: &VncConfig) -> Result<AuthConfig> {
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn configure(
     args: &VncConfig,
     auth_cfg: AuthConfig,
@@ -70,6 +71,7 @@ fn configure(
     display: Arc<GuestDisplay>,
     keyboard: Arc<VirtioInput>,
     tablet: Arc<VirtioInput>,
+    touch: Arc<VirtioInput>,
     seat: Arc<ViewerSeat>,
 ) -> Result<Config> {
     let (w, h) = screen.size_or_configured();
@@ -112,12 +114,14 @@ fn configure(
     let input_bridge = bridge;
     let input_keyboard = keyboard;
     let input_tablet = tablet;
+    let input_touch = touch;
     cfg.input = Some(Arc::new(move |w, h| {
         Ok(Box::new(input::GuestInput::new(
             input_screen.clone(),
             input_bridge.clone(),
             input_keyboard.clone(),
             input_tablet.clone(),
+            input_touch.clone(),
             w,
             h,
         )))
@@ -135,6 +139,7 @@ pub async fn serve(
     let screen = Arc::new(Screen::default());
     let input = InputSender::new();
     let tablet = Arc::new(VirtioInput::new(input.clone(), InputDevice::Tablet));
+    let touch = Arc::new(VirtioInput::new(input.clone(), InputDevice::Touch));
     let keyboard = Arc::new(VirtioInput::new(input.clone(), InputDevice::Keyboard));
     let seat = Arc::new(ViewerSeat::default());
     start_view_updates(&screen, &seat)?;
@@ -154,6 +159,7 @@ pub async fn serve(
         display,
         keyboard,
         tablet,
+        touch,
         seat,
     )?;
     let (w, h) = screen.size_or_configured();

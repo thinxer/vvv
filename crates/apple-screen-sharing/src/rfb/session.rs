@@ -308,6 +308,8 @@ struct InputStats {
     keys: u64,
     pointer: u64,
     scroll: u64,
+    touch: u64,
+    gesture: u64,
     encrypted: u64,
     enc_keys: u64,
     msg16_mouse: u64,
@@ -630,6 +632,7 @@ impl Session {
                         self.apply_encrypted_event("EventMessage2/V2", flags, block, true, meta);
                     }
                     Ok(Event2::Gesture(ev)) => {
+                        self.input_stats.gesture += 1;
                         input_result("gesture", self.input.gesture(&ev));
                     }
                     Ok(other) => debug!(?other, "EventMessage2 dropped"),
@@ -640,7 +643,10 @@ impl Session {
                 display: display_id,
                 report,
             } => match TouchReport::parse(display_id, &report) {
-                Some(touch) => input_result("touch", self.input.touch(&touch)),
+                Some(touch) => {
+                    self.input_stats.touch += 1;
+                    input_result("touch", self.input.touch(&touch));
+                }
                 None => debug!(
                     display_id,
                     len = report.len(),
@@ -1554,11 +1560,13 @@ impl Session {
         if now.saturating_duration_since(since) < Duration::from_secs(5) {
             return;
         }
-        if st.keys + st.pointer + st.scroll + st.encrypted > 0 {
+        if st.keys + st.pointer + st.scroll + st.touch + st.gesture + st.encrypted > 0 {
             info!(
                 keys = st.keys,
                 pointer = st.pointer,
                 scroll = st.scroll,
+                touch = st.touch,
+                gesture = st.gesture,
                 encrypted = st.encrypted,
                 enc_keys = st.enc_keys,
                 msg16_mouse = st.msg16_mouse,

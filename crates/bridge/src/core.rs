@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use vvv_bridge_proto::{
     Dmabuf, SeatLayoutWire, SeatMemberWire, SeatProtocol, VirtioInputEvent,
-    input::{EV_KEY, encode_report, iter_events},
+    input::{ABS_MT_SLOT, ABS_MT_TRACKING_ID, EV_ABS, EV_KEY, encode_report, iter_events},
     protocol::{
         self, DecodeFrame, InputDevice, OutMsg, StreamerCommand, decode_streamer_command,
     },
@@ -103,6 +103,9 @@ pub(crate) struct StreamerCore<F> {
     pressed_buttons: BTreeSet<u16>,
     pressed_mouse_buttons: BTreeSet<u16>,
     pressed_gamepad_buttons: BTreeSet<u16>,
+    pressed_touch_buttons: BTreeSet<u16>,
+    active_touch_slots: BTreeSet<u16>,
+    current_touch_slot: u16,
 }
 
 impl<F> Default for StreamerCore<F> {
@@ -119,6 +122,9 @@ impl<F> Default for StreamerCore<F> {
             pressed_buttons: BTreeSet::new(),
             pressed_mouse_buttons: BTreeSet::new(),
             pressed_gamepad_buttons: BTreeSet::new(),
+            pressed_touch_buttons: BTreeSet::new(),
+            active_touch_slots: BTreeSet::new(),
+            current_touch_slot: 0,
         }
     }
 }
@@ -144,6 +150,21 @@ impl<F> StreamerCore<F> {
             if let Some(pkt) = build_release_packet(held) {
                 writes.push(VirtioWrite { device, bytes: pkt });
             }
+        }
+        if !self.active_touch_slots.is_empty() || !self.pressed_touch_buttons.is_empty() {
+            let mut events = Vec::new();
+            for slot in std::mem::take(&mut self.active_touch_slots) {
+                events.push(VirtioInputEvent::abs(ABS_MT_SLOT, i32::from(slot)));
+                events.push(VirtioInputEvent::abs(ABS_MT_TRACKING_ID, -1));
+            }
+            for code in std::mem::take(&mut self.pressed_touch_buttons) {
+                events.push(VirtioInputEvent::key(code, false));
+            }
+            self.current_touch_slot = 0;
+            writes.push(VirtioWrite {
+                device: InputDevice::Touch,
+                bytes: encode_report(&events),
+            });
         }
         writes
     }
@@ -607,18 +628,44 @@ impl<F: Clone> BridgeCore<F> {
             return None;
         }
         let conn = self.streamers.get_mut(&conn_id)?;
-        let held = match device {
-            InputDevice::Keyboard => &mut conn.pressed_keys,
-            InputDevice::Tablet => &mut conn.pressed_buttons,
-            InputDevice::Mouse => &mut conn.pressed_mouse_buttons,
-            InputDevice::Gamepad => &mut conn.pressed_gamepad_buttons,
-        };
-        for ev in iter_events(payload) {
-            if ev.kind == EV_KEY {
-                if ev.value != 0 {
-                    held.insert(ev.code);
-                } else {
-                    held.remove(&ev.code);
+        if device == InputDevice::Touch {
+            for ev in iter_events(payload) {
+                if ev.kind == EV_ABS {
+                    if ev.code == ABS_MT_SLOT
+                        && let Ok(slot) = u16::try_from(ev.value)
+                        && slot <= 10
+                    {
+                        conn.current_touch_slot = slot;
+                    } else if ev.code == ABS_MT_TRACKING_ID {
+                        if ev.value >= 0 {
+                            conn.active_touch_slots.insert(conn.current_touch_slot);
+                        } else {
+                            conn.active_touch_slots.remove(&conn.current_touch_slot);
+                        }
+                    }
+                } else if ev.kind == EV_KEY {
+                    if ev.value != 0 {
+                        conn.pressed_touch_buttons.insert(ev.code);
+                    } else {
+                        conn.pressed_touch_buttons.remove(&ev.code);
+                    }
+                }
+            }
+        } else {
+            let held = match device {
+                InputDevice::Keyboard => &mut conn.pressed_keys,
+                InputDevice::Tablet => &mut conn.pressed_buttons,
+                InputDevice::Mouse => &mut conn.pressed_mouse_buttons,
+                InputDevice::Gamepad => &mut conn.pressed_gamepad_buttons,
+                InputDevice::Touch => unreachable!(),
+            };
+            for ev in iter_events(payload) {
+                if ev.kind == EV_KEY {
+                    if ev.value != 0 {
+                        held.insert(ev.code);
+                    } else {
+                        held.remove(&ev.code);
+                    }
                 }
             }
         }

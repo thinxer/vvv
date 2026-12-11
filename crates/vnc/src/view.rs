@@ -4,7 +4,7 @@ use apple_screen_sharing::{
     capture::Frame as AppleFrame,
     display::apple::DisplayRequest,
     encode::Rect as AppleRect,
-    input::{InputSink, ScrollEvent},
+    input::{Gesture, InputSink, ScrollEvent, TouchReport},
     rfb::{AppliedDisplay, Config, DisplayControl, SessionId},
     server::ExternalScreen,
 };
@@ -107,13 +107,18 @@ pub fn configure_apple_seat(
             },
         ));
         state.set_viewer(session, Arc::downgrade(&viewer));
-        Ok(Box::new(AppleInput { viewer, sink }))
+        Ok(Box::new(AppleInput {
+            viewer,
+            sink,
+            extent: (w, h),
+        }))
     }));
 }
 
 struct AppleInput {
     viewer: Arc<Viewer>,
     sink: Arc<Mutex<Box<dyn InputSink>>>,
+    extent: (u32, u32),
 }
 
 impl InputSink for AppleInput {
@@ -144,7 +149,38 @@ impl InputSink for AppleInput {
             .unwrap_or(Ok(()))
     }
 
+    fn gesture(&mut self, ev: &Gesture) -> Result<()> {
+        self.viewer
+            .input(|| self.sink.lock().unwrap().gesture(ev))
+            .unwrap_or(Ok(()))
+    }
+
+    fn touch(&mut self, report: &TouchReport) -> Result<()> {
+        let first = report.touching().next();
+        let down = if first.is_some() { 8 } else { 0 };
+        let (x, y) = match first {
+            Some(c) => {
+                let scale = |v: u16, ext: u32| {
+                    ((u64::from(v) * u64::from(ext.saturating_sub(1))) / 65535) as i32
+                };
+                (scale(c.x, self.extent.0), scale(c.y, self.extent.1))
+            }
+            None => (0, 0),
+        };
+        let send = || {
+            self.viewer
+                .pointer(8, down, (x, y), || self.sink.lock().unwrap().touch(report))
+                .unwrap_or(Ok(()))
+        };
+        if down != 0 && cuda_scanout::overlay::Stamp::hit(x, y) {
+            tokio::task::block_in_place(send)
+        } else {
+            send()
+        }
+    }
+
     fn set_extent(&mut self, w: u32, h: u32) {
+        self.extent = (w, h);
         self.sink.lock().unwrap().set_extent(w, h);
     }
 
@@ -427,6 +463,140 @@ mod tests {
         state.remove(2);
         assert!(!v1.observing());
         assert_eq!(view1.size(), (1280, 720));
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn apple_input_forwards_touch_and_gesture_and_supports_touch_takeover() -> Result<()> {
+        use apple_screen_sharing::input::TouchContact;
+
+        #[derive(Default)]
+        struct RecordingState {
+            touches: Vec<TouchReport>,
+            gestures: Vec<Gesture>,
+            releases: usize,
+        }
+
+        struct RecordingSink(Arc<Mutex<RecordingState>>);
+
+        impl InputSink for RecordingSink {
+            fn key(&mut self, _: bool, _: u32, _: Option<u16>) -> Result<()> {
+                Ok(())
+            }
+            fn pointer(&mut self, _: i32, _: i32, _: u8) -> Result<()> {
+                Ok(())
+            }
+            fn scroll(&mut self, _: &ScrollEvent) -> Result<()> {
+                Ok(())
+            }
+            fn gesture(&mut self, ev: &Gesture) -> Result<()> {
+                self.0.lock().unwrap().gestures.push(*ev);
+                Ok(())
+            }
+            fn touch(&mut self, report: &TouchReport) -> Result<()> {
+                self.0.lock().unwrap().touches.push(*report);
+                Ok(())
+            }
+            fn set_extent(&mut self, _: u32, _: u32) {}
+            fn release_all(&mut self) -> Result<()> {
+                self.0.lock().unwrap().releases += 1;
+                Ok(())
+            }
+        }
+
+        fn single_touch(x: u16, y: u16) -> TouchReport {
+            let mut slots = [TouchContact::default(); 5];
+            slots[0] = TouchContact {
+                id: 0,
+                resting: false,
+                touching: true,
+                in_range: true,
+                x,
+                y,
+            };
+            TouchReport {
+                display: 0,
+                count: 1,
+                max_contacts: 5,
+                slots,
+            }
+        }
+
+        let seat = Arc::new(ViewerSeat::default());
+        let rec1 = Arc::new(Mutex::new(RecordingState::default()));
+        let rec2 = Arc::new(Mutex::new(RecordingState::default()));
+        let sink1: Arc<Mutex<Box<dyn InputSink>>> =
+            Arc::new(Mutex::new(Box::new(RecordingSink(rec1.clone()))));
+        let sink2: Arc<Mutex<Box<dyn InputSink>>> =
+            Arc::new(Mutex::new(Box::new(RecordingSink(rec2.clone()))));
+
+        let reset1 = sink1.clone();
+        let v1 = Arc::new(seat.join(
+            "Apple",
+            move || {
+                reset1.lock().unwrap().release_all().unwrap();
+            },
+            |_| {},
+        ));
+        let reset2 = sink2.clone();
+        let v2 = Arc::new(seat.join(
+            "Apple",
+            move || {
+                reset2.lock().unwrap().release_all().unwrap();
+            },
+            |_| {},
+        ));
+
+        let mut input1 = AppleInput {
+            viewer: v1.clone(),
+            sink: sink1,
+            extent: (1000, 1000),
+        };
+        let mut input2 = AppleInput {
+            viewer: v2.clone(),
+            sink: sink2,
+            extent: (1000, 1000),
+        };
+
+        // Primary session forwards both touch and gesture events.
+        let center_touch = single_touch(32768, 32768);
+        let zoom = Gesture::SmartZoom { x: 100, y: 100 };
+        input1.touch(&center_touch)?;
+        input1.gesture(&zoom)?;
+        assert_eq!(rec1.lock().unwrap().touches.len(), 1);
+        assert_eq!(rec1.lock().unwrap().gestures, vec![zoom]);
+
+        let lift = TouchReport {
+            display: 0,
+            count: 0,
+            max_contacts: 5,
+            slots: [TouchContact::default(); 5],
+        };
+
+        // Observer touches outside the Take Control stamp and gestures are ignored.
+        input2.touch(&center_touch)?;
+        input2.touch(&lift)?;
+        input2.gesture(&zoom)?;
+        assert!(v2.observing());
+        assert!(rec2.lock().unwrap().touches.is_empty());
+        assert!(rec2.lock().unwrap().gestures.is_empty());
+
+        // Observer tapping inside the Take Control stamp (scaled to ~(20, 20)) promotes v2.
+        let stamp_touch = single_touch(1315, 1315);
+        input2.touch(&stamp_touch)?;
+        assert!(!v2.observing());
+        assert!(v1.observing());
+        assert_eq!(rec1.lock().unwrap().releases, 1);
+        // The takeover tap itself is consumed by the badge, not leaked into the guest.
+        assert!(rec2.lock().unwrap().touches.is_empty());
+
+        // The lift of the takeover tap is also suppressed; subsequent touches and gestures forward.
+        input2.touch(&lift)?;
+        assert!(rec2.lock().unwrap().touches.is_empty());
+        input2.touch(&center_touch)?;
+        input2.gesture(&zoom)?;
+        assert_eq!(rec2.lock().unwrap().touches, vec![center_touch]);
+        assert_eq!(rec2.lock().unwrap().gestures, vec![zoom]);
         Ok(())
     }
 }
