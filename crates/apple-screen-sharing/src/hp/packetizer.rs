@@ -179,6 +179,45 @@ impl Packetizer {
         self.frame = self.frame.wrapping_add(1);
     }
 
+    /// Packetizes a whole [`crate::encode::EncodedFrame`]'s tiles in tile-index order,
+    /// propagating IRAP refresh headers and single-tile LTR refresh extension flags.
+    pub fn packetize_tiles(
+        &mut self,
+        tiles: &[crate::encode::EncodedTile],
+        rtp_ts: u32,
+        mut emit: impl FnMut(Vec<u8>),
+    ) {
+        let cap: usize = self.cfg.tiles.into();
+        let mut slots: Vec<Option<(Vec<&[u8]>, bool)>> = vec![None; cap];
+        for tile in tiles {
+            let idx = usize::from(tile.index);
+            if let Some(slot) = slots.get_mut(idx) {
+                *slot = Some((split_annexb(&tile.data), tile.ltr_refresh));
+            }
+        }
+        let last = slots.iter().rposition(Option::is_some);
+        let refresh = slots
+            .iter()
+            .flatten()
+            .flat_map(|(nals, _)| nals.iter())
+            .any(|n| is_irap(n));
+        for (i, slot) in slots.into_iter().enumerate() {
+            let Some((nals, ltr_refresh)) = slot else {
+                continue;
+            };
+            self.emit_tile(
+                i,
+                nals,
+                rtp_ts,
+                refresh,
+                ltr_refresh,
+                Some(i) == last,
+                &mut emit,
+            );
+        }
+        self.frame = self.frame.wrapping_add(1);
+    }
+
     /// Packetizes one strip without advancing the capture frame until its final strip.
     pub fn packetize_strip(
         &mut self,

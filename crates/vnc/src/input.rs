@@ -6,7 +6,6 @@ use apple_screen_sharing::input::{
     pointer::{Axis, PointerEngine, PtrAction},
 };
 use std::sync::Arc;
-use std::time::Instant;
 use vvv_bridge_client::{
     ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_SLOT, ABS_MT_TRACKING_ID, ABS_X, ABS_Y,
     BTN_TOUCH, InputSender, Screen, VirtioInput, VirtioInputEvent,
@@ -308,13 +307,11 @@ impl GuestInput {
 
 impl InputSink for GuestInput {
     fn key(&mut self, down: bool, sym: u32, code: Option<u16>) -> Result<()> {
-        *self.screen.last_input.lock().unwrap() = Some(Instant::now());
         let actions = self.keyboard.key(down, sym, code);
         self.shift.apply(actions, |c, d| self.keys.key(c, d))
     }
 
     fn pointer(&mut self, x: i32, y: i32, buttons: u8) -> Result<()> {
-        *self.screen.last_input.lock().unwrap() = Some(Instant::now());
         self.screen.set_pointer_local((x, y), &self.bridge);
         send_pointer_actions(
             &self.tablet,
@@ -324,7 +321,6 @@ impl InputSink for GuestInput {
     }
 
     fn scroll(&mut self, event: &ScrollEvent) -> Result<()> {
-        *self.screen.last_input.lock().unwrap() = Some(Instant::now());
         send_pointer_actions(&self.tablet, &mut self.wheel, self.pointer.scroll(event))
     }
 
@@ -333,7 +329,6 @@ impl InputSink for GuestInput {
     }
 
     fn gesture(&mut self, ev: &Gesture) -> Result<()> {
-        *self.screen.last_input.lock().unwrap() = Some(Instant::now());
         match *ev {
             Gesture::GestureScroll {
                 dx, dy, natural, ..
@@ -397,7 +392,6 @@ impl InputSink for GuestInput {
     }
 
     fn touch(&mut self, report: &TouchReport) -> Result<()> {
-        *self.screen.last_input.lock().unwrap() = Some(Instant::now());
         let events = self.touch_state.update(report);
         if events.is_empty() {
             return Ok(());

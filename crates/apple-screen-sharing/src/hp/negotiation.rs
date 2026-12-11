@@ -474,7 +474,7 @@ pub(crate) fn answer_with_hdr(
             });
             blob.screen = Some(VideoSettings {
                 rtp_ssrc: params.ssrc,
-                allow_rtcp_fb: false,
+                allow_rtcp_fb: s.allow_rtcp_fb,
                 payloads: vec![VideoPayload {
                     rules: rules.to_vec(),
                     ..hevc.clone()

@@ -6,7 +6,6 @@ use std::{
     net::{Ipv4Addr, SocketAddr, SocketAddrV4},
     path::PathBuf,
     sync::{Arc, Mutex},
-    time::Instant,
 };
 use vvv_bridge_client::{
     Capture, DesktopOutput, GuestDisplay, InputDevice as BridgeInputDevice, InputSender, Screen,
@@ -141,9 +140,6 @@ pub async fn serve(
                 }
             }
             event => {
-                if !matches!(event, RdpEvent::Reset) {
-                    *desktop.last_input.lock().unwrap() = Some(Instant::now());
-                }
                 let mut input = input.lock().unwrap();
                 let (w, h) = desktop.size_or_configured();
                 input.size = (w.into(), h.into());

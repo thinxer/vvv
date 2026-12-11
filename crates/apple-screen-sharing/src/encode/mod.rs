@@ -89,19 +89,10 @@ pub struct EncodeTimings {
     pub encode: std::time::Duration,
 }
 
-/// Position of an incrementally delivered strip within one captured frame.
-#[derive(Clone, Copy, Debug)]
-pub struct StripPart {
-    pub first: bool,
-    pub last: bool,
-    pub refresh: bool,
-}
-
 /// One captured frame's output. Tiles whose content didn't change are absent from `tiles`
 /// unless a keyframe was requested.
 #[derive(Clone, Debug)]
 pub struct EncodedFrame {
-    pub strip: Option<StripPart>,
     pub seq: u64,
     pub changed_tiles: [bool; TILE_COUNT],
     pub tiles: Vec<EncodedTile>,
@@ -137,21 +128,17 @@ pub trait VideoEncoder {
     fn coded_frames(&self) -> u64 {
         0
     }
-    /// Whether `submit` would start right away instead of waiting for the encoder.
-    fn can_submit(&mut self) -> bool {
-        true
-    }
     /// Whether to submit again even without a new capture (resubmit the last frame): a
     /// keyframe request is pending, or the stream is due a heartbeat picture.
     fn wants_frame(&self) -> bool;
-    /// Streams coded frames (or ordered strips) to `tx` as they finish.
+    /// Sends coded frames to `tx` as they finish.
     fn set_stream_output(&mut self, tx: std::sync::mpsc::Sender<anyhow::Result<EncodedFrame>>);
 }
 
 pub type Encoder<B> = Box<dyn VideoEncoder<Frame = crate::capture::Frame<B>> + Send>;
 
-/// Opens one encoder for a negotiated HP frame layout. Implementations may emit strips
-/// incrementally through VideoEncoder::set_stream_output.
+/// Opens one encoder for a negotiated HP frame layout. Implementations deliver coded frames
+/// through VideoEncoder::set_stream_output.
 pub trait EncoderFactory<B>: Send + Sync {
     fn open_with_config(
         &self,

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
 use super::convert::{Coeffs, Planes, bgrx_to_yuv};
 use super::{
-    Chroma, EncodeTimings, EncodedFrame, EncodedTile, EncoderConfig, Primaries, StripPart,
-    TileLayout, Transfer, VideoEncoder,
+    Chroma, EncodeTimings, EncodedFrame, EncodedTile, EncoderConfig, Primaries, TileLayout,
+    Transfer, VideoEncoder,
 };
 use crate::video::ScanoutBuffer;
 use anyhow::{Result, bail, ensure};
-use apple_screen_sharing::{capture::Frame, hp::packetizer};
+use apple_screen_sharing::capture::Frame;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -43,9 +43,9 @@ struct LtrState {
     acked: Option<u8>,
     in_flight: Option<u8>,
     refresh_pending: bool,
-    /// Set once an LTR refresh frame is emitted; cleared on the next confirmed LTR ACK.
-    /// A second SLI while this is set escalates to a full IDR keyframe.
-    awaiting_recovery: bool,
+    /// Consecutive LTR refresh frames emitted without a confirming DonAck yet.
+    /// Allows one retry from the still-valid `acked` slot before escalating a 3rd SLI to IDR.
+    unconfirmed_refreshes: u8,
     frames_since_mark: u32,
 }
 
@@ -61,7 +61,7 @@ impl LtrState {
         self.acked = None;
         self.in_flight = None;
         self.refresh_pending = false;
-        self.awaiting_recovery = false;
+        self.unconfirmed_refreshes = 0;
         self.frames_since_mark = 0;
     }
 
@@ -79,7 +79,7 @@ impl LtrState {
             return;
         }
         self.acked = Some(slot);
-        self.awaiting_recovery = false;
+        self.unconfirmed_refreshes = 0;
         if self.in_flight == Some(slot) {
             self.in_flight = None;
         }
@@ -87,7 +87,7 @@ impl LtrState {
 
     /// Returns `true` if an LTR refresh can be scheduled, or `false` if the caller must fall back to IDR.
     fn request_refresh(&mut self) -> bool {
-        if self.enabled && self.acked.is_some() && !self.awaiting_recovery {
+        if self.enabled && self.acked.is_some() && self.unconfirmed_refreshes < 2 {
             self.refresh_pending = true;
             true
         } else {
@@ -103,10 +103,10 @@ impl LtrState {
             self.refresh_pending = false;
             if let Some(use_slot) = self.acked {
                 // Always mark the other slot on a refresh frame so its DonAck confirms recovery,
-                // even if an earlier periodic mark in `in_flight` was lost on the wire.
+                // leaving `use_slot` untouched so one lost refresh can retry before IDR escalation.
                 let next = 1 - use_slot;
                 self.in_flight = Some(next);
-                self.awaiting_recovery = true;
+                self.unconfirmed_refreshes = self.unconfirmed_refreshes.saturating_add(1);
                 self.frames_since_mark = 0;
                 return (Some(next), Some(use_slot));
             }
@@ -302,9 +302,7 @@ impl NvencEncoder {
                 )?;
             }
         }
-        let stream = self.output.as_ref().filter(|_| gpu);
-        let mut refresh = false;
-        for (i, pic) in pics.iter().enumerate() {
+        for pic in pics {
             let data = if gpu {
                 self.handle.finish(pic.tile)?
             } else if let Some(rgb) = &pq {
@@ -324,38 +322,18 @@ impl NvencEncoder {
                     pic,
                 )?
             };
-            let tile = EncodedTile {
+            meta.tiles.push(EncodedTile {
                 index: pic.tile as u8,
                 keyframe: pic.kind != PicKind::Inter,
                 ltr_refresh: pic.ltr_use_slot.is_some(),
                 ltr_mark_slot: pic.ltr_mark_slot,
                 data,
-            };
-            if let Some(tx) = stream {
-                if i == 0 {
-                    refresh = packetizer::split_annexb(&tile.data)
-                        .into_iter()
-                        .any(packetizer::is_irap);
-                }
-                let mut part = meta.clone();
-                part.strip = Some(StripPart {
-                    first: i == 0,
-                    last: i + 1 == pics.len(),
-                    refresh,
-                });
-                part.tiles.push(tile);
-                part.timings.encode = start.elapsed();
-                tx.send(Ok(part))
-                    .map_err(|_| anyhow::anyhow!("HP sender stopped"))?;
-            } else {
-                meta.tiles.push(tile);
-            }
+            });
         }
         meta.timings.encode = start.elapsed();
-        if stream.is_none()
-            && let Some(tx) = &self.output
-        {
-            let _ = tx.send(Ok(meta));
+        if let Some(tx) = &self.output {
+            tx.send(Ok(meta))
+                .map_err(|_| anyhow::anyhow!("HP sender stopped"))?;
         }
         Ok(())
     }
@@ -383,7 +361,7 @@ impl VideoEncoder for NvencEncoder {
             tracing::debug!(
                 enabled = self.ltr.enabled,
                 acked = ?self.ltr.acked,
-                awaiting = self.ltr.awaiting_recovery,
+                unconfirmed = self.ltr.unconfirmed_refreshes,
                 "escalating refresh to NVENC IDR"
             );
             self.request_keyframe(None);
@@ -429,7 +407,6 @@ impl VideoEncoder for NvencEncoder {
             return Ok(());
         }
         let meta = EncodedFrame {
-            strip: None,
             seq,
             changed_tiles,
             tiles: Vec::new(),
@@ -498,7 +475,9 @@ mod tests {
         assert!(ltr.request_refresh());
         assert_eq!(ltr.plan_inter(), (Some(1), Some(0)));
 
-        // A second SLI while recovery is still unconfirmed escalates to IDR.
+        // One lost LTR refresh retries compactly from intact slot 0; a 3rd unacked SLI escalates to IDR.
+        assert!(ltr.request_refresh());
+        assert_eq!(ltr.plan_inter(), (Some(1), Some(0)));
         assert!(!ltr.request_refresh());
 
         // Once slot 1 is ACKed, recovery is confirmed and the next SLI uses slot 1 and marks slot 0.

@@ -44,7 +44,6 @@ pub struct Screen {
     pub(crate) display_changed: Condvar,
     latest: Mutex<Option<Scanout>>,
     changed: Condvar,
-    pub last_input: Mutex<Option<Instant>>,
     pub audio: vvv_desktop::AudioHub,
 }
 
@@ -65,7 +64,6 @@ impl Default for Screen {
             display_changed: Condvar::new(),
             latest: Mutex::new(None),
             changed: Condvar::new(),
-            last_input: Mutex::new(None),
             audio: vvv_desktop::AudioHub::new(),
         }
     }
@@ -210,10 +208,6 @@ impl Screen {
 
     pub fn frame_updates(&self) -> tokio::sync::watch::Receiver<u64> {
         self.frame_seq.subscribe()
-    }
-
-    pub fn last_input_elapsed(&self) -> Option<Duration> {
-        self.last_input.lock().unwrap().map(|t| t.elapsed())
     }
 
     pub fn size(&self) -> (u16, u16) {

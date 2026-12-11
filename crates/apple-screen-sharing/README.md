@@ -5,7 +5,7 @@ This directory contains the parts of WayShare used by vvv for Apple Screen Shari
 - `rfb/` implements the session and control wire protocol, authentication negotiation, standard framebuffer updates, and cursor messages.
 - `hp/` implements High Performance media negotiation, packetization, SRTP and RTCP.
 - `server/` and `server.rs` connect protocol sessions to the host-provided display and the media pipeline.
-- `encode/` defines the HEVC strip layout, encoded outputs and encoder factory interface. The host implements `FrameBuffer`, `ExternalScreen` and `EncoderFactory` for its own buffer type. The server and encoder share an owned reference to each frame. A streaming encoder may send each strip as it finishes through `VideoEncoder::set_stream_output`.
+- `encode/` defines the HEVC strip layout, encoded outputs and encoder factory interface. The host implements `FrameBuffer`, `ExternalScreen` and `EncoderFactory` for its own buffer type. The server and encoder share an owned reference to each frame, and coded frames are delivered through `VideoEncoder::set_stream_output`.
 
 All module paths above are relative to `src/`. Run `cargo test --locked -p apple-screen-sharing` from the workspace. Protocol fixtures are under `tests/fixtures`.
 

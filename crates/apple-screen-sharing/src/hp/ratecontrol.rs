@@ -78,6 +78,14 @@ impl RateConfig {
         }
     }
 
+    /// Scale the minimum bitrate floor proportionally to display resolution (~0.4 bps/pixel,
+    /// capped at 3 Mbps) so high-DPI Retina desktops never collapse into 1 Mbps CBR blur.
+    pub fn with_pixels(mut self, pixels: u64) -> Self {
+        let floor = ((pixels * 2) / 5).clamp(u64::from(self.min_bps), 3_000_000) as u32;
+        self.min_bps = floor.min(self.start_bps).min(self.max_bps);
+        self
+    }
+
     /// Apply an optional bitrate ceiling without lifting the floor above it.
     pub fn with_cap(mut self, cap_bps: Option<u64>) -> Self {
         if let Some(bps) = cap_bps {
@@ -95,9 +103,11 @@ const QUEUE_LOW: f64 = 0.020;
 const DECREASE_FACTOR: f64 = 0.85;
 const BWE_HEADROOM: f64 = 0.9;
 const RAMP_PER_SEC: f64 = 0.08;
-const SLOW_START_RAMP_PER_SEC: f64 = 0.35;
+const FAST_RAMP_PER_SEC: f64 = 0.35;
 /// Conservative initial bitrate for a cold `MODE_VIDEO` session before link capacity is proven.
 pub const COLD_START_BPS: u32 = 8_000_000;
+/// Maximum unprobed target bitrate an idle desktop may ramp to without sustained wire traffic.
+pub const IDLE_RAMP_CAP_BPS: u32 = 8_000_000;
 /// Minimum resumed target across in-session renegotiations unless `cfg.max_bps` is lower.
 pub const RESUME_FLOOR_BPS: u32 = 2_500_000;
 const MIN_DECREASE_GAP: Duration = Duration::from_millis(300);
@@ -116,6 +126,10 @@ const RR_LOSS_HIGH: u8 = 5;
 const ACK_SAMPLE_GAP: Duration = Duration::from_millis(50);
 const ACK_MIN_SAMPLES: usize = 4;
 const FALLBACK_RAMP_HOLD: Duration = Duration::from_secs(1);
+/// Hold upward probing longer after actual packet loss (SLI/RR) so policed relays settle cleanly.
+const LOSS_RAMP_HOLD: Duration = Duration::from_millis(2500);
+/// Suppress aggressive 35%/s fast-ramp after packet loss proves RCTL BWE overestimates a policer.
+const LOSS_FAST_RAMP_COOLDOWN: Duration = Duration::from_secs(15);
 /// Smaller target changes are not reported, so the encoder is not reconfigured constantly.
 const REPORT_STEP: f64 = 0.05;
 
@@ -124,10 +138,11 @@ pub struct RateController {
     target: f64,
     reported: f64,
     seen_rctl: bool,
-    slow_start: bool,
     fallback_max: f64,
+    tx_bps: Option<f64>,
     last_feedback: Option<Duration>,
     last_decrease: Option<Duration>,
+    last_loss_cut: Option<Duration>,
     last_fallback_ramp: Option<Duration>,
     firs: VecDeque<Duration>,
     slis: VecDeque<Duration>,
@@ -141,40 +156,36 @@ pub struct RateController {
 impl RateController {
     pub fn new(cfg: RateConfig) -> Self {
         let start = f64::from(cfg.start_bps.clamp(cfg.min_bps, cfg.max_bps));
-        Self::build(cfg, start, start, false)
+        Self::build(cfg, start, start)
     }
 
-    /// Creates a session rate controller: cold sessions slow-start conservatively at up to
-    /// [`COLD_START_BPS`] and probe quickly once clean feedback arrives, while renegotiated
-    /// streams within the same session resume at their last converged target (floored at
-    /// [`RESUME_FLOOR_BPS`]) instead of resetting to 20 Mbps.
+    /// Creates a session rate controller: cold sessions start conservatively at up to
+    /// [`COLD_START_BPS`] and ramp quickly whenever proven headroom exceeds 2x target, while
+    /// renegotiated streams within the same session resume at their last converged target
+    /// (floored at [`RESUME_FLOOR_BPS`]).
     pub fn new_session(cfg: RateConfig, remembered_bps: Option<u32>) -> Self {
         let fallback_max = f64::from(cfg.start_bps.clamp(cfg.min_bps, cfg.max_bps));
-        let (initial, slow_start) = match remembered_bps {
-            Some(prev) => (
-                prev.max(RESUME_FLOOR_BPS).clamp(cfg.min_bps, cfg.max_bps),
-                false,
-            ),
-            None => (
-                cfg.start_bps
-                    .min(COLD_START_BPS)
-                    .clamp(cfg.min_bps, cfg.max_bps),
-                true,
-            ),
+        let initial = match remembered_bps {
+            Some(prev) => prev.max(RESUME_FLOOR_BPS).clamp(cfg.min_bps, cfg.max_bps),
+            None => cfg
+                .start_bps
+                .min(COLD_START_BPS)
+                .clamp(cfg.min_bps, cfg.max_bps),
         };
-        Self::build(cfg, f64::from(initial), fallback_max, slow_start)
+        Self::build(cfg, f64::from(initial), fallback_max)
     }
 
-    fn build(cfg: RateConfig, start: f64, fallback_max: f64, slow_start: bool) -> Self {
+    fn build(cfg: RateConfig, start: f64, fallback_max: f64) -> Self {
         RateController {
             cfg,
             target: start,
             reported: start,
             seen_rctl: false,
-            slow_start,
             fallback_max,
+            tx_bps: None,
             last_feedback: None,
             last_decrease: None,
+            last_loss_cut: None,
             last_fallback_ramp: None,
             firs: VecDeque::new(),
             slis: VecDeque::new(),
@@ -188,6 +199,17 @@ impl RateController {
 
     pub fn target_bps(&self) -> u32 {
         self.reported as u32
+    }
+
+    /// Feeds measured wire transmit bitrate so an idle desktop cannot inflate `target_bps`
+    /// to 54 Mbps without proving the network path carries sustained traffic.
+    pub fn on_tx_rate(&mut self, sent_bps: u32) {
+        let sample = f64::from(sent_bps);
+        self.tx_bps = Some(match self.tx_bps {
+            Some(prev) if sample >= prev => sample,
+            Some(prev) => prev * 0.5 + sample * 0.5,
+            None => sample,
+        });
     }
 
     /// Feeds an RTCP SR/RR round-trip time sample in milliseconds so loss backoff and SLI
@@ -230,7 +252,13 @@ impl RateController {
                 let fb = RateFeedback::parse(data)?;
                 self.on_feedback(&fb, now);
             }
-            RtcpEvent::KeyframeRequest { .. } => self.on_keyframe_request(now),
+            RtcpEvent::KeyframeRequest { .. } => {
+                // Under RCTL, congestion is measured directly via BWE/OWRD/RR/SLI; FIR is purely
+                // decoder reference recovery and must not falsely slash bitrate on clean links.
+                if !self.seen_rctl {
+                    self.on_keyframe_request(now);
+                }
+            }
             RtcpEvent::SliceLoss { .. } => {
                 if self.seen_rctl {
                     self.on_sli_rctl(now);
@@ -338,7 +366,20 @@ impl RateController {
         );
     }
 
+    fn ramp_ceiling(&self, ceiling: f64) -> f64 {
+        self.tx_bps.map_or(ceiling, |tx| {
+            (tx * 2.0).max(f64::from(IDLE_RAMP_CAP_BPS)).min(ceiling)
+        })
+    }
+
     fn adjust(&mut self, ceiling: f64, has_bwe: bool, queueing: f64, dt: f64, now: Duration) {
+        while self
+            .slis
+            .front()
+            .is_some_and(|&t| now.saturating_sub(t) > SLI_BURST_WINDOW)
+        {
+            self.slis.pop_front();
+        }
         let gap = self.min_decrease_gap();
         if queueing > QUEUE_HIGH || ceiling < self.target {
             if self
@@ -348,18 +389,26 @@ impl RateController {
                 self.decrease_to((self.target * DECREASE_FACTOR).min(ceiling), now);
             }
         } else if queueing < QUEUE_LOW
+            && self.slis.is_empty()
             && self
                 .last_decrease
                 .is_none_or(|t| now.saturating_sub(t) >= FALLBACK_RAMP_HOLD)
+            && self
+                .last_loss_cut
+                .is_none_or(|t| now.saturating_sub(t) >= LOSS_RAMP_HOLD)
         {
-            let ramp = if self.slow_start && has_bwe {
-                SLOW_START_RAMP_PER_SEC
-            } else {
-                RAMP_PER_SEC
-            };
-            self.target = (self.target * (1.0 + ramp * dt))
-                .min(ceiling)
-                .max(self.target);
+            let ramp_cap = self.ramp_ceiling(ceiling);
+            if self.target < ramp_cap {
+                let recent_loss = self
+                    .last_loss_cut
+                    .is_some_and(|t| now.saturating_sub(t) < LOSS_FAST_RAMP_COOLDOWN);
+                let ramp = if has_bwe && !recent_loss && self.target < ceiling * 0.5 {
+                    FAST_RAMP_PER_SEC
+                } else {
+                    RAMP_PER_SEC
+                };
+                self.target = (self.target * (1.0 + ramp * dt)).min(ramp_cap);
+            }
         }
         self.clamp();
     }
@@ -414,13 +463,18 @@ impl RateController {
         }
         self.slis.push_back(now);
         if self.slis.len() >= SLI_BURST {
-            self.slis.clear();
+            // Keep the newest SLI in the window so ongoing 1/sec loss continues stepping down
+            // instead of ignoring every odd SLI and ramping upward into a policed relay.
+            while self.slis.len() >= SLI_BURST {
+                self.slis.pop_front();
+            }
             let gap = self.min_decrease_gap();
             if self
                 .last_decrease
                 .is_none_or(|t| now.saturating_sub(t) >= gap)
             {
                 self.decrease_to(self.target * FIR_FACTOR, now);
+                self.last_loss_cut = Some(now);
                 self.clamp();
                 tracing::debug!(target_kbps = (self.target / 1e3).round(), "SLI burst cut");
             }
@@ -451,6 +505,9 @@ impl RateController {
             .is_none_or(|t| now.saturating_sub(t) >= gap)
         {
             self.decrease_to(self.target * factor, now);
+            if self.seen_rctl {
+                self.last_loss_cut = Some(now);
+            }
             self.clamp();
         }
     }
@@ -468,19 +525,21 @@ impl RateController {
             .map_or(0.0, |t| now.saturating_sub(t).as_secs_f64().min(1.0));
         self.last_fallback_ramp = Some(now);
         let ceiling = self.fallback_max.min(f64::from(self.cfg.max_bps));
-        let ramp = if self.slow_start && self.ack_queueing().is_some_and(|q| q < QUEUE_LOW) {
-            SLOW_START_RAMP_PER_SEC
-        } else {
-            RAMP_PER_SEC
-        };
-        self.target = (self.target * (1.0 + ramp * dt))
-            .min(ceiling)
-            .max(self.target);
+        let ramp_cap = self.ramp_ceiling(ceiling);
+        if self.target < ramp_cap {
+            let ramp = if self.target < ceiling * 0.5
+                && self.ack_queueing().is_some_and(|q| q < QUEUE_LOW)
+            {
+                FAST_RAMP_PER_SEC
+            } else {
+                RAMP_PER_SEC
+            };
+            self.target = (self.target * (1.0 + ramp * dt)).min(ramp_cap);
+        }
         self.clamp();
     }
 
     fn decrease_to(&mut self, bps: f64, now: Duration) {
-        self.slow_start = false;
         if bps < self.target {
             self.target = bps;
             self.last_decrease = Some(now);
@@ -1009,5 +1068,93 @@ mod tests {
             None,
             "compound [RR, FIR] must not double-slash bitrate in the same RTT"
         );
+    }
+
+    #[test]
+    fn rctl_ignores_fir_cuts_caps_idle_ramp_and_recovers_fast_after_spike() {
+        let retina_cfg = RateConfig::default().with_pixels(3148 * 2040);
+        assert_eq!(retina_cfg.min_bps, 2_568_768);
+        assert_eq!(retina_cfg.with_cap(Some(1_500_000)).min_bps, 1_500_000);
+
+        let mut rc = RateController::new_session(retina_cfg, None);
+        rc.on_tx_rate(200_000); // static desktop (~200 kbps wire traffic)
+        let rctl = RateFeedback {
+            loss_raw: 0,
+            echo_ts: 0,
+            ms_since_last_rx: 0,
+            rx_time_1024: 0,
+            owrd: 0.004,
+            bursty_loss: 0,
+            rx_packets: 0,
+            bwe_bps: 60_000_000,
+        };
+        for ms in (0..=4000).step_by(50) {
+            rc.on_feedback(&rctl, Duration::from_millis(ms));
+            rc.report();
+        }
+        // Idle desktop parks at IDLE_RAMP_CAP_BPS (8 Mbps) instead of inflating to 54 Mbps.
+        let parked = rc.target_bps();
+        assert_eq!(parked, IDLE_RAMP_CAP_BPS);
+
+        // FIR bursts under RCTL never cut bitrate when BWE/OWRD are clean.
+        let fir = RtcpEvent::KeyframeRequest { ssrc: 1 };
+        for ms in [4100, 4500, 4900, 5300] {
+            assert_eq!(rc.on_event(&fir, Duration::from_millis(ms)), None);
+        }
+        assert_eq!(rc.target_bps(), parked);
+
+        // Ongoing 1/sec SLI loss under optimistic 60 Mbps RCTL steps bitrate DOWN monotonically
+        // instead of ramping upward between SLI cuts.
+        rc.on_tx_rate(15_000_000);
+        let sli = RtcpEvent::SliceLoss {
+            ssrc: 1,
+            media_ssrc: 2,
+        };
+        let mut t_ms = 5500;
+        rc.on_event(&sli, Duration::from_millis(t_ms));
+        for _ in 0..20 {
+            t_ms += 50;
+            rc.on_feedback(&rctl, Duration::from_millis(t_ms));
+        }
+        assert_eq!(
+            rc.target_bps(),
+            parked,
+            "pending SLI must pause upward ramping"
+        );
+        let cut1 = rc.on_event(&sli, Duration::from_millis(t_ms)).unwrap();
+        assert_eq!(cut1, 5_600_000);
+        for _ in 0..22 {
+            t_ms += 50;
+            rc.on_feedback(&rctl, Duration::from_millis(t_ms));
+        }
+        let cut2 = rc.on_event(&sli, Duration::from_millis(t_ms)).unwrap();
+        assert!((3_919_999..=3_920_000).contains(&cut2), "{cut2}");
+
+        // Pure OWRD congestion cut (no packet loss) still recovers past 18 Mbps in ~6.5 s.
+        let mut rc_owrd = RateController::new_session(retina_cfg, Some(12_000_000));
+        rc_owrd.on_tx_rate(15_000_000);
+        rc_owrd.on_feedback(
+            &RateFeedback {
+                bwe_bps: 3_300_000,
+                owrd: 0.120,
+                ..rctl
+            },
+            Duration::from_millis(6000),
+        );
+        rc_owrd.report();
+        assert!(rc_owrd.target_bps() <= 3_000_000);
+
+        for ms in (6050..=12_500).step_by(50) {
+            rc_owrd.on_feedback(
+                &RateFeedback {
+                    bwe_bps: 45_000_000,
+                    owrd: 0.004,
+                    ..rctl
+                },
+                Duration::from_millis(ms),
+            );
+            rc_owrd.report();
+        }
+        assert!(rc_owrd.target_bps() > 18_000_000, "{}", rc_owrd.target_bps());
     }
 }

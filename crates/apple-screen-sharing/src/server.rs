@@ -49,9 +49,6 @@ pub trait ExternalScreen<B: FrameBuffer>: Send + Sync {
     fn frame_updates(&self) -> Option<crate::source::FrameUpdates> {
         None
     }
-    fn last_input_elapsed(&self) -> Option<std::time::Duration> {
-        None
-    }
     fn next_frame(
         &self,
         after: u64,
@@ -566,7 +563,6 @@ mod tests {
                 .collect();
             if let Some(tx) = &self.tx {
                 let _ = tx.send(Ok(EncodedFrame {
-                    strip: None,
                     seq: frame.seq,
                     changed_tiles: [true; crate::encode::TILE_COUNT],
                     tiles,

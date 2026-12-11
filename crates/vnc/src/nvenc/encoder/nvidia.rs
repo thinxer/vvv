@@ -11,11 +11,17 @@ const HEVC_TUNING: NV_ENC_TUNING_INFO = NV_ENC_TUNING_INFO_LOW_LATENCY;
 const MIN_QP_INTRA: u32 = 18;
 const MIN_QP_INTER: u32 = 20;
 
-/// Size the CBR VBV buffer across 1.5 display frame intervals so tiled encodings
-/// can share budget between busy and idle strips while bounding cellular bursts.
-fn vbv_buffer_bits(bitrate: u32, fps: u32) -> u32 {
+/// Size the CBR VBV buffer to 1.5 frame intervals for single-picture streams (bounding single-frame
+/// spikes on policed WAN/relay paths) and 3 frame intervals for multi-tile streams so busy and idle
+/// horizontal strips share bit budget smoothly during window drags.
+fn vbv_buffer_bits(bitrate: u32, fps: u32, tile_count: u32) -> u32 {
+    let denom = if tile_count <= 1 {
+        u64::from(fps.max(1)) * 2
+    } else {
+        u64::from(fps.max(1))
+    };
     (u64::from(bitrate) * 3)
-        .div_ceil(u64::from(fps.max(1)) * 2)
+        .div_ceil(denom)
         .min(u64::from(u32::MAX)) as u32
 }
 
@@ -78,7 +84,7 @@ impl Nvidia {
         let picture_rate = fps.saturating_mul(tile_count);
         let bitrate = u32::try_from(cfg.bitrate_bps.context("missing average bitrate")?)?;
         ensure!(picture_rate > 0 && bitrate > 0, "invalid encoder rate");
-        let vbv = vbv_buffer_bits(bitrate, fps);
+        let vbv = vbv_buffer_bits(bitrate, fps, tile_count);
         let ltr_enabled = tile_count == 1
             && driver
                 .get_encode_caps(guid::CODEC_HEVC, NV_ENC_CAPS_NUM_MAX_LTR_FRAMES)
@@ -217,7 +223,7 @@ impl Nvidia {
     pub(super) fn rate(&mut self, bitrate: u32) -> Result<()> {
         let mut config = self.config;
         ensure!(bitrate > 0, "invalid average bitrate");
-        let vbv = vbv_buffer_bits(bitrate, self.fps);
+        let vbv = vbv_buffer_bits(bitrate, self.fps, self.tile_count);
         config.rcParams.vbvBufferSize = vbv;
         config.rcParams.vbvInitialDelay = vbv;
         config.rcParams.averageBitRate = bitrate;
@@ -234,7 +240,7 @@ impl Nvidia {
         }
         let mut params = self.params;
         let mut config = self.config;
-        let vbv = vbv_buffer_bits(config.rcParams.averageBitRate, fps);
+        let vbv = vbv_buffer_bits(config.rcParams.averageBitRate, fps, self.tile_count);
         params.frameRateNum = picture_rate;
         config.rcParams.vbvBufferSize = vbv;
         config.rcParams.vbvInitialDelay = vbv;
@@ -551,12 +557,14 @@ mod tests {
     use apple_screen_sharing::encode::TileLayout;
 
     #[test]
-    fn vbv_buffer_covers_one_and_half_display_frames_without_overflow() {
-        assert_eq!(vbv_buffer_bits(20_000_000, 60), 500_000);
-        assert_eq!(vbv_buffer_bits(6_000_000, 60), 150_000);
-        assert_eq!(vbv_buffer_bits(20_000_000, 120), 250_000);
-        assert_eq!(vbv_buffer_bits(20_000_000, 0), 30_000_000);
-        assert_eq!(vbv_buffer_bits(u32::MAX, 1), u32::MAX);
+    fn vbv_buffer_scales_by_single_vs_multi_tile_layout() {
+        assert_eq!(vbv_buffer_bits(20_000_000, 60, 1), 500_000);
+        assert_eq!(vbv_buffer_bits(20_000_000, 60, 4), 1_000_000);
+        assert_eq!(vbv_buffer_bits(6_000_000, 60, 1), 150_000);
+        assert_eq!(vbv_buffer_bits(6_000_000, 60, 4), 300_000);
+        assert_eq!(vbv_buffer_bits(20_000_000, 120, 4), 500_000);
+        assert_eq!(vbv_buffer_bits(20_000_000, 0, 1), 30_000_000);
+        assert_eq!(vbv_buffer_bits(u32::MAX, 1, 4), u32::MAX);
     }
 
     #[test]

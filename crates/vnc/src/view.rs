@@ -294,10 +294,6 @@ impl ExternalScreen<ScanoutBuffer> for AppleView {
         Some(self.screen.frame_updates())
     }
 
-    fn last_input_elapsed(&self) -> Option<std::time::Duration> {
-        self.screen.last_input_elapsed()
-    }
-
     fn next_frame(
         &self,
         after: u64,
