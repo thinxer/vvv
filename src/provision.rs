@@ -350,7 +350,7 @@ fn prepare_debian(
 
     let common = workspace.join("examples/common");
     let ex = workspace.join("examples/debian");
-    let entries = vec![
+    let mut entries = vec![
         CpioEntry::file_from_disk("init", &common.join("initramfs-init"), 0o755)?,
         CpioEntry::file_from_disk("vvv-output-scale", &ex.join("vvv-output-scale"), 0o755)?,
         CpioEntry::file_from_disk(
@@ -370,7 +370,20 @@ fn prepare_debian(
             0o644,
         )?,
         CpioEntry::file_from_disk("vvv-virtio-rtc.conf", &ex.join("vvv-virtio-rtc.conf"), 0o644)?,
+        CpioEntry::file_from_disk(
+            "70-vvv-vdagent.rules",
+            &common.join("70-vvv-vdagent.rules"),
+            0o644,
+        )?,
+        CpioEntry::file_from_disk(
+            "io.vvv.Vdagent.desktop",
+            &common.join("io.vvv.Vdagent.desktop"),
+            0o644,
+        )?,
     ];
+    if let Ok(vdagent_bin) = find_vdagent(workspace) {
+        entries.push(CpioEntry::file_from_disk("vvv-vdagent", &vdagent_bin, 0o755)?);
+    }
     append_newc_overlay(&target_initrd, &entries)?;
     Ok((kernel, disk, Some(target_initrd), Vec::new()))
 }
@@ -513,6 +526,18 @@ pub fn find_rdp(workspace: &Path) -> Result<PathBuf> {
         None,
     )
     .context("missing vvv-rdp binary; run ./build.sh")
+}
+
+pub fn find_vdagent(workspace: &Path) -> Result<PathBuf> {
+    find_binary(
+        "VVV_VDAGENT_BIN",
+        &[
+            workspace.join("target/release/vvv-vdagent"),
+            workspace.join("target/debug/vvv-vdagent"),
+        ],
+        None,
+    )
+    .context("missing vvv-vdagent binary; run ./build.sh")
 }
 
 pub fn resolve_passt(workspace: &Path, mode: AutoBool) -> Result<Option<PathBuf>> {

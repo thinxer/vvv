@@ -2383,6 +2383,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "vvv-vdagent"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rustix",
+ "vvv-bridge-proto",
+]
+
+[[package]]
 name = "vvv-vnc"
 version = "0.1.0"
 dependencies = [

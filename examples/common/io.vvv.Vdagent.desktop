@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=VVV Clipboard Agent
+Exec=/usr/local/bin/vvv-vdagent
+OnlyShowIn=GNOME;
+NoDisplay=true

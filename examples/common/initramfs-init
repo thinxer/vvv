@@ -11,6 +11,7 @@
 /bin/busybox modprobe evdev
 /bin/busybox modprobe virtio_net
 /bin/busybox modprobe virtio_snd
+/bin/busybox modprobe virtio_console || true
 /bin/busybox modprobe virtio_rtc || true
 if [ -e /dev/rtc0 ]; then
     /bin/busybox hwclock -s -u 2>/dev/null || true
@@ -25,6 +26,23 @@ if [ -f /vvv-output-scale ]; then
     /bin/busybox cp /vvv-output-scale /newroot/usr/local/bin/vvv-output-scale
     /bin/busybox chmod 755 /newroot/usr/local/bin/vvv-output-scale
     /bin/busybox cp /vvv-output-scale.desktop /newroot/etc/xdg/autostart/vvv-output-scale.desktop
+fi
+if [ -f /vvv-vdagent ]; then
+    /bin/busybox mkdir -p /newroot/usr/local/bin /newroot/etc/xdg/autostart /newroot/usr/share/applications
+    /bin/busybox cp /vvv-vdagent /newroot/usr/local/bin/vvv-vdagent
+    /bin/busybox chmod 755 /newroot/usr/local/bin/vvv-vdagent
+    if [ -f /io.vvv.Vdagent.desktop ]; then
+        /bin/busybox cp /io.vvv.Vdagent.desktop /newroot/etc/xdg/autostart/io.vvv.Vdagent.desktop
+        /bin/busybox chmod 644 /newroot/etc/xdg/autostart/io.vvv.Vdagent.desktop
+        /bin/busybox cp /io.vvv.Vdagent.desktop /newroot/usr/share/applications/io.vvv.Vdagent.desktop
+        /bin/busybox chmod 644 /newroot/usr/share/applications/io.vvv.Vdagent.desktop
+    fi
+fi
+if [ -f /70-vvv-vdagent.rules ]; then
+    /bin/busybox mkdir -p /newroot/etc/udev/rules.d
+    /bin/busybox cp /70-vvv-vdagent.rules /newroot/etc/udev/rules.d/70-vvv-vdagent.rules
+    /bin/busybox chmod 644 /newroot/etc/udev/rules.d/70-vvv-vdagent.rules
+    /bin/busybox rm -f /newroot/etc/udev/rules.d/99-vvv-vdagent.rules
 fi
 if [ -f /vvv-powerkey.conf ]; then
     /bin/busybox mkdir -p /newroot/etc/systemd/logind.conf.d

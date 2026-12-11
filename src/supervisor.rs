@@ -349,9 +349,16 @@ pub async fn run_supervisor(
 
     let control_sock = session_dir.join("control.sock");
     let crosvm_sock = session_dir.join("crosvm.sock");
+    let console_vu_sock = session_dir.join("console-vu.sock");
     let net_sock = session_dir.join("net.sock");
     let net_repair = session_dir.join("net.sock.repair");
-    for stale in [&control_sock, &crosvm_sock, &net_sock, &net_repair] {
+    for stale in [
+        &control_sock,
+        &crosvm_sock,
+        &console_vu_sock,
+        &net_sock,
+        &net_repair,
+    ] {
         let _ = fs::remove_file(stale);
     }
 
@@ -451,6 +458,48 @@ pub async fn run_supervisor(
         );
     }
 
+    // 2b. `crosvm device console` multiport vhost-user backend for `com.redhat.spice.0`
+    // (`--serial hardware=virtio-console` in crosvm only creates an unnamed single-port `/dev/hvc0`
+    // console, which triggers guest `serial-getty@hvc0`; multiport vhost-user console exposes
+    // `/dev/virtio-ports/com.redhat.spice.0` cleanly without an HVC TTY).
+    let mut console_vu_std = std::process::Command::new(&crosvm_bin);
+    console_vu_std
+        .args(["device", "console", "--socket-path"])
+        .arg(&console_vu_sock)
+        .arg("--port")
+        .arg(format!(
+            "type=unix-stream,name=com.redhat.spice.0,path={},input-unix-stream",
+            session_dir.join("vdagent.sock").display()
+        ))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    configure_isolated_child(&mut console_vu_std, None);
+    let mut console_vu_child = Command::from(console_vu_std)
+        .spawn()
+        .with_context(|| format!("spawning {} device console", crosvm_bin.display()))?;
+    pipe_child_output(
+        &mut console_vu_child,
+        "vdagent-vu",
+        logs_dir.join("bridge.log"),
+        sink.clone(),
+        false,
+    )?;
+    {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !console_vu_sock.exists() {
+            if let Some(status) = console_vu_child.try_wait()? {
+                bail!("crosvm device console exited early ({status}) before binding console-vu.sock");
+            }
+            if tokio::time::Instant::now() >= deadline {
+                let _ = console_vu_child.kill().await;
+                bail!("timed out waiting for console-vu.sock");
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    let mut console_vu_slot = Some(console_vu_child);
+
     // 3. `crosvm run --socket crosvm.sock`
     let rtc_enabled = resolve_rtc_enabled(&crosvm_bin, spec.rtc);
     let irqchip = match env::var("CROSVM_IRQCHIP") {
@@ -536,6 +585,10 @@ pub async fn run_supervisor(
             prepared.gamepad_cfg.display()
         ));
     }
+    crosvm_std.arg("--vhost-user").arg(format!(
+        "type=console,socket={},max-queue-size=256",
+        console_vu_sock.display()
+    ));
     let vm_log_out = OpenOptions::new()
         .create(true)
         .append(true)
@@ -848,10 +901,17 @@ pub async fn run_supervisor(
             }
         }
     }
+    terminate_child(&mut console_vu_slot, Duration::from_secs(2)).await;
     let mut passt_slot = passt_child;
     terminate_child(&mut passt_slot, Duration::from_secs(2)).await;
 
-    for stale in [&control_sock, &crosvm_sock, &net_sock, &net_repair] {
+    for stale in [
+        &control_sock,
+        &crosvm_sock,
+        &console_vu_sock,
+        &net_sock,
+        &net_repair,
+    ] {
         let _ = fs::remove_file(stale);
     }
 

@@ -1,0 +1,15 @@
+[package]
+name = "vvv-vdagent"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "vvv-vdagent"
+path = "src/main.rs"
+
+[dependencies]
+libc = { workspace = true }
+rustix = { workspace = true }
+vvv-bridge-proto = { path = "../bridge-proto" }
