@@ -12,4 +12,5 @@ Start the VM alongside its supervised `vvv-vnc` and `vvv-rdp` streamers:
 ### Guest requirements & notes
 
 - **Scaling helper**: `vvv-output-scale` watches DRM hotplug events (`udevadm monitor --subsystem-match=drm`) and applies the EDID mode and scale via `org.gnome.Mutter.DisplayConfig`.
+- **Clipboard portal agent**: `vvv-vdagent` bridges `/dev/virtio-ports/com.redhat.spice.0` (`TAG+="uaccess"`) to `org.freedesktop.portal.RemoteDesktop` + `org.freedesktop.portal.Clipboard` (`persist_mode=2`, storing its single-use `restore_token` in `~/.local/state/vvv-vdagent/restore_token` after first-time consent).
 - **Firefox ESR stability & HiDPI scale**: Build the patched `libgallium-26.1.6-1~bpo13+1.so` using [tools/build-guest-zink.sh](../../tools/build-guest-zink.sh) for the guest image.

@@ -1,4 +1,5 @@
 //! Standalone VNC / Apple Screen Sharing streamer connected directly to `vvv-bridge`.
+mod clipboard;
 mod config;
 mod cursor;
 mod input;
@@ -126,7 +127,13 @@ fn configure(
             h,
         )))
     }));
-    view::configure_apple_seat(&mut cfg, display.clone(), apple_state.clone(), seat);
+    view::configure_apple_seat(
+        &mut cfg,
+        display.clone(),
+        apple_state.clone(),
+        seat.clone(),
+    );
+    clipboard::configure_apple_clipboard(&mut cfg, apple_state.clone(), seat);
     cfg.display = Some(Arc::new(view::AppleDisplayControl::new(display, apple_state)));
     Ok(cfg)
 }

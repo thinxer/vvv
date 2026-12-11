@@ -19,6 +19,10 @@ use super::messages::{ClientMessage, EventBlock, InboundFramer};
 use super::pixel::PixelFormat;
 use super::pseudo::{self, ENC_CURSOR_ALPHA, ENC_CURSOR_POSITION, ENC_DESKTOP_SIZE};
 use super::{AppliedDisplay, SessionId};
+use crate::clipboard::{
+    self, ClipContent, ClipboardSession, ServerClipboardEvent, mime as clip_mime,
+    proto as clip_proto,
+};
 use crate::display::apple::{
     self, DISPLAY_INFO2_ON_CONSOLE, DISPLAY_INFO2_VIRTUAL, DisplayInfo2Entry,
     SCREEN_FLAG_DYNAMIC_RESOLUTION, SCREEN_FLAG_MAIN,
@@ -181,6 +185,10 @@ where
         (None, Some(make)) => blocking(|| make(w as u32, h as u32)).context("creating input sink")?,
         (None, None) => Box::new(LoggingSink),
     };
+    let clipboard = cfg
+        .session_clipboard
+        .as_ref()
+        .map(|make| blocking(|| make(id)));
     let now = Instant::now();
     let mut s = Session::new(
         id,
@@ -193,6 +201,8 @@ where
         (w, h),
         now,
     );
+    s.clipboard = clipboard;
+    s.drain_clipboard_events();
 
     if let Some(display) = &s.cfg.display {
         blocking(|| display.session_started(id)).context("preparing session displays")?;
@@ -228,6 +238,13 @@ where
                         s.poll_and_maybe_send(Instant::now())?;
                     } else {
                         frame_rx = None;
+                    }
+                }
+                ready = wait_clipboard(&mut s.clipboard), if s.clipboard.is_some() => {
+                    if ready {
+                        s.drain_clipboard_events();
+                    } else {
+                        s.clipboard = None;
                     }
                 }
                 _ = sleep_until_opt(frame_deadline) => {
@@ -271,6 +288,13 @@ async fn flush_outbound<W: AsyncWrite + Unpin>(wr: &mut W, s: &mut Session) -> R
 async fn wait_frame(rx: &mut Option<crate::source::FrameUpdates>) -> bool {
     match rx {
         Some(r) => r.changed().await.is_ok(),
+        None => std::future::pending().await,
+    }
+}
+
+async fn wait_clipboard(clip: &mut Option<Box<dyn ClipboardSession>>) -> bool {
+    match clip.as_deref_mut() {
+        Some(c) => c.wait_ready().await,
         None => std::future::pending().await,
     }
 }
@@ -353,6 +377,9 @@ struct Session {
     input_stats: InputStats,
     id: SessionId,
     input: Box<dyn InputSink>,
+    clipboard: Option<Box<dyn ClipboardSession>>,
+    shared_clipboard: bool,
+    server_clipboard_mimes: Vec<&'static str>,
     /// The display scale reported by the viewer; mouse events already use framebuffer coordinates.
     display_scale: f64,
     /// Viewer version > 10: the mac keycode in event blocks also needs flags bit 1.
@@ -426,6 +453,9 @@ impl Session {
             input_stats: InputStats::default(),
             id,
             input,
+            clipboard: None,
+            shared_clipboard: false,
+            server_clipboard_mimes: Vec::new(),
             display_scale: 1.0,
             keycode_needs_bit1: false,
             display_applied: None,
@@ -745,9 +775,117 @@ impl Session {
                 }
                 self.reoffer_hp(now);
             }
+            ClientMessage::ClientCutText(raw) => {
+                let text = String::from_utf8_lossy(&raw);
+                info!(len = text.len(), "ClientCutText");
+                if let Some(clip) = self.clipboard.as_mut() {
+                    clip.set_viewer_data(ClipContent::text(&text));
+                }
+            }
+            ClientMessage::AutoPasteboard { cmd } => {
+                let on = cmd == clip_proto::AUTO_PASTEBOARD_ON;
+                info!(cmd, on, "AutoPasteboard");
+                self.shared_clipboard = on;
+                if on && !self.server_clipboard_mimes.is_empty() {
+                    self.outbound.send(&clip_proto::misc_state_change(
+                        clip_proto::STATE_PASTEBOARD_UPDATED,
+                    ));
+                }
+            }
+            ClientMessage::ClipboardRequest { flags, opaque } => {
+                debug!(flags, opaque, "ViewerClipboardRequest");
+                if let Some(clip) = self.clipboard.as_mut() {
+                    if self.server_clipboard_mimes.is_empty() {
+                        let empty = clip_proto::server_clipboard_data(opaque, &ClipContent::default());
+                        self.outbound.send(&empty);
+                    } else {
+                        clip.request_server_data(Some(opaque), &self.server_clipboard_mimes);
+                    }
+                }
+            }
+            ClientMessage::ClipboardSend {
+                flags,
+                session,
+                uncompressed_len,
+                data,
+            } => {
+                debug!(
+                    flags,
+                    session,
+                    uncompressed_len,
+                    len = data.len(),
+                    "ViewerClipboardSend"
+                );
+                if let Some(clip) = self.clipboard.as_mut() {
+                    match clip_proto::decode_viewer_send(flags, uncompressed_len, &data) {
+                        Ok(clipboard::proto::ViewerPasteboard::Promises(mimes)) => {
+                            info!(?mimes, "viewer pasteboard promises");
+                            clip.set_viewer_promises(mimes);
+                        }
+                        Ok(clipboard::proto::ViewerPasteboard::Data(content)) => {
+                            info!(types = ?content.summary(), "viewer pasteboard data");
+                            clip.set_viewer_data(content);
+                        }
+                        Err(e) => warn!("viewer pasteboard decode failed: {e:#}"),
+                    }
+                }
+            }
             ClientMessage::Ignored { kind, len } => debug!(kind, len, "ignored client message"),
         }
         Ok(())
+    }
+
+    fn drain_clipboard_events(&mut self) {
+        loop {
+            let Some(ev) = self.clipboard.as_mut().and_then(|c| c.poll_event()) else {
+                break;
+            };
+            match ev {
+                ServerClipboardEvent::Updated { offered_mimes } => {
+                    self.server_clipboard_mimes = offered_mimes;
+                    if self.server_clipboard_mimes.is_empty() {
+                        continue;
+                    }
+                    if self.shared_clipboard {
+                        self.outbound.send(&clip_proto::misc_state_change(
+                            clip_proto::STATE_PASTEBOARD_UPDATED,
+                        ));
+                        debug!(mimes = ?self.server_clipboard_mimes, "sent PasteboardUpdated");
+                    } else if self.server_clipboard_mimes.contains(&clip_mime::TEXT)
+                        && let Some(clip) = self.clipboard.as_mut()
+                    {
+                        clip.request_server_data(None, &[clip_mime::TEXT]);
+                    }
+                }
+                ServerClipboardEvent::NeedsViewerData => {
+                    if self.shared_clipboard {
+                        self.outbound.send(&clip_proto::misc_state_change(
+                            clip_proto::STATE_PASTEBOARD_NEEDS_DATA,
+                        ));
+                        debug!("sent PasteboardNeedsData");
+                    }
+                }
+                ServerClipboardEvent::Reply {
+                    opaque: Some(session),
+                    content,
+                } => {
+                    let msg = clip_proto::server_clipboard_data(session, &content);
+                    self.outbound.send(&msg);
+                    info!(session, types = ?content.summary(), "sent ServerClipboardData");
+                }
+                ServerClipboardEvent::Reply {
+                    opaque: None,
+                    content,
+                } => {
+                    if !self.shared_clipboard
+                        && let Some(text) = content.get(clip_mime::TEXT)
+                    {
+                        self.outbound.send(&clip_proto::server_cut_text(text));
+                        debug!(len = text.len(), "sent ServerCutText");
+                    }
+                }
+            }
+        }
     }
 
     fn frame_budget(&self) -> Duration {

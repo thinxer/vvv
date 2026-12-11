@@ -17,6 +17,7 @@ use anyhow::Result;
 use tokio::net::TcpListener;
 use tracing::{Instrument, info, info_span, warn};
 
+pub use crate::clipboard::SessionClipboardFactory;
 pub use crate::input::InputFactory;
 pub use crate::source::{CursorSourceFactory, FrameSourceFactory};
 pub use handshake::AuthConfig;
@@ -49,6 +50,8 @@ pub struct Config {
     pub input: Option<InputFactory>,
     /// Optional per-session input factory (overrides `input`).
     pub session_input: Option<SessionInputFactory>,
+    /// Optional per-session Rich Pasteboard + `CutText` backend.
+    pub session_clipboard: Option<SessionClipboardFactory>,
 }
 
 /// Identifies one viewer connection; backends use it to own and release shared resources.
@@ -91,6 +94,7 @@ impl Config {
             display: None,
             input: None,
             session_input: None,
+            session_clipboard: None,
             frame_source: Arc::new(move || {
                 Ok(Box::new(crate::source::BlankFrame::new(width, height))
                     as Box<dyn crate::source::FrameSource>)
@@ -116,6 +120,11 @@ impl Config {
         if self.hp.as_ref().is_some_and(|hp| hp.available(peer)) {
             cmds.push(handshake::MSG_MEDIA_STREAM_CONFIG);
             cmds.push(handshake::MSG_SET_DISPLAY_CONFIG);
+        }
+        if self.session_clipboard.is_some() {
+            cmds.push(handshake::MSG_CLIPBOARD_REQUEST);
+            cmds.push(handshake::MSG_AUTO_PASTEBOARD);
+            cmds.push(handshake::MSG_CLIPBOARD_SEND);
         }
         cmds.sort_unstable();
         cmds.dedup();
