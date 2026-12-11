@@ -126,6 +126,7 @@ struct GestureState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct ActiveTouch {
     contact_id: u8,
+    tracking_id: usize,
     x: u16,
     y: u16,
 }
@@ -136,7 +137,7 @@ struct TouchState {
     primary_slot: Option<usize>,
     last_st_pos: Option<(u16, u16)>,
     btn_touch: bool,
-    next_tracking_id: i32,
+    next_tracking_id: usize,
 }
 
 impl TouchState {
@@ -148,6 +149,13 @@ impl TouchState {
             }
         }
         let mut events = Vec::new();
+
+        // Reserve IDs for the entire report, including contacts retired below.
+        // Five previous and five new contacts fit in the 11 crosvm tracking IDs.
+        let mut reserved_ids = [false; MT_SLOTS];
+        for touch in self.slots.iter().flatten() {
+            reserved_ids[touch.tracking_id] = true;
+        }
 
         for (s, entry) in self.slots.iter_mut().enumerate() {
             if let Some(cur) = *entry
@@ -181,15 +189,22 @@ impl TouchState {
                     self.slots.iter().position(Option::is_none)
                 };
                 if let Some(s) = slot {
-                    let tid = self.next_tracking_id;
-                    self.next_tracking_id = (tid + 1) % (MT_SLOTS as i32);
+                    let Some(tid) = (0..MT_SLOTS)
+                        .map(|offset| (self.next_tracking_id + offset) % MT_SLOTS)
+                        .find(|&id| !reserved_ids[id])
+                    else {
+                        continue;
+                    };
+                    reserved_ids[tid] = true;
+                    self.next_tracking_id = (tid + 1) % MT_SLOTS;
                     self.slots[s] = Some(ActiveTouch {
                         contact_id: c.id,
+                        tracking_id: tid,
                         x: c.x,
                         y: c.y,
                     });
                     events.push(VirtioInputEvent::abs(ABS_MT_SLOT, s as i32));
-                    events.push(VirtioInputEvent::abs(ABS_MT_TRACKING_ID, tid));
+                    events.push(VirtioInputEvent::abs(ABS_MT_TRACKING_ID, tid as i32));
                     events.push(VirtioInputEvent::abs(ABS_MT_POSITION_X, i32::from(c.x)));
                     events.push(VirtioInputEvent::abs(ABS_MT_POSITION_Y, i32::from(c.y)));
                 }
@@ -528,6 +543,63 @@ mod tests {
             max_contacts: 5,
             slots,
         }
+    }
+
+    #[test]
+    fn multitouch_tracking_id_wrap_skips_a_held_contact() {
+        let mut st = TouchState::default();
+        let held = [(0, true, 1000, 2000)];
+        let held_and_tap = [(0, true, 1000, 2000), (1, true, 3000, 4000)];
+        let first = st.update(&make_report(&held));
+        assert_eq!(first[1], VirtioInputEvent::abs(ABS_MT_TRACKING_ID, 0));
+
+        for tap in 1..=MT_SLOTS {
+            let down = st.update(&make_report(&held_and_tap));
+            assert_eq!(down[0], VirtioInputEvent::abs(ABS_MT_SLOT, 1));
+            let tracking = down[1];
+            assert_eq!(
+                tracking,
+                VirtioInputEvent::abs(ABS_MT_TRACKING_ID, tracking.value)
+            );
+            assert!(
+                (1..MT_SLOTS as i32).contains(&tracking.value),
+                "tap {tap} assigned tracking ID {}, held contact has 0",
+                tracking.value,
+            );
+            assert_eq!(
+                st.update(&make_report(&held)),
+                vec![
+                    VirtioInputEvent::abs(ABS_MT_SLOT, 1),
+                    VirtioInputEvent::abs(ABS_MT_TRACKING_ID, -1),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn multitouch_replacement_does_not_reuse_an_id_in_the_same_report() {
+        let mut st = TouchState::default();
+        // Both contact IDs fall back to slot 0.
+        let first = st.update(&make_report(&[(15, true, 1000, 2000)]));
+        assert_eq!(first[1], VirtioInputEvent::abs(ABS_MT_TRACKING_ID, 0));
+        // Make the ID about to be retired the allocator's next candidate.
+        st.next_tracking_id = 0;
+
+        let replacement = st.update(&make_report(&[(16, true, 3000, 4000)]));
+        assert_eq!(
+            &replacement[..3],
+            &[
+                VirtioInputEvent::abs(ABS_MT_SLOT, 0),
+                VirtioInputEvent::abs(ABS_MT_TRACKING_ID, -1),
+                VirtioInputEvent::abs(ABS_MT_SLOT, 0),
+            ]
+        );
+        let tracking = replacement[3];
+        assert_eq!(
+            tracking,
+            VirtioInputEvent::abs(ABS_MT_TRACKING_ID, tracking.value)
+        );
+        assert!((1..MT_SLOTS as i32).contains(&tracking.value));
     }
 
     #[test]
