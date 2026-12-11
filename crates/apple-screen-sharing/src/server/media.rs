@@ -309,6 +309,8 @@ fn pct(v: &mut [f64], q: f64) -> Option<f64> {
 }
 
 const PACER_BURST_BYTES: u64 = 1500;
+const MAX_PACKET_WAIT: Duration = Duration::from_millis(25);
+const TX_SAMPLE_INTERVAL: Duration = Duration::from_millis(250);
 const MAX_IN_FLIGHT_FRAMES: u64 = 2;
 /// Desktop HEVC P-frames are dominated by skip CTUs, so step down capture FPS only under severe
 /// bitrate starvation (~1.5 Mbps @ 1600x3474x60, ~4.5 Mbps @ 4Kx120) and floor at 30 Hz.
@@ -373,35 +375,35 @@ fn frame_pace_bps(
     coded_bytes: usize,
 ) -> u32 {
     let t = f64::from(target_bps);
-    let max_base_factor = if tiles == 1 { 1.35 } else { 2.00 };
+    let single = tiles <= 1;
+    let bwe_headroom = f64::from(bwe_bps) * 0.95;
+    let (default_mult, bwe_cap_mult) = if single { (1.20, 1.35) } else { (1.25, 2.00) };
     let base = if bwe_bps > 0 {
-        (f64::from(bwe_bps) * 0.95).clamp(t * 1.10, t * max_base_factor)
-    } else if tiles == 1 {
-        t * 1.20
+        bwe_headroom.clamp(t * 1.10, t * bwe_cap_mult)
     } else {
-        t * 1.25
+        t * default_mult
     };
     if coded_bytes <= PACER_BURST_BYTES as usize {
         return base.round().clamp(1.0, f64::from(u32::MAX)) as u32;
     }
+    let multi_no_bwe_refresh = !single && is_refresh && bwe_bps == 0;
     let ceiling = if bwe_bps > 0 {
-        let factor = match (tiles == 1, is_refresh) {
+        let burst = match (single, is_refresh) {
             (true, true) => 1.75,
             (true, false) => 1.50,
-            (false, true) => 4.0,
-            (false, false) => 2.0,
+            (false, true) => 4.00,
+            (false, false) => 2.00,
         };
-        (f64::from(bwe_bps) * 0.95).clamp(base, (t * factor).max(base))
-    } else if is_refresh && tiles > 1 {
+        bwe_headroom.clamp(base, (t * burst).max(base))
+    } else if multi_no_bwe_refresh {
         (t * 2.5)
             .clamp(NON_RCTL_MIN_REFRESH_DRAIN_BPS, NON_RCTL_MAX_REFRESH_DRAIN_BPS)
             .max(base)
-    } else if is_refresh {
-        (t * 1.75).max(base)
     } else {
-        (t * 1.60).max(base)
+        let burst = if is_refresh { 1.75 } else { 1.60 };
+        (t * burst).max(base)
     };
-    let window = if is_refresh && tiles > 1 && bwe_bps == 0 {
+    let window = if multi_no_bwe_refresh {
         MAX_REFRESH_PACE.max(max_frame_pace_duration(fps))
     } else {
         max_frame_pace_duration(fps)
@@ -441,7 +443,7 @@ impl Pacer {
         }
     }
 
-    fn wait_for(&mut self, wire_bytes: usize, pace_bps: u32, fps: u32, now: Instant) -> Duration {
+    fn wait_for(&mut self, wire_bytes: usize, pace_bps: u32, now: Instant) -> Duration {
         let rate_bytes = f64::from(pace_bps.max(1)) / 8.0;
         let dt = self
             .last
@@ -452,15 +454,11 @@ impl Pacer {
         if self.tokens >= 0.0 {
             return Duration::ZERO;
         }
-        // Floor the single-packet wait cap at 25 ms so a standard ~1350 B MTU packet
-        // still paces accurately at 1 Mbps even on 120-240 Hz displays.
-        let max_wait = max_frame_pace_duration(fps)
-            .max(Duration::from_millis(25))
-            .as_secs_f64();
+        let max_wait = MAX_PACKET_WAIT.as_secs_f64();
         let raw_wait = -self.tokens / rate_bytes;
         if raw_wait > max_wait {
             self.tokens = -(max_wait * rate_bytes);
-            Duration::from_secs_f64(max_wait)
+            MAX_PACKET_WAIT
         } else {
             Duration::from_secs_f64(raw_wait)
         }
@@ -479,7 +477,7 @@ struct Sender {
     pacing_bps: Arc<AtomicU32>,
     bwe_bps: Arc<AtomicU32>,
     pacing_fps: Arc<AtomicU32>,
-    wire_bps: Arc<AtomicU32>,
+    wire_bytes: Arc<AtomicU64>,
     ip_udp_overhead: usize,
     pacer: Pacer,
     pk: Packetizer,
@@ -491,8 +489,6 @@ struct Sender {
     ts_offset: u32,
     frame_ts: u32,
     has_sent_frame: bool,
-    rate_window_start: Instant,
-    rate_window_bytes: u64,
     packets: u32,
     octets: u32,
     last_sr: Instant,
@@ -567,19 +563,6 @@ impl Sender {
         ts
     }
 
-    fn record_wire_bytes(&mut self, wire_bytes: u64) {
-        self.rate_window_bytes += wire_bytes;
-        let elapsed = self.rate_window_start.elapsed();
-        if elapsed >= Duration::from_millis(500) {
-            let bps = ((self.rate_window_bytes as f64 * 8.0) / elapsed.as_secs_f64())
-                .round()
-                .clamp(0.0, f64::from(u32::MAX)) as u32;
-            self.wire_bps.store(bps, Ordering::Relaxed);
-            self.rate_window_start = Instant::now();
-            self.rate_window_bytes = 0;
-        }
-    }
-
     fn send_frame(&mut self, out: crate::encode::EncodedFrame) {
         let t0 = Instant::now();
         let mut don = self.pk.next_don();
@@ -613,7 +596,7 @@ impl Sender {
             self.packets = self.packets.wrapping_add(1);
             self.octets = self.octets.wrapping_add(pkt.len() as u32);
             let wire_bytes = pkt.len() + self.ip_udp_overhead;
-            let wait = self.pacer.wait_for(wire_bytes, pace_bps, fps, Instant::now());
+            let wait = self.pacer.wait_for(wire_bytes, pace_bps, Instant::now());
             if !wait.is_zero() && !sleep_unless_stopped(wait, &self.stop) {
                 return;
             }
@@ -658,7 +641,7 @@ impl Sender {
         };
         self.pk.packetize_tiles(&out.tiles, frame_ts, emit);
         let send_elapsed = t0.elapsed();
-        self.record_wire_bytes(wire_total);
+        self.wire_bytes.fetch_add(wire_total, Ordering::Relaxed);
         self.sent_frames.fetch_add(1, Ordering::Release);
         if let Some(wake) = &self.encode_wake {
             wake.wake();
@@ -874,7 +857,7 @@ pub(super) fn run_media<B: FrameBuffer>(p: MediaParams<B>, stop: Arc<AtomicBool>
     pacing_bps.store(rc.target_bps(), Ordering::Relaxed);
     let bwe_bps = Arc::new(AtomicU32::new(0));
     let pacing_fps = Arc::new(AtomicU32::new(initial_fps));
-    let wire_bps = Arc::new(AtomicU32::new(0));
+    let wire_bytes = Arc::new(AtomicU64::new(0));
     let sent_frames = Arc::new(AtomicU64::new(0));
     let mailbox = Arc::new(EncodeMailbox::new(first));
     let sender = Sender {
@@ -884,7 +867,7 @@ pub(super) fn run_media<B: FrameBuffer>(p: MediaParams<B>, stop: Arc<AtomicBool>
         pacing_bps: pacing_bps.clone(),
         bwe_bps: bwe_bps.clone(),
         pacing_fps: pacing_fps.clone(),
-        wire_bps: wire_bps.clone(),
+        wire_bytes: wire_bytes.clone(),
         ip_udp_overhead: if peer.ip().to_canonical().is_ipv4() {
             28
         } else {
@@ -902,8 +885,6 @@ pub(super) fn run_media<B: FrameBuffer>(p: MediaParams<B>, stop: Arc<AtomicBool>
         ts_offset: rand::random(),
         frame_ts: 0,
         has_sent_frame: false,
-        rate_window_start: Instant::now(),
-        rate_window_bytes: 0,
         packets: 0,
         octets: 0,
         last_sr: Instant::now(),
@@ -945,7 +926,7 @@ pub(super) fn run_media<B: FrameBuffer>(p: MediaParams<B>, stop: Arc<AtomicBool>
         &mut rc,
         &pacing_bps,
         &bwe_bps,
-        &wire_bps,
+        &wire_bytes,
         &mut rx,
         first_events,
         first_arrival,
@@ -1231,7 +1212,7 @@ fn media_loop<B: FrameBuffer>(
     rc: &mut RateController,
     pacing_bps: &AtomicU32,
     bwe_bps: &AtomicU32,
-    wire_bps: &AtomicU32,
+    wire_bytes: &AtomicU64,
     rx: &mut RtcpFeedback,
     first_events: Vec<RtcpEvent>,
     first_arrival: Option<SystemTime>,
@@ -1241,6 +1222,7 @@ fn media_loop<B: FrameBuffer>(
 ) -> Result<MediaEnd> {
     let mut stats = Stats::default();
     let mut last_log = Instant::now();
+    let mut last_tx_sample = Instant::now();
     apply_rtcp_events(
         first_events.into_iter().map(|ev| (ev, first_arrival)),
         tx_mux,
@@ -1253,9 +1235,15 @@ fn media_loop<B: FrameBuffer>(
     );
 
     while !stop.load(Ordering::Relaxed) {
-        let recent_wire_bps = wire_bps.load(Ordering::Relaxed);
-        if recent_wire_bps > 0 {
-            rc.on_tx_rate(recent_wire_bps);
+        if last_tx_sample.elapsed() >= TX_SAMPLE_INTERVAL {
+            let now = Instant::now();
+            let dt = now.saturating_duration_since(last_tx_sample);
+            last_tx_sample = now;
+            let bytes = wire_bytes.swap(0, Ordering::Relaxed);
+            let bps = ((bytes as f64 * 8.0) / dt.as_secs_f64().max(1e-6))
+                .round()
+                .clamp(0.0, f64::from(u32::MAX)) as u32;
+            rc.on_tx_sample(bps, dt);
         }
         drain_rtcp(
             tx_mux,
@@ -1270,7 +1258,7 @@ fn media_loop<B: FrameBuffer>(
         );
         pacing_bps.store(rc.target_bps(), Ordering::Relaxed);
         bwe_bps.store(
-            stats.feedback.map_or(0, |f| f.bwe_bps),
+            rc.effective_bwe_bps(Instant::now().saturating_duration_since(start)),
             Ordering::Relaxed,
         );
         rx.check_timeout(start, Instant::now())?;
@@ -1701,33 +1689,33 @@ mod tests {
         let mut p = Pacer::new();
         let t0 = Instant::now();
         // Initial burst allowance (1500 B = 1 MTU packet) drains immediately; 2nd packet paces.
-        assert_eq!(p.wait_for(1200, 8_000_000, 60, t0), Duration::ZERO);
-        let w1 = p.wait_for(1200, 8_000_000, 60, t0);
+        assert_eq!(p.wait_for(1200, 8_000_000, t0), Duration::ZERO);
+        let w1 = p.wait_for(1200, 8_000_000, t0);
         assert!((w1.as_secs_f64() - 0.0009).abs() < 1e-6);
 
         // After advancing by w1, no deficit remains; next packet owes only its own byte time.
         let t1 = t0 + w1;
-        let w2 = p.wait_for(1200, 8_000_000, 60, t1);
+        let w2 = p.wait_for(1200, 8_000_000, t1);
         assert!((w2.as_secs_f64() - 0.0012).abs() < 1e-6);
 
         // Idle gap refills tokens capped at PACER_BURST_BYTES (1500 B).
         let t_idle = t1 + Duration::from_secs(1);
-        assert_eq!(p.wait_for(1500, 8_000_000, 60, t_idle), Duration::ZERO);
-        assert!(p.wait_for(1200, 8_000_000, 60, t_idle) > Duration::ZERO);
+        assert_eq!(p.wait_for(1500, 8_000_000, t_idle), Duration::ZERO);
+        assert!(p.wait_for(1200, 8_000_000, t_idle) > Duration::ZERO);
 
-        // High-refresh (240 Hz) at 1 Mbps still paces a 1350 B packet accurately (10.8 ms > 10 ms).
-        let mut p_240 = Pacer::new();
-        let t240 = Instant::now();
-        let _ = p_240.wait_for(1500, 1_000_000, 240, t240);
-        let w_240 = p_240.wait_for(1350, 1_000_000, 240, t240);
-        assert!((w_240.as_secs_f64() - 0.0108).abs() < 1e-6);
+        // 1 Mbps still paces a 1350 B packet accurately (10.8 ms <= MAX_PACKET_WAIT).
+        let mut p_low = Pacer::new();
+        let t_low = Instant::now();
+        let _ = p_low.wait_for(1500, 1_000_000, t_low);
+        let w_low = p_low.wait_for(1350, 1_000_000, t_low);
+        assert!((w_low.as_secs_f64() - 0.0108).abs() < 1e-6);
 
-        // Sudden bandwidth drop clamps queued backlog to 1.5 frame intervals (25 ms @ 60 fps).
+        // Sudden bandwidth drop clamps single-packet wait backlog to MAX_PACKET_WAIT (25 ms).
         let mut p_drop = Pacer::new();
         let td = Instant::now();
-        let _ = p_drop.wait_for(1500, 1_000_000, 60, td);
-        let clamped = p_drop.wait_for(10_000, 1_000_000, 60, td);
-        assert!((clamped.as_secs_f64() - 0.025).abs() < 1e-6);
+        let _ = p_drop.wait_for(1500, 1_000_000, td);
+        let clamped = p_drop.wait_for(10_000, 1_000_000, td);
+        assert_eq!(clamped, MAX_PACKET_WAIT);
     }
 
     #[test]
@@ -1745,7 +1733,7 @@ mod tests {
             pacing_bps: Arc::new(AtomicU32::new(20_000_000)),
             bwe_bps: Arc::new(AtomicU32::new(0)),
             pacing_fps: Arc::new(AtomicU32::new(60)),
-            wire_bps: Arc::new(AtomicU32::new(0)),
+            wire_bytes: Arc::new(AtomicU64::new(0)),
             ip_udp_overhead: 28,
             pacer: Pacer::new(),
             pk: Packetizer::new(PacketizerConfig::new(0x1234, 100, 1, (1280, 720))),
@@ -1757,8 +1745,6 @@ mod tests {
             ts_offset: 1000,
             frame_ts: 0,
             has_sent_frame: false,
-            rate_window_start: Instant::now(),
-            rate_window_bytes: 0,
             packets: 0,
             octets: 0,
             last_sr: Instant::now(),
@@ -2473,7 +2459,7 @@ mod tests {
         let pacing_bps = Arc::new(AtomicU32::new(20_000_000));
         let bwe_bps = Arc::new(AtomicU32::new(0));
         let pacing_fps = Arc::new(AtomicU32::new(60));
-        let wire_bps = Arc::new(AtomicU32::new(0));
+        let wire_bytes = Arc::new(AtomicU64::new(0));
         let send_stats = Arc::new(Mutex::new(SendStats::default()));
         let sent = Arc::new(Mutex::new(SentTiles::new()));
         let key = [0x11; KEY_LEN];
@@ -2486,7 +2472,7 @@ mod tests {
             pacing_bps: pacing_bps.clone(),
             bwe_bps,
             pacing_fps: pacing_fps.clone(),
-            wire_bps,
+            wire_bytes: wire_bytes.clone(),
             ip_udp_overhead: 28,
             pacer: Pacer::new(),
             pk: Packetizer::new(PacketizerConfig::new(0x1234, 100, 2, (1280, 720))),
@@ -2498,8 +2484,6 @@ mod tests {
             ts_offset: 0,
             frame_ts: 0,
             has_sent_frame: false,
-            rate_window_start: Instant::now(),
-            rate_window_bytes: 0,
             packets: 0,
             octets: 0,
             last_sr: Instant::now(),
@@ -2537,6 +2521,7 @@ mod tests {
 
         sender.send_frame(make_frame(0));
         assert_eq!(sent_frames.load(Ordering::Acquire), 1);
+        assert!(wire_bytes.load(Ordering::Relaxed) > 10_000);
 
         // Queue 30 slow frames behind a 100 kbps ceiling and verify stop aborts without draining.
         pacing_bps.store(100_000, Ordering::Relaxed);

@@ -133,23 +133,111 @@ const LOSS_FAST_RAMP_COOLDOWN: Duration = Duration::from_secs(15);
 /// Smaller target changes are not reported, so the encoder is not reconfigured constantly.
 const REPORT_STEP: f64 = 0.05;
 
+/// Sliding-window minimum tracker used to isolate queueing delay from base path propagation
+/// delay on both `RCTL` one-way delay (`owrd`) and fallback `DON_ACK` round-trip samples.
+#[derive(Default)]
+struct DelayWindow {
+    samples: VecDeque<(Duration, f64)>,
+}
+
+impl DelayWindow {
+    fn push_and_floor(&mut self, now: Duration, value: f64) -> f64 {
+        while self
+            .samples
+            .front()
+            .is_some_and(|&(t, _)| now.saturating_sub(t) > OWRD_FLOOR_WINDOW)
+        {
+            self.samples.pop_front();
+        }
+        self.samples.push_back((now, value));
+        self.floor().unwrap_or(value)
+    }
+
+    fn len(&self) -> usize {
+        self.samples.len()
+    }
+
+    fn floor(&self) -> Option<f64> {
+        (!self.samples.is_empty()).then(|| {
+            self.samples
+                .iter()
+                .map(|&(_, d)| d)
+                .fold(f64::INFINITY, f64::min)
+        })
+    }
+}
+
+/// Coalesces per-tile / in-flight duplicate feedback packets within `same_event` and counts
+/// distinct loss/refresh events inside a sliding `window`.
+#[derive(Default)]
+struct BurstWindow {
+    events: VecDeque<Duration>,
+}
+
+impl BurstWindow {
+    fn prune(&mut self, now: Duration, window: Duration) {
+        while self
+            .events
+            .front()
+            .is_some_and(|&t| now.saturating_sub(t) > window)
+        {
+            self.events.pop_front();
+        }
+    }
+
+    fn has_recent(&self, now: Duration, window: Duration) -> bool {
+        self.events
+            .back()
+            .is_some_and(|&t| now.saturating_sub(t) <= window)
+    }
+
+    /// Records an event if at least `same_event` has elapsed since the previous one,
+    /// returning the updated event count in `window` (or `0` when coalesced as a duplicate).
+    fn record(&mut self, now: Duration, same_event: Duration, window: Duration) -> usize {
+        if self
+            .events
+            .back()
+            .is_some_and(|&t| now.saturating_sub(t) < same_event)
+        {
+            return 0;
+        }
+        self.prune(now, window);
+        self.events.push_back(now);
+        self.events.len()
+    }
+
+    fn retain_newest(&mut self, max_len: usize) {
+        while self.events.len() > max_len {
+            self.events.pop_front();
+        }
+    }
+
+    fn clear(&mut self) {
+        self.events.clear();
+    }
+}
+
+/// Time constant for decaying measured wire transmit bitrate during idle pauses.
+const TX_RATE_DECAY_TAU_SECS: f64 = 2.0;
+
 pub struct RateController {
     cfg: RateConfig,
     target: f64,
     reported: f64,
     seen_rctl: bool,
+    last_bwe_bps: u32,
     fallback_max: f64,
     tx_bps: Option<f64>,
     last_feedback: Option<Duration>,
     last_decrease: Option<Duration>,
     last_loss_cut: Option<Duration>,
     last_fallback_ramp: Option<Duration>,
-    firs: VecDeque<Duration>,
-    slis: VecDeque<Duration>,
-    owrd_samples: VecDeque<(Duration, f64)>,
+    firs: BurstWindow,
+    slis: BurstWindow,
+    owrd_window: DelayWindow,
     ack_ewma: Option<f64>,
     last_ack_sample: Option<Duration>,
-    ack_samples: VecDeque<(Duration, f64)>,
+    ack_window: DelayWindow,
     rtt_ewma: Option<f64>,
 }
 
@@ -181,18 +269,19 @@ impl RateController {
             target: start,
             reported: start,
             seen_rctl: false,
+            last_bwe_bps: 0,
             fallback_max,
             tx_bps: None,
             last_feedback: None,
             last_decrease: None,
             last_loss_cut: None,
             last_fallback_ramp: None,
-            firs: VecDeque::new(),
-            slis: VecDeque::new(),
-            owrd_samples: VecDeque::new(),
+            firs: BurstWindow::default(),
+            slis: BurstWindow::default(),
+            owrd_window: DelayWindow::default(),
             ack_ewma: None,
             last_ack_sample: None,
-            ack_samples: VecDeque::new(),
+            ack_window: DelayWindow::default(),
             rtt_ewma: None,
         }
     }
@@ -201,15 +290,38 @@ impl RateController {
         self.reported as u32
     }
 
-    /// Feeds measured wire transmit bitrate so an idle desktop cannot inflate `target_bps`
-    /// to 54 Mbps without proving the network path carries sustained traffic.
-    pub fn on_tx_rate(&mut self, sent_bps: u32) {
+    /// Receiver BWE validated for wire pacing: returns `0` when recent packet loss (SLI/RR)
+    /// indicates the receiver's `RCTL` BWE is overestimating a shallow policer or relay.
+    pub fn effective_bwe_bps(&self, now: Duration) -> u32 {
+        if self.slis.has_recent(now, SLI_BURST_WINDOW)
+            || self
+                .last_loss_cut
+                .is_some_and(|t| now.saturating_sub(t) < LOSS_FAST_RAMP_COOLDOWN)
+        {
+            0
+        } else {
+            self.last_bwe_bps
+        }
+    }
+
+    /// Feeds a wall-clock wire transmit bitrate sample over `dt` (instant upward attack,
+    /// exponential `TX_RATE_DECAY_TAU_SECS` decay during idle pauses) so a static desktop
+    /// cannot inflate `target_bps` in the dark without sustained wire traffic.
+    pub fn on_tx_sample(&mut self, sent_bps: u32, dt: Duration) {
         let sample = f64::from(sent_bps);
         self.tx_bps = Some(match self.tx_bps {
             Some(prev) if sample >= prev => sample,
-            Some(prev) => prev * 0.5 + sample * 0.5,
+            Some(prev) => {
+                let alpha = (-dt.as_secs_f64().max(0.0) / TX_RATE_DECAY_TAU_SECS).exp();
+                prev * alpha + sample * (1.0 - alpha)
+            }
             None => sample,
         });
+    }
+
+    /// Convenience wrapper for fixed-step tests (assumes a 250 ms sample window).
+    pub fn on_tx_rate(&mut self, sent_bps: u32) {
+        self.on_tx_sample(sent_bps, Duration::from_millis(250));
     }
 
     /// Feeds an RTCP SR/RR round-trip time sample in milliseconds so loss backoff and SLI
@@ -302,21 +414,12 @@ impl RateController {
         }
         self.last_ack_sample = Some(now);
         let delay = delay_ms / 1000.0;
-        while self
-            .ack_samples
-            .front()
-            .is_some_and(|&(t, _)| now.saturating_sub(t) > OWRD_FLOOR_WINDOW)
-        {
-            self.ack_samples.pop_front();
-        }
-        self.ack_samples.push_back((now, delay));
+        let _ = self.ack_window.push_and_floor(now, delay);
         self.ack_ewma = Some(match self.ack_ewma {
             Some(prev) => prev * 0.75 + delay * 0.25,
             None => delay,
         });
-        let Some(queueing) = self.ack_queueing() else {
-            return None;
-        };
+        let queueing = self.ack_queueing()?;
         if queueing > QUEUE_HIGH {
             self.fallback_backoff(now);
         } else if queueing < QUEUE_LOW {
@@ -327,24 +430,13 @@ impl RateController {
 
     fn on_feedback(&mut self, fb: &RateFeedback, now: Duration) {
         self.seen_rctl = true;
+        self.last_bwe_bps = fb.bwe_bps;
         let dt = self
             .last_feedback
             .map_or(0.0, |t| now.saturating_sub(t).as_secs_f64().min(1.0));
         self.last_feedback = Some(now);
 
-        while self
-            .owrd_samples
-            .front()
-            .is_some_and(|&(t, _)| now.saturating_sub(t) > OWRD_FLOOR_WINDOW)
-        {
-            self.owrd_samples.pop_front();
-        }
-        self.owrd_samples.push_back((now, fb.owrd));
-        let floor = self
-            .owrd_samples
-            .iter()
-            .map(|&(_, d)| d)
-            .fold(f64::INFINITY, f64::min);
+        let floor = self.owrd_window.push_and_floor(now, fb.owrd);
         let queueing = fb.owrd - floor;
 
         let ceiling = if fb.bwe_bps == 0 {
@@ -366,48 +458,53 @@ impl RateController {
         );
     }
 
-    fn ramp_ceiling(&self, ceiling: f64) -> f64 {
-        self.tx_bps.map_or(ceiling, |tx| {
-            (tx * 2.0).max(f64::from(IDLE_RAMP_CAP_BPS)).min(ceiling)
-        })
+    fn can_decrease(&self, now: Duration) -> bool {
+        let gap = self.min_decrease_gap();
+        self.last_decrease
+            .is_none_or(|t| now.saturating_sub(t) >= gap)
     }
 
-    fn adjust(&mut self, ceiling: f64, has_bwe: bool, queueing: f64, dt: f64, now: Duration) {
-        while self
-            .slis
-            .front()
-            .is_some_and(|&t| now.saturating_sub(t) > SLI_BURST_WINDOW)
-        {
-            self.slis.pop_front();
-        }
-        let gap = self.min_decrease_gap();
-        if queueing > QUEUE_HIGH || ceiling < self.target {
-            if self
-                .last_decrease
-                .is_none_or(|t| now.saturating_sub(t) >= gap)
-            {
-                self.decrease_to((self.target * DECREASE_FACTOR).min(ceiling), now);
-            }
-        } else if queueing < QUEUE_LOW
-            && self.slis.is_empty()
+    fn can_ramp(&self, now: Duration) -> bool {
+        !self.slis.has_recent(now, SLI_BURST_WINDOW)
             && self
                 .last_decrease
                 .is_none_or(|t| now.saturating_sub(t) >= FALLBACK_RAMP_HOLD)
             && self
                 .last_loss_cut
                 .is_none_or(|t| now.saturating_sub(t) >= LOSS_RAMP_HOLD)
-        {
-            let ramp_cap = self.ramp_ceiling(ceiling);
-            if self.target < ramp_cap {
-                let recent_loss = self
-                    .last_loss_cut
-                    .is_some_and(|t| now.saturating_sub(t) < LOSS_FAST_RAMP_COOLDOWN);
-                let ramp = if has_bwe && !recent_loss && self.target < ceiling * 0.5 {
-                    FAST_RAMP_PER_SEC
-                } else {
-                    RAMP_PER_SEC
-                };
-                self.target = (self.target * (1.0 + ramp * dt)).min(ramp_cap);
+    }
+
+    fn ramp_toward(&mut self, ceiling: f64, allow_fast: bool, dt: f64, now: Duration) {
+        let ramp_cap = self.tx_bps.map_or(ceiling, |tx| {
+            (tx * 2.0).max(f64::from(IDLE_RAMP_CAP_BPS)).min(ceiling)
+        });
+        if self.target < ramp_cap {
+            let recent_loss = self
+                .last_loss_cut
+                .is_some_and(|t| now.saturating_sub(t) < LOSS_FAST_RAMP_COOLDOWN);
+            let ramp = if allow_fast && !recent_loss && self.target < ceiling * 0.5 {
+                FAST_RAMP_PER_SEC
+            } else {
+                RAMP_PER_SEC
+            };
+            self.target = (self.target * (1.0 + ramp * dt)).min(ramp_cap);
+        }
+    }
+
+    fn adjust(&mut self, ceiling: f64, has_bwe: bool, queueing: f64, dt: f64, now: Duration) {
+        self.slis.prune(now, SLI_BURST_WINDOW);
+        if queueing > QUEUE_HIGH {
+            if self.can_decrease(now) {
+                self.decrease_to((self.target * DECREASE_FACTOR).min(ceiling), now);
+            }
+        } else {
+            // Follow receiver BWE drops immediately without an extra -15% penalty or 1s ramp
+            // freeze when queueing is low, avoiding sawtooth cuts on normal Wi-Fi BWE jitter.
+            if ceiling < self.target {
+                self.target = ceiling;
+            }
+            if queueing < QUEUE_LOW && self.can_ramp(now) {
+                self.ramp_toward(ceiling, has_bwe, dt, now);
             }
         }
         self.clamp();
@@ -415,29 +512,9 @@ impl RateController {
 
     fn on_keyframe_request(&mut self, now: Duration) {
         // The receiver sends one FIR per tile and repeats every ~250 ms while waiting for an IDR.
-        let same_event = self.fir_same_event_gap();
-        if self
-            .firs
-            .back()
-            .is_some_and(|&t| now.saturating_sub(t) < same_event)
-        {
-            return;
-        }
-        while self
-            .firs
-            .front()
-            .is_some_and(|&t| now.saturating_sub(t) > FIR_WINDOW)
-        {
-            self.firs.pop_front();
-        }
-        self.firs.push_back(now);
-        if self.firs.len() >= FIR_BURST {
+        if self.firs.record(now, self.fir_same_event_gap(), FIR_WINDOW) >= FIR_BURST {
             self.firs.clear();
-            let gap = self.min_decrease_gap();
-            if self
-                .last_decrease
-                .is_none_or(|t| now.saturating_sub(t) >= gap)
-            {
+            if self.can_decrease(now) {
                 self.decrease_to(self.target * FIR_FACTOR, now);
                 self.clamp();
                 tracing::debug!(target_kbps = (self.target / 1e3).round(), "FIR burst cut");
@@ -446,33 +523,14 @@ impl RateController {
     }
 
     fn on_sli_rctl(&mut self, now: Duration) {
-        let same_event = self.sli_same_event_gap();
         if self
             .slis
-            .back()
-            .is_some_and(|&t| now.saturating_sub(t) < same_event)
+            .record(now, self.sli_same_event_gap(), SLI_BURST_WINDOW)
+            >= SLI_BURST
         {
-            return;
-        }
-        while self
-            .slis
-            .front()
-            .is_some_and(|&t| now.saturating_sub(t) > SLI_BURST_WINDOW)
-        {
-            self.slis.pop_front();
-        }
-        self.slis.push_back(now);
-        if self.slis.len() >= SLI_BURST {
-            // Keep the newest SLI in the window so ongoing 1/sec loss continues stepping down
-            // instead of ignoring every odd SLI and ramping upward into a policed relay.
-            while self.slis.len() >= SLI_BURST {
-                self.slis.pop_front();
-            }
-            let gap = self.min_decrease_gap();
-            if self
-                .last_decrease
-                .is_none_or(|t| now.saturating_sub(t) >= gap)
-            {
+            // Retain the newest SLI so ongoing 1/sec loss continues stepping down monotonically.
+            self.slis.retain_newest(SLI_BURST - 1);
+            if self.can_decrease(now) {
                 self.decrease_to(self.target * FIR_FACTOR, now);
                 self.last_loss_cut = Some(now);
                 self.clamp();
@@ -482,16 +540,10 @@ impl RateController {
     }
 
     fn ack_queueing(&self) -> Option<f64> {
-        if self.ack_samples.len() < ACK_MIN_SAMPLES {
+        if self.ack_window.len() < ACK_MIN_SAMPLES {
             return None;
         }
-        let ewma = self.ack_ewma?;
-        let floor = self
-            .ack_samples
-            .iter()
-            .map(|&(_, d)| d)
-            .fold(f64::INFINITY, f64::min);
-        Some(ewma - floor)
+        Some(self.ack_ewma? - self.ack_window.floor()?)
     }
 
     fn fallback_backoff(&mut self, now: Duration) {
@@ -499,24 +551,16 @@ impl RateController {
     }
 
     fn loss_backoff(&mut self, factor: f64, now: Duration) {
-        let gap = self.min_decrease_gap();
-        if self
-            .last_decrease
-            .is_none_or(|t| now.saturating_sub(t) >= gap)
-        {
+        if self.can_decrease(now) {
             self.decrease_to(self.target * factor, now);
-            if self.seen_rctl {
-                self.last_loss_cut = Some(now);
-            }
+            self.last_loss_cut = Some(now);
             self.clamp();
         }
     }
 
     fn fallback_ramp(&mut self, now: Duration) {
-        if self
-            .last_decrease
-            .is_some_and(|t| now.saturating_sub(t) < FALLBACK_RAMP_HOLD)
-        {
+        self.slis.prune(now, SLI_BURST_WINDOW);
+        if !self.can_ramp(now) {
             self.last_fallback_ramp = Some(now);
             return;
         }
@@ -525,17 +569,8 @@ impl RateController {
             .map_or(0.0, |t| now.saturating_sub(t).as_secs_f64().min(1.0));
         self.last_fallback_ramp = Some(now);
         let ceiling = self.fallback_max.min(f64::from(self.cfg.max_bps));
-        let ramp_cap = self.ramp_ceiling(ceiling);
-        if self.target < ramp_cap {
-            let ramp = if self.target < ceiling * 0.5
-                && self.ack_queueing().is_some_and(|q| q < QUEUE_LOW)
-            {
-                FAST_RAMP_PER_SEC
-            } else {
-                RAMP_PER_SEC
-            };
-            self.target = (self.target * (1.0 + ramp * dt)).min(ramp_cap);
-        }
+        let allow_fast = self.ack_queueing().is_some_and(|q| q < QUEUE_LOW);
+        self.ramp_toward(ceiling, allow_fast, dt, now);
         self.clamp();
     }
 
@@ -553,9 +588,10 @@ impl RateController {
     }
 
     fn report(&mut self) -> Option<u32> {
-        if (self.target - self.reported).abs() >= self.reported * REPORT_STEP
-            || (self.target == f64::from(self.cfg.max_bps) && self.target != self.reported)
-        {
+        let at_bound = (self.target == f64::from(self.cfg.min_bps)
+            || self.target == f64::from(self.cfg.max_bps))
+            && (self.target as u32) != (self.reported as u32);
+        if (self.target - self.reported).abs() >= self.reported * REPORT_STEP || at_bound {
             self.reported = self.target;
             Some(self.reported as u32)
         } else {
@@ -1156,5 +1192,134 @@ mod tests {
             rc_owrd.report();
         }
         assert!(rc_owrd.target_bps() > 18_000_000, "{}", rc_owrd.target_bps());
+    }
+
+    #[test]
+    fn bwe_jitter_clamping_loss_validated_bwe_wall_clock_tx_decay_and_min_snap() {
+        let cfg = RateConfig {
+            min_bps: 2_000_000,
+            start_bps: 18_000_000,
+            max_bps: 40_000_000,
+        };
+        let mut rc = RateController::new(cfg);
+        let base_rctl = RateFeedback {
+            loss_raw: 0,
+            echo_ts: 0,
+            ms_since_last_rx: 0,
+            rx_time_1024: 0,
+            owrd: 0.004,
+            bursty_loss: 0,
+            rx_packets: 0,
+            bwe_bps: 20_000_000,
+        };
+
+        // 1. Minor Wi-Fi BWE dip (20 -> 19.5 Mbps => ceiling 17.55 Mbps < 18 Mbps) with low OWRD
+        // clamps internal target directly to ceiling without a -15% slash, NVENC reconfigure spam,
+        // or 1s ramp freeze.
+        rc.on_feedback(&base_rctl, Duration::from_millis(0));
+        rc.on_feedback(
+            &RateFeedback {
+                bwe_bps: 19_500_000,
+                ..base_rctl
+            },
+            Duration::from_millis(50),
+        );
+        assert_eq!(rc.target as u32, 17_550_000);
+        assert_eq!(rc.report(), None);
+
+        // A >=5% low-OWRD BWE dip (20 -> 18 Mbps => ceiling 16.2 Mbps) reports 16.2 Mbps directly
+        // (not 18 * 0.85 = 15.3 Mbps) and ramps right back up 50 ms later without a 1s lockout.
+        rc.on_feedback(
+            &RateFeedback {
+                bwe_bps: 18_000_000,
+                ..base_rctl
+            },
+            Duration::from_millis(100),
+        );
+        assert_eq!(rc.report(), Some(16_200_000));
+        rc.on_feedback(
+            &RateFeedback {
+                bwe_bps: 30_000_000,
+                ..base_rctl
+            },
+            Duration::from_millis(150),
+        );
+        assert!(rc.target as u32 > 16_200_000);
+
+        // Even 50 ms after a real OWRD congestion cut (< 300 ms min_decrease_gap), a sudden
+        // BWE ceiling drop is still respected immediately.
+        rc.on_feedback(
+            &RateFeedback {
+                bwe_bps: 20_000_000,
+                owrd: 0.080,
+                ..base_rctl
+            },
+            Duration::from_millis(200),
+        );
+        assert!(rc.report().unwrap() < 16_000_000);
+        rc.on_feedback(
+            &RateFeedback {
+                bwe_bps: 5_000_000,
+                owrd: 0.004,
+                ..base_rctl
+            },
+            Duration::from_millis(250),
+        );
+        assert_eq!(rc.report(), Some(4_500_000));
+
+        // 2. effective_bwe_bps suppresses optimistic RCTL BWE on SLI / loss and restores after 15s.
+        assert_eq!(rc.effective_bwe_bps(Duration::from_millis(250)), 5_000_000);
+        let sli = RtcpEvent::SliceLoss {
+            ssrc: 1,
+            media_ssrc: 2,
+        };
+        rc.on_event(&sli, Duration::from_millis(300));
+        assert_eq!(
+            rc.effective_bwe_bps(Duration::from_millis(350)),
+            0,
+            "pending SLI suppresses unvalidated RCTL BWE"
+        );
+        rc.on_event(&sli, Duration::from_millis(1500));
+        assert_eq!(
+            rc.effective_bwe_bps(Duration::from_millis(10_000)),
+            0,
+            "recent loss cut keeps effective BWE suppressed during cooldown"
+        );
+        assert_eq!(
+            rc.effective_bwe_bps(Duration::from_millis(17_000)),
+            5_000_000
+        );
+
+        // 3. Wall-clock wire-rate decay is invariant to polling frequency and decays when idle (0 bps).
+        let mut rc_fast_poll = RateController::new(cfg);
+        let mut rc_slow_poll = RateController::new(cfg);
+        rc_fast_poll.on_tx_sample(20_000_000, Duration::from_millis(250));
+        rc_slow_poll.on_tx_sample(20_000_000, Duration::from_millis(250));
+        for _ in 0..400 {
+            rc_fast_poll.on_tx_sample(0, Duration::from_millis(5));
+        }
+        for _ in 0..8 {
+            rc_slow_poll.on_tx_sample(0, Duration::from_millis(250));
+        }
+        let decayed_fast = rc_fast_poll.tx_bps.unwrap();
+        let decayed_slow = rc_slow_poll.tx_bps.unwrap();
+        assert!((decayed_fast - decayed_slow).abs() < 1.0);
+        // After 1 tau (2.0 s) of silence, 20 Mbps decays to 20 Mbps / e (~7.357 Mbps).
+        assert!((decayed_slow - 20_000_000.0 * (-1.0f64).exp()).abs() < 1_000.0);
+
+        // 4. report() snaps cleanly to min_bps even when the remaining delta is < 5%.
+        let mut rc_floor = RateController::new(RateConfig {
+            min_bps: 2_000_000,
+            start_bps: 2_050_000,
+            max_bps: 10_000_000,
+        });
+        rc_floor.on_feedback(
+            &RateFeedback {
+                bwe_bps: 2_000_000,
+                ..base_rctl
+            },
+            Duration::from_millis(50),
+        );
+        assert_eq!(rc_floor.report(), Some(2_000_000));
     }
 }
