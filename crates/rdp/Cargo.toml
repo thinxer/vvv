@@ -17,7 +17,9 @@ path = "src/main.rs"
 anyhow = { workspace = true }
 bytes = { workspace = true }
 clap = { workspace = true }
+crc32fast = "1"
 cuda-scanout = { path = "../cuda-scanout" }
+flate2 = "1"
 ironrdp-core = { workspace = true }
 ironrdp-displaycontrol = { workspace = true }
 ironrdp-dvc = { workspace = true }

@@ -2,10 +2,12 @@
 pub mod input;
 mod avc444;
 mod bitrate;
+mod cliprdr;
 mod cursor;
 mod gfx;
 mod h264;
 mod nvenc;
+mod png_dib;
 mod rdpsnd;
 mod session;
 mod streamer;
@@ -104,8 +106,11 @@ async fn serve_peer<S>(
         } => (),
         res = serve_connection(stream, &server_config, session.clone(), display, |registry, ctx| {
             let snd_channels = ctx.channels.clone();
+            let clip_channels = ctx.channels.clone();
+            let clip_session = session.clone();
             gfx.attach(ctx.channels);
             registry.add_static_channel(rdpsnd::RdpsndServer::new(snd_channels, audio));
+            registry.add_static_channel(cliprdr::CliprdrServer::new(clip_channels, clip_session));
             registry.add_dynamic_channel(gfx.dvc_bridge());
             registry.add_dynamic_channel(DisplayControlServer::new(Box::new(display_control)));
         }) => if let Err(error) = res {
