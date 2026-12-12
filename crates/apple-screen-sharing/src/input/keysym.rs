@@ -25,11 +25,11 @@ pub fn modifier(keysym: u32) -> Option<Modifier> {
         0xffe3 => (ModKey::Control, false),
         0xffe4 => (ModKey::Control, true),
         0xffe5 => (ModKey::CapsLock, false),
-        // Meta and Super: which of the two the client uses for Command is unconfirmed.
-        0xffe7 | 0xffeb => (ModKey::Command, false),
-        0xffe8 | 0xffec => (ModKey::Command, true),
-        0xffe9 => (ModKey::Option, false),
-        0xffea | 0xff7e | 0xfe03 => (ModKey::Option, true),
+        // Super is Command; Meta and Alt are Option (Apple's screensharingd maps Meta to Option).
+        0xffeb => (ModKey::Command, false),
+        0xffec => (ModKey::Command, true),
+        0xffe7 | 0xffe9 => (ModKey::Option, false),
+        0xffe8 | 0xffea | 0xff7e | 0xfe03 => (ModKey::Option, true),
         _ => return None,
     };
     Some(Modifier { key, right })
@@ -206,11 +206,25 @@ mod tests {
                 right: false
             })
         );
-        assert_eq!(modifier(0xffe7).unwrap().key, ModKey::Command);
+        assert_eq!(modifier(0xffeb).unwrap().key, ModKey::Command);
         assert_eq!(
             modifier(0xffec),
             Some(Modifier {
                 key: ModKey::Command,
+                right: true
+            })
+        );
+        assert_eq!(
+            modifier(0xffe7),
+            Some(Modifier {
+                key: ModKey::Option,
+                right: false
+            })
+        );
+        assert_eq!(
+            modifier(0xffe8),
+            Some(Modifier {
+                key: ModKey::Option,
                 right: true
             })
         );

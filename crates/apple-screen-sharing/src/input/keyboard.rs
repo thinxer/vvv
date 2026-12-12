@@ -111,7 +111,9 @@ impl KeyboardEngine {
         }
         let before = self.depressed();
         let have_shift = before & MOD_SHIFT != 0;
-        let toggle = want_shift.is_some_and(|w| w != have_shift);
+        let caps_applies = matches!(char::from_u32(keysym), Some('a'..='z' | 'A'..='Z'));
+        let effective_shift = have_shift ^ (caps_applies && self.locked & MOD_LOCK != 0);
+        let toggle = want_shift.is_some_and(|w| w != effective_shift);
         if toggle {
             out.push(KbAction::Modifiers {
                 depressed: before ^ MOD_SHIFT,
@@ -326,7 +328,7 @@ mod tests {
         for sym in 0x20..0x7f {
             for shifted in [false, true] {
                 let mut e = eng();
-                e.key(true, 0xffe7, None); // Left Meta
+                e.key(true, 0xffeb, None); // Left Super (Command)
                 e.key(true, 0xffe3, None); // Left Ctrl
                 e.key(true, 0xffe9, None); // Left Alt
                 if shifted {
@@ -344,9 +346,13 @@ mod tests {
     #[test]
     fn command_defaults_to_super_and_option_to_alt() {
         let mut e = eng();
-        assert_eq!(keys(&e.key(true, 0xffe7, None)), vec![(KEY_LEFTMETA, true)]);
+        assert_eq!(keys(&e.key(true, 0xffeb, None)), vec![(KEY_LEFTMETA, true)]);
         assert_eq!(keys(&e.key(true, 0xffe9, None)), vec![(KEY_LEFTALT, true)]);
         assert_eq!(e.depressed(), MOD_SUPER | MOD_ALT);
+        // Meta keysyms also map to Option -> Alt (matches Apple screensharingd).
+        let mut e = eng();
+        assert_eq!(keys(&e.key(true, 0xffe7, None)), vec![(KEY_LEFTALT, true)]);
+        assert_eq!(e.depressed(), MOD_ALT);
         let mut e = KeyboardEngine::new(KeyboardConfig {
             command: ModTarget::Ctrl,
             ..Default::default()
@@ -365,11 +371,11 @@ mod tests {
             ..Default::default()
         });
         assert_eq!(keys(&e.key(true, 0xffe3, None)), vec![(KEY_LEFTCTRL, true)]);
-        assert_eq!(keys(&e.key(true, 0xffe7, None)), vec![]);
+        assert_eq!(keys(&e.key(true, 0xffeb, None)), vec![]);
         assert_eq!(keys(&e.key(false, 0xffe3, None)), vec![]);
         assert_eq!(e.depressed(), MOD_CTRL);
         assert_eq!(
-            keys(&e.key(false, 0xffe7, None)),
+            keys(&e.key(false, 0xffeb, None)),
             vec![(KEY_LEFTCTRL, false)]
         );
         assert_eq!(e.depressed(), 0);
@@ -428,6 +434,51 @@ mod tests {
                 depressed: 0,
                 locked: MOD_LOCK | MOD_NUM
             })
+        );
+    }
+
+    #[test]
+    fn caps_lock_does_not_synthesize_shift_for_uppercase_letters() {
+        let mut e = eng();
+        e.key(true, 0xffe5, None);
+        e.key(false, 0xffe5, None);
+        // Caps Lock is on: 'A' needs bare KEY_A (synthesizing Shift would cancel Caps Lock).
+        assert_eq!(
+            e.key(true, 'A' as u32, None),
+            vec![Key {
+                code: KEY_A,
+                down: true
+            }]
+        );
+        e.key(false, 'A' as u32, None);
+        // Shift + Caps Lock producing 'a' needs no Shift toggle either.
+        e.key(true, 0xffe1, None);
+        assert_eq!(
+            e.key(true, 'a' as u32, None),
+            vec![Key {
+                code: KEY_A,
+                down: true
+            }]
+        );
+        e.key(false, 'a' as u32, None);
+        e.key(false, 0xffe1, None);
+        // Non-letters are unaffected by Caps Lock and still synthesize Shift for '!'.
+        assert_eq!(
+            e.key(true, '!' as u32, None),
+            vec![
+                Modifiers {
+                    depressed: MOD_SHIFT,
+                    locked: MOD_LOCK,
+                },
+                Key {
+                    code: KEY_1,
+                    down: true,
+                },
+                Modifiers {
+                    depressed: 0,
+                    locked: MOD_LOCK,
+                },
+            ]
         );
     }
 
