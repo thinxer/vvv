@@ -293,6 +293,7 @@ fn prepare_kde(
     let ex = workspace.join("examples/kde");
     let entries = vec![
         CpioEntry::file_from_disk("init", &common.join("initramfs-init"), 0o755)?,
+        CpioEntry::file_from_disk("drirc", &common.join("drirc"), 0o644)?,
         CpioEntry::file_from_disk("vvv-output-scale", &ex.join("vvv-output-scale"), 0o755)?,
         CpioEntry::file_from_disk(
             "vvv-output-scale.desktop",
@@ -352,6 +353,7 @@ fn prepare_debian(
     let ex = workspace.join("examples/debian");
     let mut entries = vec![
         CpioEntry::file_from_disk("init", &common.join("initramfs-init"), 0o755)?,
+        CpioEntry::file_from_disk("drirc", &common.join("drirc"), 0o644)?,
         CpioEntry::file_from_disk("vvv-output-scale", &ex.join("vvv-output-scale"), 0o755)?,
         CpioEntry::file_from_disk(
             "vvv-output-scale.desktop",

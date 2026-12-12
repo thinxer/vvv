@@ -27,6 +27,11 @@ if [ -f /vvv-output-scale ]; then
     /bin/busybox chmod 755 /newroot/usr/local/bin/vvv-output-scale
     /bin/busybox cp /vvv-output-scale.desktop /newroot/etc/xdg/autostart/vvv-output-scale.desktop
 fi
+if [ -f /drirc ] && [ ! -f /newroot/etc/drirc ]; then
+    /bin/busybox mkdir -p /newroot/etc
+    /bin/busybox cp /drirc /newroot/etc/drirc
+    /bin/busybox chmod 644 /newroot/etc/drirc
+fi
 if [ -f /vvv-vdagent ]; then
     /bin/busybox mkdir -p /newroot/usr/local/bin /newroot/etc/xdg/autostart /newroot/usr/share/applications
     /bin/busybox cp /vvv-vdagent /newroot/usr/local/bin/vvv-vdagent
