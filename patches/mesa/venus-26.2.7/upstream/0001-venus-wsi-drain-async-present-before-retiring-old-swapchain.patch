@@ -1,0 +1,56 @@
+Subject: [PATCH] venus: drain in-flight async present before retiring oldSwapchain
+
+When `!dev->renderer->info.has_implicit_fencing && !VN_PERF(NO_ASYNC_PRESENT)`,
+`vn_QueuePresentKHR()` offloads `wsi_common_queue_present()` onto the
+`vn_wsi[*,*]` background thread (`vn_wsi_present_async()`), which holds
+`chain->mutex` across `wsi_common_queue_present()` (including across
+`vn_wsi_sync_wait()`, which only unlocks `acquire_mutex`).
+
+While `vn_DestroySwapchainKHR()` locks and unlocks `chain->mutex` to wait for
+the async present thread to finish before tearing down a swapchain,
+`vn_CreateSwapchainKHR()` did not wait on `pCreateInfo->oldSwapchain` before
+calling `wsi_CreateSwapchainKHR()`.
+
+On Wayland (`wsi_wl_surface_create_swapchain()`), passing `oldSwapchain`
+immediately destroys `old_chain->fifo` (`wp_fifo_v1_destroy()`) and sets
+`old_chain->retired = true`. If a resize recreates the swapchain while frame 1
+is still waiting on its render `sync_fd` in `vn_wsi_sync_wait()`,
+`wsi_wl_swapchain_queue_present()` sees `chain->retired == true` and returns
+`VK_ERROR_OUT_OF_DATE_KHR` without ever calling `wl_surface_attach()` or
+`wl_surface_commit()`, leaving toolkits that wait on frame 1's
+`wl_surface.frame` callback (such as Qt6/QML over Zink Kopper) permanently
+unmapped (~50% of launches).
+
+Lock and unlock `old_chain->mutex` in `vn_CreateSwapchainKHR()` when
+`pCreateInfo->oldSwapchain != VK_NULL_HANDLE` so any in-flight async present on
+`oldSwapchain` completes and commits before `wsi_CreateSwapchainKHR()` retires
+it.
+
+Target-Mesa: 26.2.7
+Upstream-Status: Pending (still present in Mesa 26.3.1)
+Drop-When: upstream merged
+
+---
+ src/virtio/vulkan/vn_wsi.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/src/virtio/vulkan/vn_wsi.c b/src/virtio/vulkan/vn_wsi.c
+--- a/src/virtio/vulkan/vn_wsi.c
++++ b/src/virtio/vulkan/vn_wsi.c
+@@ -838,6 +838,16 @@ vn_CreateSwapchainKHR(VkDevice device,
+    if (!chain)
+       return vn_error(dev->instance, VK_ERROR_OUT_OF_HOST_MEMORY);
+ 
++   if (pCreateInfo->oldSwapchain != VK_NULL_HANDLE) {
++      struct vn_swapchain *old_chain =
++         vn_wsi_chain_lookup(dev, pCreateInfo->oldSwapchain);
++      /* lock/unlock to wait for async present thread to release chain access
++       * before wsi_CreateSwapchainKHR retires oldSwapchain
++       */
++      simple_mtx_lock(&old_chain->mutex);
++      simple_mtx_unlock(&old_chain->mutex);
++   }
++
+    VkResult result =
+       wsi_CreateSwapchainKHR(device, pCreateInfo, pAllocator, pSwapchain);
+    if (result != VK_SUCCESS) {

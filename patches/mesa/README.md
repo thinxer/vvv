@@ -39,6 +39,7 @@ Built reproducibly via [`tools/build-guest-venus-icd.sh`](../../tools/build-gues
 
 | Patch | Lifecycle | `Drop-When` | Summary |
 | --- | --- | --- | --- |
+| `upstream/0001-venus-wsi-drain-async-present-before-retiring-old-swapchain.patch` | `Pending` | upstream merged | Locks/unlocks `old_chain->mutex` in `vn_CreateSwapchainKHR()` so `vn_wsi` async presents finish committing before `wsi_CreateSwapchainKHR()` retires `oldSwapchain` and destroys `wp_fifo_v1` (fixes Wayland Zink Kopper initial-map resize stall). |
 | `private/0001-venus-vulkan-video-decode.patch` | `Private` | upstream Venus adds Vulkan Video decode | Opt-in Vulkan Video decode (`VK_VVV_venus_video_decode`) for H.264/H.265/AV1 over Venus, paired with generated protocol headers from [`crates/venus-renderer/gen/gen_venus.py`](../../crates/venus-renderer/gen/gen_venus.py). |
 
 ## Upgrade Checklist
