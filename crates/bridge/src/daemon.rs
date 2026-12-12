@@ -527,6 +527,7 @@ fn open_venus_backend() -> Result<Box<dyn VenusBackend + Send>, Box<dyn Error>> 
 pub fn run_with_options(
     session_dir: &Path,
     shm: bool,
+    persistent: bool,
     ready_fd: Option<OwnedFd>,
     stop: &AtomicBool,
     power_button: &AtomicBool,
@@ -613,7 +614,7 @@ pub fn run_with_options(
         );
     }
 
-    while !stop.load(Ordering::Acquire) && !vhost_gpu.guest_exited() {
+    while !stop.load(Ordering::Acquire) && (persistent || !vhost_gpu.guest_exited()) {
         if power_button.swap(false, Ordering::AcqRel) {
             let mut st = state.borrow_mut();
             accept_latest(&keyboard_listener, &mut st.keyboard_stream)?;
@@ -745,6 +746,9 @@ pub fn run_with_options(
 
         let gpu_t0 = (stall_thresh > 0).then(Instant::now);
         vhost_gpu.poll_once(&mut sink)?;
+        if vhost_gpu.take_guest_disconnected() {
+            state.borrow_mut().core.clear_held_inputs();
+        }
         if let Some(t0) = gpu_t0 {
             let ms = t0.elapsed().as_secs_f64() * 1e3;
             if ms >= stall_thresh as f64 {
@@ -1673,6 +1677,67 @@ mod tests {
         assert_eq!(&s2_data[0].2[13..], png_bytes.as_slice());
 
         let _ = (c1, c2);
+        Ok(())
+    }
+
+    #[test]
+    fn clear_held_inputs_resets_tracked_inputs_without_disconnecting_streamers() -> io::Result<()> {
+        let mut st = BridgeState::new();
+        st.core.set_initial_display_config((1920, 1080, 192, 120));
+        let (s_tx, s_rx) = UnixStream::pair()?;
+        let conn_id = st.connect_streamer(s_tx)?;
+        let _ = drain_available(&s_rx)?;
+
+        protocol::send_msg_blocking(
+            s_rx.as_fd(),
+            protocol::encode_seat_join(10, SeatProtocol::Apple),
+        )?;
+        st.read_all_streamer_input();
+        st.flush_all_streamers();
+        let _ = drain_available(&s_rx)?;
+
+        let (kb_tx, _kb_rx) = UnixStream::pair()?;
+        let (tab_tx, _tab_rx) = UnixStream::pair()?;
+        let (mouse_tx, _mouse_rx) = UnixStream::pair()?;
+        let (gp_tx, _gp_rx) = UnixStream::pair()?;
+        let (touch_tx, _touch_rx) = UnixStream::pair()?;
+        st.keyboard_stream = Some(VirtioStream::new(kb_tx));
+        st.mouse_stream = Some(VirtioStream::new(tab_tx));
+        st.mouse_rel_stream = Some(VirtioStream::new(mouse_tx));
+        st.gamepad_stream = Some(VirtioStream::new(gp_tx));
+        st.touch_stream = Some(VirtioStream::new(touch_tx));
+
+        st.forward_input(conn_id, InputDevice::Keyboard, &encode_report(&[VirtioInputEvent::key(30, true)]));
+        st.forward_input(conn_id, InputDevice::Tablet, &encode_report(&[VirtioInputEvent::key(0x110, true)]));
+        st.forward_input(conn_id, InputDevice::Mouse, &encode_report(&[VirtioInputEvent::key(0x111, true)]));
+        st.forward_input(conn_id, InputDevice::Gamepad, &encode_report(&[VirtioInputEvent::key(0x130, true)]));
+        st.forward_input(
+            conn_id,
+            InputDevice::Touch,
+            &encode_report(&[
+                VirtioInputEvent::abs(vvv_bridge_proto::input::ABS_MT_SLOT, 2),
+                VirtioInputEvent::abs(vvv_bridge_proto::input::ABS_MT_TRACKING_ID, 7),
+                VirtioInputEvent::key(vvv_bridge_proto::input::BTN_TOUCH, true),
+            ]),
+        );
+        assert!(st.core.streamers[&conn_id].has_held_inputs());
+
+        st.core.clear_held_inputs();
+
+        assert!(!st.core.streamers[&conn_id].has_held_inputs());
+        assert!(st.core.is_connected(conn_id));
+
+        // Verify display config and seat membership remain preserved for new observers too.
+        let (s2_tx, s2_rx) = UnixStream::pair()?;
+        st.connect_streamer(s2_tx)?;
+        let s2_msgs = drain_available(&s2_rx)?;
+        assert_eq!(s2_msgs[0].0, protocol::TAG_DISPLAY_CONFIG);
+        assert_eq!(protocol::decode_u32(&s2_msgs[0].2[0..4]), 1920);
+        assert_eq!(protocol::decode_u32(&s2_msgs[0].2[4..8]), 1080);
+        assert_eq!(s2_msgs[1].0, protocol::TAG_SEAT_STATE);
+
+        // Subsequent disconnect emits no stale release packets for cleared inputs.
+        assert!(st.core.disconnect_streamer(conn_id, 100).is_empty());
         Ok(())
     }
 }

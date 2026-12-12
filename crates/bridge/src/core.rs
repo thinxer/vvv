@@ -181,6 +181,27 @@ impl<F> StreamerCore<F> {
             || self.pending_pointer.is_some()
     }
 
+    fn clear_held_inputs(&mut self) {
+        self.pressed_keys.clear();
+        self.pressed_buttons.clear();
+        self.pressed_mouse_buttons.clear();
+        self.pressed_gamepad_buttons.clear();
+        self.pressed_touch_buttons.clear();
+        self.active_touch_slots.clear();
+        self.current_touch_slot = 0;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_held_inputs(&self) -> bool {
+        !self.pressed_keys.is_empty()
+            || !self.pressed_buttons.is_empty()
+            || !self.pressed_mouse_buttons.is_empty()
+            || !self.pressed_gamepad_buttons.is_empty()
+            || !self.pressed_touch_buttons.is_empty()
+            || !self.active_touch_slots.is_empty()
+            || self.current_touch_slot != 0
+    }
+
     fn release_all_inputs(&mut self) -> Vec<VirtioWrite> {
         let mut writes = Vec::new();
         for (device, held) in [
@@ -259,6 +280,12 @@ impl<F: Clone> BridgeCore<F> {
 
     pub(crate) fn set_initial_display_config(&mut self, cfg: (u32, u32, u32, u32)) {
         self.display_config = cfg;
+    }
+
+    pub(crate) fn clear_held_inputs(&mut self) {
+        for conn in self.streamers.values_mut() {
+            conn.clear_held_inputs();
+        }
     }
 
     pub(crate) fn is_connected(&self, conn_id: u64) -> bool {

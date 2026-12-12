@@ -22,7 +22,7 @@ extern "C" fn handle_power_button(_sig: libc::c_int) {
     POWER_BUTTON.store(true, Ordering::Release);
 }
 
-const USAGE: &str = "usage: vvv-bridge SESSION_DIR [--shm] [--ready-fd FD]";
+const USAGE: &str = "usage: vvv-bridge SESSION_DIR [--shm] [--persistent] [--ready-fd FD]";
 
 fn main() -> Result<(), Box<dyn Error>> {
     if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--venus-worker")) {
@@ -44,11 +44,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let mut session_dir: Option<PathBuf> = None;
     let mut shm = false;
+    let mut persistent = false;
     let mut ready_fd: Option<OwnedFd> = None;
     let mut args = env::args_os().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--shm" {
             shm = true;
+        } else if arg == "--persistent" {
+            persistent = true;
         } else if arg == "--ready-fd" {
             let raw_str = args.next().ok_or(USAGE)?;
             let raw: RawFd = raw_str
@@ -70,5 +73,5 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     let session_dir = session_dir.ok_or(USAGE)?;
-    daemon::run_with_options(&session_dir, shm, ready_fd, &STOP, &POWER_BUTTON)
+    daemon::run_with_options(&session_dir, shm, persistent, ready_fd, &STOP, &POWER_BUTTON)
 }
