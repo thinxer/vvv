@@ -542,8 +542,9 @@ fn spawn_crosvm_process(ctx: &GuestSpawnCtx<'_>, has_net: bool) -> Result<Child>
     crosvm_std
         .arg("--input")
         .arg(format!(
-            "keyboard[path={}]",
-            ctx.session_dir.join("keyboard.sock").display()
+            "custom[path={},config-path={}]",
+            ctx.session_dir.join("keyboard.sock").display(),
+            ctx.prepared.keyboard_cfg.display()
         ))
         .arg("--input")
         .arg(format!(

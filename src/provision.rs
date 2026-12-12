@@ -17,6 +17,7 @@ use std::{
 };
 
 const FICLONE: libc::c_ulong = 0x4004_9409;
+const VIRTIO_KEYBOARD_JSON: &str = include_str!("../guest/virtio-keyboard.json");
 const VIRTIO_TABLET_JSON: &str = include_str!("../guest/virtio-tablet.json");
 const VIRTIO_GAMEPAD_JSON: &str = include_str!("../guest/virtio-gamepad.json");
 
@@ -184,6 +185,7 @@ pub struct PreparedBoot {
     pub initrd: Option<PathBuf>,
     pub extra_disks: Vec<DiskSpec>,
     pub cmdline: String,
+    pub keyboard_cfg: PathBuf,
     pub tablet_cfg: PathBuf,
     pub gamepad_cfg: PathBuf,
     pub cpu_affinity: Option<Vec<usize>>,
@@ -197,8 +199,10 @@ pub fn prepare_session(
     ensure_private_dir(session_dir)?;
     let runtime_dir = session_dir.join("runtime");
     ensure_private_dir(&runtime_dir)?;
+    let keyboard_cfg = runtime_dir.join("virtio-keyboard.json");
     let tablet_cfg = runtime_dir.join("virtio-tablet.json");
     let gamepad_cfg = runtime_dir.join("virtio-gamepad.json");
+    fs::write(&keyboard_cfg, VIRTIO_KEYBOARD_JSON)?;
     fs::write(&tablet_cfg, VIRTIO_TABLET_JSON)?;
     fs::write(&gamepad_cfg, VIRTIO_GAMEPAD_JSON)?;
 
@@ -249,6 +253,7 @@ pub fn prepare_session(
         initrd,
         extra_disks,
         cmdline,
+        keyboard_cfg,
         tablet_cfg,
         gamepad_cfg,
         cpu_affinity,
