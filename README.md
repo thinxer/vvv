@@ -18,12 +18,13 @@ Launch a complete session (guest VM, `vvv-bridge`, `passt` network backend, `vvv
   --dev-login -d
 ```
 
-Inspect and manage running sessions, boot persistence (`loginctl enable-linger`), and supervised streamers without restarting the guest:
+Inspect and manage running sessions, boot persistence (`loginctl enable-linger`), supervised streamers, and in-place guest reboots (both guest-initiated resets and `vvv reboot` keep `vvv-bridge`, `vvv-vnc`, `vvv-rdp`, and connected viewers attached):
 
 ```sh
 ./target/debug/vvv ps
 ./target/debug/vvv status demo
 ./target/debug/vvv streamer demo restart rdp
+./target/debug/vvv reboot demo
 ./target/debug/vvv logs -f demo vnc
 ./target/debug/vvv console -f demo
 ./target/debug/vvv ssh demo

@@ -19,8 +19,8 @@ use vvv::{
     disable_session_service, enable_session_service, find_workspace, is_linger_enabled,
     list_sessions,
     provision::{ensure_private_dir, find_vnc},
-    remove_session, run_supervisor, send_control, session_dir_for, start_session_service,
-    stop_session, unit_name, unit_state_summary,
+    remove_session, reboot_session, run_supervisor, send_control, session_dir_for,
+    start_session_service, stop_session, unit_name, unit_state_summary,
 };
 
 #[derive(Parser)]
@@ -88,6 +88,14 @@ enum Commands {
     /// Gracefully shut down one or more running sessions (VM + streamers + bridge).
     Stop {
         /// Session name(s) to stop.
+        #[arg(required = true, num_args = 1..)]
+        sessions: Vec<String>,
+        #[arg(short = 't', long, default_value_t = 25)]
+        timeout: u64,
+    },
+    /// Gracefully reboot one or more running guest VMs in-place without disconnecting viewers.
+    Reboot {
+        /// Session name(s) to reboot.
         #[arg(required = true, num_args = 1..)]
         sessions: Vec<String>,
         #[arg(short = 't', long, default_value_t = 25)]
@@ -758,6 +766,18 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
+        Commands::Reboot { sessions, timeout } => {
+            for session in sessions {
+                let session_dir = session_dir_for(&workspace, &session)?;
+                let msg = reboot_session(&session_dir, &session, timeout)?;
+                if msg.is_empty() {
+                    println!("rebooted {session}");
+                } else {
+                    println!("{session}: {msg}");
+                }
+            }
+            Ok(())
+        }
         Commands::Restart { sessions, timeout } => {
             for session in sessions {
                 let session_dir = session_dir_for(&workspace, &session)?;
@@ -913,6 +933,14 @@ mod tests {
             assert_eq!(ssh_args, vec!["uname", "-a"]);
         } else {
             panic!("expected Ssh");
+        }
+
+        let reboot = Cli::try_parse_from(["vvv", "reboot", "demo", "-t", "15"])?;
+        if let Commands::Reboot { sessions, timeout } = reboot.command {
+            assert_eq!(sessions, vec!["demo"]);
+            assert_eq!(timeout, 15);
+        } else {
+            panic!("expected Reboot");
         }
         Ok(())
     }

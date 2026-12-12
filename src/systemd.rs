@@ -357,6 +357,22 @@ pub fn stop_session(session_dir: &Path, name: &str, timeout_secs: u64) -> Result
     Ok(stopped_any)
 }
 
+/// Gracefully reboot a running guest VM in-place without disconnecting viewers.
+pub fn reboot_session(session_dir: &Path, name: &str, timeout_secs: u64) -> Result<String> {
+    validate_session_name(name)?;
+    ensure!(
+        probe_locked_supervisor_pid(session_dir)?.is_some(),
+        "session {name:?} is not running"
+    );
+    let reply = send_control(
+        session_dir,
+        &ControlCommand::Reboot { timeout_secs },
+        Duration::from_secs(timeout_secs.saturating_add(20)),
+    )?;
+    ensure!(reply.ok, "rebooting {name}: {}", reply.lines.join("\n"));
+    Ok(reply.lines.join("\n"))
+}
+
 pub fn enable_session_service(
     workspace: &Path,
     session_dir: &Path,

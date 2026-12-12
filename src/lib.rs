@@ -17,5 +17,5 @@ pub use spec::{
 pub use supervisor::run_supervisor;
 pub use systemd::{
     cleanup_session_unit, disable_session_service, enable_session_service, is_linger_enabled,
-    start_session_service, stop_session, unit_name, unit_state_summary,
+    reboot_session, start_session_service, stop_session, unit_name, unit_state_summary,
 };

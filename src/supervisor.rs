@@ -2,8 +2,8 @@
 use crate::{
     control::{ControlCommand, ControlReply, StreamerAction, StreamerName},
     provision::{
-        apply_cpu_affinity_current, ensure_private_dir, find_bridge, find_crosvm, find_rdp,
-        find_vnc, prepare_session, resolve_passt, resolve_rtc_enabled,
+        PreparedBoot, apply_cpu_affinity_current, ensure_private_dir, find_bridge, find_crosvm,
+        find_rdp, find_vnc, prepare_session, resolve_passt, resolve_rtc_enabled,
     },
     spec::SessionSpec,
     systemd::SdNotify,
@@ -30,6 +30,43 @@ use tokio::{
 };
 
 const DEFAULT_GRACEFUL_TIMEOUT_SECS: u64 = 15;
+const CROSVM_EXIT_RESET: i32 = 32;
+const CROSVM_EXIT_WATCHDOG_RESET: i32 = 36;
+const VM_STABLE_UPTIME: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LifecycleAction {
+    Running,
+    Rebooting { stage: u8 },
+    Stopping { stage: u8 },
+}
+
+impl LifecycleAction {
+    fn is_stopping(self) -> bool {
+        matches!(self, Self::Stopping { .. })
+    }
+
+    fn stage(self) -> u8 {
+        match self {
+            Self::Running => 0,
+            Self::Rebooting { stage } | Self::Stopping { stage } => stage,
+        }
+    }
+}
+
+fn compute_vm_restart_delay(uptime: Duration, consecutive_fast_restarts: &mut u32) -> Duration {
+    if uptime >= VM_STABLE_UPTIME {
+        *consecutive_fast_restarts = 0;
+        Duration::ZERO
+    } else {
+        *consecutive_fast_restarts = consecutive_fast_restarts.saturating_add(1);
+        if *consecutive_fast_restarts <= 1 {
+            Duration::ZERO
+        } else {
+            Duration::from_millis((250u64 << (*consecutive_fast_restarts - 2).min(5)).min(5000))
+        }
+    }
+}
 
 struct PidLock {
     _file: File,
@@ -293,24 +330,333 @@ fn create_noncloexec_pipe() -> io::Result<(OwnedFd, RawFd)> {
     Ok((read_fd, fds[1]))
 }
 
+#[derive(Default)]
+struct SupervisorOptions {
+    check_kvm: bool,
+    crosvm_bin: Option<PathBuf>,
+    bridge_bin: Option<PathBuf>,
+}
+
+impl SupervisorOptions {
+    fn production() -> Self {
+        Self {
+            check_kvm: true,
+            crosvm_bin: None,
+            bridge_bin: None,
+        }
+    }
+}
+
+struct GuestSpawnCtx<'a> {
+    crosvm_bin: &'a Path,
+    passt_bin: Option<&'a Path>,
+    session_dir: &'a Path,
+    crosvm_sock: &'a Path,
+    console_vu_sock: &'a Path,
+    net_sock: &'a Path,
+    net_repair: &'a Path,
+    rtc_enabled: bool,
+    irqchip: Option<&'a str>,
+    spec: &'a SessionSpec,
+    prepared: &'a PreparedBoot,
+    logs_dir: &'a Path,
+    sink: &'a LogSink,
+}
+
+async fn spawn_passt_process(
+    pbin: &Path,
+    net_sock: &Path,
+    net_repair: &Path,
+    spec: &SessionSpec,
+    logs_dir: &Path,
+    sink: &LogSink,
+) -> Result<Child> {
+    let _ = fs::remove_file(net_sock);
+    let _ = fs::remove_file(net_repair);
+    let mut std_cmd = std::process::Command::new(pbin);
+    std_cmd
+        .args(["--vhost-user", "-f", "-q", "-e", "-s"])
+        .arg(net_sock)
+        .args(["-P", "/dev/null", "-t"])
+        .arg(spec.net.tcp_ports.as_deref().unwrap_or("none"))
+        .arg("-u")
+        .arg(spec.net.udp_ports.as_deref().unwrap_or("none"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    configure_isolated_child(&mut std_cmd, None);
+    let mut child = Command::from(std_cmd)
+        .spawn()
+        .with_context(|| format!("spawning {}", pbin.display()))?;
+    pipe_child_output(
+        &mut child,
+        "passt",
+        logs_dir.join("passt.log"),
+        sink.clone(),
+        false,
+    )?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !net_sock.exists() {
+        if let Some(status) = child.try_wait()? {
+            bail!("passt exited early ({status}) before binding net.sock");
+        }
+        if tokio::time::Instant::now() >= deadline {
+            let _ = child.kill().await;
+            let _ = child.wait().await;
+            bail!("timed out waiting for passt net.sock");
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    Ok(child)
+}
+
+async fn spawn_console_vu_process(
+    crosvm_bin: &Path,
+    session_dir: &Path,
+    console_vu_sock: &Path,
+    logs_dir: &Path,
+    sink: &LogSink,
+) -> Result<Child> {
+    let _ = fs::remove_file(console_vu_sock);
+    let mut console_vu_std = std::process::Command::new(crosvm_bin);
+    console_vu_std
+        .args(["device", "console", "--socket-path"])
+        .arg(console_vu_sock)
+        .arg("--port")
+        .arg(format!(
+            "type=unix-stream,name=com.redhat.spice.0,path={},input-unix-stream",
+            session_dir.join("vdagent.sock").display()
+        ))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    configure_isolated_child(&mut console_vu_std, None);
+    let mut console_vu_child = Command::from(console_vu_std)
+        .spawn()
+        .with_context(|| format!("spawning {} device console", crosvm_bin.display()))?;
+    pipe_child_output(
+        &mut console_vu_child,
+        "vdagent-vu",
+        logs_dir.join("bridge.log"),
+        sink.clone(),
+        false,
+    )?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while !console_vu_sock.exists() {
+        if let Some(status) = console_vu_child.try_wait()? {
+            bail!("crosvm device console exited early ({status}) before binding console-vu.sock");
+        }
+        if tokio::time::Instant::now() >= deadline {
+            let _ = console_vu_child.kill().await;
+            let _ = console_vu_child.wait().await;
+            bail!("timed out waiting for console-vu.sock");
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    Ok(console_vu_child)
+}
+
+fn spawn_crosvm_process(ctx: &GuestSpawnCtx<'_>, has_net: bool) -> Result<Child> {
+    let _ = fs::remove_file(ctx.crosvm_sock);
+    let mut crosvm_std = std::process::Command::new(ctx.crosvm_bin);
+    crosvm_std
+        .arg("--extended-status")
+        .arg("run")
+        .arg("--disable-sandbox")
+        .arg("--socket")
+        .arg(ctx.crosvm_sock);
+    if let Some(ic) = ctx.irqchip {
+        crosvm_std.arg("--irqchip").arg(ic);
+    }
+    crosvm_std
+        .arg("--cpus")
+        .arg(ctx.spec.cpus.to_string())
+        .arg("--mem")
+        .arg(ctx.spec.mem_mib.to_string())
+        .arg("--block")
+        .arg(&ctx.prepared.disk);
+    for extra in &ctx.prepared.extra_disks {
+        let mut arg = extra.path.to_string_lossy().into_owned();
+        if extra.read_only {
+            arg.push_str(",ro=true");
+        }
+        crosvm_std.arg("--block").arg(arg);
+    }
+    if let Some(initrd) = &ctx.prepared.initrd {
+        crosvm_std.arg("--initrd").arg(initrd);
+    }
+    crosvm_std.arg("--vhost-user").arg(format!(
+        "type=gpu,socket={},max-queue-size=256",
+        ctx.session_dir.join("gpu.sock").display()
+    ));
+    if ctx.rtc_enabled {
+        crosvm_std.arg("--vhost-user").arg(format!(
+            "type=rtc,socket={},max-queue-size=64",
+            ctx.session_dir.join("rtc.sock").display()
+        ));
+    }
+    if ctx.spec.audio {
+        crosvm_std.arg("--vhost-user").arg(format!(
+            "type=sound,socket={},max-queue-size=256",
+            ctx.session_dir.join("snd.sock").display()
+        ));
+    }
+    if has_net {
+        crosvm_std.arg("--vhost-user").arg(format!(
+            "type=net,socket={},max-queue-size=1024",
+            ctx.net_sock.display()
+        ));
+    }
+    crosvm_std
+        .arg("--input")
+        .arg(format!(
+            "keyboard[path={}]",
+            ctx.session_dir.join("keyboard.sock").display()
+        ))
+        .arg("--input")
+        .arg(format!(
+            "custom[path={},config-path={}]",
+            ctx.session_dir.join("mouse.sock").display(),
+            ctx.prepared.tablet_cfg.display()
+        ))
+        .arg("--input")
+        .arg(format!(
+            "mouse[path={}]",
+            ctx.session_dir.join("mouse-rel.sock").display()
+        ))
+        .arg("--input")
+        .arg(format!(
+            "multi-touch[path={},width=65535,height=65535]",
+            ctx.session_dir.join("touch.sock").display()
+        ));
+    if ctx.spec.gamepad {
+        crosvm_std.arg("--input").arg(format!(
+            "custom[path={},config-path={}]",
+            ctx.session_dir.join("gamepad.sock").display(),
+            ctx.prepared.gamepad_cfg.display()
+        ));
+    }
+    crosvm_std.arg("--vhost-user").arg(format!(
+        "type=console,socket={},max-queue-size=256",
+        ctx.console_vu_sock.display()
+    ));
+    let vm_log_out = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(ctx.logs_dir.join("vm.log"))
+        .context("opening vm.log")?;
+    let vm_log_err = vm_log_out.try_clone()?;
+    crosvm_std
+        .arg("-p")
+        .arg(&ctx.prepared.cmdline)
+        .arg(&ctx.prepared.kernel)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(vm_log_out))
+        .stderr(Stdio::from(vm_log_err));
+    configure_isolated_child(&mut crosvm_std, ctx.prepared.cpu_affinity.clone());
+    Command::from(crosvm_std)
+        .spawn()
+        .with_context(|| format!("spawning {}", ctx.crosvm_bin.display()))
+}
+
+async fn respawn_guest_stack(
+    ctx: &GuestSpawnCtx<'_>,
+    passt_slot: &mut Option<Child>,
+    console_vu_slot: &mut Option<Child>,
+) -> Result<Child> {
+    terminate_child(console_vu_slot, Duration::from_secs(2)).await;
+    if let Some(pbin) = ctx.passt_bin {
+        terminate_child(passt_slot, Duration::from_secs(2)).await;
+        *passt_slot = Some(
+            spawn_passt_process(
+                pbin,
+                ctx.net_sock,
+                ctx.net_repair,
+                ctx.spec,
+                ctx.logs_dir,
+                ctx.sink,
+            )
+            .await?,
+        );
+    }
+    *console_vu_slot = Some(
+        spawn_console_vu_process(
+            ctx.crosvm_bin,
+            ctx.session_dir,
+            ctx.console_vu_sock,
+            ctx.logs_dir,
+            ctx.sink,
+        )
+        .await?,
+    );
+    spawn_crosvm_process(ctx, passt_slot.is_some())
+}
+
+fn drain_reboot_waiters(
+    waiters: &mut Vec<oneshot::Sender<std::result::Result<String, String>>>,
+    outcome: std::result::Result<String, String>,
+) {
+    for tx in waiters.drain(..) {
+        let _ = tx.send(outcome.clone());
+    }
+}
+
+fn notify_running_status(
+    sd_notify: &Option<SdNotify>,
+    spec: &SessionSpec,
+    vnc: &ManagedStreamer,
+    rdp: &ManagedStreamer,
+) {
+    if let Some(sd) = sd_notify {
+        let vnc_s = if vnc.child.is_some() {
+            spec.vnc.listen.to_string()
+        } else {
+            vnc.state_label().to_owned()
+        };
+        let rdp_s = if rdp.child.is_some() {
+            spec.rdp.listen.to_string()
+        } else {
+            rdp.state_label().to_owned()
+        };
+        sd.notify_status(&format!("running (vnc={vnc_s}, rdp={rdp_s})"));
+    }
+}
+
 pub async fn run_supervisor(
     workspace: &Path,
     session_dir: &Path,
     spec: SessionSpec,
 ) -> Result<()> {
+    run_supervisor_inner(workspace, session_dir, spec, SupervisorOptions::production()).await
+}
+
+async fn run_supervisor_inner(
+    workspace: &Path,
+    session_dir: &Path,
+    spec: SessionSpec,
+    opts: SupervisorOptions,
+) -> Result<()> {
     let sd_notify = SdNotify::take_from_env();
     ensure_private_dir(session_dir)?;
     let lock = acquire_supervisor_lock(&session_dir.join("supervisor.lock"), &spec.name)?;
 
-    // Validate `/dev/kvm` access early with an actionable error.
-    OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("/dev/kvm")
-        .context("cannot open /dev/kvm read-write; ensure your user is in the 'kvm' group")?;
+    if opts.check_kvm {
+        // Validate `/dev/kvm` access early with an actionable error.
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/kvm")
+            .context("cannot open /dev/kvm read-write; ensure your user is in the 'kvm' group")?;
+    }
 
-    let crosvm_bin = find_crosvm(workspace)?;
-    let bridge_bin = find_bridge(workspace)?;
+    let crosvm_bin = match opts.crosvm_bin {
+        Some(bin) => bin,
+        None => find_crosvm(workspace)?,
+    };
+    let bridge_bin = match opts.bridge_bin {
+        Some(bin) => bin,
+        None => find_bridge(workspace)?,
+    };
     let vnc_bin = if spec.vnc.enabled {
         Some(find_vnc(workspace)?)
     } else {
@@ -367,48 +713,17 @@ pub async fn run_supervisor(
 
     // 1. Optional unprivileged `passt --vhost-user` network backend
     let passt_bin = resolve_passt(workspace, spec.net.mode)?;
-    let mut passt_child: Option<Child> = None;
-    if let Some(pbin) = &passt_bin {
-        let mut std_cmd = std::process::Command::new(pbin);
-        std_cmd
-            .args(["--vhost-user", "-f", "-q", "-e", "-s"])
-            .arg(&net_sock)
-            .args(["-P", "/dev/null", "-t"])
-            .arg(spec.net.tcp_ports.as_deref().unwrap_or("none"))
-            .arg("-u")
-            .arg(spec.net.udp_ports.as_deref().unwrap_or("none"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        configure_isolated_child(&mut std_cmd, None);
-        let mut child = Command::from(std_cmd)
-            .spawn()
-            .with_context(|| format!("spawning {}", pbin.display()))?;
-        pipe_child_output(
-            &mut child,
-            "passt",
-            logs_dir.join("passt.log"),
-            sink.clone(),
-            false,
-        )?;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        while !net_sock.exists() {
-            if let Some(status) = child.try_wait()? {
-                bail!("passt exited early ({status}) before binding net.sock");
-            }
-            if tokio::time::Instant::now() >= deadline {
-                let _ = child.kill().await;
-                bail!("timed out waiting for passt net.sock");
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        passt_child = Some(child);
-    }
+    let mut passt_slot: Option<Child> = match passt_bin.as_deref() {
+        Some(pbin) => Some(
+            spawn_passt_process(pbin, &net_sock, &net_repair, &spec, &logs_dir, &sink).await?,
+        ),
+        None => None,
+    };
 
-    // 2. `vvv-bridge` with event-driven `--ready-fd`
+    // 2. `vvv-bridge --persistent` with event-driven `--ready-fd`
     let (bridge_ready_rx, bridge_ready_wfd) = create_noncloexec_pipe()?;
     let mut bridge_std = std::process::Command::new(&bridge_bin);
-    bridge_std.arg(session_dir);
+    bridge_std.arg(session_dir).arg("--persistent");
     if spec.shm {
         bridge_std.arg("--shm");
     }
@@ -462,45 +777,12 @@ pub async fn run_supervisor(
     // (`--serial hardware=virtio-console` in crosvm only creates an unnamed single-port `/dev/hvc0`
     // console, which triggers guest `serial-getty@hvc0`; multiport vhost-user console exposes
     // `/dev/virtio-ports/com.redhat.spice.0` cleanly without an HVC TTY).
-    let mut console_vu_std = std::process::Command::new(&crosvm_bin);
-    console_vu_std
-        .args(["device", "console", "--socket-path"])
-        .arg(&console_vu_sock)
-        .arg("--port")
-        .arg(format!(
-            "type=unix-stream,name=com.redhat.spice.0,path={},input-unix-stream",
-            session_dir.join("vdagent.sock").display()
-        ))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    configure_isolated_child(&mut console_vu_std, None);
-    let mut console_vu_child = Command::from(console_vu_std)
-        .spawn()
-        .with_context(|| format!("spawning {} device console", crosvm_bin.display()))?;
-    pipe_child_output(
-        &mut console_vu_child,
-        "vdagent-vu",
-        logs_dir.join("bridge.log"),
-        sink.clone(),
-        false,
-    )?;
-    {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        while !console_vu_sock.exists() {
-            if let Some(status) = console_vu_child.try_wait()? {
-                bail!("crosvm device console exited early ({status}) before binding console-vu.sock");
-            }
-            if tokio::time::Instant::now() >= deadline {
-                let _ = console_vu_child.kill().await;
-                bail!("timed out waiting for console-vu.sock");
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    }
-    let mut console_vu_slot = Some(console_vu_child);
+    let mut console_vu_slot = Some(
+        spawn_console_vu_process(&crosvm_bin, session_dir, &console_vu_sock, &logs_dir, &sink)
+            .await?,
+    );
 
-    // 3. `crosvm run --socket crosvm.sock`
+    // 3. `crosvm --extended-status run --socket crosvm.sock`
     let rtc_enabled = resolve_rtc_enabled(&crosvm_bin, spec.rtc);
     let irqchip = match env::var("CROSVM_IRQCHIP") {
         Ok(val) if val.is_empty() => None,
@@ -508,104 +790,22 @@ pub async fn run_supervisor(
         Err(_) if cfg!(target_arch = "aarch64") => Some("kernel[allow-vgic-its]".to_owned()),
         Err(_) => None,
     };
-    let mut crosvm_std = std::process::Command::new(&crosvm_bin);
-    crosvm_std
-        .arg("run")
-        .arg("--disable-sandbox")
-        .arg("--socket")
-        .arg(&crosvm_sock);
-    if let Some(ic) = &irqchip {
-        crosvm_std.arg("--irqchip").arg(ic);
-    }
-    crosvm_std
-        .arg("--cpus")
-        .arg(spec.cpus.to_string())
-        .arg("--mem")
-        .arg(spec.mem_mib.to_string())
-        .arg("--block")
-        .arg(&prepared.disk);
-    for extra in &prepared.extra_disks {
-        let mut arg = extra.path.to_string_lossy().into_owned();
-        if extra.read_only {
-            arg.push_str(",ro=true");
-        }
-        crosvm_std.arg("--block").arg(arg);
-    }
-    if let Some(initrd) = &prepared.initrd {
-        crosvm_std.arg("--initrd").arg(initrd);
-    }
-    crosvm_std.arg("--vhost-user").arg(format!(
-        "type=gpu,socket={},max-queue-size=256",
-        session_dir.join("gpu.sock").display()
-    ));
-    if rtc_enabled {
-        crosvm_std.arg("--vhost-user").arg(format!(
-            "type=rtc,socket={},max-queue-size=64",
-            session_dir.join("rtc.sock").display()
-        ));
-    }
-    if spec.audio {
-        crosvm_std.arg("--vhost-user").arg(format!(
-            "type=sound,socket={},max-queue-size=256",
-            session_dir.join("snd.sock").display()
-        ));
-    }
-    if passt_child.is_some() {
-        crosvm_std.arg("--vhost-user").arg(format!(
-            "type=net,socket={},max-queue-size=1024",
-            net_sock.display()
-        ));
-    }
-    crosvm_std
-        .arg("--input")
-        .arg(format!(
-            "keyboard[path={}]",
-            session_dir.join("keyboard.sock").display()
-        ))
-        .arg("--input")
-        .arg(format!(
-            "custom[path={},config-path={}]",
-            session_dir.join("mouse.sock").display(),
-            prepared.tablet_cfg.display()
-        ))
-        .arg("--input")
-        .arg(format!(
-            "mouse[path={}]",
-            session_dir.join("mouse-rel.sock").display()
-        ))
-        .arg("--input")
-        .arg(format!(
-            "multi-touch[path={},width=65535,height=65535]",
-            session_dir.join("touch.sock").display()
-        ));
-    if spec.gamepad {
-        crosvm_std.arg("--input").arg(format!(
-            "custom[path={},config-path={}]",
-            session_dir.join("gamepad.sock").display(),
-            prepared.gamepad_cfg.display()
-        ));
-    }
-    crosvm_std.arg("--vhost-user").arg(format!(
-        "type=console,socket={},max-queue-size=256",
-        console_vu_sock.display()
-    ));
-    let vm_log_out = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(logs_dir.join("vm.log"))
-        .context("opening vm.log")?;
-    let vm_log_err = vm_log_out.try_clone()?;
-    crosvm_std
-        .arg("-p")
-        .arg(&prepared.cmdline)
-        .arg(&prepared.kernel)
-        .stdin(Stdio::null())
-        .stdout(Stdio::from(vm_log_out))
-        .stderr(Stdio::from(vm_log_err));
-    configure_isolated_child(&mut crosvm_std, prepared.cpu_affinity.clone());
-    let mut crosvm_child = Command::from(crosvm_std)
-        .spawn()
-        .with_context(|| format!("spawning {}", crosvm_bin.display()))?;
+    let guest_ctx = GuestSpawnCtx {
+        crosvm_bin: &crosvm_bin,
+        passt_bin: passt_bin.as_deref(),
+        session_dir,
+        crosvm_sock: &crosvm_sock,
+        console_vu_sock: &console_vu_sock,
+        net_sock: &net_sock,
+        net_repair: &net_repair,
+        rtc_enabled,
+        irqchip: irqchip.as_deref(),
+        spec: &spec,
+        prepared: &prepared,
+        logs_dir: &logs_dir,
+        sink: &sink,
+    };
+    let mut crosvm_slot = Some(spawn_crosvm_process(&guest_ctx, passt_slot.is_some())?);
 
     // 4. Spawn supervised standalone streamers (`vvv-vnc` & `vvv-rdp`)
     let mut vnc_mgr = ManagedStreamer {
@@ -652,12 +852,16 @@ pub async fn run_supervisor(
         "off".into()
     };
     let started_at = Instant::now();
+    let mut vm_booted_at = started_at;
+    let mut vm_restarts: u32 = 0;
+    let mut vm_reboots: u32 = 0;
+    let mut vm_restart_at: Option<tokio::time::Instant> = None;
     sink.emit(
         "vvv",
         &format!(
             "session {:?} running (vm_pid={:?}, vnc={vnc_summary}, rdp={rdp_summary})",
             spec.name,
-            crosvm_child.id(),
+            crosvm_slot.as_ref().and_then(Child::id),
         ),
         true,
     );
@@ -669,21 +873,114 @@ pub async fn run_supervisor(
     let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     let mut stop_waiters: Vec<oneshot::Sender<()>> = Vec::new();
-    let mut shutdown_stage: u8 = 0;
+    let mut reboot_waiters: Vec<oneshot::Sender<std::result::Result<String, String>>> = Vec::new();
+    let mut lifecycle = LifecycleAction::Running;
     let mut stage_deadline: Option<tokio::time::Instant> = None;
     let mut bridge_slot = Some(bridge_child);
 
     loop {
-        let next_restart = [vnc_mgr.restart_at, rdp_mgr.restart_at]
+        let next_restart = [vnc_mgr.restart_at, rdp_mgr.restart_at, vm_restart_at]
             .into_iter()
             .flatten()
             .min();
 
         tokio::select! {
-            res = crosvm_child.wait() => {
+            res = async {
+                match &mut crosvm_slot {
+                    Some(c) => c.wait().await,
+                    None => std::future::pending::<io::Result<std::process::ExitStatus>>().await,
+                }
+            } => {
                 let status = res?;
-                sink.emit("vvv", &format!("crosvm exited ({status})"), true);
-                break;
+                crosvm_slot = None;
+                match lifecycle {
+                    LifecycleAction::Stopping { .. } => {
+                        sink.emit("vvv", &format!("crosvm exited ({status})"), true);
+                        drain_reboot_waiters(&mut reboot_waiters, Err("aborted by session stop".into()));
+                        break;
+                    }
+                    LifecycleAction::Rebooting { .. } => {
+                        lifecycle = LifecycleAction::Running;
+                        stage_deadline = None;
+                        vm_restarts = 0;
+                        sink.emit(
+                            "vvv",
+                            &format!("guest stopped for reboot ({status}); respawning VM"),
+                            true,
+                        );
+                        match respawn_guest_stack(&guest_ctx, &mut passt_slot, &mut console_vu_slot).await {
+                            Ok(child) => {
+                                let new_pid = child.id();
+                                crosvm_slot = Some(child);
+                                vm_booted_at = Instant::now();
+                                vm_reboots = vm_reboots.saturating_add(1);
+                                sink.emit(
+                                    "vvv",
+                                    &format!("guest rebooted (vm_pid={new_pid:?}, reboots={vm_reboots})"),
+                                    true,
+                                );
+                                notify_running_status(&sd_notify, &spec, &vnc_mgr, &rdp_mgr);
+                                let msg = format!(
+                                    "rebooted (vm_pid={})",
+                                    new_pid.map_or_else(|| "-".into(), |p| p.to_string())
+                                );
+                                drain_reboot_waiters(&mut reboot_waiters, Ok(msg));
+                            }
+                            Err(err) => {
+                                let err_msg = format!("{err:#}");
+                                sink.emit("vvv", &format!("failed to respawn guest VM: {err_msg}"), true);
+                                drain_reboot_waiters(&mut reboot_waiters, Err(err_msg));
+                                break;
+                            }
+                        }
+                    }
+                    LifecycleAction::Running => {
+                        if matches!(status.code(), Some(CROSVM_EXIT_RESET | CROSVM_EXIT_WATCHDOG_RESET)) {
+                            let delay = compute_vm_restart_delay(vm_booted_at.elapsed(), &mut vm_restarts);
+                            if delay.is_zero() {
+                                sink.emit(
+                                    "vvv",
+                                    &format!("guest requested reset ({status}); respawning VM"),
+                                    true,
+                                );
+                                match respawn_guest_stack(&guest_ctx, &mut passt_slot, &mut console_vu_slot).await {
+                                    Ok(child) => {
+                                        let new_pid = child.id();
+                                        crosvm_slot = Some(child);
+                                        vm_booted_at = Instant::now();
+                                        vm_reboots = vm_reboots.saturating_add(1);
+                                        sink.emit(
+                                            "vvv",
+                                            &format!("guest rebooted (vm_pid={new_pid:?}, reboots={vm_reboots})"),
+                                            true,
+                                        );
+                                        notify_running_status(&sd_notify, &spec, &vnc_mgr, &rdp_mgr);
+                                    }
+                                    Err(err) => {
+                                        sink.emit("vvv", &format!("failed to respawn guest VM: {err:#}"), true);
+                                        break;
+                                    }
+                                }
+                            } else {
+                                sink.emit(
+                                    "vvv",
+                                    &format!(
+                                        "guest requested reset ({status}); respawning VM in {}ms",
+                                        delay.as_millis()
+                                    ),
+                                    true,
+                                );
+                                vm_restart_at = Some(tokio::time::Instant::now() + delay);
+                                if let Some(sd) = &sd_notify {
+                                    sd.notify_status("rebooting guest...");
+                                }
+                            }
+                        } else {
+                            sink.emit("vvv", &format!("crosvm exited ({status})"), true);
+                            break;
+                        }
+                    }
+                }
             }
             _ = async {
                 match &mut bridge_slot {
@@ -692,12 +989,21 @@ pub async fn run_supervisor(
                 }
             } => {
                 bridge_slot = None;
-                if shutdown_stage == 0 {
+                if !lifecycle.is_stopping() {
                     sink.emit("vvv", "vvv-bridge exited unexpectedly; stopping VM", true);
-                    shutdown_stage = 2;
-                    stage_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(5));
-                    let _ = Command::new(&crosvm_bin).arg("stop").arg(&crosvm_sock).status().await;
-                    send_signal(crosvm_child.id(), libc::SIGTERM);
+                    drain_reboot_waiters(&mut reboot_waiters, Err("vvv-bridge exited unexpectedly".into()));
+                    vm_restart_at = None;
+                    lifecycle = LifecycleAction::Stopping { stage: 2 };
+                    if let Some(sd) = &sd_notify {
+                        sd.notify_stopping("Shutting down guest...");
+                    }
+                    if let Some(crosvm_child) = crosvm_slot.as_mut() {
+                        stage_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(5));
+                        let _ = Command::new(&crosvm_bin).arg("stop").arg(&crosvm_sock).status().await;
+                        send_signal(crosvm_child.id(), libc::SIGTERM);
+                    } else {
+                        break;
+                    }
                 }
             }
             status = async {
@@ -707,7 +1013,7 @@ pub async fn run_supervisor(
                 }
             } => {
                 vnc_mgr.child = None;
-                if shutdown_stage == 0 && vnc_mgr.desired {
+                if !lifecycle.is_stopping() && vnc_mgr.desired {
                     vnc_mgr.restarts = vnc_mgr.restarts.saturating_add(1);
                     let delay = Duration::from_millis((500u64 << vnc_mgr.restarts.min(4)).min(5000));
                     sink.emit("vvv", &format!("vvv-vnc exited ({status:?}); restarting in {}ms", delay.as_millis()), true);
@@ -721,7 +1027,7 @@ pub async fn run_supervisor(
                 }
             } => {
                 rdp_mgr.child = None;
-                if shutdown_stage == 0 && rdp_mgr.desired {
+                if !lifecycle.is_stopping() && rdp_mgr.desired {
                     rdp_mgr.restarts = rdp_mgr.restarts.saturating_add(1);
                     let delay = Duration::from_millis((500u64 << rdp_mgr.restarts.min(4)).min(5000));
                     sink.emit("vvv", &format!("vvv-rdp exited ({status:?}); restarting in {}ms", delay.as_millis()), true);
@@ -739,7 +1045,7 @@ pub async fn run_supervisor(
                 for mgr in [&mut vnc_mgr, &mut rdp_mgr] {
                     if mgr.restart_at.is_some_and(|t| now >= t) {
                         mgr.restart_at = None;
-                        if shutdown_stage == 0 && mgr.desired {
+                        if !lifecycle.is_stopping() && mgr.desired {
                             if let Some(bin) = mgr.bin.clone() {
                                 match spawn_streamer_process(mgr.kind, &bin, session_dir, &spec, &logs_dir, &sink) {
                                     Ok(c) => mgr.child = Some(c),
@@ -752,6 +1058,36 @@ pub async fn run_supervisor(
                         }
                     }
                 }
+                if vm_restart_at.is_some_and(|t| now >= t) {
+                    vm_restart_at = None;
+                    if !lifecycle.is_stopping() && crosvm_slot.is_none() {
+                        match respawn_guest_stack(&guest_ctx, &mut passt_slot, &mut console_vu_slot).await {
+                            Ok(child) => {
+                                let new_pid = child.id();
+                                crosvm_slot = Some(child);
+                                vm_booted_at = Instant::now();
+                                vm_reboots = vm_reboots.saturating_add(1);
+                                sink.emit(
+                                    "vvv",
+                                    &format!("guest rebooted (vm_pid={new_pid:?}, reboots={vm_reboots})"),
+                                    true,
+                                );
+                                notify_running_status(&sd_notify, &spec, &vnc_mgr, &rdp_mgr);
+                                let msg = format!(
+                                    "rebooted (vm_pid={})",
+                                    new_pid.map_or_else(|| "-".into(), |p| p.to_string())
+                                );
+                                drain_reboot_waiters(&mut reboot_waiters, Ok(msg));
+                            }
+                            Err(err) => {
+                                let err_msg = format!("{err:#}");
+                                sink.emit("vvv", &format!("failed to respawn guest VM: {err_msg}"), true);
+                                drain_reboot_waiters(&mut reboot_waiters, Err(err_msg));
+                                break;
+                            }
+                        }
+                    }
+                }
             }
             _ = async {
                 if let Some(dl) = stage_deadline {
@@ -760,45 +1096,78 @@ pub async fn run_supervisor(
                     std::future::pending::<()>().await;
                 }
             } => {
-                if shutdown_stage == 1 {
-                    shutdown_stage = 2;
-                    stage_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(5));
-                    sink.emit("vvv", "graceful poweroff timed out; requesting crosvm stop", true);
-                    let _ = Command::new(&crosvm_bin).arg("stop").arg(&crosvm_sock).status().await;
-                    send_signal(crosvm_child.id(), libc::SIGTERM);
-                } else if shutdown_stage >= 2 {
-                    sink.emit("vvv", "crosvm stop timed out; sending SIGKILL", true);
-                    let _ = crosvm_child.kill().await;
-                    stage_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(1));
+                if let Some(crosvm_child) = crosvm_slot.as_mut() {
+                    let cur_stage = lifecycle.stage();
+                    if cur_stage == 1 {
+                        let reason = if matches!(lifecycle, LifecycleAction::Rebooting { .. }) {
+                            "graceful reboot poweroff timed out; requesting crosvm stop"
+                        } else {
+                            "graceful poweroff timed out; requesting crosvm stop"
+                        };
+                        lifecycle = match lifecycle {
+                            LifecycleAction::Rebooting { .. } => LifecycleAction::Rebooting { stage: 2 },
+                            _ => LifecycleAction::Stopping { stage: 2 },
+                        };
+                        stage_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(5));
+                        sink.emit("vvv", reason, true);
+                        let _ = Command::new(&crosvm_bin).arg("stop").arg(&crosvm_sock).status().await;
+                        send_signal(crosvm_child.id(), libc::SIGTERM);
+                    } else if cur_stage >= 2 {
+                        lifecycle = match lifecycle {
+                            LifecycleAction::Rebooting { .. } => LifecycleAction::Rebooting { stage: 3 },
+                            _ => LifecycleAction::Stopping { stage: 3 },
+                        };
+                        sink.emit("vvv", "crosvm stop timed out; sending SIGKILL", true);
+                        let _ = crosvm_child.kill().await;
+                        stage_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(1));
+                    } else {
+                        stage_deadline = None;
+                    }
+                } else {
+                    stage_deadline = None;
                 }
             }
             _ = sigint.recv() => {
-                if let Some(sd) = &sd_notify {
+                drain_reboot_waiters(&mut reboot_waiters, Err("aborted by session stop".into()));
+                vm_restart_at = None;
+                if !lifecycle.is_stopping()
+                    && let Some(sd) = &sd_notify
+                {
                     sd.notify_stopping("Shutting down guest...");
                 }
-                advance_shutdown(
-                    &mut shutdown_stage,
+                let Some(crosvm_child) = crosvm_slot.as_mut() else {
+                    break;
+                };
+                advance_stop_shutdown(
+                    &mut lifecycle,
                     &mut stage_deadline,
                     DEFAULT_GRACEFUL_TIMEOUT_SECS,
                     &bridge_slot,
                     &crosvm_bin,
                     &crosvm_sock,
-                    &mut crosvm_child,
+                    crosvm_child,
                     &sink,
                 ).await;
             }
             _ = sigterm.recv() => {
-                if let Some(sd) = &sd_notify {
+                drain_reboot_waiters(&mut reboot_waiters, Err("aborted by session stop".into()));
+                vm_restart_at = None;
+                if !lifecycle.is_stopping()
+                    && let Some(sd) = &sd_notify
+                {
                     sd.notify_stopping("Shutting down guest...");
                 }
-                advance_shutdown(
-                    &mut shutdown_stage,
+                let Some(crosvm_child) = crosvm_slot.as_mut() else {
+                    break;
+                };
+                advance_stop_shutdown(
+                    &mut lifecycle,
                     &mut stage_deadline,
                     DEFAULT_GRACEFUL_TIMEOUT_SECS,
                     &bridge_slot,
                     &crosvm_bin,
                     &crosvm_sock,
-                    &mut crosvm_child,
+                    crosvm_child,
                     &sink,
                 ).await;
             }
@@ -811,30 +1180,69 @@ pub async fn run_supervisor(
                             Ok(ControlCommand::Status) => {
                                 let lines = format_status_lines(
                                     &spec,
-                                    crosvm_child.id(),
+                                    crosvm_slot.as_ref().and_then(Child::id),
                                     bridge_slot.as_ref().and_then(Child::id),
                                     &vnc_mgr,
                                     &rdp_mgr,
-                                    shutdown_stage,
+                                    lifecycle,
+                                    crosvm_slot.is_some(),
                                     started_at.elapsed().as_secs(),
                                 );
                                 let _ = stream.write_all(ControlReply::ok(lines).encode().as_bytes()).await;
                             }
                             Ok(ControlCommand::Stop { timeout_secs }) => {
-                                if shutdown_stage == 0 {
+                                drain_reboot_waiters(&mut reboot_waiters, Err("aborted by session stop".into()));
+                                vm_restart_at = None;
+                                if !lifecycle.is_stopping() {
                                     if let Some(sd) = &sd_notify {
                                         sd.notify_stopping("Shutting down guest...");
                                     }
-                                    advance_shutdown(
-                                        &mut shutdown_stage,
-                                        &mut stage_deadline,
-                                        timeout_secs.max(1),
-                                        &bridge_slot,
-                                        &crosvm_bin,
-                                        &crosvm_sock,
-                                        &mut crosvm_child,
-                                        &sink,
-                                    ).await;
+                                    match lifecycle {
+                                        LifecycleAction::Rebooting { stage } => {
+                                            lifecycle = LifecycleAction::Stopping { stage };
+                                            let cap = tokio::time::Instant::now() + Duration::from_secs(timeout_secs.max(1));
+                                            if let Some(dl) = stage_deadline {
+                                                if cap < dl {
+                                                    stage_deadline = Some(cap);
+                                                }
+                                            } else {
+                                                stage_deadline = Some(cap);
+                                            }
+                                            if crosvm_slot.is_none() {
+                                                let (tx, rx) = oneshot::channel();
+                                                stop_waiters.push(tx);
+                                                tokio::spawn(async move {
+                                                    let _ = rx.await;
+                                                    let reply = ControlReply::ok(vec!["stopped".into()]);
+                                                    let _ = stream.write_all(reply.encode().as_bytes()).await;
+                                                });
+                                                break;
+                                            }
+                                        }
+                                        LifecycleAction::Running => {
+                                            let Some(crosvm_child) = crosvm_slot.as_mut() else {
+                                                let (tx, rx) = oneshot::channel();
+                                                stop_waiters.push(tx);
+                                                tokio::spawn(async move {
+                                                    let _ = rx.await;
+                                                    let reply = ControlReply::ok(vec!["stopped".into()]);
+                                                    let _ = stream.write_all(reply.encode().as_bytes()).await;
+                                                });
+                                                break;
+                                            };
+                                            advance_stop_shutdown(
+                                                &mut lifecycle,
+                                                &mut stage_deadline,
+                                                timeout_secs.max(1),
+                                                &bridge_slot,
+                                                &crosvm_bin,
+                                                &crosvm_sock,
+                                                crosvm_child,
+                                                &sink,
+                                            ).await;
+                                        }
+                                        LifecycleAction::Stopping { .. } => {}
+                                    }
                                 }
                                 let (tx, rx) = oneshot::channel();
                                 stop_waiters.push(tx);
@@ -843,6 +1251,75 @@ pub async fn run_supervisor(
                                     let reply = ControlReply::ok(vec!["stopped".into()]);
                                     let _ = stream.write_all(reply.encode().as_bytes()).await;
                                 });
+                            }
+                            Ok(ControlCommand::Reboot { timeout_secs }) => {
+                                if lifecycle.is_stopping() {
+                                    let _ = stream
+                                        .write_all(ControlReply::err("session is already stopping").encode().as_bytes())
+                                        .await;
+                                } else if crosvm_slot.is_none() {
+                                    vm_restart_at = None;
+                                    vm_restarts = 0;
+                                    match respawn_guest_stack(&guest_ctx, &mut passt_slot, &mut console_vu_slot).await {
+                                        Ok(child) => {
+                                            let new_pid = child.id();
+                                            crosvm_slot = Some(child);
+                                            vm_booted_at = Instant::now();
+                                            vm_reboots = vm_reboots.saturating_add(1);
+                                            sink.emit(
+                                                "vvv",
+                                                &format!("guest rebooted (vm_pid={new_pid:?}, reboots={vm_reboots})"),
+                                                true,
+                                            );
+                                            notify_running_status(&sd_notify, &spec, &vnc_mgr, &rdp_mgr);
+                                            let msg = format!(
+                                                "rebooted (vm_pid={})",
+                                                new_pid.map_or_else(|| "-".into(), |p| p.to_string())
+                                            );
+                                            drain_reboot_waiters(&mut reboot_waiters, Ok(msg.clone()));
+                                            let _ = stream
+                                                .write_all(ControlReply::ok(vec![msg]).encode().as_bytes())
+                                                .await;
+                                        }
+                                        Err(err) => {
+                                            let err_msg = format!("{err:#}");
+                                            sink.emit("vvv", &format!("failed to respawn guest VM: {err_msg}"), true);
+                                            drain_reboot_waiters(&mut reboot_waiters, Err(err_msg.clone()));
+                                            let _ = stream
+                                                .write_all(ControlReply::err(err_msg).encode().as_bytes())
+                                                .await;
+                                            break;
+                                        }
+                                    }
+                                } else {
+                                    if matches!(lifecycle, LifecycleAction::Running) {
+                                        if let Some(sd) = &sd_notify {
+                                            sd.notify_status("Rebooting guest...");
+                                        }
+                                        let crosvm_child = crosvm_slot.as_mut().unwrap();
+                                        initiate_graceful_phase(
+                                            &mut lifecycle,
+                                            true,
+                                            &mut stage_deadline,
+                                            timeout_secs.max(1),
+                                            &bridge_slot,
+                                            &crosvm_bin,
+                                            &crosvm_sock,
+                                            crosvm_child,
+                                            &sink,
+                                        ).await;
+                                    }
+                                    let (tx, rx) = oneshot::channel();
+                                    reboot_waiters.push(tx);
+                                    tokio::spawn(async move {
+                                        let reply = match rx.await {
+                                            Ok(Ok(msg)) => ControlReply::ok(vec![msg]),
+                                            Ok(Err(err)) => ControlReply::err(err),
+                                            Err(_) => ControlReply::err("supervisor stopped before reboot completed"),
+                                        };
+                                        let _ = stream.write_all(reply.encode().as_bytes()).await;
+                                    });
+                                }
                             }
                             Ok(ControlCommand::Streamer { action, target }) => {
                                 let reply = handle_streamer_cmd(
@@ -856,20 +1333,8 @@ pub async fn run_supervisor(
                                     &mut vnc_mgr,
                                     &mut rdp_mgr,
                                 ).await;
-                                if action != StreamerAction::Status
-                                    && let Some(sd) = &sd_notify
-                                {
-                                    let vnc_s = if vnc_mgr.child.is_some() {
-                                        spec.vnc.listen.to_string()
-                                    } else {
-                                        vnc_mgr.state_label().to_owned()
-                                    };
-                                    let rdp_s = if rdp_mgr.child.is_some() {
-                                        spec.rdp.listen.to_string()
-                                    } else {
-                                        rdp_mgr.state_label().to_owned()
-                                    };
-                                    sd.notify_status(&format!("running (vnc={vnc_s}, rdp={rdp_s})"));
+                                if action != StreamerAction::Status {
+                                    notify_running_status(&sd_notify, &spec, &vnc_mgr, &rdp_mgr);
                                 }
                                 let _ = stream.write_all(reply.encode().as_bytes()).await;
                             }
@@ -883,26 +1348,12 @@ pub async fn run_supervisor(
         }
     }
 
-    // Tear down streamers first, then wait briefly for vvv-bridge EOF exit, then passt.
+    drain_reboot_waiters(&mut reboot_waiters, Err("session stopped".into()));
+    terminate_child(&mut crosvm_slot, Duration::from_secs(2)).await;
     terminate_child(&mut vnc_mgr.child, Duration::from_secs(2)).await;
     terminate_child(&mut rdp_mgr.child, Duration::from_secs(2)).await;
-    if let Some(mut bridge) = bridge_slot.take() {
-        if tokio::time::timeout(Duration::from_secs(1), bridge.wait())
-            .await
-            .is_err()
-        {
-            send_signal(bridge.id(), libc::SIGTERM);
-            if tokio::time::timeout(Duration::from_secs(2), bridge.wait())
-                .await
-                .is_err()
-            {
-                let _ = bridge.kill().await;
-                let _ = bridge.wait().await;
-            }
-        }
-    }
+    terminate_child(&mut bridge_slot, Duration::from_secs(2)).await;
     terminate_child(&mut console_vu_slot, Duration::from_secs(2)).await;
-    let mut passt_slot = passt_child;
     terminate_child(&mut passt_slot, Duration::from_secs(2)).await;
 
     for stale in [
@@ -925,8 +1376,9 @@ pub async fn run_supervisor(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn advance_shutdown(
-    shutdown_stage: &mut u8,
+async fn initiate_graceful_phase(
+    lifecycle: &mut LifecycleAction,
+    is_reboot: bool,
     stage_deadline: &mut Option<tokio::time::Instant>,
     graceful_secs: u64,
     bridge_slot: &Option<Child>,
@@ -935,49 +1387,86 @@ async fn advance_shutdown(
     crosvm_child: &mut Child,
     sink: &LogSink,
 ) {
-    if *shutdown_stage == 0 {
-        if let Some(bridge) = bridge_slot
-            && bridge.id().is_some()
-        {
-            *shutdown_stage = 1;
-            *stage_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(graceful_secs));
-            sink.emit(
-                "vvv",
-                &format!("initiating graceful guest shutdown ({graceful_secs}s timeout)"),
-                true,
-            );
-            send_signal(bridge.id(), libc::SIGUSR1);
-            return;
+    let make_stage = |stage| {
+        if is_reboot {
+            LifecycleAction::Rebooting { stage }
+        } else {
+            LifecycleAction::Stopping { stage }
         }
-        *shutdown_stage = 2;
-        *stage_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(5));
-        let _ = Command::new(crosvm_bin).arg("stop").arg(crosvm_sock).status().await;
-        send_signal(crosvm_child.id(), libc::SIGTERM);
-    } else if *shutdown_stage == 1 {
-        *shutdown_stage = 2;
+    };
+    if let Some(bridge) = bridge_slot
+        && bridge.id().is_some()
+    {
+        *lifecycle = make_stage(1);
+        *stage_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(graceful_secs));
+        let action_label = if is_reboot { "reboot" } else { "shutdown" };
+        sink.emit(
+            "vvv",
+            &format!("initiating graceful guest {action_label} ({graceful_secs}s timeout)"),
+            true,
+        );
+        send_signal(bridge.id(), libc::SIGUSR1);
+        return;
+    }
+    *lifecycle = make_stage(2);
+    *stage_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(5));
+    let _ = Command::new(crosvm_bin).arg("stop").arg(crosvm_sock).status().await;
+    send_signal(crosvm_child.id(), libc::SIGTERM);
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn advance_stop_shutdown(
+    lifecycle: &mut LifecycleAction,
+    stage_deadline: &mut Option<tokio::time::Instant>,
+    graceful_secs: u64,
+    bridge_slot: &Option<Child>,
+    crosvm_bin: &Path,
+    crosvm_sock: &Path,
+    crosvm_child: &mut Child,
+    sink: &LogSink,
+) {
+    let stage = lifecycle.stage();
+    if stage == 0 {
+        initiate_graceful_phase(
+            lifecycle,
+            false,
+            stage_deadline,
+            graceful_secs,
+            bridge_slot,
+            crosvm_bin,
+            crosvm_sock,
+            crosvm_child,
+            sink,
+        )
+        .await;
+    } else if stage == 1 {
+        *lifecycle = LifecycleAction::Stopping { stage: 2 };
         *stage_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(5));
         sink.emit("vvv", "escalating shutdown to crosvm stop", true);
         let _ = Command::new(crosvm_bin).arg("stop").arg(crosvm_sock).status().await;
         send_signal(crosvm_child.id(), libc::SIGTERM);
     } else {
-        *shutdown_stage = 3;
+        *lifecycle = LifecycleAction::Stopping { stage: 3 };
         let _ = crosvm_child.kill().await;
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn format_status_lines(
     spec: &SessionSpec,
     vm_pid: Option<u32>,
     bridge_pid: Option<u32>,
     vnc: &ManagedStreamer,
     rdp: &ManagedStreamer,
-    shutdown_stage: u8,
+    lifecycle: LifecycleAction,
+    vm_running: bool,
     uptime_secs: u64,
 ) -> Vec<String> {
-    let vm_state = if shutdown_stage == 0 {
-        "running"
-    } else {
-        "stopping"
+    let vm_state = match lifecycle {
+        LifecycleAction::Stopping { .. } => "stopping",
+        LifecycleAction::Rebooting { .. } => "rebooting",
+        LifecycleAction::Running if !vm_running => "rebooting",
+        LifecycleAction::Running => "running",
     };
     vec![
         format!(
@@ -1106,4 +1595,304 @@ async fn handle_streamer_cmd(
         }
     }
     ControlReply::ok(msgs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        control::send_control,
+        spec::{AutoBool, StreamerSelection},
+    };
+    use std::os::unix::fs::PermissionsExt;
+
+    fn parse_kv(lines: &[String], key: &str) -> Option<String> {
+        lines.iter().find_map(|line| {
+            line.split_whitespace()
+                .find_map(|tok| tok.strip_prefix(key)?.strip_prefix('=').map(str::to_owned))
+        })
+    }
+
+    #[test]
+    fn vm_restart_backoff_allows_immediate_first_reboot_and_throttles_storms() {
+        let mut restarts = 0;
+        assert_eq!(
+            compute_vm_restart_delay(Duration::from_secs(1), &mut restarts),
+            Duration::ZERO
+        );
+        assert_eq!(restarts, 1);
+
+        assert_eq!(
+            compute_vm_restart_delay(Duration::from_secs(1), &mut restarts),
+            Duration::from_millis(250)
+        );
+        assert_eq!(
+            compute_vm_restart_delay(Duration::from_secs(1), &mut restarts),
+            Duration::from_millis(500)
+        );
+        assert_eq!(
+            compute_vm_restart_delay(Duration::from_secs(1), &mut restarts),
+            Duration::from_millis(1000)
+        );
+        assert_eq!(
+            compute_vm_restart_delay(Duration::from_secs(1), &mut restarts),
+            Duration::from_millis(2000)
+        );
+        assert_eq!(
+            compute_vm_restart_delay(Duration::from_secs(1), &mut restarts),
+            Duration::from_millis(4000)
+        );
+        assert_eq!(
+            compute_vm_restart_delay(Duration::from_secs(1), &mut restarts),
+            Duration::from_millis(5000)
+        );
+
+        // Running >= VM_STABLE_UPTIME resets consecutive fast restarts.
+        assert_eq!(
+            compute_vm_restart_delay(VM_STABLE_UPTIME, &mut restarts),
+            Duration::ZERO
+        );
+        assert_eq!(restarts, 0);
+        assert_eq!(
+            compute_vm_restart_delay(Duration::from_secs(2), &mut restarts),
+            Duration::ZERO
+        );
+        assert_eq!(restarts, 1);
+    }
+
+    #[tokio::test]
+    async fn supervisor_respawns_on_guest_reset_and_handles_in_place_reboot_rpc() -> Result<()> {
+        let tmp = env::temp_dir().join(format!("vvv-sup-reboot-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp)?;
+        let session_dir = tmp.join("sess");
+        fs::create_dir_all(&session_dir)?;
+        let kernel = tmp.join("vmlinux");
+        let disk = tmp.join("root.img");
+        fs::write(&kernel, b"kernel")?;
+        fs::write(&disk, b"disk")?;
+
+        let mock_bridge = tmp.join("mock-bridge.py");
+        fs::write(
+            &mock_bridge,
+            r#"#!/usr/bin/env python3
+import os, signal, sys, time
+
+session_dir = sys.argv[1]
+assert "--persistent" in sys.argv, f"expected --persistent in {sys.argv}"
+ready_fd = int(sys.argv[sys.argv.index("--ready-fd") + 1])
+os.write(ready_fd, b"1\n")
+os.close(ready_fd)
+
+running = True
+def on_stop(_sig, _frame):
+    global running
+    running = False
+
+def on_power(_sig, _frame):
+    with open(os.path.join(session_dir, "mock_power_events"), "a") as f:
+        f.write("SIGUSR1\n")
+    with open(os.path.join(session_dir, "mock_poweroff"), "w") as f:
+        f.write("1\n")
+
+signal.signal(signal.SIGTERM, on_stop)
+signal.signal(signal.SIGINT, on_stop)
+signal.signal(signal.SIGUSR1, on_power)
+
+while running:
+    time.sleep(0.02)
+"#,
+        )?;
+        fs::set_permissions(&mock_bridge, fs::Permissions::from_mode(0o755))?;
+
+        let mock_crosvm = tmp.join("mock-crosvm.py");
+        fs::write(
+            &mock_crosvm,
+            r#"#!/usr/bin/env python3
+import os, signal, socket, sys, time
+
+args = sys.argv[1:]
+extended_status = False
+if args and args[0] == "--extended-status":
+    extended_status = True
+    args = args[1:]
+cmd = args[0]
+if cmd == "device" and len(args) > 1 and args[1] == "console":
+    sock_path = args[args.index("--socket-path") + 1]
+    session_dir = os.path.dirname(sock_path)
+    with open(os.path.join(session_dir, "mock_console_pids"), "a") as f:
+        f.write(f"{os.getpid()}\n")
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(sock_path)
+    srv.listen(1)
+    running = True
+    def on_term(_s, _f):
+        global running
+        running = False
+    signal.signal(signal.SIGTERM, on_term)
+    while running:
+        time.sleep(0.02)
+    srv.close()
+    sys.exit(0)
+
+if cmd == "run":
+    if not extended_status:
+        sys.exit(99)
+    crosvm_sock = args[args.index("--socket") + 1]
+    session_dir = os.path.dirname(crosvm_sock)
+    with open(crosvm_sock, "w") as f:
+        f.write("sock")
+    count_path = os.path.join(session_dir, "mock_boot_count")
+    try:
+        with open(count_path) as f:
+            boot_num = int(f.read().strip()) + 1
+    except FileNotFoundError:
+        boot_num = 1
+    with open(count_path, "w") as f:
+        f.write(str(boot_num))
+    with open(os.path.join(session_dir, "mock_boots.log"), "a") as f:
+        f.write(f"{boot_num} {os.getpid()}\n")
+    if boot_num == 1:
+        time.sleep(0.05)
+        sys.exit(32)
+    running = True
+    def on_term(_s, _f):
+        global running
+        running = False
+    signal.signal(signal.SIGTERM, on_term)
+    poweroff_path = os.path.join(session_dir, "mock_poweroff")
+    while running:
+        if os.path.exists(poweroff_path):
+            try:
+                os.unlink(poweroff_path)
+            except FileNotFoundError:
+                pass
+            sys.exit(0)
+        time.sleep(0.02)
+    sys.exit(0)
+
+if cmd == "stop":
+    sys.exit(0)
+
+sys.exit(1)
+"#,
+        )?;
+        fs::set_permissions(&mock_crosvm, fs::Permissions::from_mode(0o755))?;
+
+        let mut spec = SessionSpec::for_custom("mock", kernel, disk, None);
+        spec.net.mode = AutoBool::Off;
+        spec.rtc = AutoBool::Off;
+        spec.apply_streamers(StreamerSelection::None);
+
+        let opts = SupervisorOptions {
+            check_kvm: false,
+            crosvm_bin: Some(mock_crosvm),
+            bridge_bin: Some(mock_bridge),
+        };
+        let ws_clone = tmp.clone();
+        let sdir_clone = session_dir.clone();
+        let sup_task = tokio::spawn(async move {
+            run_supervisor_inner(&ws_clone, &sdir_clone, spec, opts).await
+        });
+
+        // 1. Wait for Boot 1 (exit 32) to respawn automatically into Boot 2.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let (bridge_pid, boot2_pid) = loop {
+            if Instant::now() >= deadline {
+                panic!("timed out waiting for guest boot 2");
+            }
+            let boots = fs::read_to_string(session_dir.join("mock_boots.log")).unwrap_or_default();
+            if boots.lines().count() >= 2 {
+                let sdir = session_dir.clone();
+                if let Ok(rep) = tokio::task::spawn_blocking(move || {
+                    send_control(&sdir, &ControlCommand::Status, Duration::from_secs(2))
+                })
+                .await?
+                && rep.ok
+                && parse_kv(&rep.lines, "state").as_deref() == Some("running")
+                && let (Some(bp), Some(vp)) =
+                    (parse_kv(&rep.lines, "bridge_pid"), parse_kv(&rep.lines, "vm_pid"))
+                && vp != "-"
+                {
+                    let expected_boot2 = boots.lines().nth(1).unwrap().split_whitespace().nth(1).unwrap();
+                    if vp == expected_boot2 {
+                        break (bp, vp);
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        };
+
+        let boots = fs::read_to_string(session_dir.join("mock_boots.log"))?;
+        let boot1_pid = boots.lines().next().unwrap().split_whitespace().nth(1).unwrap();
+        assert_ne!(boot1_pid, boot2_pid);
+        let console_pids = fs::read_to_string(session_dir.join("mock_console_pids"))?;
+        assert_eq!(console_pids.lines().count(), 2);
+
+        // 2. Host-initiated in-place reboot via ControlCommand::Reboot.
+        let sdir = session_dir.clone();
+        let reboot_rep = tokio::task::spawn_blocking(move || {
+            send_control(
+                &sdir,
+                &ControlCommand::Reboot { timeout_secs: 5 },
+                Duration::from_secs(8),
+            )
+        })
+        .await??;
+        assert!(reboot_rep.ok, "reboot failed: {:?}", reboot_rep.lines);
+        assert!(
+            reboot_rep.lines.join("\n").contains("rebooted (vm_pid="),
+            "unexpected reboot reply: {:?}",
+            reboot_rep.lines
+        );
+
+        let power_events = fs::read_to_string(session_dir.join("mock_power_events"))?;
+        assert!(power_events.contains("SIGUSR1"));
+
+        let sdir = session_dir.clone();
+        let status_after = tokio::task::spawn_blocking(move || {
+            send_control(&sdir, &ControlCommand::Status, Duration::from_secs(2))
+        })
+        .await??;
+        assert!(status_after.ok);
+        assert_eq!(parse_kv(&status_after.lines, "bridge_pid").as_deref(), Some(bridge_pid.as_str()));
+        let boot3_pid = parse_kv(&status_after.lines, "vm_pid").unwrap();
+        assert_ne!(boot3_pid, "-");
+        assert_ne!(boot3_pid, boot2_pid);
+        let boot3_deadline = Instant::now() + Duration::from_secs(5);
+        let boots_after = loop {
+            let content = fs::read_to_string(session_dir.join("mock_boots.log")).unwrap_or_default();
+            if content.lines().count() >= 3 {
+                break content;
+            }
+            assert!(
+                Instant::now() < boot3_deadline,
+                "timed out waiting for boot 3 log entry: {content:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        assert_eq!(boots_after.lines().count(), 3);
+        assert_eq!(
+            boots_after.lines().nth(2).unwrap().split_whitespace().nth(1),
+            Some(boot3_pid.as_str())
+        );
+        let console_pids_after = fs::read_to_string(session_dir.join("mock_console_pids"))?;
+        assert_eq!(console_pids_after.lines().count(), 3);
+
+        // 3. Cleanly stop session via ControlCommand::Stop.
+        let sdir = session_dir.clone();
+        let stop_rep = tokio::task::spawn_blocking(move || {
+            send_control(
+                &sdir,
+                &ControlCommand::Stop { timeout_secs: 5 },
+                Duration::from_secs(8),
+            )
+        })
+        .await??;
+        assert!(stop_rep.ok);
+        sup_task.await??;
+
+        let _ = fs::remove_dir_all(&tmp);
+        Ok(())
+    }
 }

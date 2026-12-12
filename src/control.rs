@@ -77,6 +77,7 @@ impl FromStr for StreamerAction {
 pub enum ControlCommand {
     Status,
     Stop { timeout_secs: u64 },
+    Reboot { timeout_secs: u64 },
     Streamer {
         action: StreamerAction,
         target: Option<StreamerName>,
@@ -88,6 +89,7 @@ impl ControlCommand {
         match self {
             Self::Status => "STATUS\n".to_owned(),
             Self::Stop { timeout_secs } => format!("STOP {timeout_secs}\n"),
+            Self::Reboot { timeout_secs } => format!("REBOOT {timeout_secs}\n"),
             Self::Streamer { action, target } => {
                 let t = target.map_or("all", StreamerName::as_str);
                 format!("STREAMER {} {t}\n", action.as_str())
@@ -101,6 +103,9 @@ impl ControlCommand {
             ["STATUS"] => Ok(Self::Status),
             ["STOP", secs] => Ok(Self::Stop {
                 timeout_secs: secs.parse().context("invalid STOP timeout")?,
+            }),
+            ["REBOOT", secs] => Ok(Self::Reboot {
+                timeout_secs: secs.parse().context("invalid REBOOT timeout")?,
             }),
             ["STREAMER", act, tgt] => {
                 let action: StreamerAction = act.parse()?;
@@ -413,6 +418,7 @@ mod tests {
         for cmd in [
             ControlCommand::Status,
             ControlCommand::Stop { timeout_secs: 20 },
+            ControlCommand::Reboot { timeout_secs: 25 },
             ControlCommand::Streamer {
                 action: StreamerAction::Restart,
                 target: Some(StreamerName::Rdp),
