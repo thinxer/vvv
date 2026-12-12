@@ -21,7 +21,10 @@ struct QueueSync {
     fence_id: u64,
 }
 
-unsafe impl Send for QueueSync {}
+const _: fn() = || {
+    fn assert_send<T: Send>() {}
+    assert_send::<QueueSync>();
+};
 
 struct SyncThreadState {
     join: bool,

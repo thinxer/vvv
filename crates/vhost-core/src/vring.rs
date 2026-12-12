@@ -11,9 +11,6 @@ enum MappedBacking {
     Heap { ptr: *mut u8, len: usize, cap: usize },
 }
 
-unsafe impl Send for MappedBacking {}
-unsafe impl Sync for MappedBacking {}
-
 impl MappedBacking {
     unsafe fn from_mmap(ptr: *mut u8, len: usize) -> Self {
         Self::Mmap { ptr, len }

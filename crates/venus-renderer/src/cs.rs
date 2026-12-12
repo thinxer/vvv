@@ -91,8 +91,6 @@ struct TempPool {
     sealed: bool,
 }
 
-unsafe impl Send for TempPool {}
-
 impl TempPool {
     fn new() -> Self {
         Self {
@@ -234,8 +232,6 @@ struct SavedDecoderState {
     reset_byte: *mut u8,
 }
 
-unsafe impl Send for SavedDecoderState {}
-
 pub struct CsDecoder {
     fatal: Arc<AtomicBool>,
     pool: TempPool,
@@ -244,6 +240,9 @@ pub struct CsDecoder {
     end: *const u8,
 }
 
+// SAFETY: `TempPool` and `SavedDecoderState` pointers target `Arc<TempSlab>` allocations
+// owned by `pool` (or transient command-stream buffers only accessed while `CsDecoder` is
+// exclusively borrowed on the thread that owns it).
 unsafe impl Send for CsDecoder {}
 
 impl CsDecoder {
@@ -747,6 +746,8 @@ struct EncoderStream {
     end: *mut u8,
 }
 
+// SAFETY: `base`, `cur`, and `end` point into the shared mapping kept alive by `owner`
+// (`Arc<dyn Any + Send + Sync>`) and are only accessed while `CsEncoder::stream` is locked.
 unsafe impl Send for EncoderStream {}
 
 pub struct CsEncoder {
@@ -754,7 +755,10 @@ pub struct CsEncoder {
     stream: Mutex<EncoderStream>,
 }
 
-unsafe impl Send for CsEncoder {}
+const _: fn() = || {
+    fn assert_send<T: Send>() {}
+    assert_send::<CsEncoder>();
+};
 
 impl CsEncoder {
     pub fn new(fatal: Arc<AtomicBool>) -> Self {
