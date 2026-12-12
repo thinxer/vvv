@@ -18,6 +18,7 @@ use crate::resources::{
     page_size, ContextResource, ShmBacking, VIRGL_RENDERER_BLOB_FLAG_USE_CROSS_DEVICE,
     VIRGL_RENDERER_BLOB_FLAG_USE_MAPPABLE, VIRGL_RENDERER_MAP_CACHE_NONE,
 };
+use crate::vram_budget::VramReservation;
 
 pub struct VenusDeviceMemory {
     pub id: u64,
@@ -30,6 +31,7 @@ pub struct VenusDeviceMemory {
     pub valid_fd_types: u32,
     pub shm: Mutex<Option<ShmBacking>>,
     pub exported: AtomicBool,
+    pub _vram_reservation: Option<VramReservation>,
 }
 
 unsafe impl Send for VenusDeviceMemory {}
@@ -303,6 +305,22 @@ pub fn dispatch_allocate_memory(
         }
     }
 
+    // Charge non-import allocations against the session VRAM cap before calling the host driver.
+    // Imports (DMA-BUF / opaque FD / SHM) alias already-allocated memory and do not consume new VRAM.
+    let vram_reservation = if !is_import {
+        if let Some(budget) = pd.vram_budget.as_ref().filter(|b| b.limit_bytes() > 0) {
+            let Some(resv) = budget.try_reserve(alloc_info.allocationSize) else {
+                args.ret = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+                return Ok(());
+            };
+            Some(resv)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     let Some(alloc_fn) = dev.proc_table.AllocateMemory else {
         return Err(());
     };
@@ -330,6 +348,7 @@ pub fn dispatch_allocate_memory(
         valid_fd_types,
         shm: Mutex::new(shm_backing),
         exported: AtomicBool::new(false),
+        _vram_reservation: vram_reservation,
     });
     if !objects.insert(
         guest_id,

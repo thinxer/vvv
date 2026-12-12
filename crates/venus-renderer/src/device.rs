@@ -379,6 +379,11 @@ pub fn dispatch_create_device(
     if pd.khr_external_fence_fd && !has_ext(&ext_ptrs, c"VK_KHR_external_fence_fd") {
         ext_ptrs.push(c"VK_KHR_external_fence_fd".as_ptr());
     }
+    if !pd.host_ext_memory_budget {
+        ext_ptrs.retain(|&p| {
+            p.is_null() || unsafe { CStr::from_ptr(p) } != c"VK_EXT_memory_budget"
+        });
+    }
 
     let ci_mut = unsafe { &mut *(args.pCreateInfo as *mut VkDeviceCreateInfo) };
     let orig_ext_count = ci_mut.enabledExtensionCount;
@@ -1966,9 +1971,11 @@ mod tests {
             khr_portability_subset: false,
             khr_external_fence_fd: true,
             ext_external_memory_host: false,
+            host_ext_memory_budget: false,
             is_nvidia: false,
             memory_properties: VkPhysicalDeviceMemoryProperties::default(),
             mem_type_spoof: false,
+            vram_budget: None,
             host_ptr_props: VkPhysicalDeviceExternalMemoryHostPropertiesEXT::default(),
             is_dma_buf_fd_export_supported: false,
             is_opaque_fd_export_supported: false,

@@ -27,6 +27,7 @@ use crate::resources::{
     VIRGL_RENDERER_MAP_CACHE_MASK, VIRGL_RENDERER_MAP_CACHE_NONE, VIRTGPU_DRM_CAPSET_VENUS,
     clone_fd, raw_iovec_total_size,
 };
+use crate::vram_budget::{MAX_VRAM_BUDGET_SLOTS, VramBudget};
 use crate::vulkan::VulkanLibrary;
 
 pub const WORKER_CTRL_FD: RawFd = 3;
@@ -309,6 +310,7 @@ struct WorkerHandle {
     generation: u64,
     ctrl_fd: OwnedFd,
     child: Child,
+    budget_slot: Option<usize>,
 }
 
 struct MpGlobalResource {
@@ -330,20 +332,42 @@ pub struct ProcessVenusBackend {
     fence_partial: [u8; PIPE_FENCE_RECORD_SIZE],
     fence_partial_len: usize,
     next_gen: u64,
+    vram_budget: Option<Arc<VramBudget>>,
+    free_budget_slots: Vec<usize>,
     workers: HashMap<u32, WorkerHandle>,
-    reaping: Vec<Child>,
+    reaping: Vec<(Child, Option<usize>)>,
     resources: HashMap<u32, MpGlobalResource>,
 }
 
 impl ProcessVenusBackend {
     pub fn new() -> Result<Self, i32> {
+        Self::with_vram_limit(None)
+    }
+
+    pub fn with_vram_limit(vram_limit_bytes: Option<u64>) -> Result<Self, i32> {
         let worker_exe = std::env::current_exe().map_err(|e| {
             -e.raw_os_error().unwrap_or(libc::ENOENT)
         })?;
-        Self::with_exe(worker_exe)
+        Self::with_exe_and_vram_limit(worker_exe, vram_limit_bytes)
     }
 
     pub fn with_exe(worker_exe: PathBuf) -> Result<Self, i32> {
+        Self::with_exe_and_vram_limit(worker_exe, None)
+    }
+
+    pub fn with_exe_and_vram_limit(
+        worker_exe: PathBuf,
+        vram_limit_bytes: Option<u64>,
+    ) -> Result<Self, i32> {
+        let vram_budget = match vram_limit_bytes.filter(|&l| l > 0) {
+            Some(limit) => Some(VramBudget::create(limit)?),
+            None => None,
+        };
+        let free_budget_slots = if vram_budget.is_some() {
+            (0..MAX_VRAM_BUDGET_SLOTS).rev().collect()
+        } else {
+            Vec::new()
+        };
         let mut fds = [-1 as c_int; 2];
         if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
             return Err(last_neg_errno());
@@ -367,6 +391,8 @@ impl ProcessVenusBackend {
             fence_partial: [0u8; PIPE_FENCE_RECORD_SIZE],
             fence_partial_len: 0,
             next_gen: 1,
+            vram_budget,
+            free_budget_slots,
             workers: HashMap::new(),
             reaping: Vec::new(),
             resources: HashMap::new(),
@@ -374,8 +400,20 @@ impl ProcessVenusBackend {
     }
 
     fn reap_zombies(&mut self) {
-        self.reaping
-            .retain_mut(|child| !matches!(child.try_wait(), Ok(Some(_)) | Err(_)));
+        let budget = self.vram_budget.as_ref();
+        let free_slots = &mut self.free_budget_slots;
+        self.reaping.retain_mut(|(child, slot)| {
+            let exited = matches!(child.try_wait(), Ok(Some(_)) | Err(_));
+            if exited {
+                if let Some(s) = slot.take() {
+                    if let Some(b) = budget {
+                        b.reclaim_worker_slot(s);
+                    }
+                    free_slots.push(s);
+                }
+            }
+            !exited
+        });
     }
 
     fn drain_fence_records(&mut self) -> Vec<RetiredFence> {
@@ -545,15 +583,32 @@ impl VenusBackend for ProcessVenusBackend {
         let worker_gen = self.next_gen;
         self.next_gen = self.next_gen.wrapping_add(1).max(1);
 
-        let mut init_payload = Vec::with_capacity(12 + name.len());
+        let budget_slot = if self.vram_budget.is_some() {
+            self.free_budget_slots.pop()
+        } else {
+            None
+        };
+        let budget_fd = self.vram_budget.as_ref().map(|b| b.fd());
+
+        let mut init_payload = Vec::with_capacity(16 + name.len());
         init_payload.extend_from_slice(&ctx_id.to_le_bytes());
         init_payload.extend_from_slice(&worker_gen.to_le_bytes());
+        if budget_fd.is_some() {
+            let slot_u32 = budget_slot.unwrap_or(MAX_VRAM_BUDGET_SLOTS) as u32;
+            init_payload.extend_from_slice(&slot_u32.to_le_bytes());
+        }
         init_payload.extend_from_slice(name);
 
-        if let Err(rc) = rpc_call(parent_fd.as_raw_fd(), OP_INIT, &init_payload, None) {
+        if let Err(rc) = rpc_call(parent_fd.as_raw_fd(), OP_INIT, &init_payload, budget_fd) {
             drop(parent_fd);
             let _ = child.kill();
             let _ = child.wait();
+            if let Some(s) = budget_slot {
+                if let Some(b) = self.vram_budget.as_ref() {
+                    b.reclaim_worker_slot(s);
+                }
+                self.free_budget_slots.push(s);
+            }
             return Err(rc);
         }
 
@@ -579,6 +634,7 @@ impl VenusBackend for ProcessVenusBackend {
                 generation: worker_gen,
                 ctrl_fd: parent_fd,
                 child,
+                budget_slot,
             },
         );
         Ok(())
@@ -587,7 +643,7 @@ impl VenusBackend for ProcessVenusBackend {
     fn ctx_destroy(&mut self, ctx_id: u32) {
         if let Some(handle) = self.workers.remove(&ctx_id) {
             drop(handle.ctrl_fd);
-            self.reaping.push(handle.child);
+            self.reaping.push((handle.child, handle.budget_slot));
         }
         self.reap_zombies();
         for res in self.resources.values_mut() {
@@ -855,7 +911,7 @@ impl VenusBackend for ProcessVenusBackend {
         let handles: Vec<WorkerHandle> = self.workers.drain().map(|(_, w)| w).collect();
         for w in handles {
             drop(w.ctrl_fd);
-            self.reaping.push(w.child);
+            self.reaping.push((w.child, w.budget_slot));
         }
         let deadline = Instant::now() + Duration::from_millis(200);
         loop {
@@ -865,9 +921,15 @@ impl VenusBackend for ProcessVenusBackend {
             }
             std::thread::sleep(Duration::from_millis(2));
         }
-        for mut child in self.reaping.drain(..) {
+        for (mut child, slot) in self.reaping.drain(..) {
             let _ = child.kill();
             let _ = child.wait();
+            if let Some(s) = slot {
+                if let Some(b) = self.vram_budget.as_ref() {
+                    b.reclaim_worker_slot(s);
+                }
+                self.free_budget_slots.push(s);
+            }
         }
         self.resources.clear();
         self.fence_partial_len = 0;
@@ -911,7 +973,7 @@ where
     F: FnOnce() -> Result<Arc<VulkanLibrary>, i32>,
 {
     let sock = ctrl_fd.as_raw_fd();
-    let Some((op, payload, _fd)) =
+    let Some((op, payload, init_fd)) =
         recv_request(sock).map_err(|e| format!("worker failed reading init request: {e}"))?
     else {
         return Ok(());
@@ -922,7 +984,23 @@ where
     }
     let ctx_id = u32::from_le_bytes(payload[0..4].try_into().unwrap());
     let worker_gen = u64::from_le_bytes(payload[4..12].try_into().unwrap());
-    let name = &payload[12..];
+    let (vram_budget, name) = if let Some(budget_fd) = init_fd {
+        if payload.len() < 16 {
+            let _ = send_reply(sock, -libc::EINVAL, &[], None);
+            return Err(format!("invalid worker init budget payload len={}", payload.len()));
+        }
+        let slot = u32::from_le_bytes(payload[12..16].try_into().unwrap()) as usize;
+        let budget = match VramBudget::from_fd(budget_fd, slot) {
+            Ok(b) => Some(b),
+            Err(rc) => {
+                let _ = send_reply(sock, rc, &[], None);
+                return Err(format!("worker vram budget mmap failed: {rc}"));
+            }
+        };
+        (budget, &payload[16..])
+    } else {
+        (None, &payload[12..])
+    };
 
     let vulkan = match load_vulkan() {
         Ok(vk) => vk,
@@ -933,7 +1011,7 @@ where
     };
     let fences = FenceChannel::with_pipe_writer(fence_fd, worker_gen);
     let pool = Arc::new(HostDevicePool::with_sharing(false));
-    let ctx = VenusContext::with_pool(ctx_id, name, vulkan, pool, fences);
+    let ctx = VenusContext::with_pool_and_budget(ctx_id, name, vulkan, pool, fences, vram_budget);
     let mut sync_devs: HashMap<u32, Weak<VenusDevice>> = HashMap::new();
 
     if send_reply(sock, 0, &[], None).is_err() {
@@ -1280,6 +1358,8 @@ mod tests {
             fence_partial: [0u8; PIPE_FENCE_RECORD_SIZE],
             fence_partial_len: 0,
             next_gen: 21,
+            vram_budget: None,
+            free_budget_slots: Vec::new(),
             workers: HashMap::new(),
             reaping: Vec::new(),
             resources: HashMap::new(),
@@ -1290,6 +1370,7 @@ mod tests {
                 generation: 20,
                 ctrl_fd: p2,
                 child: Command::new("/bin/true").spawn().unwrap(),
+                budget_slot: None,
             },
         );
         let retired = backend.take_retired_fences();

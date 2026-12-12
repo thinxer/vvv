@@ -23,6 +23,7 @@ use crate::resources::{
 };
 use crate::ring::{seqno_ge, RingMonitor, VenusRing};
 use crate::transport;
+use crate::vram_budget::VramBudget;
 use crate::vulkan::VulkanLibrary;
 
 struct WaitRingState {
@@ -36,6 +37,7 @@ pub struct VenusContext {
     pub vulkan: Arc<VulkanLibrary>,
     pub pool: Arc<HostDevicePool>,
     pub fences: Arc<FenceChannel>,
+    pub vram_budget: Option<Arc<VramBudget>>,
     pub fatal: Arc<AtomicBool>,
     pub instance: Mutex<Option<Arc<VenusInstance>>>,
     pub objects: ObjectTable,
@@ -62,12 +64,24 @@ impl VenusContext {
         Self::with_pool(ctx_id, name, vulkan, Arc::new(HostDevicePool::new()), fences)
     }
 
+    #[cfg(test)]
     pub fn with_pool(
         ctx_id: u32,
         name: &[u8],
         vulkan: Arc<VulkanLibrary>,
         pool: Arc<HostDevicePool>,
         fences: Arc<FenceChannel>,
+    ) -> Arc<Self> {
+        Self::with_pool_and_budget(ctx_id, name, vulkan, pool, fences, None)
+    }
+
+    pub fn with_pool_and_budget(
+        ctx_id: u32,
+        name: &[u8],
+        vulkan: Arc<VulkanLibrary>,
+        pool: Arc<HostDevicePool>,
+        fences: Arc<FenceChannel>,
+        vram_budget: Option<Arc<VramBudget>>,
     ) -> Arc<Self> {
         let fatal = Arc::new(AtomicBool::new(false));
         let ctx_name = String::from_utf8_lossy(name).trim_end_matches('\0').to_owned();
@@ -85,6 +99,7 @@ impl VenusContext {
             vulkan,
             pool,
             fences,
+            vram_budget,
             fatal: fatal.clone(),
             instance: Mutex::new(None),
             objects: ObjectTable::new(),
@@ -626,6 +641,7 @@ impl VenusDispatch for ContextDispatcher {
         if physical_device::dispatch_enumerate_physical_devices(
             &self.ctx.objects,
             &self.ctx.instance,
+            &self.ctx.vram_budget,
             args,
         )
         .is_err()

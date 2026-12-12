@@ -15,6 +15,7 @@ use crate::nvidia_quirks;
 use crate::object::{ObjectPayload, ObjectTable};
 use crate::pnext;
 use crate::queue::VenusQueue;
+use crate::vram_budget::VramBudget;
 
 pub struct VenusPhysicalDevice {
     pub id: u64,
@@ -29,9 +30,11 @@ pub struct VenusPhysicalDevice {
     pub khr_portability_subset: bool,
     pub khr_external_fence_fd: bool,
     pub ext_external_memory_host: bool,
+    pub host_ext_memory_budget: bool,
     pub is_nvidia: bool,
     pub memory_properties: VkPhysicalDeviceMemoryProperties,
     pub mem_type_spoof: bool,
+    pub vram_budget: Option<Arc<VramBudget>>,
     pub host_ptr_props: VkPhysicalDeviceExternalMemoryHostPropertiesEXT,
     pub is_dma_buf_fd_export_supported: bool,
     pub is_opaque_fd_export_supported: bool,
@@ -75,7 +78,12 @@ pub unsafe fn normalize_virtio_gpu_driver_id(pnext: *mut c_void) {
 }
 
 impl VenusPhysicalDevice {
-    pub fn new(id: u64, handle: VkPhysicalDevice, inst: &VenusInstance) -> Self {
+    pub fn new(
+        id: u64,
+        handle: VkPhysicalDevice,
+        inst: &VenusInstance,
+        vram_budget: Option<Arc<VramBudget>>,
+    ) -> Self {
         let vk = unsafe { init_physical_device_proc_table(inst.handle, inst.gipa) };
 
         let mut properties = VkPhysicalDeviceProperties::default();
@@ -93,6 +101,7 @@ impl VenusPhysicalDevice {
         let mut khr_external_fence_fd = false;
         let mut ext_external_memory_host = false;
         let mut khr_portability_subset = false;
+        let mut host_ext_memory_budget = false;
         let mut advertised_exts: Vec<VkExtensionProperties> = Vec::new();
 
         if let Some(enum_ext) = vk.EnumerateDeviceExtensionProperties {
@@ -112,6 +121,7 @@ impl VenusPhysicalDevice {
                             "VK_KHR_external_fence_fd" => khr_external_fence_fd = true,
                             "VK_EXT_external_memory_host" => ext_external_memory_host = true,
                             "VK_KHR_portability_subset" => khr_portability_subset = true,
+                            "VK_EXT_memory_budget" => host_ext_memory_budget = true,
                             _ => {}
                         }
                         let spec = vkr_extension_get_spec_version(name);
@@ -159,10 +169,35 @@ impl VenusPhysicalDevice {
             advertised_exts.push(prop);
         }
 
+        // Synthesize VK_EXT_memory_budget when a VRAM cap is configured and the
+        // host driver (e.g., NVIDIA GB10) does not advertise it natively.
+        if vram_budget.as_ref().is_some_and(|b| b.limit_bytes() > 0) && !host_ext_memory_budget {
+            let mut prop = VkExtensionProperties::default();
+            let name_bytes = b"VK_EXT_memory_budget\0";
+            for (i, &b) in name_bytes.iter().enumerate() {
+                prop.extensionName[i] = b as c_char;
+            }
+            prop.specVersion = 1;
+            advertised_exts.push(prop);
+        }
+
         // Memory properties + mem_type_spoof + exportability probes
         let mut memory_properties = VkPhysicalDeviceMemoryProperties::default();
         if let Some(f) = vk.GetPhysicalDeviceMemoryProperties {
             unsafe { f(handle, &mut memory_properties) };
+        }
+        if let Some(limit) = vram_budget
+            .as_ref()
+            .map(|b| b.limit_bytes())
+            .filter(|&l| l > 0)
+        {
+            let heap_cnt = (memory_properties.memoryHeapCount as usize)
+                .min(VK_MAX_MEMORY_HEAPS as usize);
+            for i in 0..heap_cnt {
+                if memory_properties.memoryHeaps[i].size > limit {
+                    memory_properties.memoryHeaps[i].size = limit;
+                }
+            }
         }
         let mut mem_type_spoof = false;
         let both = (VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) as u32;
@@ -261,9 +296,11 @@ impl VenusPhysicalDevice {
             khr_portability_subset,
             khr_external_fence_fd,
             ext_external_memory_host,
+            host_ext_memory_budget,
             is_nvidia,
             memory_properties,
             mem_type_spoof,
+            vram_budget,
             host_ptr_props,
             is_dma_buf_fd_export_supported,
             is_opaque_fd_export_supported,
@@ -308,6 +345,7 @@ impl VenusPhysicalDevice {
 pub fn dispatch_enumerate_physical_devices(
     objects: &ObjectTable,
     slot: &Mutex<Option<Arc<VenusInstance>>>,
+    vram_budget: &Option<Arc<VramBudget>>,
     args: &mut Cmd_vkEnumeratePhysicalDevices,
 ) -> Result<(), ()> {
     let inst_id = args.instance as usize as u64;
@@ -363,7 +401,12 @@ pub fn dispatch_enumerate_physical_devices(
             }
             return Err(());
         }
-        let pd = Arc::new(VenusPhysicalDevice::new(guest_id, handles[i], &inst));
+        let pd = Arc::new(VenusPhysicalDevice::new(
+            guest_id,
+            handles[i],
+            &inst,
+            vram_budget.clone(),
+        ));
         if !objects.insert(
             guest_id,
             VK_OBJECT_TYPE_PHYSICAL_DEVICE,
@@ -542,6 +585,32 @@ pub fn dispatch_get_physical_device_memory_properties2(
             f(args.physicalDevice, args.pMemoryProperties);
         }
         (*args.pMemoryProperties).memoryProperties = pd.memory_properties;
+        if let Some(budget) = pd.vram_budget.as_ref().filter(|b| b.limit_bytes() > 0) {
+            let budget_ptr = pnext::find_struct(
+                (*args.pMemoryProperties).pNext,
+                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT,
+            ) as *mut VkPhysicalDeviceMemoryBudgetPropertiesEXT;
+            if !budget_ptr.is_null() {
+                let heap_cnt = (pd.memory_properties.memoryHeapCount as usize)
+                    .min(VK_MAX_MEMORY_HEAPS as usize);
+                let used = budget.total_used();
+                let bp = &mut *budget_ptr;
+                for i in 0..heap_cnt {
+                    let cap = pd.memory_properties.memoryHeaps[i].size;
+                    let effective_budget = if pd.host_ext_memory_budget && bp.heapBudget[i] > 0 {
+                        bp.heapBudget[i].min(cap)
+                    } else {
+                        cap
+                    };
+                    bp.heapBudget[i] = effective_budget;
+                    bp.heapUsage[i] = used.min(effective_budget);
+                }
+                for i in heap_cnt..(VK_MAX_MEMORY_HEAPS as usize) {
+                    bp.heapBudget[i] = 0;
+                    bp.heapUsage[i] = 0;
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -813,5 +882,77 @@ mod tests {
         }
         assert_eq!(drv.driverID, VK_DRIVER_ID_MESA_VENUS);
         assert_eq!(vk12.driverID, VK_DRIVER_ID_MESA_VENUS);
+    }
+
+    #[test]
+    fn memory_properties2_reports_capped_vram_budget() {
+        unsafe extern "C" fn mock_get_mem_props2(
+            _pd: VkPhysicalDevice,
+            _props: *mut VkPhysicalDeviceMemoryProperties2,
+        ) {
+        }
+
+        let budget = VramBudget::create(256 * 1024 * 1024).unwrap();
+        let _resv = budget.try_reserve(64 * 1024 * 1024).unwrap();
+
+        let mut mem_props = VkPhysicalDeviceMemoryProperties::default();
+        mem_props.memoryHeapCount = 1;
+        mem_props.memoryHeaps[0].size = 256 * 1024 * 1024;
+        mem_props.memoryHeaps[0].flags = VK_MEMORY_HEAP_DEVICE_LOCAL_BIT as u32;
+
+        let mut proc_table = PhysicalDeviceProcTable::default();
+        proc_table.GetPhysicalDeviceMemoryProperties2 = Some(mock_get_mem_props2);
+
+        let pd = Arc::new(VenusPhysicalDevice {
+            id: 42,
+            shared_inst: SharedHostInstance::empty_for_test(),
+            handle: 0x1234usize as VkPhysicalDevice,
+            proc_table,
+            properties: VkPhysicalDeviceProperties::default(),
+            api_version: VK_API_VERSION_1_3,
+            extensions: Vec::new(),
+            khr_external_memory_fd: false,
+            ext_external_memory_dma_buf: false,
+            khr_portability_subset: false,
+            khr_external_fence_fd: false,
+            ext_external_memory_host: false,
+            host_ext_memory_budget: false,
+            is_nvidia: true,
+            memory_properties: mem_props,
+            mem_type_spoof: false,
+            vram_budget: Some(budget.clone()),
+            host_ptr_props: VkPhysicalDeviceExternalMemoryHostPropertiesEXT::default(),
+            is_dma_buf_fd_export_supported: false,
+            is_opaque_fd_export_supported: false,
+            queue_family_properties: Vec::new(),
+            devices: Mutex::new(Vec::new()),
+        });
+
+        let objects = ObjectTable::new();
+        assert!(objects.insert(
+            42,
+            VK_OBJECT_TYPE_PHYSICAL_DEVICE,
+            0x1234,
+            ObjectPayload::PhysicalDevice(pd),
+        ));
+
+        let mut budget_props = VkPhysicalDeviceMemoryBudgetPropertiesEXT {
+            sType: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT,
+            pNext: ptr::null_mut(),
+            ..Default::default()
+        };
+        let mut props2 = VkPhysicalDeviceMemoryProperties2 {
+            sType: VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2,
+            pNext: (&mut budget_props as *mut VkPhysicalDeviceMemoryBudgetPropertiesEXT).cast(),
+            memoryProperties: VkPhysicalDeviceMemoryProperties::default(),
+        };
+        let mut args = Cmd_vkGetPhysicalDeviceMemoryProperties2 {
+            physicalDevice: 42usize as VkPhysicalDevice,
+            pMemoryProperties: &mut props2,
+        };
+        assert!(dispatch_get_physical_device_memory_properties2(&objects, &mut args).is_ok());
+        assert_eq!(props2.memoryProperties.memoryHeaps[0].size, 256 * 1024 * 1024);
+        assert_eq!(budget_props.heapBudget[0], 256 * 1024 * 1024);
+        assert_eq!(budget_props.heapUsage[0], 64 * 1024 * 1024);
     }
 }

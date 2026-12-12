@@ -501,15 +501,15 @@ fn bind_unix(path: &Path) -> io::Result<UnixListener> {
 }
 
 
-fn open_venus_backend() -> Result<Box<dyn VenusBackend + Send>, Box<dyn Error>> {
+fn open_venus_backend(vram_limit_bytes: Option<u64>) -> Result<Box<dyn VenusBackend + Send>, Box<dyn Error>> {
     match std::env::var("VVV_VENUS_BACKEND") {
         Ok(val) if val == "virgl" => Ok(Box::new(vhost_gpu::VirglVenusBackend::new()?)),
         Ok(val) if val == "rust-inproc" => Ok(Box::new(
-            venus_renderer::RustVenusBackend::new()
+            venus_renderer::RustVenusBackend::with_vram_limit(vram_limit_bytes)
                 .map_err(|rc| format!("RustVenusBackend init failed: {rc}"))?,
         )),
         Ok(val) if val == "rust" || val == "rust-mp" => Ok(Box::new(
-            venus_renderer::ProcessVenusBackend::new()
+            venus_renderer::ProcessVenusBackend::with_vram_limit(vram_limit_bytes)
                 .map_err(|rc| format!("ProcessVenusBackend init failed: {rc}"))?,
         )),
         Ok(val) => Err(format!(
@@ -517,7 +517,7 @@ fn open_venus_backend() -> Result<Box<dyn VenusBackend + Send>, Box<dyn Error>> 
         )
         .into()),
         Err(std::env::VarError::NotPresent) => Ok(Box::new(
-            venus_renderer::ProcessVenusBackend::new()
+            venus_renderer::ProcessVenusBackend::with_vram_limit(vram_limit_bytes)
                 .map_err(|rc| format!("ProcessVenusBackend init failed: {rc}"))?,
         )),
         Err(err) => Err(format!("invalid VVV_VENUS_BACKEND: {err}").into()),
@@ -528,6 +528,7 @@ pub fn run_with_options(
     session_dir: &Path,
     shm: bool,
     persistent: bool,
+    vram_mib: Option<u32>,
     ready_fd: Option<OwnedFd>,
     stop: &AtomicBool,
     power_button: &AtomicBool,
@@ -536,7 +537,8 @@ pub fn run_with_options(
     let gpu_path = dir.join("gpu.sock");
     let rtc_path = dir.join("rtc.sock");
     let snd_path = dir.join("snd.sock");
-    let backend = open_venus_backend()?;
+    let vram_limit_bytes = vram_mib.map(|m| u64::from(m) * 1024 * 1024);
+    let backend = open_venus_backend(vram_limit_bytes)?;
     let mut vhost_gpu = VhostGpuServer::bind_with_backend(gpu_path.clone(), backend, shm)?;
     let mut vhost_rtc = VhostRtcServer::bind(rtc_path.clone())?;
     let mut vhost_snd = VhostSndServer::bind(snd_path.clone())?;

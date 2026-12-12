@@ -17,6 +17,7 @@ mod queue;
 mod resources;
 mod ring;
 mod transport;
+mod vram_budget;
 mod vulkan;
 
 use std::sync::OnceLock;

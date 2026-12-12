@@ -20,6 +20,7 @@ use crate::resources::{
     VIRGL_RENDERER_MAP_CACHE_CACHED, VIRGL_RENDERER_MAP_CACHE_MASK, VIRGL_RENDERER_MAP_CACHE_NONE,
     VIRTGPU_DRM_CAPSET_VENUS,
 };
+use crate::vram_budget::VramBudget;
 use crate::vulkan::VulkanLibrary;
 
 #[repr(C)]
@@ -85,14 +86,23 @@ pub struct RustVenusBackend {
     vulkan: Arc<VulkanLibrary>,
     pool: Arc<HostDevicePool>,
     fences: Arc<FenceChannel>,
+    vram_budget: Option<Arc<VramBudget>>,
     contexts: HashMap<u32, Arc<VenusContext>>,
     resources: HashMap<u32, GlobalResource>,
 }
 
 impl RustVenusBackend {
     pub fn new() -> Result<Self, i32> {
+        Self::with_vram_limit(None)
+    }
+
+    pub fn with_vram_limit(vram_limit_bytes: Option<u64>) -> Result<Self, i32> {
         let vulkan = Arc::new(VulkanLibrary::load()?);
-        Self::with_vulkan(vulkan)
+        let mut backend = Self::with_vulkan(vulkan)?;
+        if let Some(limit) = vram_limit_bytes.filter(|&l| l > 0) {
+            backend.vram_budget = Some(VramBudget::create(limit)?);
+        }
+        Ok(backend)
     }
 
     pub fn with_vulkan(vulkan: Arc<VulkanLibrary>) -> Result<Self, i32> {
@@ -101,6 +111,7 @@ impl RustVenusBackend {
             vulkan,
             pool: Arc::new(HostDevicePool::new()),
             fences,
+            vram_budget: None,
             contexts: HashMap::new(),
             resources: HashMap::new(),
         })
@@ -112,6 +123,7 @@ impl RustVenusBackend {
             vulkan,
             pool: Arc::new(HostDevicePool::new()),
             fences: FenceChannel::in_memory(),
+            vram_budget: None,
             contexts: HashMap::new(),
             resources: HashMap::new(),
         }
@@ -149,12 +161,13 @@ impl VenusBackend for RustVenusBackend {
         {
             return Err(-libc::EINVAL);
         }
-        let ctx = VenusContext::with_pool(
+        let ctx = VenusContext::with_pool_and_budget(
             ctx_id,
             name,
             self.vulkan.clone(),
             self.pool.clone(),
             self.fences.clone(),
+            self.vram_budget.clone(),
         );
         self.contexts.insert(ctx_id, ctx);
         Ok(())

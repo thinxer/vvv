@@ -911,6 +911,7 @@ mod tests {
         assert!(physical_device::dispatch_enumerate_physical_devices(
             &ctx.objects,
             &ctx.instance,
+            &ctx.vram_budget,
             &mut enum_args,
         )
         .is_ok());
