@@ -111,7 +111,10 @@ pub trait VenusBackend {
     }
     /// Wait for host GPU work writing to a scanout blob to finish before presenting it
     /// to external consumers that cannot wait via `DMA_BUF_IOCTL_EXPORT_SYNC_FILE` (e.g. `Opaque`).
-    fn sync_blob(&mut self, _res_id: u32) {}
+    /// On error the consumer must skip this presentation.
+    fn sync_blob(&mut self, _res_id: u32) -> Result<(), i32> {
+        Ok(())
+    }
     fn get_map_info(&self, res_id: u32) -> Result<u32, i32>;
     fn create_context_fence(
         &mut self,
@@ -215,7 +218,7 @@ impl VenusBackend for Box<dyn VenusBackend + Send> {
         (**self).blob_alloc_size(res_id)
     }
 
-    fn sync_blob(&mut self, res_id: u32) {
+    fn sync_blob(&mut self, res_id: u32) -> Result<(), i32> {
         (**self).sync_blob(res_id)
     }
 

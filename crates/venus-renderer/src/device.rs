@@ -132,10 +132,14 @@ impl VenusDevice {
 
     pub fn alloc_sync_fence(&self) -> Option<VkFence> {
         if let Some(fence) = self.free_syncs.lock().unwrap().pop() {
-            if let Some(reset_fn) = self.proc_table.ResetFences {
-                unsafe { reset_fn(self.handle, 1, &fence) };
+            let reset = self.proc_table.ResetFences?;
+            if unsafe { reset(self.handle, 1, &fence) } == VK_SUCCESS {
+                return Some(fence);
             }
-            return Some(fence);
+            if let Some(destroy) = self.proc_table.DestroyFence {
+                unsafe { destroy(self.handle, fence, ptr::null()) };
+            }
+            return None;
         }
         let Some(create_fn) = self.proc_table.CreateFence else { return None };
         // Internal queue-timeline fences are only waited on via `vkWaitForFences()`
@@ -158,19 +162,26 @@ impl VenusDevice {
         self.free_syncs.lock().unwrap().push(fence);
     }
 
-    pub fn wait_all_queues(&self) {
+    pub fn sync_scanout(&self) -> Result<(), i32> {
         let thresh = crate::stall_threshold_ms();
         let t0 = (thresh > 0).then(std::time::Instant::now);
-        let queues: Vec<Arc<VenusQueue>> = self.queues.lock().unwrap().clone();
+        let queues = self.queues.lock().unwrap().clone();
         let n = queues.len();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
+        // Submit all uncovered queues before waiting so they can progress in parallel.
+        let mut targets = Vec::with_capacity(n);
         for q in queues {
-            q.wait_idle();
+            let generation = q.enqueue_marker(None)?;
+            targets.push((q, generation));
+        }
+        for (q, generation) in targets {
+            q.wait_generation(generation, deadline)?;
         }
         if let Some(t0) = t0 {
             let elapsed_ms = t0.elapsed().as_secs_f64() * 1e3;
             if elapsed_ms >= thresh as f64 {
                 eprintln!(
-                    "vvv-stall: [{:.3}s] wait_all_queues dev={} queues={} elapsed={:.1}ms",
+                    "vvv-stall: [{:.3}s] sync_scanout dev={} queues={} elapsed={:.1}ms",
                     crate::monotonic_secs(),
                     self.id,
                     n,
@@ -178,6 +189,7 @@ impl VenusDevice {
                 );
             }
         }
+        Ok(())
     }
 
     pub fn wait_all_queues_blocking(&self) {
@@ -1955,8 +1967,7 @@ mod tests {
         VK_SUCCESS
     }
 
-    #[test]
-    fn alloc_sync_fence_is_non_exportable_and_reuses_pool() {
+    fn test_device(proc_table: DeviceProcTable) -> VenusDevice {
         let shared_inst = SharedHostInstance::empty_for_test();
         let pd = Arc::new(VenusPhysicalDevice {
             id: 1,
@@ -1982,11 +1993,8 @@ mod tests {
             queue_family_properties: Vec::new(),
             devices: Mutex::new(Vec::new()),
         });
-        let mut proc_table = DeviceProcTable::default();
-        proc_table.CreateFence = Some(mock_create_fence);
-        proc_table.ResetFences = Some(mock_reset_fences);
         let shared = SharedHostDevice::empty_for_test(proc_table, shared_inst);
-        let dev = VenusDevice {
+        VenusDevice {
             id: 2,
             shared,
             handle: ptr::null_mut(),
@@ -1996,8 +2004,130 @@ mod tests {
             free_syncs: Mutex::new(Vec::new()),
             objects: Mutex::new(HashSet::new()),
             video_obj_slabs: Mutex::new(HashMap::new()),
+        }
+    }
+
+    #[test]
+    fn scanout_reuses_ring_completion_and_keeps_timed_out_markers_pending() {
+        use crate::queue::dispatch_queue_submit;
+        use std::time::Instant;
+
+        static MARKERS: AtomicU32 = AtomicU32::new(0);
+        static WAIT_RESULT: AtomicI32 = AtomicI32::new(VK_TIMEOUT);
+        unsafe extern "C" fn create(
+            _: VkDevice,
+            _: *const VkFenceCreateInfo,
+            _: *const VkAllocationCallbacks,
+            out: *mut VkFence,
+        ) -> VkResult {
+            unsafe { *out = 42 };
+            VK_SUCCESS
+        }
+        unsafe extern "C" fn reset(_: VkDevice, _: u32, _: *const VkFence) -> VkResult {
+            VK_SUCCESS
+        }
+        unsafe extern "C" fn submit(
+            _: VkQueue,
+            _: u32,
+            _: *const VkSubmitInfo,
+            fence: VkFence,
+        ) -> VkResult {
+            if fence != 0 {
+                MARKERS.fetch_add(1, Ordering::Relaxed);
+            }
+            VK_SUCCESS
+        }
+        unsafe extern "C" fn wait(
+            _: VkDevice,
+            _: u32,
+            _: *const VkFence,
+            _: VkBool32,
+            _: u64,
+        ) -> VkResult {
+            let result = WAIT_RESULT.load(Ordering::Relaxed);
+            if result == VK_TIMEOUT {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            result
+        }
+        let dev = Arc::new(test_device(DeviceProcTable {
+            CreateFence: Some(create),
+            ResetFences: Some(reset),
+            QueueSubmit: Some(submit),
+            WaitForFences: Some(wait),
+            ..Default::default()
+        }));
+        let channel = FenceChannel::in_memory();
+        let queue = VenusQueue::create(
+            3,
+            dev.clone(),
+            0,
+            0,
+            0,
+            1 as VkQueue,
+            Arc::new(Mutex::new(())),
+            channel.clone(),
+        )
+        .unwrap();
+        dev.queues.lock().unwrap().push(queue.clone());
+        let objects = ObjectTable::new();
+        assert!(objects.insert(
+            1,
+            VK_OBJECT_TYPE_QUEUE,
+            1,
+            ObjectPayload::Queue(queue.clone())
+        ));
+        let work = || {
+            let mut args = Cmd_vkQueueSubmit {
+                queue: 1 as VkQueue,
+                ..Default::default()
+            };
+            dispatch_queue_submit(&objects, &mut args).unwrap();
+            assert_eq!(args.ret, VK_SUCCESS);
         };
 
+        dev.sync_scanout().unwrap();
+        assert_eq!(MARKERS.load(Ordering::Relaxed), 0);
+        work();
+        assert!(queue.submit_sync(1, 99));
+        let generation = queue.enqueue_marker(None).unwrap();
+        assert_eq!(generation, 1);
+        assert_eq!(
+            queue.wait_generation(generation, Instant::now()),
+            Err(-libc::ETIMEDOUT)
+        );
+        assert!(dev.free_syncs.lock().unwrap().is_empty());
+        WAIT_RESULT.store(VK_SUCCESS, Ordering::Relaxed);
+        dev.sync_scanout().unwrap();
+        dev.sync_scanout().unwrap();
+        assert_eq!(MARKERS.load(Ordering::Relaxed), 1);
+
+        // A later uncovered submission needs a new marker. A retry must share it.
+        work();
+        WAIT_RESULT.store(VK_TIMEOUT, Ordering::Relaxed);
+        assert_eq!(dev.sync_scanout(), Err(-libc::ETIMEDOUT));
+        assert!(dev.free_syncs.lock().unwrap().is_empty());
+        WAIT_RESULT.store(VK_SUCCESS, Ordering::Relaxed);
+        dev.sync_scanout().unwrap();
+        assert_eq!(MARKERS.load(Ordering::Relaxed), 2);
+        work();
+        WAIT_RESULT.store(VK_ERROR_DEVICE_LOST, Ordering::Relaxed);
+        assert_eq!(dev.sync_scanout(), Err(-libc::EIO));
+        assert!(dev.free_syncs.lock().unwrap().is_empty());
+        dev.queues.lock().unwrap().clear();
+        queue.destroy(&objects, &Mutex::new([const { None }; 64]));
+        let retired = channel.drain();
+        assert_eq!(retired.len(), 1);
+        assert_eq!(retired[0].fence_id, 99);
+    }
+
+    #[test]
+    fn alloc_sync_fence_is_non_exportable_and_reuses_pool() {
+        let dev = test_device(DeviceProcTable {
+            CreateFence: Some(mock_create_fence),
+            ResetFences: Some(mock_reset_fences),
+            ..Default::default()
+        });
         let first = dev.alloc_sync_fence().expect("first sync fence");
         assert_eq!(first, MOCK_FENCE_HANDLE);
         assert_eq!(CREATE_CALLS.load(Ordering::Relaxed), 1);

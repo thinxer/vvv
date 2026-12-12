@@ -5,6 +5,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
 pub use venus_backend::FenceChannel;
 use venus_backend::RetiredFence;
 
@@ -17,8 +18,8 @@ use crate::pnext;
 struct QueueSync {
     fence: VkFence,
     device_lost: bool,
-    ring_idx: u32,
-    fence_id: u64,
+    generation: u64,
+    retire: Option<RetiredFence>,
 }
 
 const _: fn() = || {
@@ -28,6 +29,8 @@ const _: fn() = || {
 
 struct SyncThreadState {
     join: bool,
+    failed: bool,
+    completed: u64,
     pending: VecDeque<QueueSync>,
 }
 
@@ -42,7 +45,10 @@ pub struct VenusQueue {
     pub ring_idx: AtomicU32,
     pub vk_mutex: Arc<Mutex<()>>,
     sync_state: Mutex<SyncThreadState>,
+    // Sampled and advanced under vk_mutex, including the marker submission.
+    submitted: AtomicU64,
     sync_cond: Condvar,
+    progress: Condvar,
     sync_thread: Mutex<Option<JoinHandle<()>>>,
     fences: Arc<FenceChannel>,
 }
@@ -73,8 +79,12 @@ impl VenusQueue {
             vk_mutex,
             sync_state: Mutex::new(SyncThreadState {
                 join: false,
+                failed: false,
+                completed: 0,
                 pending: VecDeque::new(),
             }),
+            submitted: AtomicU64::new(0),
+            progress: Condvar::new(),
             sync_cond: Condvar::new(),
             sync_thread: Mutex::new(None),
             fences,
@@ -90,58 +100,84 @@ impl VenusQueue {
         Ok(q)
     }
 
-    pub fn submit_sync(&self, ring_idx: u32, fence_id: u64) -> bool {
-        let Some(submit_fn) = self.dev.proc_table.QueueSubmit else {
-            return false;
-        };
-        let Some(fence) = self.dev.alloc_sync_fence() else {
-            return false;
-        };
-        let ret = {
-            let _vk_guard = self.vk_mutex.lock().unwrap();
-            unsafe { submit_fn(self.handle, 0, ptr::null(), fence) }
-        };
-        let device_lost = if ret == VK_ERROR_DEVICE_LOST {
-            true
-        } else if ret != VK_SUCCESS {
-            self.dev.free_sync_fence(fence);
-            return false;
-        } else {
-            false
-        };
-
-        let mut g = self.sync_state.lock().unwrap();
-        g.pending.push_back(QueueSync {
-            fence,
-            device_lost,
-            ring_idx,
-            fence_id,
-        });
-        self.sync_cond.notify_one();
-        true
+    fn submit_work(&self, submit: impl FnOnce() -> VkResult) -> VkResult {
+        let _guard = self.vk_mutex.lock().unwrap();
+        let result = submit();
+        if result == VK_SUCCESS {
+            self.submitted.fetch_add(1, Ordering::Relaxed);
+        } else if result == VK_ERROR_DEVICE_LOST {
+            self.sync_state.lock().unwrap().failed = true;
+            self.progress.notify_all();
+        }
+        result
     }
 
-    /// Wait for all work previously submitted to this queue to complete on the host GPU.
-    /// Acquires `vk_mutex` only for the empty fence submit so concurrent Venus submissions
-    /// are never blocked during the fence wait.
-    pub fn wait_idle(&self) {
-        let Some(submit_fn) = self.dev.proc_table.QueueSubmit else {
-            return;
-        };
-        let Some(wait_fn) = self.dev.proc_table.WaitForFences else {
-            return;
-        };
-        let Some(fence) = self.dev.alloc_sync_fence() else {
-            return;
-        };
-        let ret = {
-            let _vk_guard = self.vk_mutex.lock().unwrap();
-            unsafe { submit_fn(self.handle, 0, ptr::null(), fence) }
-        };
-        if ret == VK_SUCCESS {
-            unsafe { wait_fn(self.dev.handle, 1, &fence, VK_TRUE, 100_000_000) };
+    pub fn submit_sync(&self, ring_idx: u32, fence_id: u64) -> bool {
+        self.enqueue_marker(Some(RetiredFence {
+            ctx_id: self.ctx_id,
+            ring_idx,
+            fence_id,
+        }))
+        .is_ok()
+    }
+
+    /// Guest fences must each retire. A scanout can reuse any existing marker
+    /// covering the latest successful submission, even if it is still pending.
+    pub(crate) fn enqueue_marker(&self, retire: Option<RetiredFence>) -> Result<u64, i32> {
+        let _guard = self.vk_mutex.lock().unwrap();
+        let generation = self.submitted.load(Ordering::Relaxed);
+        {
+            let state = self.sync_state.lock().unwrap();
+            if state.join || (retire.is_none() && state.failed) {
+                return Err(-libc::EIO);
+            }
+            if retire.is_none()
+                && (state.completed >= generation
+                    || state
+                        .pending
+                        .back()
+                        .is_some_and(|s| s.generation >= generation))
+            {
+                return Ok(generation);
+            }
         }
-        self.dev.free_sync_fence(fence);
+        let submit = self.dev.proc_table.QueueSubmit.ok_or(-libc::ENOSYS)?;
+        let fence = self.dev.alloc_sync_fence().ok_or(-libc::ENOMEM)?;
+        let result = unsafe { submit(self.handle, 0, ptr::null(), fence) };
+        if result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST {
+            self.dev.free_sync_fence(fence);
+            return Err(-libc::EIO);
+        }
+        let mut state = self.sync_state.lock().unwrap();
+        if result == VK_ERROR_DEVICE_LOST {
+            state.failed = true;
+            self.progress.notify_all();
+        }
+        state.pending.push_back(QueueSync {
+            fence,
+            device_lost: result == VK_ERROR_DEVICE_LOST,
+            generation,
+            retire,
+        });
+        self.sync_cond.notify_one();
+        Ok(generation)
+    }
+
+    /// A presentation timeout leaves the fence owned by the queue waiter.
+    pub(crate) fn wait_generation(&self, generation: u64, deadline: Instant) -> Result<(), i32> {
+        let mut state = self.sync_state.lock().unwrap();
+        loop {
+            if state.failed || state.join {
+                return Err(-libc::EIO);
+            }
+            if state.completed >= generation {
+                return Ok(());
+            }
+            let remaining = deadline
+                .checked_duration_since(Instant::now())
+                .ok_or(-libc::ETIMEDOUT)?;
+            state = self.progress.wait_timeout(state, remaining).unwrap().0;
+        }
     }
 
     /// Wait until all previously submitted work on this queue has completed on the host GPU.
@@ -164,18 +200,22 @@ impl VenusQueue {
             for _ in 0..5 {
                 let wait_ret =
                     unsafe { wait_fn(self.dev.handle, 1, &fence, VK_TRUE, 3_000_000_000) };
+                if wait_ret == VK_SUCCESS {
+                    self.dev.free_sync_fence(fence);
+                    break;
+                }
                 if wait_ret != VK_TIMEOUT {
                     break;
                 }
             }
         }
-        self.dev.free_sync_fence(fence);
     }
 
     pub fn destroy(&self, objects: &ObjectTable, sync_queues: &Mutex<[Option<Arc<VenusQueue>>; 64]>) {
         {
             let mut g = self.sync_state.lock().unwrap();
             g.join = true;
+            self.progress.notify_all();
             self.sync_cond.notify_one();
         }
         if let Some(jh) = self.sync_thread.lock().unwrap().take() {
@@ -183,12 +223,16 @@ impl VenusQueue {
         }
         let leftover: Vec<QueueSync> = self.sync_state.lock().unwrap().pending.drain(..).collect();
         for s in leftover {
-            self.fences.push(RetiredFence {
-                ctx_id: self.ctx_id,
-                ring_idx: s.ring_idx,
-                fence_id: s.fence_id,
-            });
-            self.dev.free_sync_fence(s.fence);
+            if let Some(retire) = s.retire {
+                self.fences.push(retire);
+            }
+            // Only destroy a leftover fence after its submission has finished.
+            if !s.device_lost
+                && let Some(wait) = self.dev.proc_table.WaitForFences
+                && unsafe { wait(self.dev.handle, 1, &s.fence, VK_TRUE, 0) } == VK_SUCCESS
+            {
+                self.dev.free_sync_fence(s.fence);
+            }
         }
 
         let ridx = self.ring_idx.load(Ordering::Relaxed) as usize;
@@ -230,12 +274,18 @@ fn queue_wait_thread(q: &VenusQueue) {
             continue;
         }
         if let Some(done) = g.pending.pop_front() {
-            q.fences.push(RetiredFence {
-                ctx_id: q.ctx_id,
-                ring_idx: done.ring_idx,
-                fence_id: done.fence_id,
-            });
-            q.dev.free_sync_fence(done.fence);
+            if ret == VK_SUCCESS {
+                g.completed = done.generation;
+                q.dev.free_sync_fence(done.fence);
+            } else {
+                g.failed = true;
+            }
+            q.progress.notify_all();
+            drop(g);
+            if let Some(retire) = done.retire {
+                q.fences.push(retire);
+            }
+            g = q.sync_state.lock().unwrap();
         }
     }
 }
@@ -304,8 +354,8 @@ pub fn dispatch_queue_submit(objects: &ObjectTable, args: &mut Cmd_vkQueueSubmit
         return Err(());
     };
     unsafe { vn_replace_vkQueueSubmit_args_handle(args, objects) };
-    let _g = q.vk_mutex.lock().unwrap();
-    args.ret = unsafe { f(args.queue, args.submitCount, args.pSubmits, args.fence) };
+    args.ret =
+        q.submit_work(|| unsafe { f(args.queue, args.submitCount, args.pSubmits, args.fence) });
     Ok(())
 }
 
@@ -317,8 +367,8 @@ pub fn dispatch_queue_submit2(objects: &ObjectTable, args: &mut Cmd_vkQueueSubmi
         return Err(());
     };
     unsafe { vn_replace_vkQueueSubmit2_args_handle(args, objects) };
-    let _g = q.vk_mutex.lock().unwrap();
-    args.ret = unsafe { f(args.queue, args.submitCount, args.pSubmits, args.fence) };
+    args.ret =
+        q.submit_work(|| unsafe { f(args.queue, args.submitCount, args.pSubmits, args.fence) });
     Ok(())
 }
 
@@ -333,8 +383,8 @@ pub fn dispatch_queue_bind_sparse(
         return Err(());
     };
     unsafe { vn_replace_vkQueueBindSparse_args_handle(args, objects) };
-    let _g = q.vk_mutex.lock().unwrap();
-    args.ret = unsafe { f(args.queue, args.bindInfoCount, args.pBindInfo, args.fence) };
+    args.ret =
+        q.submit_work(|| unsafe { f(args.queue, args.bindInfoCount, args.pBindInfo, args.fence) });
     Ok(())
 }
 

@@ -15,10 +15,10 @@ use vhost_core::vhost::BackendReq;
 use vhost_core::vring::{GuestMemory, Reader, SplitVring};
 
 impl<B: VenusBackend> VirtioGpuDevice<B> {
-    pub(super) fn sync_blob_traced(&mut self, res_id: u32) {
+    pub(super) fn sync_blob_traced(&mut self, res_id: u32) -> Result<(), u32> {
         let thresh = stall_threshold_ms();
         let t0 = (thresh > 0).then(Instant::now);
-        self.backend.sync_blob(res_id);
+        let result = self.backend.sync_blob(res_id);
         if let Some(t0) = t0 {
             let elapsed_ms = t0.elapsed().as_secs_f64() * 1e3;
             if elapsed_ms >= thresh as f64 {
@@ -30,6 +30,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
                 );
             }
         }
+        result.map_err(|_| VIRTIO_GPU_RESP_ERR_UNSPEC)
     }
 
     pub fn retire_fences(&mut self, ctrlq: &mut SplitVring) -> bool {

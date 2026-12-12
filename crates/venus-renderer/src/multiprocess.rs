@@ -45,6 +45,7 @@ const OP_ATTACH_RESOURCE: u8 = 4;
 const OP_DETACH_RESOURCE: u8 = 5;
 const OP_CREATE_FENCE: u8 = 6;
 const OP_SYNC_BLOB: u8 = 7;
+const OP_RELEASE_BLOB_SYNC: u8 = 8;
 
 #[inline]
 fn last_neg_errno() -> i32 {
@@ -799,7 +800,16 @@ impl VenusBackend for ProcessVenusBackend {
     }
 
     fn resource_unref(&mut self, res_id: u32) {
-        self.resources.remove(&res_id);
+        if let Some(ctx_id) = self.resources.remove(&res_id).and_then(|r| r.sync_ctx)
+            && let Some(worker) = self.workers.get(&ctx_id)
+        {
+            let _ = rpc_call(
+                worker.ctrl_fd.as_raw_fd(),
+                OP_RELEASE_BLOB_SYNC,
+                &res_id.to_le_bytes(),
+                None,
+            );
+        }
     }
 
     fn attach_backing(&mut self, res_id: u32, iovecs: *const iovec, num_iovs: u32) -> Result<(), i32> {
@@ -836,19 +846,20 @@ impl VenusBackend for ProcessVenusBackend {
         res.alloc_size.or(Some(res.size))
     }
 
-    fn sync_blob(&mut self, res_id: u32) {
-        let Some(ctx_id) = self.resources.get(&res_id).and_then(|r| r.sync_ctx) else {
-            return;
-        };
-        let Some(worker) = self.workers.get(&ctx_id) else {
-            return;
-        };
-        let _ = rpc_call(
+    fn sync_blob(&mut self, res_id: u32) -> Result<(), i32> {
+        let res = self.resources.get(&res_id).ok_or(-libc::EINVAL)?;
+        if res.fd_type != Some(BlobFdType::Opaque) {
+            return Ok(());
+        }
+        let ctx_id = res.sync_ctx.ok_or(-libc::ENODEV)?;
+        let worker = self.workers.get(&ctx_id).ok_or(-libc::ENODEV)?;
+        rpc_call(
             worker.ctrl_fd.as_raw_fd(),
             OP_SYNC_BLOB,
             &res_id.to_le_bytes(),
             None,
-        );
+        )?;
+        Ok(())
     }
 
     fn get_map_info(&self, res_id: u32) -> Result<u32, i32> {
@@ -1125,7 +1136,8 @@ where
                         continue;
                     }
                     let res_id = u32::from_le_bytes(payload[0..4].try_into().unwrap());
-                    sync_devs.remove(&res_id);
+                    // Closing a GEM handle can detach and later reattach a live
+                    // scanout. Only final blob unref releases the sync owner.
                     ctx.destroy_resource(res_id);
                     if send_reply(sock, 0, &[], None).is_err() {
                         break;
@@ -1149,7 +1161,7 @@ where
                         break;
                     }
                 }
-                OP_SYNC_BLOB => {
+                OP_SYNC_BLOB | OP_RELEASE_BLOB_SYNC => {
                     if payload.len() != 4 {
                         if send_reply(sock, -libc::EINVAL, &[], None).is_err() {
                             break;
@@ -1157,10 +1169,19 @@ where
                         continue;
                     }
                     let res_id = u32::from_le_bytes(payload[0..4].try_into().unwrap());
-                    if let Some(dev) = sync_devs.get(&res_id).and_then(Weak::upgrade) {
-                        dev.wait_all_queues();
-                    }
-                    if send_reply(sock, 0, &[], None).is_err() {
+                    let status = if op == OP_RELEASE_BLOB_SYNC {
+                        sync_devs.remove(&res_id);
+                        0
+                    } else {
+                        sync_devs
+                            .get(&res_id)
+                            .and_then(Weak::upgrade)
+                            .ok_or(-libc::ENODEV)
+                            .and_then(|dev| dev.sync_scanout())
+                            .err()
+                            .unwrap_or(0)
+                    };
+                    if send_reply(sock, status, &[], None).is_err() {
                         break;
                     }
                 }
@@ -1269,6 +1290,15 @@ mod tests {
         init2.extend_from_slice(&20u64.to_le_bytes());
         init2.extend_from_slice(b"ctx-two\0");
         rpc_call(p2.as_raw_fd(), OP_INIT, &init2, None).unwrap();
+
+        // Missing sync ownership must propagate to the caller, even after
+        // a successful final unref. A stale ID must never imply completion.
+        let id = 7u32.to_le_bytes();
+        rpc_call(p1.as_raw_fd(), OP_RELEASE_BLOB_SYNC, &id, None).unwrap();
+        assert_eq!(
+            rpc_call(p1.as_raw_fd(), OP_SYNC_BLOB, &id, None).unwrap_err(),
+            -libc::ENODEV
+        );
 
         // Worker 1 creates a blob_id=0 shmem resource and returns fd via SCM_RIGHTS.
         let mut cblob = [0u8; 24];

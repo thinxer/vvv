@@ -354,21 +354,23 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
                 Ok(())
             }
             Action::PresentExisting { buf_id } => {
-                self.sync_blob_traced(res_id);
+                self.sync_blob_traced(res_id)?;
                 sink.frame_dmabuf(0, buf_id)
                     .map_err(|_| VIRTIO_GPU_RESP_ERR_UNSPEC)
             }
-            Action::ImportAndPresent { info } => match self.export_or_import_blob(res_id, info, sink)? {
-                Ok(buf_id) => {
-                    self.sync_blob_traced(res_id);
-                    sink.frame_dmabuf(0, buf_id)
-                        .map_err(|_| VIRTIO_GPU_RESP_ERR_UNSPEC)
+            Action::ImportAndPresent { info } => {
+                match self.export_or_import_blob(res_id, info, sink)? {
+                    Ok(buf_id) => {
+                        self.sync_blob_traced(res_id)?;
+                        sink.frame_dmabuf(0, buf_id)
+                            .map_err(|_| VIRTIO_GPU_RESP_ERR_UNSPEC)
+                    }
+                    Err(pixels) => {
+                        sink.frame_shm(0, info.width, info.height, pixels);
+                        Ok(())
+                    }
                 }
-                Err(pixels) => {
-                    sink.frame_shm(0, info.width, info.height, pixels);
-                    Ok(())
-                }
-            },
+            }
         }
     }
 
@@ -479,14 +481,14 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
                 Ok(())
             }
             CursorAction::DmabufExisting(buf_id) => {
-                self.sync_blob_traced(res_id);
+                self.sync_blob_traced(res_id)?;
                 sink.cursor_dmabuf(buf_id, x, y, hot_x, hot_y)
                     .map_err(|_| VIRTIO_GPU_RESP_ERR_UNSPEC)
             }
             CursorAction::DmabufImport => {
                 match self.export_or_import_blob(res_id, cursor_info, sink)? {
                     Ok(buf_id) => {
-                        self.sync_blob_traced(res_id);
+                        self.sync_blob_traced(res_id)?;
                         sink.cursor_dmabuf(buf_id, x, y, hot_x, hot_y)
                             .map_err(|_| VIRTIO_GPU_RESP_ERR_UNSPEC)
                     }

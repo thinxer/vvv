@@ -312,16 +312,12 @@ impl VenusBackend for RustVenusBackend {
         res.alloc_size.or(Some(res.size))
     }
 
-    fn sync_blob(&mut self, res_id: u32) {
-        let Some(dev) = self
-            .resources
-            .get(&res_id)
-            .and_then(|res| res.sync_dev.as_ref())
-            .and_then(|w| w.upgrade())
-        else {
-            return;
-        };
-        dev.wait_all_queues();
+    fn sync_blob(&mut self, res_id: u32) -> Result<(), i32> {
+        let res = self.resources.get(&res_id).ok_or(-libc::EINVAL)?;
+        match &res.sync_dev {
+            Some(dev) => dev.upgrade().ok_or(-libc::ENODEV)?.sync_scanout(),
+            None => Ok(()),
+        }
     }
 
     fn get_map_info(&self, res_id: u32) -> Result<u32, i32> {

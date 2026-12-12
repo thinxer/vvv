@@ -6,6 +6,7 @@ use std::os::fd::{AsFd, FromRawFd, OwnedFd};
 use std::ptr;
 
 struct MockBackend {
+    sync_result: Result<(), i32>,
     retired: Vec<RetiredFence>,
     fences_created: Vec<(u32, u32, u32, u64)>,
     unreffed: Vec<u32>,
@@ -20,6 +21,7 @@ struct MockBackend {
 impl MockBackend {
     fn new() -> Self {
         Self {
+            sync_result: Ok(()),
             retired: Vec::new(),
             fences_created: Vec::new(),
             unreffed: Vec::new(),
@@ -34,6 +36,9 @@ impl MockBackend {
 }
 
 impl VenusBackend for MockBackend {
+    fn sync_blob(&mut self, _res_id: u32) -> Result<(), i32> {
+        self.sync_result
+    }
     fn fence_fd(&self) -> Option<&OwnedFd> {
         None
     }
@@ -320,6 +325,24 @@ fn twod_transfer_swizzle_and_blob_formats() {
         );
         assert_eq!(sink.imports.last().unwrap().1.fourcc, fourcc);
         assert_eq!(sink.imports.last().unwrap().1.modifier, 0);
+
+        dev.backend.sync_result = Err(-libc::ETIMEDOUT);
+        let flush = VirtioGpuResourceFlush {
+            resource_id: id,
+            ..Default::default()
+        };
+        let frames = sink.dmabuf_frames.len();
+        assert_eq!(
+            dev.cmd_flush(&flush, &mut sink).resp_type(),
+            VIRTIO_GPU_RESP_ERR_UNSPEC
+        );
+        assert_eq!(sink.dmabuf_frames.len(), frames);
+        dev.backend.sync_result = Ok(());
+        assert_eq!(
+            dev.cmd_flush(&flush, &mut sink).resp_type(),
+            VIRTIO_GPU_RESP_OK_NODATA
+        );
+        assert_eq!(sink.dmabuf_frames.len(), frames + 1);
     }
 
     // Cursor blob re-imports with 64x64 AR24 cursor metadata (destroying old scanout buf_id=1), then hides.
