@@ -228,6 +228,7 @@ pub struct RateController {
     last_bwe_bps: u32,
     fallback_max: f64,
     tx_bps: Option<f64>,
+    socket_failed: bool,
     last_feedback: Option<Duration>,
     last_decrease: Option<Duration>,
     last_loss_cut: Option<Duration>,
@@ -272,6 +273,7 @@ impl RateController {
             last_bwe_bps: 0,
             fallback_max,
             tx_bps: None,
+            socket_failed: false,
             last_feedback: None,
             last_decrease: None,
             last_loss_cut: None,
@@ -293,20 +295,44 @@ impl RateController {
     /// Receiver BWE validated for wire pacing: returns `0` when recent packet loss (SLI/RR)
     /// indicates the receiver's `RCTL` BWE is overestimating a shallow policer or relay.
     pub fn effective_bwe_bps(&self, now: Duration) -> u32 {
-        if self.slis.has_recent(now, SLI_BURST_WINDOW)
-            || self
-                .last_loss_cut
-                .is_some_and(|t| now.saturating_sub(t) < LOSS_FAST_RAMP_COOLDOWN)
-        {
+        if self.loss_limited(now) {
             0
         } else {
             self.last_bwe_bps
         }
     }
 
+    fn loss_limited(&self, now: Duration) -> bool {
+        self.slis.has_recent(now, SLI_BURST_WINDOW)
+            || self
+                .last_loss_cut
+                .is_some_and(|t| now.saturating_sub(t) < LOSS_FAST_RAMP_COOLDOWN)
+    }
+
+    /// Unquantized transport target, fresh raw BWE (downward ceiling), and loss/stale suppression.
+    /// Unlike `target_bps()`, this is not delayed by the 5% encoder report hysteresis.
+    pub fn pacing_feedback(&self, now: Duration) -> (u32, u32, bool) {
+        let fresh = self
+            .last_feedback
+            .is_some_and(|t| now.saturating_sub(t) <= Duration::from_secs(1));
+        (
+            self.target as u32,
+            if fresh { self.last_bwe_bps } else { 0 },
+            self.loss_limited(now) || (self.seen_rctl && !fresh),
+        )
+    }
+
+    /// Feeds a primary-only socket submission sample and whether any send failed in the window.
+    /// A window with local socket failures inhibits upward ramp until a clean sample arrives.
+    pub fn on_socket_sample(&mut self, primary_bps: u32, failed: bool, dt: Duration) {
+        self.socket_failed = failed;
+        self.on_tx_sample(primary_bps, dt);
+    }
+
     /// Feeds a wall-clock wire transmit bitrate sample over `dt` (instant upward attack,
     /// exponential `TX_RATE_DECAY_TAU_SECS` decay during idle pauses) so a static desktop
     /// cannot inflate `target_bps` in the dark without sustained wire traffic.
+    /// Callers should pass successful original RTP submissions only (excluding repairs).
     pub fn on_tx_sample(&mut self, sent_bps: u32, dt: Duration) {
         let sample = f64::from(sent_bps);
         self.tx_bps = Some(match self.tx_bps {
@@ -465,7 +491,8 @@ impl RateController {
     }
 
     fn can_ramp(&self, now: Duration) -> bool {
-        !self.slis.has_recent(now, SLI_BURST_WINDOW)
+        !self.socket_failed
+            && !self.slis.has_recent(now, SLI_BURST_WINDOW)
             && self
                 .last_decrease
                 .is_none_or(|t| now.saturating_sub(t) >= FALLBACK_RAMP_HOLD)
@@ -496,6 +523,9 @@ impl RateController {
         if queueing > QUEUE_HIGH {
             if self.can_decrease(now) {
                 self.decrease_to((self.target * DECREASE_FACTOR).min(ceiling), now);
+            } else {
+                // Cooldown throttles multiplicative cuts, not a newly advertised hard ceiling.
+                self.target = self.target.min(ceiling);
             }
         } else {
             // Follow receiver BWE drops immediately without an extra -15% penalty or 1s ramp
@@ -1321,5 +1351,63 @@ mod tests {
             Duration::from_millis(50),
         );
         assert_eq!(rc_floor.report(), Some(2_000_000));
+    }
+
+    #[test]
+    fn high_queue_bwe_drop_during_cooldown_and_stale_pacing_feedback() {
+        let mut rc = RateController::new(RateConfig {
+            min_bps: 1_000_000,
+            start_bps: 20_000_000,
+            max_bps: 60_000_000,
+        });
+        let fb = RateFeedback {
+            loss_raw: 0,
+            echo_ts: 0,
+            ms_since_last_rx: 0,
+            rx_time_1024: 0,
+            owrd: 0.004,
+            bursty_loss: 0,
+            rx_packets: 0,
+            bwe_bps: 30_000_000,
+        };
+        rc.on_feedback(&fb, Duration::ZERO);
+        rc.on_feedback(
+            &RateFeedback { owrd: 0.100, ..fb },
+            Duration::from_millis(100),
+        );
+        assert_eq!(rc.report(), Some(17_000_000));
+        rc.on_feedback(
+            &RateFeedback {
+                owrd: 0.100,
+                bwe_bps: 5_000_000,
+                ..fb
+            },
+            Duration::from_millis(150),
+        );
+        assert_eq!(rc.report(), Some(4_500_000));
+        assert_eq!(
+            rc.pacing_feedback(Duration::from_millis(150)),
+            (4_500_000, 5_000_000, false)
+        );
+        assert_eq!(
+            rc.pacing_feedback(Duration::from_millis(1151)),
+            (4_500_000, 0, true)
+        );
+    }
+
+    #[test]
+    fn socket_failures_hold_ramp_and_idle_decay_does_not_force_encoder_cut() {
+        let mut rc = RateController::new(RateConfig {
+            min_bps: 1_000_000,
+            start_bps: 8_000_000,
+            max_bps: 60_000_000,
+        });
+        rc.on_socket_sample(8_000_000, true, Duration::from_millis(250));
+        assert!(!rc.can_ramp(Duration::from_secs(1)));
+        rc.on_socket_sample(0, false, Duration::from_secs(2));
+        assert!(rc.can_ramp(Duration::from_secs(3)));
+        assert!((rc.tx_bps.unwrap() - 8_000_000.0 / std::f64::consts::E).abs() < 1.0);
+        rc.ramp_toward(60_000_000.0, true, 1.0, Duration::from_secs(3));
+        assert_eq!(rc.target as u32, 8_000_000);
     }
 }
