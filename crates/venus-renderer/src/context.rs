@@ -18,7 +18,7 @@ use crate::object::{ObjectPayload, ObjectTable};
 use crate::physical_device;
 use crate::queue::{self, FenceChannel, VenusQueue};
 use crate::resources::{
-    align_up_u64, create_memfd_sealed, dup_cloexec, page_size, ContextResource, MappedMemory,
+    align_up_u64, clone_fd, create_memfd_sealed, page_size, ContextResource, MappedMemory,
     VIRGL_RENDERER_BLOB_FLAG_USE_MAPPABLE, VIRGL_RENDERER_MAP_CACHE_CACHED,
 };
 use crate::ring::{seqno_ge, RingMonitor, VenusRing};
@@ -377,7 +377,7 @@ impl VenusContext {
         };
         let (fd_type, blob_fd, map_info) = export_device_memory_blob(&mem, blob_size, blob_flags)?;
         let ctx_res = if mem.might_export_to_share {
-            let dup = dup_cloexec(blob_fd.as_raw_fd())?;
+            let dup = clone_fd(&blob_fd)?;
             Arc::new(ContextResource::Fd {
                 fd: dup,
                 fd_type,

@@ -45,21 +45,12 @@ fn set_nonblocking(raw_fd: i32) -> io::Result<()> {
 }
 
 fn open_virtio_port(path: &Path) -> io::Result<File> {
-    use std::ffi::CString;
-    use std::os::fd::FromRawFd;
-    use std::os::unix::ffi::OsStrExt;
-    let c_path = CString::new(path.as_os_str().as_bytes())
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
-    let fd = unsafe {
-        libc::open(
-            c_path.as_ptr(),
-            libc::O_RDWR | libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOCTTY,
-        )
-    };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(unsafe { File::from_raw_fd(fd) })
+    use std::os::unix::fs::OpenOptionsExt;
+    File::options()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
+        .open(path)
 }
 
 struct ActivePipeRead {
@@ -1372,6 +1363,35 @@ mod tests {
 
         assert_eq!(got_png.as_ref().map(Vec::len), Some(12_000));
         server_thread.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn open_virtio_port_sets_nonblock_and_cloexec_and_rejects_invalid_paths() {
+        let dir = std::env::temp_dir().join(format!(
+            "vvv-vdagent-open-port-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("port");
+        File::create(&path).unwrap();
+
+        let f = open_virtio_port(&path).unwrap();
+        let fl = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_GETFL) };
+        assert!(fl >= 0);
+        assert_ne!(fl & libc::O_NONBLOCK, 0, "expected O_NONBLOCK");
+        assert_eq!(fl & libc::O_ACCMODE, libc::O_RDWR, "expected O_RDWR");
+        let fd_flags = unsafe { libc::fcntl(f.as_raw_fd(), libc::F_GETFD) };
+        assert!(fd_flags >= 0);
+        assert_ne!(fd_flags & libc::FD_CLOEXEC, 0, "expected FD_CLOEXEC");
+        drop(f);
+
+        let missing = open_virtio_port(&dir.join("missing")).unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+        let nul = open_virtio_port(Path::new("/tmp/bad\0path")).unwrap_err();
+        assert_eq!(nul.kind(), io::ErrorKind::InvalidInput);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

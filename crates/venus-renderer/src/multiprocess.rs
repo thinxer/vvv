@@ -25,7 +25,7 @@ use crate::resources::{
     VIRGL_RENDERER_BLOB_MEM_GUEST, VIRGL_RENDERER_BLOB_MEM_HOST3D,
     VIRGL_RENDERER_BLOB_MEM_HOST3D_GUEST, VIRGL_RENDERER_MAP_CACHE_CACHED,
     VIRGL_RENDERER_MAP_CACHE_MASK, VIRGL_RENDERER_MAP_CACHE_NONE, VIRTGPU_DRM_CAPSET_VENUS,
-    dup_cloexec, raw_iovec_total_size,
+    clone_fd, raw_iovec_total_size,
 };
 use crate::vulkan::VulkanLibrary;
 
@@ -772,7 +772,7 @@ impl VenusBackend for ProcessVenusBackend {
         let (Some(fd_type), Some(fd)) = (res.fd_type, res.fd.as_ref()) else {
             return Err(-libc::EINVAL);
         };
-        Ok((fd_type, dup_cloexec(fd.as_raw_fd())?))
+        Ok((fd_type, clone_fd(fd)?))
     }
 
     fn blob_alloc_size(&self, res_id: u32) -> Option<u64> {
@@ -1147,7 +1147,7 @@ mod tests {
         let (a, b) = unix_pair();
         let memfd = create_memfd_sealed(c"mp-test", 4096).unwrap();
         {
-            let dup = dup_cloexec(memfd.as_raw_fd()).unwrap();
+            let dup = clone_fd(&memfd).unwrap();
             let mut file = std::fs::File::from(dup);
             file.write_all(b"hello-scm-rights").unwrap();
         }
@@ -1173,8 +1173,8 @@ mod tests {
         let (p1, c1) = unix_pair();
         let (p2, c2) = unix_pair();
         let (fence_rd, fence_wr) = pipe_pair();
-        let fence_wr1 = dup_cloexec(fence_wr.as_raw_fd()).unwrap();
-        let fence_wr2 = dup_cloexec(fence_wr.as_raw_fd()).unwrap();
+        let fence_wr1 = clone_fd(&fence_wr).unwrap();
+        let fence_wr2 = clone_fd(&fence_wr).unwrap();
 
         let h1 = thread::spawn(move || run_worker_loop(c1, fence_wr1, || Ok(mock_vulkan())));
         let h2 = thread::spawn(move || run_worker_loop(c2, fence_wr2, || Ok(mock_vulkan())));

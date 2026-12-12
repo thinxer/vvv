@@ -105,6 +105,11 @@ pub fn align_up_u64(val: u64, align: u64) -> u64 {
     (val + align - 1) & !(align - 1)
 }
 
+pub fn clone_fd(fd: &OwnedFd) -> Result<OwnedFd, i32> {
+    fd.try_clone()
+        .map_err(|e| -e.raw_os_error().unwrap_or(libc::EINVAL))
+}
+
 pub fn dup_cloexec(fd: RawFd) -> Result<OwnedFd, i32> {
     if fd < 0 {
         return Err(-libc::EINVAL);

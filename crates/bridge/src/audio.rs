@@ -1,8 +1,12 @@
 //! Bounded eventfd-backed PCM audio queue from the `vhost-snd` worker thread to the bridge loop.
+use rustix::{
+    event::{EventfdFlags, eventfd},
+    io::{Errno, read, write},
+};
 use std::{
     collections::VecDeque,
     io,
-    os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    os::fd::OwnedFd,
     sync::{Arc, Mutex},
 };
 
@@ -21,11 +25,8 @@ pub(crate) struct AudioChannel {
 
 impl AudioChannel {
     pub(crate) fn new() -> io::Result<Arc<Self>> {
-        let raw = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
-        if raw < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let wake_fd = unsafe { OwnedFd::from_raw_fd(raw) };
+        let wake_fd = eventfd(0, EventfdFlags::NONBLOCK | EventfdFlags::CLOEXEC)
+            .map_err(io::Error::from)?;
         Ok(Arc::new(Self {
             queue: Mutex::new(VecDeque::with_capacity(MAX_AUDIO_QUEUE)),
             wake_fd,
@@ -50,32 +51,22 @@ impl AudioChannel {
         }
         let val = 1u64.to_ne_bytes();
         loop {
-            let n = unsafe {
-                libc::write(self.wake_fd.as_raw_fd(), val.as_ptr().cast(), val.len())
-            };
-            if n >= 0 {
-                break;
+            match write(&self.wake_fd, &val) {
+                Ok(_) => break,
+                Err(Errno::INTR) => continue,
+                Err(_) => break,
             }
-            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            break;
         }
     }
 
     pub(crate) fn drain(&self, out: &mut Vec<QueuedAudio>) {
         let mut buf = [0u8; 8];
         loop {
-            let n = unsafe {
-                libc::read(self.wake_fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len())
-            };
-            if n > 0 {
-                continue;
+            match read(&self.wake_fd, &mut buf) {
+                Ok(n) if n > 0 => continue,
+                Err(Errno::INTR) => continue,
+                _ => break,
             }
-            if n < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            break;
         }
         let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
         out.extend(q.drain(..));

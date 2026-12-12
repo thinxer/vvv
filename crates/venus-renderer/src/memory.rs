@@ -14,7 +14,7 @@ use crate::generated::wire_commands::*;
 use crate::object::{ObjectPayload, ObjectTable};
 use crate::pnext;
 use crate::resources::{
-    align_up_u64, check_fd_seek_size, default_mem_type_is_mappable, dup_cloexec, fd_type_bit,
+    align_up_u64, check_fd_seek_size, clone_fd, default_mem_type_is_mappable, dup_cloexec, fd_type_bit,
     page_size, ContextResource, ShmBacking, VIRGL_RENDERER_BLOB_FLAG_USE_CROSS_DEVICE,
     VIRGL_RENDERER_BLOB_FLAG_USE_MAPPABLE, VIRGL_RENDERER_MAP_CACHE_NONE,
 };
@@ -508,7 +508,7 @@ pub fn export_device_memory_blob(
         if blob_size > shm.size as u64 {
             return Err(-libc::EINVAL);
         }
-        let fd = dup_cloexec(shm.fd.as_raw_fd())?;
+        let fd = clone_fd(&shm.fd)?;
         mem.exported.store(true, Ordering::Release);
         return Ok((BlobFdType::Shm, fd, map_info));
     }

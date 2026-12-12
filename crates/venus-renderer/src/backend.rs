@@ -2,7 +2,7 @@
 
 use libc::iovec;
 use std::collections::HashMap;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::OwnedFd;
 use std::ptr;
 use std::sync::Arc;
 use venus_backend::{BlobFdType, CreateBlobArgs, RetiredFence, VenusBackend};
@@ -15,7 +15,7 @@ use crate::generated::info::{
 };
 use crate::queue::FenceChannel;
 use crate::resources::{
-    dup_cloexec, raw_iovec_total_size, GlobalResource, VIRGL_RENDERER_BLOB_MEM_GUEST,
+    clone_fd, raw_iovec_total_size, GlobalResource, VIRGL_RENDERER_BLOB_MEM_GUEST,
     VIRGL_RENDERER_BLOB_MEM_HOST3D, VIRGL_RENDERER_BLOB_MEM_HOST3D_GUEST,
     VIRGL_RENDERER_MAP_CACHE_CACHED, VIRGL_RENDERER_MAP_CACHE_MASK, VIRGL_RENDERER_MAP_CACHE_NONE,
     VIRTGPU_DRM_CAPSET_VENUS,
@@ -179,7 +179,7 @@ impl VenusBackend for RustVenusBackend {
         let (Some(fd_type), Some(fd)) = (res.fd_type, res.fd.as_ref()) else {
             return;
         };
-        if let Ok(duped) = dup_cloexec(fd.as_raw_fd()) {
+        if let Ok(duped) = clone_fd(fd) {
             let _ = ctx.import_resource_if_absent(
                 res_id,
                 fd_type,
@@ -291,7 +291,7 @@ impl VenusBackend for RustVenusBackend {
         let (Some(fd_type), Some(fd)) = (res.fd_type, res.fd.as_ref()) else {
             return Err(-libc::EINVAL);
         };
-        Ok((fd_type, dup_cloexec(fd.as_raw_fd())?))
+        Ok((fd_type, clone_fd(fd)?))
     }
 
     fn blob_alloc_size(&self, res_id: u32) -> Option<u64> {
