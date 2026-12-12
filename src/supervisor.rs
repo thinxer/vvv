@@ -3,7 +3,8 @@ use crate::{
     control::{ControlCommand, ControlReply, StreamerAction, StreamerName},
     provision::{
         PreparedBoot, apply_cpu_affinity_current, ensure_private_dir, find_bridge, find_crosvm,
-        find_rdp, find_vnc, prepare_session, resolve_passt, resolve_rtc_enabled,
+        find_rdp, find_vnc, prepare_session, resolve_balloon_enabled,
+        resolve_direct_block_enabled, resolve_passt, resolve_rtc_enabled,
     },
     spec::SessionSpec,
     systemd::SdNotify,
@@ -377,6 +378,8 @@ struct GuestSpawnCtx<'a> {
     net_sock: &'a Path,
     net_repair: &'a Path,
     rtc_enabled: bool,
+    balloon_enabled: bool,
+    direct_block: bool,
     irqchip: Option<&'a str>,
     spec: &'a SessionSpec,
     prepared: &'a PreparedBoot,
@@ -489,13 +492,21 @@ fn spawn_crosvm_process(ctx: &GuestSpawnCtx<'_>, has_net: bool) -> Result<Child>
     if let Some(ic) = ctx.irqchip {
         crosvm_std.arg("--irqchip").arg(ic);
     }
+    let block_arg = if ctx.direct_block {
+        format!("{},direct=true", ctx.prepared.disk.display())
+    } else {
+        ctx.prepared.disk.to_string_lossy().into_owned()
+    };
     crosvm_std
         .arg("--cpus")
         .arg(ctx.spec.cpus.to_string())
         .arg("--mem")
         .arg(ctx.spec.mem_mib.to_string())
         .arg("--block")
-        .arg(&ctx.prepared.disk);
+        .arg(block_arg);
+    if ctx.balloon_enabled {
+        crosvm_std.arg("--balloon-page-reporting");
+    }
     for extra in &ctx.prepared.extra_disks {
         let mut arg = extra.path.to_string_lossy().into_owned();
         if extra.read_only {
@@ -747,6 +758,9 @@ async fn run_supervisor_inner(
     if spec.shm {
         bridge_std.arg("--shm");
     }
+    if let Some(vram_mib) = spec.vram_mib {
+        bridge_std.arg("--vram-mib").arg(vram_mib.to_string());
+    }
     bridge_std
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -798,6 +812,8 @@ async fn run_supervisor_inner(
 
     // 3. `crosvm --extended-status run --socket crosvm.sock`
     let rtc_enabled = resolve_rtc_enabled(&crosvm_bin, spec.rtc);
+    let balloon_enabled = resolve_balloon_enabled(&crosvm_bin, spec.balloon);
+    let direct_block = resolve_direct_block_enabled(&prepared.disk, spec.direct_block);
     let irqchip = match env::var("CROSVM_IRQCHIP") {
         Ok(val) if val.is_empty() => None,
         Ok(val) => Some(val),
@@ -813,6 +829,8 @@ async fn run_supervisor_inner(
         net_sock: &net_sock,
         net_repair: &net_repair,
         rtc_enabled,
+        balloon_enabled,
+        direct_block,
         irqchip: irqchip.as_deref(),
         spec: &spec,
         prepared: &prepared,
@@ -1482,9 +1500,13 @@ fn format_status_lines(
         LifecycleAction::Running if !vm_running => "rebooting",
         LifecycleAction::Running => "running",
     };
+    let vram_suffix = spec
+        .vram_mib
+        .map(|v| format!(" vram_mib={v}"))
+        .unwrap_or_default();
     vec![
         format!(
-            "session={} state={vm_state} uptime={uptime_secs}s cpus={} mem_mib={} shm={}",
+            "session={} state={vm_state} uptime={uptime_secs}s cpus={} mem_mib={}{vram_suffix} shm={}",
             spec.name, spec.cpus, spec.mem_mib, spec.shm
         ),
         format!(

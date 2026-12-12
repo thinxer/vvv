@@ -162,6 +162,9 @@ pub struct SessionSpec {
     pub profile: Option<ProfileKind>,
     pub cpus: u32,
     pub mem_mib: u32,
+    pub vram_mib: Option<u32>,
+    pub balloon: AutoBool,
+    pub direct_block: AutoBool,
     pub homogeneous_cpus: bool,
     pub cpu_affinity: Option<Vec<usize>>,
     pub kernel: Option<PathBuf>,
@@ -187,6 +190,9 @@ impl SessionSpec {
             profile: Some(profile),
             cpus: 8,
             mem_mib: 16_384,
+            vram_mib: None,
+            balloon: AutoBool::Auto,
+            direct_block: AutoBool::Auto,
             homogeneous_cpus: false,
             cpu_affinity: None,
             kernel: None,
@@ -217,6 +223,9 @@ impl SessionSpec {
             profile: None,
             cpus: 8,
             mem_mib: 16_384,
+            vram_mib: None,
+            balloon: AutoBool::Auto,
+            direct_block: AutoBool::Auto,
             homogeneous_cpus: false,
             cpu_affinity: None,
             kernel: Some(kernel),
@@ -266,6 +275,11 @@ impl SessionSpec {
         }
         let _ = writeln!(out, "cpus = {}", self.cpus);
         let _ = writeln!(out, "mem_mib = {}", self.mem_mib);
+        if let Some(vram) = self.vram_mib {
+            let _ = writeln!(out, "vram_mib = {vram}");
+        }
+        write_kv(&mut out, "balloon", self.balloon.as_str());
+        write_kv(&mut out, "direct_block", self.direct_block.as_str());
         let _ = writeln!(out, "homogeneous_cpus = {}", self.homogeneous_cpus);
         if let Some(aff) = &self.cpu_affinity {
             let csv: Vec<String> = aff.iter().map(ToString::to_string).collect();
@@ -337,6 +351,15 @@ impl SessionSpec {
                 "profile" => spec.profile = Some(val.parse()?),
                 "cpus" => spec.cpus = val.parse().context("invalid cpus")?,
                 "mem_mib" => spec.mem_mib = val.parse().context("invalid mem_mib")?,
+                "vram_mib" => {
+                    if val.is_empty() || val == "0" {
+                        spec.vram_mib = None;
+                    } else {
+                        spec.vram_mib = Some(val.parse().context("invalid vram_mib")?);
+                    }
+                }
+                "balloon" => spec.balloon = val.parse()?,
+                "direct_block" => spec.direct_block = val.parse()?,
                 "homogeneous_cpus" => spec.homogeneous_cpus = val.parse()?,
                 "cpu_affinity" => {
                     if val.is_empty() {
@@ -394,6 +417,9 @@ impl SessionSpec {
         ensure!(saw_name, "missing 'name' in session.conf");
         ensure!(spec.cpus > 0, "cpus must be >= 1");
         ensure!(spec.mem_mib >= 128, "mem_mib must be >= 128");
+        if let Some(vram) = spec.vram_mib {
+            ensure!(vram >= 64, "vram_mib must be >= 64");
+        }
         ensure!(
             (24..=120).contains(&spec.max_fps),
             "max_fps must be between 24 and 120"
@@ -469,6 +495,9 @@ mod tests {
         );
         spec.cpus = 6;
         spec.mem_mib = 8192;
+        spec.vram_mib = Some(4096);
+        spec.balloon = AutoBool::On;
+        spec.direct_block = AutoBool::Off;
         spec.homogeneous_cpus = true;
         spec.cpu_affinity = Some(vec![4, 5, 6, 7]);
         spec.extra_disks.push(DiskSpec {

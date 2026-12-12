@@ -171,6 +171,15 @@ struct UpArgs {
     /// Guest memory (`16384`, `16G`, `24G`, `8192M`).
     #[arg(short = 'm', long, value_parser = parse_mem_mib)]
     mem: Option<u32>,
+    /// Cap guest Vulkan VRAM usage (`4096`, `4G`, `2048M`; omit for uncapped).
+    #[arg(long, value_parser = parse_mem_mib)]
+    vram: Option<u32>,
+    /// Virtio-balloon free-page reporting (`auto`, `on`, `off`).
+    #[arg(long)]
+    balloon: Option<AutoBool>,
+    /// Use `O_DIRECT` for the guest root block device (`auto`, `on`, `off`).
+    #[arg(long)]
+    direct_block: Option<AutoBool>,
     /// Maximum virtual display refresh rate in Hz (`24..=120`).
     #[arg(long, value_parser = clap::value_parser!(u32).range(24..=120))]
     max_fps: Option<u32>,
@@ -429,6 +438,15 @@ fn build_session_spec(session_dir: &Path, args: &UpArgs) -> Result<SessionSpec> 
     }
     if let Some(mem) = args.mem {
         spec.mem_mib = mem;
+    }
+    if let Some(vram) = args.vram {
+        spec.vram_mib = Some(vram);
+    }
+    if let Some(balloon) = args.balloon {
+        spec.balloon = balloon;
+    }
+    if let Some(direct_block) = args.direct_block {
+        spec.direct_block = direct_block;
     }
     if let Some(fps) = args.max_fps {
         spec.max_fps = fps;

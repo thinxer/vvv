@@ -10,7 +10,7 @@ use std::{
     io::{self, Read, Seek, SeekFrom, Write},
     os::{
         fd::AsRawFd,
-        unix::fs::{DirBuilderExt, PermissionsExt},
+        unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     },
     path::{Path, PathBuf},
     process::Command,
@@ -602,6 +602,54 @@ pub fn resolve_rtc_enabled(crosvm_bin: &Path, mode: AutoBool) -> bool {
                 .unwrap_or(false);
             if !supported {
                 tracing::info!("crosvm lacks vhost-user rtc support; booting without virtio-rtc");
+            }
+            supported
+        }
+    }
+}
+
+pub fn resolve_balloon_enabled(crosvm_bin: &Path, mode: AutoBool) -> bool {
+    match mode {
+        AutoBool::Off => false,
+        AutoBool::On => true,
+        AutoBool::Auto => {
+            let supported = Command::new(crosvm_bin)
+                .args(["run", "--help"])
+                .output()
+                .map(|o| {
+                    let s = format!(
+                        "{}{}",
+                        String::from_utf8_lossy(&o.stdout),
+                        String::from_utf8_lossy(&o.stderr)
+                    );
+                    s.contains("--balloon-page-reporting")
+                })
+                .unwrap_or(false);
+            if !supported {
+                tracing::info!(
+                    "crosvm lacks balloon page-reporting support; booting without virtio-balloon"
+                );
+            }
+            supported
+        }
+    }
+}
+
+pub fn resolve_direct_block_enabled(disk: &Path, mode: AutoBool) -> bool {
+    match mode {
+        AutoBool::Off => false,
+        AutoBool::On => true,
+        AutoBool::Auto => {
+            let supported = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECT)
+                .open(disk)
+                .is_ok();
+            if !supported {
+                tracing::info!(
+                    "O_DIRECT not supported on {}; using buffered block I/O",
+                    disk.display()
+                );
             }
             supported
         }
