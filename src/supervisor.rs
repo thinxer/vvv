@@ -14,7 +14,7 @@ use std::{
     fs::{self, File, OpenOptions, TryLockError},
     io::{self, Seek, SeekFrom, Write},
     os::{
-        fd::{FromRawFd, OwnedFd, RawFd},
+        fd::{AsRawFd, FromRawFd, OwnedFd},
         unix::process::CommandExt,
     },
     path::{Path, PathBuf},
@@ -317,17 +317,38 @@ fn spawn_streamer_process(
     Ok(child)
 }
 
-fn create_noncloexec_pipe() -> io::Result<(OwnedFd, RawFd)> {
+fn create_cloexec_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
     let mut fds = [0i32; 2];
-    if unsafe { libc::pipe(fds.as_mut_ptr()) } < 0 {
+    if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } < 0 {
         return Err(io::Error::last_os_error());
     }
-    // Mark read end CLOEXEC so child processes do not inherit it; keep write end open for bridge.
-    unsafe {
-        libc::fcntl(fds[0], libc::F_SETFD, libc::FD_CLOEXEC);
-    }
+    // SAFETY: `pipe2` returned 0, so both descriptors are newly opened and owned by us.
     let read_fd = unsafe { OwnedFd::from_raw_fd(fds[0]) };
-    Ok((read_fd, fds[1]))
+    let write_fd = unsafe { OwnedFd::from_raw_fd(fds[1]) };
+    Ok((read_fd, write_fd))
+}
+
+fn spawn_with_ready_pipe(mut cmd: std::process::Command) -> io::Result<(Child, OwnedFd)> {
+    let (ready_rx, ready_tx) = create_cloexec_pipe()?;
+    let ready_wfd = ready_tx.as_raw_fd();
+    cmd.arg("--ready-fd").arg(ready_wfd.to_string());
+    // SAFETY: `fcntl(F_GETFD/F_SETFD)` is async-signal-safe and `ready_wfd` stays open in
+    // the parent until after `spawn()` returns; `ready_rx` remains `FD_CLOEXEC`.
+    unsafe {
+        cmd.pre_exec(move || {
+            let flags = libc::fcntl(ready_wfd, libc::F_GETFD);
+            if flags < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            if libc::fcntl(ready_wfd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let child = Command::from(cmd).spawn()?;
+    drop(ready_tx);
+    Ok((child, ready_rx))
 }
 
 #[derive(Default)]
@@ -721,15 +742,12 @@ async fn run_supervisor_inner(
     };
 
     // 2. `vvv-bridge --persistent` with event-driven `--ready-fd`
-    let (bridge_ready_rx, bridge_ready_wfd) = create_noncloexec_pipe()?;
     let mut bridge_std = std::process::Command::new(&bridge_bin);
     bridge_std.arg(session_dir).arg("--persistent");
     if spec.shm {
         bridge_std.arg("--shm");
     }
     bridge_std
-        .arg("--ready-fd")
-        .arg(bridge_ready_wfd.to_string())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -744,12 +762,8 @@ async fn run_supervisor_inner(
         bridge_std.env("NODEVICE_SELECT", "1");
     }
     configure_isolated_child(&mut bridge_std, None);
-    let mut bridge_child = Command::from(bridge_std)
-        .spawn()
+    let (mut bridge_child, bridge_ready_rx) = spawn_with_ready_pipe(bridge_std)
         .with_context(|| format!("spawning {}", bridge_bin.display()))?;
-    unsafe {
-        libc::close(bridge_ready_wfd);
-    }
     pipe_child_output(
         &mut bridge_child,
         "bridge",
@@ -1893,6 +1907,61 @@ sys.exit(1)
         sup_task.await??;
 
         let _ = fs::remove_dir_all(&tmp);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ready_pipe_spawn_failure_does_not_leak_fds() -> Result<()> {
+        let count_open_fds = || -> io::Result<usize> {
+            Ok(fs::read_dir("/proc/self/fd")?.count())
+        };
+        let before = count_open_fds()?;
+        let missing = Path::new("/nonexistent/vvv-missing-bridge-binary");
+        const ATTEMPTS: usize = 64;
+        for _ in 0..ATTEMPTS {
+            let err = spawn_with_ready_pipe(std::process::Command::new(missing))
+                .expect_err("spawning missing executable should fail");
+            assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        }
+        let after = count_open_fds()?;
+        // Allow minor jitter from parallel test threads, while still catching any per-attempt leak.
+        assert!(
+            after <= before + 16,
+            "open fd count grew after {ATTEMPTS} failed spawns: before={before}, after={after}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ready_pipe_signals_readiness_and_reports_eof_on_early_exit() -> Result<()> {
+        // 1. Child writes readiness token to the inherited `--ready-fd` descriptor.
+        let mut ok_cmd = std::process::Command::new("/bin/sh");
+        ok_cmd
+            .args(["-c", "printf ready > \"/proc/self/fd/$2\"", "_"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let (mut ok_child, ok_rx) = spawn_with_ready_pipe(ok_cmd)?;
+        let mut ok_async = tokio::fs::File::from_std(File::from(ok_rx));
+        let mut buf = [0u8; 16];
+        let n = tokio::time::timeout(Duration::from_secs(2), ok_async.read(&mut buf)).await??;
+        assert_eq!(&buf[..n], b"ready");
+        let status = ok_child.wait().await?;
+        assert!(status.success());
+
+        // 2. Child exits without writing; parent dropped its write end so read hits prompt EOF.
+        let mut eof_cmd = std::process::Command::new("/bin/sh");
+        eof_cmd
+            .args(["-c", "exit 0", "_"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let (mut eof_child, eof_rx) = spawn_with_ready_pipe(eof_cmd)?;
+        let mut eof_async = tokio::fs::File::from_std(File::from(eof_rx));
+        let n = tokio::time::timeout(Duration::from_secs(2), eof_async.read(&mut buf)).await??;
+        assert_eq!(n, 0, "expected immediate EOF when child exits without writing");
+        let status = eof_child.wait().await?;
+        assert!(status.success());
         Ok(())
     }
 }
