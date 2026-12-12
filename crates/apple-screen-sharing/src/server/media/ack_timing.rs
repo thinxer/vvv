@@ -154,6 +154,7 @@ impl SentTiles {
     pub(super) fn sent(&mut self, key: u32, time: SystemTime) {
         self.sent_with_meta(key, time, None, false);
     }
+    #[cfg(test)]
     pub(super) fn sent_with_meta(
         &mut self,
         key: u32,
@@ -184,6 +185,7 @@ impl SentTiles {
     pub(super) fn ack(&mut self, key: u32, arrival: SystemTime) -> Option<f64> {
         self.ack_with_meta(key, arrival).map(|(ms, _, _)| ms)
     }
+    #[cfg(test)]
     pub(super) fn ack_with_meta(
         &mut self,
         key: u32,
