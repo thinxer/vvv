@@ -78,6 +78,7 @@ struct SentMeta {
     sent: SystemTime,
     ltr_slot: Option<u8>,
     refresh: bool,
+    submitted_wire_bytes: u64,
 }
 
 pub(super) struct SentTiles {
@@ -160,12 +161,23 @@ impl SentTiles {
         ltr_mark_slot: Option<u8>,
         refresh: bool,
     ) {
+        self.sent_with_meta_bytes(key, time, ltr_mark_slot, refresh, 0);
+    }
+    pub(super) fn sent_with_meta_bytes(
+        &mut self,
+        key: u32,
+        time: SystemTime,
+        ltr_mark_slot: Option<u8>,
+        refresh: bool,
+        submitted_wire_bytes: u64,
+    ) {
         let index = key as usize % self.slots.len();
         self.slots[index] = Some(SentMeta {
             key,
             sent: time,
             ltr_slot: ltr_mark_slot,
             refresh,
+            submitted_wire_bytes,
         });
     }
     #[cfg(test)]
@@ -177,6 +189,14 @@ impl SentTiles {
         key: u32,
         arrival: SystemTime,
     ) -> Option<(f64, Option<u8>, bool)> {
+        self.ack_with_meta_bytes(key, arrival)
+            .map(|(ms, ltr, refresh, _)| (ms, ltr, refresh))
+    }
+    pub(super) fn ack_with_meta_bytes(
+        &mut self,
+        key: u32,
+        arrival: SystemTime,
+    ) -> Option<(f64, Option<u8>, bool, u64)> {
         let index = key as usize % self.slots.len();
         let entry = self.slots[index]?;
         if entry.key != key {
@@ -184,7 +204,12 @@ impl SentTiles {
         }
         let delay = arrival.duration_since(entry.sent).ok()?;
         self.slots[index] = None;
-        Some((delay.as_secs_f64() * 1000.0, entry.ltr_slot, entry.refresh))
+        Some((
+            delay.as_secs_f64() * 1000.0,
+            entry.ltr_slot,
+            entry.refresh,
+            entry.submitted_wire_bytes,
+        ))
     }
 }
 
@@ -276,4 +301,19 @@ mod retry_tests {
             Some(p2)
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn ack_associates_original_bytes_once_not_retransmissions() {
+    let mut sent = SentTiles::new();
+    let t = UNIX_EPOCH + Duration::from_secs(1);
+    sent.sent_with_meta_bytes(42, t, Some(1), true, 3000);
+    assert!(sent.ack_with_meta_bytes(42, UNIX_EPOCH).is_none());
+    assert!(sent.ack_with_meta_bytes(43, t).is_none());
+    assert_eq!(
+        sent.ack_with_meta_bytes(42, t + Duration::from_millis(20)),
+        Some((20.0, Some(1), true, 3000))
+    );
+    assert!(sent.ack_with_meta_bytes(42, t + Duration::from_millis(21)).is_none());
 }
