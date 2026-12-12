@@ -22,6 +22,8 @@ use crate::rfb::media::KEY_LEN;
 
 mod ack_timing;
 use ack_timing::SentTiles;
+#[allow(dead_code)]
+mod traffic;
 use std::time::SystemTime;
 
 const FIRST_RTCP_TIMEOUT: Duration = Duration::from_secs(15);
