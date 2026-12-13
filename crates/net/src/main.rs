@@ -1,0 +1,387 @@
+//! Single-owner flow dispatcher with bounded packet mailboxes and per-flow deadlines.
+mod forward;
+mod relay;
+
+use anyhow::{Context, Result, ensure};
+use clap::Parser;
+use forward::Incoming;
+use relay::{Open, Relay, TxPool};
+use std::{
+    collections::{HashMap, hash_map::RandomState},
+    hash::BuildHasher,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
+use tokio::{
+    sync::{Semaphore, mpsc},
+    task::JoinSet,
+    time::Instant,
+};
+use vvv_net_core::{Action, Datagram, Failure, Flow, GUEST, Gateway, Network, ROUTER};
+use vvv_net_upstream::Upstream;
+
+#[derive(Parser)]
+struct Args {
+    /// Linux vhost-user socket, or local frame socket with --peer.
+    #[arg(long)]
+    socket: PathBuf,
+    /// Peer path for a connected Unix Ethernet datagram socket.
+    #[arg(long)]
+    peer: Option<PathBuf>,
+    #[arg(long, default_value_t = 1500)]
+    mtu: usize,
+    #[arg(long)]
+    dns4: Option<Ipv4Addr>,
+    #[arg(long)]
+    dns6: Option<Ipv6Addr>,
+    /// Numeric socks5://IP:PORT. Omit for direct connections.
+    #[arg(long)]
+    proxy: Option<String>,
+    /// File containing username:password, never passed on the command line.
+    #[arg(long, requires = "proxy")]
+    auth_file: Option<PathBuf>,
+    /// Map gateway ports directly to host loopback.
+    #[arg(long)]
+    host_loopback: bool,
+    #[arg(long, default_value = "none")]
+    tcp_ports: String,
+    #[arg(long, default_value = "none")]
+    udp_ports: String,
+    /// Maximum combined TCP and UDP flows, including forwarded connections.
+    #[arg(long, default_value_t = 512, value_parser = clap::value_parser!(u16).range(1..=16384))]
+    max_flows: u16,
+    /// Stable interface identity. Defaults to the socket path.
+    #[arg(long)]
+    id: Option<u64>,
+}
+
+fn nonce() -> u64 {
+    RandomState::new().hash_one(0u64)
+}
+
+enum Job {
+    Tcp(Vec<u8>),
+    Udp(Datagram),
+    Inbound(Vec<u8>),
+}
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+enum Key {
+    Tcp(Flow),
+    Udp(Flow),
+}
+type Peer = (SocketAddr, SocketAddr);
+
+struct Runtime {
+    net: Network,
+    upstream: Arc<Upstream>,
+    loopback: bool,
+    frames: relay::Frames,
+    tasks: JoinSet<(Key, Option<Peer>)>,
+    flows: HashMap<Key, mpsc::Sender<Job>>,
+    forwarded: HashMap<Peer, Key>,
+    pending: Arc<Semaphore>,
+    tx_pool: TxPool,
+    next_port: u16,
+    max_flows: usize,
+}
+
+impl Runtime {
+    fn route(&self, mut dest: SocketAddr) -> Option<(Arc<Upstream>, SocketAddr)> {
+        if self.net.is_gateway(dest.ip()) {
+            if !self.loopback {
+                return None;
+            }
+            dest.set_ip(if dest.is_ipv4() {
+                Ipv4Addr::LOCALHOST.into()
+            } else {
+                Ipv6Addr::LOCALHOST.into()
+            });
+            return Some((Arc::new(Upstream::Direct), dest));
+        }
+        match dest.ip() {
+            IpAddr::V4(a)
+                if a.is_loopback()
+                    || a.octets()[0] == 0
+                    || a.is_link_local()
+                    || a.octets()[..3] == [10, 0, 2] =>
+            {
+                return None;
+            }
+            IpAddr::V6(a)
+                if a.is_loopback()
+                    || a.to_ipv4().is_some()
+                    || a.is_unicast_link_local()
+                    || a.octets()[..8] == self.net.gateway6.octets()[..8] =>
+            {
+                return None;
+            }
+            _ => {}
+        }
+        Some((self.upstream.clone(), dest))
+    }
+
+    fn spawn<F>(&mut self, key: Key, peer: Option<Peer>, run: impl FnOnce(Relay) -> F)
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        if self.flows.len() >= self.max_flows || self.flows.contains_key(&key) {
+            return;
+        }
+        let (flow, capacity) = match key {
+            Key::Tcp(f) => (f, 128),
+            Key::Udp(f) => (f, 4),
+        };
+        let (tx, input) = mpsc::channel(capacity);
+        self.flows.insert(key, tx);
+        if let Some(id) = peer {
+            self.forwarded.insert(id, key);
+        }
+        let task = run(Relay {
+            net: self.net,
+            flow,
+            input,
+            output: self.frames.clone(),
+        });
+        self.tasks.spawn(async move {
+            task.await;
+            (key, peer)
+        });
+    }
+
+    fn tcp(&mut self, flow: Flow, open: Open) {
+        let pool = self.tx_pool.clone();
+        self.spawn(Key::Tcp(flow), None, |relay| relay.tcp(open, pool));
+    }
+
+    fn guest(&mut self, action: Action) {
+        match action {
+            Action::Reply(frame) => {
+                let _ = self.frames.try_send(frame);
+            }
+            Action::Tcp {
+                flow,
+                syn,
+                reset,
+                ip,
+            } => {
+                let key = Key::Tcp(flow);
+                if let Some(sender) = self.flows.get(&key) {
+                    let _ = sender.try_send(Job::Tcp(ip));
+                    return;
+                }
+                if reset {
+                    return;
+                }
+                if syn && let Some((upstream, dest)) = self.route(flow.remote) {
+                    if let Ok(permit) = self.pending.clone().try_acquire_owned() {
+                        self.tcp(
+                            flow,
+                            Open::Connect {
+                                upstream,
+                                dest,
+                                permit,
+                                syn: ip,
+                            },
+                        );
+                    }
+                } else if let Some(rst) = self.net.reset(flow, &ip) {
+                    let _ = self.frames.try_send(rst);
+                }
+            }
+            Action::Udp { flow, datagram } => {
+                let key = Key::Udp(flow);
+                if let Some(sender) = self.flows.get(&key) {
+                    let _ = sender.try_send(Job::Udp(datagram));
+                } else if let Some((upstream, dest)) = self.route(flow.remote) {
+                    self.spawn(key, None, |relay| relay.udp(upstream, dest, datagram));
+                } else {
+                    let error =
+                        self.net
+                            .error(flow.guest.ip(), &datagram.quote, Failure::Prohibited);
+                    let _ = self.frames.try_send(error);
+                }
+            }
+        }
+    }
+
+    fn forwarded_flow(&mut self, guest_port: u16) -> Flow {
+        // Keep host and guest families independent, including IPv6 host binds.
+        loop {
+            self.next_port = self.next_port.checked_add(1).unwrap_or(32768);
+            let flow = Flow {
+                remote: (ROUTER, self.next_port).into(),
+                guest: (GUEST, guest_port).into(),
+            };
+            if !self.flows.contains_key(&Key::Tcp(flow))
+                && !self.flows.contains_key(&Key::Udp(flow))
+            {
+                return flow;
+            }
+        }
+    }
+
+    fn incoming(&mut self, event: Incoming) {
+        match event {
+            Incoming::Tcp(port, stream) => {
+                let flow = self.forwarded_flow(port);
+                self.tcp(flow, Open::Forward(stream));
+            }
+            Incoming::Udp(port, socket, peer, data) => {
+                let Ok(local) = socket.local_addr() else {
+                    return;
+                };
+                let id = (local, peer);
+                if let Some(key) = self.forwarded.get(&id) {
+                    let _ = self.flows[key].try_send(Job::Inbound(data));
+                    return;
+                }
+                let key = Key::Udp(self.forwarded_flow(port));
+                self.spawn(key, Some(id), |relay| relay.forward_udp(socket, peer, data));
+            }
+        }
+    }
+
+    async fn run(
+        mut self,
+        mut frames: mpsc::Receiver<Vec<u8>>,
+        mut incoming: mpsc::Receiver<Incoming>,
+        mut listeners: JoinSet<std::io::Result<()>>,
+    ) -> Result<()> {
+        let mut gw = Gateway::new(self.net);
+        let start = Instant::now();
+        let mut ra = tokio::time::interval(Duration::from_secs(200));
+        let mut expiry = tokio::time::interval(Duration::from_secs(5));
+        loop {
+            tokio::select! {
+                frame = frames.recv() => {
+                    let Some(frame) = frame else { return Ok(()) };
+                    let now = start.elapsed();
+                    let batch = std::iter::once(frame)
+                        .chain(std::iter::from_fn(|| frames.try_recv().ok()).take(63));
+                    for frame in batch {
+                        if let Some(action) = gw.receive(now, &frame) {
+                            self.guest(action);
+                        }
+                    }
+                }
+                Some(event) = incoming.recv() => self.incoming(event),
+                Some(done) = self.tasks.join_next() => {
+                    let (key, id) = done?;
+                    self.flows.remove(&key);
+                    if let Some(id) = id {
+                        self.forwarded.remove(&id);
+                    }
+                }
+                Some(done) = listeners.join_next() => done??,
+                _ = ra.tick() => {
+                    let _ = self.frames.try_send(self.net.advertisement());
+                }
+                _ = expiry.tick() => gw.expire(start.elapsed()),
+            }
+        }
+    }
+}
+
+async fn device(
+    args: &Args,
+    net: Network,
+    tx: relay::Frames,
+    mut rx: mpsc::Receiver<Vec<u8>>,
+) -> Result<()> {
+    if let Some(peer) = &args.peer {
+        let socket = tokio::net::UnixDatagram::bind(&args.socket)?;
+        socket.connect(peer)?;
+        let mut buf = [0; 2048];
+        loop {
+            tokio::select! {
+                n = socket.recv(&mut buf) => tx.send(buf[..n?].to_vec()).await?,
+                Some(frame) = rx.recv() => { socket.send(&frame).await?; }
+            }
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        vhost_net::Device {
+            mac: net.guest_mac,
+            mtu: net.mtu() as u16,
+        }
+        .run(&args.socket, tx, rx)
+        .await?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = net;
+        anyhow::bail!("--peer required without Linux vhost-user")
+    }
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let args = Args::parse();
+    let mut h = DefaultHasher::new();
+    args.socket.hash(&mut h);
+    let mut net = Network::new(args.id.unwrap_or_else(|| h.finish()), args.mtu)
+        .context("MTU must be 1280..=1500")?;
+    // An explicit resolver list replaces both defaults. Otherwise a private
+    // IPv4 resolver would still compete with a public resolver via RDNSS.
+    if args.dns4.is_some() || args.dns6.is_some() {
+        net.dns4 = args.dns4;
+        net.dns6 = args.dns6;
+    }
+    let upstream = if let Some(proxy) = &args.proxy {
+        let server = proxy
+            .strip_prefix("socks5://")
+            .context("expected socks5://IP:PORT")?
+            .parse()?;
+        let auth = if let Some(path) = &args.auth_file {
+            let credentials = std::fs::read_to_string(path)?;
+            let (u, p) = credentials
+                .trim_end_matches(['\r', '\n'])
+                .split_once(':')
+                .context("expected username:password")?;
+            ensure!(
+                (1..=255).contains(&u.len()) && (1..=255).contains(&p.len()),
+                "invalid credential length"
+            );
+            Some((u.to_owned(), p.to_owned()))
+        } else {
+            None
+        };
+        Upstream::Socks5 { server, auth }
+    } else {
+        Upstream::Direct
+    };
+    eprintln!(
+        "guest MAC {:02x?}, router {ROUTER} / {}, MTU {}",
+        net.guest_mac,
+        net.gateway6,
+        net.mtu()
+    );
+    // The supervisor treats the device socket as readiness. Bind all
+    // published ports before the device can create that socket.
+    let (events, incoming) = mpsc::channel(32);
+    let listeners = forward::bind(&args.tcp_ports, &args.udp_ports, events).await?;
+    let (tx, frames) = mpsc::channel(256);
+    let (out, rx) = mpsc::channel(256);
+    let runtime = Runtime {
+        net,
+        upstream: Arc::new(upstream),
+        loopback: args.host_loopback,
+        frames: out,
+        tasks: JoinSet::new(),
+        flows: HashMap::new(),
+        forwarded: HashMap::new(),
+        pending: Arc::new(Semaphore::new(128)),
+        tx_pool: TxPool::new(),
+        next_port: 32767,
+        max_flows: args.max_flows as usize,
+    };
+    tokio::select! {
+        result = runtime.run(frames, incoming, listeners) => result,
+        result = device(&args, net, tx, rx) => result,
+    }
+}

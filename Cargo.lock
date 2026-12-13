@@ -2434,6 +2434,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "vvv-net"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "libc",
+ "tokio",
+ "vhost-net",
+ "vvv-net-core",
+ "vvv-net-upstream",
+]
+
+[[package]]
 name = "vvv-net-core"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,17 @@
+[package]
+name = "vvv-net"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+libc.workspace = true
+tokio = { workspace = true, features = ["net","io-util","macros","rt","sync","time"] }
+vvv-net-core = { path = "../net-core" }
+vvv-net-upstream = { path = "../net-upstream" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+vhost-net = { path = "../vhost-net" }
