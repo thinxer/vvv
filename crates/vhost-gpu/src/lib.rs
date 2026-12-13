@@ -126,8 +126,8 @@ impl<B: VenusBackend> VhostGpuServer<B> {
         }
 
         if let Some(conn) = &mut self.server.conn {
-            if self.device.retire_fences(&mut conn.queues[0]) {
-                conn.queues[0].signal_used();
+            if self.device.retire_fences(&conn.mem, &mut conn.queues[0]) {
+                conn.queues[0].signal_used(&conn.mem);
             }
         } else {
             let _ = self.device.backend.take_retired_fences();

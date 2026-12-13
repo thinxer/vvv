@@ -375,7 +375,7 @@ fn twod_transfer_swizzle_and_blob_formats() {
 
     // Fence retirement + resize event flag.
     let mut ctrlq = SplitVring::default();
-    ctrlq.size = 8;
+    ctrlq.set_size(8).unwrap();
     ctrlq
         .set_addrs(&mem, 0x7f00_0000_0000, 0x7f00_0000_2000, 0x7f00_0000_1000)
         .unwrap();
@@ -391,7 +391,7 @@ fn twod_transfer_swizzle_and_blob_formats() {
         ring_idx: 1,
         fence_id: 6,
     });
-    assert!(dev.retire_fences(&mut ctrlq));
+    assert!(dev.retire_fences(&mem, &mut ctrlq));
     assert!(dev.pending_fences.is_empty());
 
     dev.resize(864, 1024, 192, 120, None).unwrap();
@@ -492,7 +492,7 @@ fn enqueue_vring_req(
     let resp_gpa = req_gpa + 0x200;
     let p_req = mem.gpa_to_ptr_mut(req_gpa, req.len()).unwrap();
     let desc_base = mem
-        .hva_to_ptr_mut(vq.desc_addr, usize::from(vq.size) * 16)
+        .hva_to_ptr_mut(vq.desc_addr, usize::from(vq.size()) * 16)
         .unwrap()
         .cast::<vhost_core::vring::VringDesc>();
     let d0 = slot * 2;
@@ -535,14 +535,14 @@ fn in_memory_ctrlq_and_cursorq_cover_venus_blobs_fences_and_reset() {
     let mem = GuestMemory::from_in_memory_regions(&[(0x1000_0000, 128 * 1024, 0x7f00_0000_0000)])
         .unwrap();
     let mut ctrlq = SplitVring::default();
-    ctrlq.size = 32;
+    ctrlq.set_size(32).unwrap();
     ctrlq
         .set_addrs(&mem, 0x7f00_0000_0000, 0x7f00_0000_2000, 0x7f00_0000_1000)
         .unwrap();
     ctrlq.enabled = true;
 
     let mut cursorq = SplitVring::default();
-    cursorq.size = 8;
+    cursorq.set_size(8).unwrap();
     cursorq
         .set_addrs(&mem, 0x7f00_0000_a000, 0x7f00_0000_c000, 0x7f00_0000_b000)
         .unwrap();
@@ -757,7 +757,7 @@ fn in_memory_ctrlq_and_cursorq_cover_venus_blobs_fences_and_reset() {
         ring_idx: 2,
         fence_id: 42,
     });
-    assert!(dev.retire_fences(&mut ctrlq));
+    assert!(dev.retire_fences(&mem, &mut ctrlq));
     assert_eq!(used_idx(&mem, ctrlq.used_addr), used_before + 1);
 
     // 4. UNMAP_BLOB, CTX_DETACH_RESOURCE, UNREF, CTX_DESTROY

@@ -78,7 +78,7 @@ impl VhostSndServer {
             self.device.process_ctrlq(&conn.mem, ctrlq, txq, now)?;
             self.device.process_txq(&conn.mem, txq, now)?;
             self.device.process_rxq(&conn.mem, rxq)?;
-            let next_due = self.device.drain_due_tx(txq, Instant::now(), sink);
+            let next_due = self.device.drain_due_tx(&conn.mem, txq, Instant::now(), sink);
             self.set_timer(next_due)?;
         } else {
             self.set_timer(None)?;
@@ -227,7 +227,7 @@ mod tests {
         let make_q = |idx: usize| {
             let base = 0x7f00_0000_0000u64 + (idx as u64) * RING_STRIDE;
             let mut q = SplitVring::default();
-            q.size = 16;
+            q.set_size(16).unwrap();
             q.enabled = true;
             q.set_addrs(&mem, base, base + 0x2000, base + 0x1000)
                 .unwrap();
@@ -259,7 +259,7 @@ mod tests {
         resp_gpa: u64,
         resp_len: u32,
     ) -> u16 {
-        let head = (*avail_slot * 2) % q.size;
+        let head = (*avail_slot * 2) % q.size();
         let d0 = TestDesc {
             addr: req_gpa,
             len: req.len() as u32,
@@ -273,10 +273,10 @@ mod tests {
             next: 0,
         };
         let desc_ptr = mem
-            .hva_to_ptr_mut(q.desc_addr, usize::from(q.size) * 16)
+            .hva_to_ptr_mut(q.desc_addr, usize::from(q.size()) * 16)
             .unwrap();
         let avail_ptr = mem
-            .hva_to_ptr_mut(q.avail_addr, 6 + usize::from(q.size) * 2)
+            .hva_to_ptr_mut(q.avail_addr, 6 + usize::from(q.size()) * 2)
             .unwrap();
         write_gpa(mem, req_gpa, req);
         unsafe {
@@ -291,7 +291,7 @@ mod tests {
                 16,
             );
             let avail_idx_ptr = avail_ptr.cast::<u16>().add(1);
-            let ring_ptr = avail_ptr.cast::<u16>().add(2 + (*avail_slot % q.size) as usize);
+            let ring_ptr = avail_ptr.cast::<u16>().add(2 + (*avail_slot % q.size()) as usize);
             ring_ptr.write_volatile(head.to_le());
             std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
             *avail_slot += 1;
@@ -302,7 +302,7 @@ mod tests {
 
     fn used_idx(mem: &GuestMemory, q: &SplitVring) -> u16 {
         let used_ptr = mem
-            .hva_to_ptr_mut(q.used_addr, 6 + usize::from(q.size) * 8)
+            .hva_to_ptr_mut(q.used_addr, 6 + usize::from(q.size()) * 8)
             .unwrap();
         unsafe { u16::from_le((used_ptr as *const u16).add(1).read_volatile()) }
     }
@@ -536,7 +536,7 @@ mod tests {
         dev.process_txq(&mem, &mut txq, t0).unwrap();
         // Status is written up front while descriptor completion awaits real-time pacing.
         assert_eq!(used_idx(&mem, &txq), 0);
-        assert!(dev.drain_due_tx(&mut txq, t0, &mut sink).is_none());
+        assert!(dev.drain_due_tx(&mem, &mut txq, t0, &mut sink).is_none());
         assert!(sink.chunks.is_empty());
 
         // START releases period 0 immediately and schedules period 1 in 10ms.
@@ -560,7 +560,7 @@ mod tests {
             .code,
             VIRTIO_SND_S_OK
         );
-        let due = dev.drain_due_tx(&mut txq, t0, &mut sink).unwrap();
+        let due = dev.drain_due_tx(&mem, &mut txq, t0, &mut sink).unwrap();
         assert_eq!(due, Duration::from_millis(10));
         assert_eq!(used_idx(&mem, &txq), 1);
         assert_eq!(sink.chunks.len(), 1);
@@ -572,14 +572,14 @@ mod tests {
 
         // At +5ms nothing else is due yet.
         let due_mid = dev
-            .drain_due_tx(&mut txq, t0 + Duration::from_millis(5), &mut sink)
+            .drain_due_tx(&mem, &mut txq, t0 + Duration::from_millis(5), &mut sink)
             .unwrap();
         assert_eq!(due_mid, Duration::from_millis(5));
         assert_eq!(used_idx(&mem, &txq), 1);
 
         // At +10ms period 1 emits; period 2 remains queued.
         let due2 = dev
-            .drain_due_tx(&mut txq, t0 + Duration::from_millis(10), &mut sink)
+            .drain_due_tx(&mem, &mut txq, t0 + Duration::from_millis(10), &mut sink)
             .unwrap();
         assert_eq!(due2, Duration::from_millis(10));
         assert_eq!(used_idx(&mem, &txq), 2);

@@ -417,11 +417,11 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
                 completed_any = true;
             }
         }
-        if self.retire_fences(ctrlq) {
+        if self.retire_fences(mem, ctrlq) {
             completed_any = true;
         }
         if completed_any {
-            ctrlq.signal_used();
+            ctrlq.signal_used(mem);
         }
         if let Some(t0) = t0 {
             let elapsed_ms = t0.elapsed().as_secs_f64() * 1e3;
@@ -472,18 +472,18 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
                     }
                 }
             };
-            cursorq.push_used(head, written);
+            cursorq.push_used(mem, head, written);
             completed_any = true;
         }
         if completed_any {
-            cursorq.signal_used();
+            cursorq.signal_used(mem);
         }
         Ok(())
     }
 
     fn handle_ctrl_chain(
         &mut self,
-        chain: DescChain,
+        chain: DescChain<'_>,
         mem: &GuestMemory,
         ctrlq: &mut SplitVring,
         backend_req: Option<&dyn BackendReq>,
@@ -498,7 +498,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
                 let (_, mut w) = chain.split();
                 let dummy = VirtioGpuCtrlHdr::default();
                 let written = GpuReply::Err(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER).encode(&dummy, &mut w);
-                ctrlq.push_used(head, written);
+                ctrlq.push_used(mem, head, written);
                 return true;
             }
             let hdr: VirtioGpuCtrlHdr = read_pod(&hdr_bytes).unwrap();
@@ -586,7 +586,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
             let mut keep = Vec::new();
             for pf in self.pending_fences.drain(..) {
                 if pf.ctx_id == ctx_id {
-                    ctrlq.push_used(pf.head, pf.written);
+                    ctrlq.push_used(mem, pf.head, pf.written);
                 } else {
                     keep.push(pf);
                 }
@@ -594,7 +594,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
             self.pending_fences = keep;
         }
 
-        ctrlq.push_used(head, written);
+        ctrlq.push_used(mem, head, written);
         retired_sync
     }
 

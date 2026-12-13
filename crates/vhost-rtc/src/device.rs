@@ -144,11 +144,11 @@ impl<C: ClockSource> VirtioRtcDevice<C> {
             let (mut reader, mut writer) = chain.split();
             self.handle_request(&mut reader, &mut writer);
             let written = writer.written();
-            reqq.push_used(head, written);
+            reqq.push_used(mem, head, written);
             completed = true;
         }
         if completed {
-            reqq.signal_used();
+            reqq.signal_used(mem);
         }
         Ok(())
     }

@@ -141,7 +141,7 @@ mod tests {
         .unwrap();
 
         let mut q = SplitVring::default();
-        q.size = 16;
+        q.set_size(16).unwrap();
         q.enabled = true;
         q.set_addrs(
             &mem,
@@ -192,7 +192,7 @@ mod tests {
         let mut avail_idx_bytes = [0u8; 2];
         mem.read_gpa(0x1000_1002, &mut avail_idx_bytes).unwrap();
         let idx = u16::from_le_bytes(avail_idx_bytes);
-        let slot_gpa = 0x1000_1004 + u64::from(idx % q.size) * 2;
+        let slot_gpa = 0x1000_1004 + u64::from(idx % q.size()) * 2;
         write_gpa(mem, slot_gpa, &0u16.to_le_bytes());
         write_gpa(mem, 0x1000_1002, &idx.wrapping_add(1).to_le_bytes());
         resp_gpa

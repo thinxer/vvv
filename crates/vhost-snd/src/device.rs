@@ -68,16 +68,16 @@ impl VirtioSndDevice {
         self.next_release_at = None;
     }
 
-    fn flush_pending_tx_used(&mut self, txq: &mut SplitVring) {
+    fn flush_pending_tx_used(&mut self, mem: &GuestMemory, txq: &mut SplitVring) {
         if self.pending_tx.is_empty() {
             return;
         }
         while let Some(tx) = self.pending_tx.pop_front() {
-            txq.push_used(tx.head, tx.written);
+            txq.push_used(mem, tx.head, tx.written);
         }
         self.queued_bytes = 0;
         self.next_release_at = None;
-        txq.signal_used();
+        txq.signal_used(mem);
     }
 
     pub fn process_ctrlq(
@@ -91,19 +91,20 @@ impl VirtioSndDevice {
         while let Some(chain) = ctrlq.pop_avail(mem)? {
             let head = chain.head;
             let (mut reader, mut writer) = chain.split();
-            self.handle_ctrl_request(&mut reader, &mut writer, txq, now);
+            self.handle_ctrl_request(mem, &mut reader, &mut writer, txq, now);
             let written = writer.written();
-            ctrlq.push_used(head, written);
+            ctrlq.push_used(mem, head, written);
             completed = true;
         }
         if completed {
-            ctrlq.signal_used();
+            ctrlq.signal_used(mem);
         }
         Ok(())
     }
 
     fn handle_ctrl_request(
         &mut self,
+        mem: &GuestMemory,
         reader: &mut Reader<'_>,
         writer: &mut Writer<'_>,
         txq: &mut SplitVring,
@@ -223,7 +224,7 @@ impl VirtioSndDevice {
                     let _ = write_status(writer, VIRTIO_SND_S_BAD_MSG);
                     return;
                 }
-                self.flush_pending_tx_used(txq);
+                self.flush_pending_tx_used(mem, txq);
                 self.state = StreamState::SetParams;
                 let _ = write_status(writer, VIRTIO_SND_S_OK);
             }
@@ -246,7 +247,7 @@ impl VirtioSndDevice {
                     let _ = write_status(writer, VIRTIO_SND_S_NOT_SUPP);
                     return;
                 }
-                self.flush_pending_tx_used(txq);
+                self.flush_pending_tx_used(mem, txq);
                 self.state = StreamState::Prepared;
                 let _ = write_status(writer, VIRTIO_SND_S_OK);
             }
@@ -298,7 +299,7 @@ impl VirtioSndDevice {
                     return;
                 }
                 // Complete all queued txq buffers before responding to RELEASE per VirtIO-Sound spec.
-                self.flush_pending_tx_used(txq);
+                self.flush_pending_tx_used(mem, txq);
                 self.state = StreamState::Released;
                 let _ = write_status(writer, VIRTIO_SND_S_OK);
             }
@@ -321,7 +322,7 @@ impl VirtioSndDevice {
             let Ok(xfer) = reader.read_pod::<VirtioSndPcmXfer>() else {
                 let _ = write_pcm_status(&mut writer, VIRTIO_SND_S_IO_ERR, 0);
                 let written = writer.written();
-                txq.push_used(head, written);
+                txq.push_used(mem, head, written);
                 completed_immediately = true;
                 continue;
             };
@@ -333,7 +334,7 @@ impl VirtioSndDevice {
             {
                 let _ = write_pcm_status(&mut writer, VIRTIO_SND_S_IO_ERR, 0);
                 let written = writer.written();
-                txq.push_used(head, written);
+                txq.push_used(mem, head, written);
                 completed_immediately = true;
                 continue;
             }
@@ -341,7 +342,7 @@ impl VirtioSndDevice {
             if payload_len > MAX_PERIOD_BYTES {
                 let _ = write_pcm_status(&mut writer, VIRTIO_SND_S_BAD_MSG, 0);
                 let written = writer.written();
-                txq.push_used(head, written);
+                txq.push_used(mem, head, written);
                 completed_immediately = true;
                 continue;
             }
@@ -349,7 +350,7 @@ impl VirtioSndDevice {
             if reader.read_exact(&mut pcm).is_err() {
                 let _ = write_pcm_status(&mut writer, VIRTIO_SND_S_IO_ERR, 0);
                 let written = writer.written();
-                txq.push_used(head, written);
+                txq.push_used(mem, head, written);
                 completed_immediately = true;
                 continue;
             }
@@ -358,7 +359,7 @@ impl VirtioSndDevice {
                 && let Some(dropped) = self.pending_tx.pop_front()
             {
                 self.queued_bytes = self.queued_bytes.saturating_sub(dropped.pcm.len());
-                txq.push_used(dropped.head, dropped.written);
+                txq.push_used(mem, dropped.head, dropped.written);
                 completed_immediately = true;
             }
 
@@ -375,13 +376,14 @@ impl VirtioSndDevice {
             self.pending_tx.push_back(PendingTx { head, written, pcm });
         }
         if completed_immediately {
-            txq.signal_used();
+            txq.signal_used(mem);
         }
         Ok(())
     }
 
     pub fn drain_due_tx(
         &mut self,
+        mem: &GuestMemory,
         txq: &mut SplitVring,
         now: Instant,
         sink: &mut impl AudioSink,
@@ -403,7 +405,7 @@ impl VirtioSndDevice {
             for chunk in front.pcm.chunks(AUDIO_EMIT_CHUNK_BYTES) {
                 sink.audio_pcm(AUDIO_SAMPLE_RATE, AUDIO_CHANNELS, chunk);
             }
-            txq.push_used(front.head, front.written);
+            txq.push_used(mem, front.head, front.written);
             completed = true;
 
             let frames = (front.pcm.len() as u64) / (u64::from(AUDIO_CHANNELS) * 2);
@@ -415,7 +417,7 @@ impl VirtioSndDevice {
             }
         }
         if completed {
-            txq.signal_used();
+            txq.signal_used(mem);
         }
         if self.pending_tx.is_empty() {
             self.next_release_at = Some(release_at);
@@ -433,11 +435,11 @@ impl VirtioSndDevice {
             let (_reader, mut writer) = chain.split();
             let _ = write_pcm_status(&mut writer, VIRTIO_SND_S_NOT_SUPP, 0);
             let written = writer.written();
-            rxq.push_used(head, written);
+            rxq.push_used(mem, head, written);
             completed = true;
         }
         if completed {
-            rxq.signal_used();
+            rxq.signal_used(mem);
         }
         Ok(())
     }
