@@ -1,5 +1,5 @@
 // Modified for vvv from WayShare. SPDX-License-Identifier: Apache-2.0
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -417,7 +417,6 @@ struct Session {
     last_frame_sent: Option<Instant>,
     target_fps: u32,
     fb_size: (u16, u16),
-    cursor_ids: HashMap<u64, u32>,
     next_cursor_id: u32,
     cursor_serial: Option<u64>,
     cursor_pos: Option<(u16, u16)>,
@@ -488,7 +487,6 @@ impl Session {
             last_frame_sent: None,
             target_fps: crate::server::DEFAULT_REFRESH_HZ,
             fb_size,
-            cursor_ids: HashMap::new(),
             next_cursor_id: pseudo::FIRST_CURSOR_ID,
             cursor_serial: None,
             cursor_pos: None,
@@ -549,7 +547,6 @@ impl Session {
                 debug!(?new, "SetPixelFormat");
                 new.validate()?;
                 if new != self.pf {
-                    self.cursor_ids.clear();
                     self.cursor_serial = None;
                     self.encoder.forget_damage();
                 }
@@ -559,6 +556,7 @@ impl Session {
             ClientMessage::SetEncodings(list) => {
                 info!(?list, "SetEncodings");
                 self.encodings = list;
+                self.cursor_serial = None;
                 self.select_encoding();
                 if !self.supports(ENC_MEDIA_STREAM) {
                     self.hp_offer_deadline = None;
@@ -1298,16 +1296,11 @@ impl Session {
             && self.cursor_serial != Some(img.serial)
         {
             let msg = if self.supports(ENC_CURSOR_ALPHA) && self.pf.bits_per_pixel == 32 {
-                let (id, cached) = match self.cursor_ids.get(&img.serial) {
-                    Some(&id) => (id, true),
-                    None => {
-                        let id = self.next_cursor_id;
-                        self.next_cursor_id += 1;
-                        self.cursor_ids.insert(img.serial, id);
-                        (id, false)
-                    }
-                };
-                Some(pseudo::cursor_alpha(img, id, &self.pf, cached)?)
+                // The viewer can discard cached shapes without notifying us. An ID-only
+                // update would then leave the previous shape selected indefinitely.
+                let id = self.next_cursor_id;
+                self.next_cursor_id = id.checked_add(1).unwrap_or(pseudo::FIRST_CURSOR_ID);
+                Some(pseudo::cursor_alpha(img, id, &self.pf, false)?)
             } else if self.supports(pseudo::ENC_RICH_CURSOR) {
                 Some(pseudo::rich_cursor(img, &self.pf))
             } else {
@@ -3302,6 +3295,47 @@ mod tests {
             s.next_frame_deadline(true, fallback, t0 + Duration::from_millis(100)),
             None
         );
+    }
+
+    #[test]
+    fn returning_cursor_shape_does_not_require_viewer_cache() {
+        let (mut s, _) = make_sans_io_session(test_config(), Instant::now());
+        s.encodings = vec![ENC_CURSOR_ALPHA];
+        let mut cursor = StaticCursor::default();
+        for (id, serial) in (pseudo::FIRST_CURSOR_ID..).zip([1, 2, 1]) {
+            cursor.image = Some(crate::source::CursorImage {
+                serial,
+                width: 1,
+                height: 1,
+                hotspot: (0, 0),
+                pixels: vec![0xff00_0000 | serial as u32],
+            });
+            s.sync_cursor(&cursor).unwrap();
+            let Some(OutboundAction::Send { bytes, .. }) = s.outbound.pop_front() else {
+                panic!("missing cursor update");
+            };
+            let expected = pseudo::cursor_alpha(cursor.image().unwrap(), id, &s.pf, false).unwrap();
+            assert_eq!(bytes, expected);
+
+            s.sync_cursor(&cursor).unwrap();
+            assert!(s.outbound.pop_front().is_none());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn renegotiating_encodings_replays_the_current_cursor() -> Result<()> {
+        let (mut client, server) = start(test_config()).await?;
+        let mut encodings = vec![2, 0, 0, 1];
+        encodings.extend_from_slice(&ENC_CURSOR_ALPHA.to_be_bytes());
+        let cursor = crate::source::TestCursor::default();
+        for id in [pseudo::FIRST_CURSOR_ID, pseudo::FIRST_CURSOR_ID + 1] {
+            client.write_all(&encodings).await?;
+            let expected =
+                pseudo::cursor_alpha(cursor.image().unwrap(), id, &PixelFormat::NATIVE, false)?;
+            assert_eq!(read_msg(&mut client, expected.len()).await, expected);
+        }
+        drop(client);
+        server.await?
     }
 
     #[test]
