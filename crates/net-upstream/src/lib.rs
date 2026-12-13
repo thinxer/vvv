@@ -1,4 +1,4 @@
-//! Host-side transports. All destinations are numeric addresses supplied by the guest.
+//! Host-side transports. UDP mappings preserve numeric peer addresses in both directions.
 use std::{
     io::{self, Error, ErrorKind},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
@@ -109,71 +109,109 @@ impl Upstream {
         }
     }
 
-    pub async fn associate(&self, dest: SocketAddr) -> io::Result<Datagrams> {
-        let mut prefix = vec![];
-        let (relay, control) = match self {
-            Self::Direct => (dest, None),
+    /// Allocate one UDP mapping for a guest endpoint, independent of its peers.
+    pub async fn associate(&self, guest: SocketAddr) -> io::Result<Datagrams> {
+        let (socket, path) = match self {
+            Self::Direct => (UdpSocket::bind(wildcard(guest)).await?, Path::Direct),
             Self::Socks5 { server, auth } => {
                 let (tcp, addr) = request(*server, auth.as_ref(), 3, wildcard(*server)).await?;
-                prefix.extend([0; 3]);
-                encode(&mut prefix, dest);
-                (addr.ok_or(ErrorKind::Unsupported)?, Some(tcp))
+                let relay = addr.ok_or(ErrorKind::Unsupported)?;
+                let socket = UdpSocket::bind(wildcard(relay)).await?;
+                // Only the negotiated relay may supply encapsulated packets.
+                socket.connect(relay).await?;
+                (socket, Path::Socks5(tcp))
             }
         };
-        let socket = UdpSocket::bind(wildcard(relay)).await?;
-        socket.connect(relay).await?;
-        Ok(Datagrams {
-            socket,
-            control,
-            prefix,
-        })
+        Ok(Datagrams { socket, path })
     }
 }
 
-/// One connected datagram path. The SOCKS association ends with its TCP control channel.
+enum Path {
+    Direct,
+    Loopback,
+    Socks5(TcpStream),
+}
+
 pub struct Datagrams {
     socket: UdpSocket,
-    control: Option<TcpStream>,
-    prefix: Vec<u8>,
+    path: Path,
 }
+
+// Only unfragmented UDP packets with a numeric source are supported.
+fn decode(packet: &[u8]) -> Option<(SocketAddr, &[u8])> {
+    let (ip, rest) = match packet {
+        [0, 0, 0, 1, rest @ ..] => {
+            let (ip, rest) = rest.split_first_chunk::<4>()?;
+            (IpAddr::from(*ip), rest)
+        }
+        [0, 0, 0, 4, rest @ ..] => {
+            let (ip, rest) = rest.split_first_chunk::<16>()?;
+            (IpAddr::from(*ip), rest)
+        }
+        _ => return None,
+    };
+    let (port, data) = rest.split_first_chunk::<2>()?;
+    Some((SocketAddr::new(ip, u16::from_be_bytes(*port)), data))
+}
+
 impl Datagrams {
-    /// Translate a connected socket's path MTU into the largest guest IP packet,
-    /// accounting for differing IP header lengths and the SOCKS UDP envelope.
-    pub fn guest_mtu(&self, guest_v4: bool, link_mtu: usize) -> u32 {
-        let outer_v4 = self.socket.peer_addr().map_or(guest_v4, |ip| ip.is_ipv4());
+    /// The gateway exception is pinned to a single service on the host.
+    pub async fn loopback(dest: SocketAddr) -> io::Result<Self> {
+        if !dest.ip().is_loopback() {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        let socket = UdpSocket::bind(SocketAddr::new(dest.ip(), 0)).await?;
+        socket.connect(dest).await?;
+        Ok(Self {
+            socket,
+            path: Path::Loopback,
+        })
+    }
+
+    /// Translate the path MTU, including the per-packet SOCKS envelope.
+    pub fn guest_mtu(&self, dest: SocketAddr, link_mtu: usize) -> u32 {
+        let v4 = dest.is_ipv4();
+        let outer_v4 = self.socket.local_addr().map_or(v4, |ip| ip.is_ipv4());
         let outer = if outer_v4 { 20 } else { 40 };
-        let inner = if guest_v4 { 20 } else { 40 };
-        let path = self.path_mtu(outer_v4).unwrap_or(1280);
-        let available = path.saturating_sub(outer + self.prefix.len()) + inner;
-        available.clamp(if guest_v4 { 68 } else { 1280 }, link_mtu) as u32
+        let inner = if v4 { 20 } else { 40 };
+        let overhead = if matches!(self.path, Path::Socks5(_)) {
+            if v4 { 10 } else { 22 }
+        } else {
+            0
+        };
+        let path = self.path_mtu(dest, outer_v4).unwrap_or(1280);
+        let available = path.saturating_sub(outer + overhead) + inner;
+        available.clamp(if v4 { 68 } else { 1280 }, link_mtu) as u32
     }
 
     #[cfg(target_os = "linux")]
-    fn path_mtu(&self, v4: bool) -> Option<usize> {
+    fn path_mtu(&self, dest: SocketAddr, v4: bool) -> Option<usize> {
         use std::os::fd::AsRawFd;
         let (level, option) = if v4 {
             (libc::IPPROTO_IP, libc::IP_MTU)
         } else {
             (libc::IPPROTO_IPV6, libc::IPV6_MTU)
         };
+        // IP_MTU needs a connected socket. On EMSGSIZE query the route
+        // separately, without changing the shared socket or emitting traffic.
+        let probe;
+        let fd = if matches!(self.path, Path::Direct) {
+            probe = std::net::UdpSocket::bind(wildcard(dest)).ok()?;
+            probe.connect(dest).ok()?;
+            probe.as_raw_fd()
+        } else {
+            self.socket.as_raw_fd()
+        };
         let mut mtu: libc::c_int = 0;
         let mut size = size_of_val(&mtu) as libc::socklen_t;
         // SAFETY: the connected socket remains live and both output pointers
         // refer to initialized values of the types required by getsockopt.
-        let rc = unsafe {
-            libc::getsockopt(
-                self.socket.as_raw_fd(),
-                level,
-                option,
-                (&raw mut mtu).cast(),
-                &mut size,
-            )
-        };
+        let rc = unsafe { libc::getsockopt(fd, level, option, (&raw mut mtu).cast(), &mut size) };
         (rc == 0 && mtu > 0).then_some(mtu as usize)
     }
 
     #[cfg(not(target_os = "linux"))]
-    fn path_mtu(&self, _: bool) -> Option<usize> {
+    fn path_mtu(&self, _: SocketAddr, _: bool) -> Option<usize> {
         None
     }
 
@@ -183,7 +221,7 @@ impl Datagrams {
     #[cfg(target_os = "linux")]
     pub fn set_fragmentable(&self, allow: bool) -> io::Result<()> {
         use std::os::fd::AsRawFd;
-        let (level, option) = if self.socket.peer_addr()?.is_ipv4() {
+        let (level, option) = if self.socket.local_addr()?.is_ipv4() {
             (libc::IPPROTO_IP, libc::IP_MTU_DISCOVER)
         } else {
             (libc::IPPROTO_IPV6, libc::IPV6_MTU_DISCOVER)
@@ -215,36 +253,39 @@ impl Datagrams {
         Ok(())
     }
 
-    pub async fn send(&self, payload: &[u8]) -> io::Result<()> {
-        if self.prefix.is_empty() {
-            self.socket.send(payload).await?;
-        } else {
-            let mut buf = Vec::with_capacity(payload.len() + self.prefix.len());
-            buf.extend_from_slice(&self.prefix);
-            buf.extend_from_slice(payload);
-            self.socket.send(&buf).await?;
-        }
+    pub async fn send_to(&self, payload: &[u8], dest: SocketAddr) -> io::Result<()> {
+        match self.path {
+            Path::Direct => self.socket.send_to(payload, dest).await?,
+            Path::Loopback => self.socket.send(payload).await?,
+            Path::Socks5(_) => {
+                let mut buf = Vec::with_capacity(payload.len() + 22);
+                buf.extend([0; 3]);
+                encode(&mut buf, dest);
+                buf.extend_from_slice(payload);
+                self.socket.send(&buf).await?
+            }
+        };
         Ok(())
     }
-    pub async fn recv<'a>(&self, buf: &'a mut [u8]) -> io::Result<&'a [u8]> {
+
+    pub async fn recv_from<'a>(&self, buf: &'a mut [u8]) -> io::Result<(SocketAddr, &'a [u8])> {
+        let Path::Socks5(tcp) = &self.path else {
+            let (n, peer) = self.socket.recv_from(buf).await?;
+            return Ok((peer, &buf[..n]));
+        };
         loop {
-            let n = if let Some(tcp) = &self.control {
-                tokio::select! {
-                    ready = tcp.readable() => {
-                        ready?;
-                        match tcp.try_read(&mut [0]) {
-                            Err(e) if e.kind() == ErrorKind::WouldBlock => continue,
-                            _ => return Err(Error::new(ErrorKind::ConnectionAborted, "SOCKS association ended")),
-                        }
+            let n = tokio::select! {
+                ready = tcp.readable() => {
+                    ready?;
+                    match tcp.try_read(&mut [0]) {
+                        Err(e) if e.kind() == ErrorKind::WouldBlock => continue,
+                        _ => return Err(Error::new(ErrorKind::ConnectionAborted, "SOCKS association ended")),
                     }
-                    n = self.socket.recv(buf) => n?,
                 }
-            } else {
-                self.socket.recv(buf).await?
+                n = self.socket.recv(buf) => n?,
             };
-            // Connected socket checks relay identity. Also check RSV, FRAG and original endpoint.
-            if buf[..n].starts_with(&self.prefix) {
-                return Ok(&buf[self.prefix.len()..n]);
+            if let Some((peer, data)) = decode(&buf[..n]) {
+                return Ok((peer, &buf[n - data.len()..n]));
             }
         }
     }
@@ -311,22 +352,71 @@ mod tests {
             let mut buf = [0; 100];
             let (len, peer) = sock.recv_from(&mut buf).await.unwrap();
             assert_eq!(buf[..len], [0, 0, 0, 1, 1, 1, 1, 1, 0, 53, 42]);
-            buf[9] = 54;
-            buf[10] = 1;
+            buf[2] = 1; // Unsupported SOCKS fragment
             sock.send_to(&buf[..len], peer).await.unwrap();
-            buf[9] = 53;
+            buf[2] = 0;
+            buf[9] = 54; // A source the guest has never contacted
             buf[10] = 43;
             sock.send_to(&buf[..len], peer).await.unwrap();
             c
         });
         let udp = proxy
-            .associate("1.1.1.1:53".parse().unwrap())
+            .associate("10.0.2.15:4400".parse().unwrap())
             .await
             .unwrap();
-        udp.send(&[42]).await.unwrap();
+        udp.send_to(&[42], "1.1.1.1:53".parse().unwrap())
+            .await
+            .unwrap();
         let control = server.await.unwrap();
-        assert_eq!(udp.recv(&mut [0; 100]).await.unwrap(), &[43]);
+        assert_eq!(
+            udp.recv_from(&mut [0; 100]).await.unwrap(),
+            ("1.1.1.1:54".parse().unwrap(), &[43][..])
+        );
         drop(control);
-        assert!(udp.recv(&mut [0; 100]).await.is_err());
+        assert!(udp.recv_from(&mut [0; 100]).await.is_err());
+    }
+
+    #[test]
+    fn socks_datagram_requires_a_complete_numeric_header() {
+        for peer in ["192.0.2.3:53", "[2001:db8::a]:1234"] {
+            let peer = peer.parse().unwrap();
+            let mut packet = vec![0; 3];
+            encode(&mut packet, peer);
+            for n in 0..packet.len() {
+                assert_eq!(decode(&packet[..n]), None);
+            }
+            assert_eq!(decode(&packet), Some((peer, &[][..])));
+            packet[3] = 3;
+            assert_eq!(decode(&packet), None);
+            packet[1] = 1;
+            packet[3] = 1;
+            assert_eq!(decode(&packet), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn direct_mapping_reuses_port_and_accepts_new_sources() {
+        for local in ["127.0.0.1:0", "[::1]:0"] {
+            let udp = Upstream::Direct
+                .associate(local.parse().unwrap())
+                .await
+                .unwrap();
+            let mut buf = [0; 32];
+            let mut addr = None;
+            for _ in 0..2 {
+                let server = UdpSocket::bind(local).await.unwrap();
+                udp.send_to(b"query", server.local_addr().unwrap())
+                    .await
+                    .unwrap();
+                let (_, peer) = server.recv_from(&mut buf).await.unwrap();
+                assert_eq!(*addr.get_or_insert(peer), peer);
+            }
+            let other = UdpSocket::bind(local).await.unwrap();
+            other.send_to(b"new", addr.unwrap()).await.unwrap();
+            assert_eq!(
+                udp.recv_from(&mut buf).await.unwrap(),
+                (other.local_addr().unwrap(), &b"new"[..])
+            );
+        }
     }
 }

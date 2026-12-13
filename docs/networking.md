@@ -31,9 +31,9 @@ A SOCKS server that lacks UDP support will need a guest configured to use TCP fo
   families are configured even when only one can reach the Internet.
 * SOCKS5 uses numeric proxy endpoints, including `socks5://[::1]:1080`. The proxy can
   reach a different destination family than the host. CONNECT and UDP ASSOCIATE are
-  independent. Each UDP flow owns a control connection and a connected datagram socket.
-  The relay address must be numeric and reachable. The backend rejects SOCKS fragments
-  and unexpected source tuples. It never retries proxy failures over direct sockets.
+  independent. The UDP relay address must be numeric and reachable. The backend
+  rejects SOCKS fragments and accepts encapsulated packets only from the negotiated
+  relay. It never retries proxy failures over direct sockets.
 * For password authentication pass `--net-auth-file /path/to/private-file` with one
   `username:password` line. Only the file path is saved. SOCKS5 does not encrypt these
   credentials. Replacing the proxy clears the saved credential path.
@@ -54,6 +54,28 @@ A SOCKS server that lacks UDP support will need a guest configured to use TCP fo
 * `--no-net` disables networking and clears published ports. Use `--net` to enable
   networking again with the saved proxy, DNS, MTU and loopback settings. Publish
   any needed ports again. Supplying another network option also enables networking.
+
+## UDP reachability
+
+Ordinary outbound UDP uses full-cone mappings by default. For example, if a game
+sends from guest port 5000 to a discovery server and then to a player, both sends
+share one mapping. A different player can send to that mapping first. The guest
+sees each sender's original IP and port.
+
+* Direct mode binds one wildcard host socket per guest IP and port. The host
+  chooses the port. Machines on the LAN may reach it even if an upstream router
+  blocks incoming Internet traffic.
+* SOCKS5 mode shares one UDP association and its TCP control connection across
+  destinations for each guest IP and port. The proxy and any other upstream NAT
+  determine the public address, port and actual inbound reachability.
+* A successful guest send starts or renews a 120-second timer. Inbound traffic
+  cannot extend it. The backend drops invalid sources, including loopback,
+  link-local, multicast, synthetic subnet and wrong-family addresses. Gateway
+  loopback connections and explicit UDP forwards use separate sockets or mappings.
+
+Treat a mapped UDP port as reachable by unsolicited senders. Use the guest
+firewall to restrict inbound traffic. Applications using unconnected UDP sockets
+should validate their peers. Connected UDP sockets retain guest kernel filtering.
 
 ## Upgrading existing sessions
 
@@ -77,7 +99,7 @@ addresses inside that prefix. The virtual link MTU defaults to 1500 and accepts
 `--net-mtu` from 1280 through 1500.
 
 The backend binds all published ports before creating the device socket. The
-dispatcher keys flows by protocol and both endpoints. An outbound SYN starts an
+dispatcher keys TCP flows by both endpoints. An outbound SYN starts an
 upstream connection attempt with a 15-second timeout. On success the relay feeds
 the SYN into an independent stock smoltcp endpoint. Rejected connections receive
 a reset without allocating TCP rings. Port forwards use active opens towards the
@@ -92,10 +114,12 @@ MSS, retransmission and path MTU. The virtual link requires no TAP, namespace or
 
 UDP reassembly rejects overlapping fragments and expires incomplete datagrams after
 30 seconds. Responses larger than the link MTU are fragmented at the virtual endpoint.
-Linux uses connected-socket MTU feedback, including SOCKS overhead and IP header size
-differences. Other platforms use a conservative fallback after a message-size error.
-The backend synthesizes ICMP errors from local failures and includes a guest packet
-quote. Remote ICMP echo and arbitrary IP protocols are outside the transport proxy.
+On a message-size error, Linux queries the destination route with a temporary
+connected socket for direct UDP. For SOCKS5 it queries the relay path and accounts
+for encapsulation and IP header size differences. Other platforms use a conservative
+fallback. The backend quotes the affected guest packet in synthesized ICMP errors
+for send failures. It discards shared receive errors with no identifiable destination.
+Remote ICMP echo and arbitrary IP protocols are outside the transport proxy.
 A SOCKS server can silently lose packets on its onward path.
 
 The default limit is 512 combined flows (`vvv-net --max-flows`), 128 pending outbound
@@ -110,8 +134,9 @@ TCP rings together use at most 128 MiB. Changing the limit changes that bound to
 
 The frame channels hold 256 packets per direction.
 Per-flow input queues hold 128 TCP packets or four UDP messages. Full queues may
-drop packets. TCP retransmits, while UDP remains best effort. UDP mappings expire
-after 60 seconds idle. Host file descriptor limits also apply.
+drop packets. TCP retransmits, while UDP remains best effort. Explicit UDP forward mappings
+expire after 60 seconds idle. An outbound UDP mapping counts once regardless of
+peer count. Host file descriptor limits also apply.
 
 Linux uses `vhost-core` with one split RX/TX queue pair, batched notifications and
 negotiated checksum handling. Segmentation offload, mergeable buffers and multiple

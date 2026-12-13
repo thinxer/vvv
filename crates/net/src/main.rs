@@ -49,7 +49,7 @@ struct Args {
     tcp_ports: String,
     #[arg(long, default_value = "none")]
     udp_ports: String,
-    /// Maximum combined TCP and UDP flows, including forwarded connections.
+    /// Maximum combined TCP flows and UDP mappings, including forwarded connections.
     #[arg(long, default_value_t = 512, value_parser = clap::value_parser!(u16).range(1..=16384))]
     max_flows: u16,
     /// Stable interface identity. Defaults to the socket path.
@@ -63,13 +63,14 @@ fn nonce() -> u64 {
 
 enum Job {
     Tcp(Vec<u8>),
-    Udp(Datagram),
+    Udp(SocketAddr, Datagram),
     Inbound(Vec<u8>),
 }
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
 enum Key {
     Tcp(Flow),
-    Udp(Flow),
+    LocalUdp(Flow),
+    Mapping(SocketAddr),
 }
 type Peer = (SocketAddr, SocketAddr);
 
@@ -87,6 +88,28 @@ struct Runtime {
     max_flows: usize,
 }
 
+// Apply the same address policy in both directions, including sources
+// reported inside SOCKS envelopes. The synthetic gateway is never external.
+fn external(net: &Network, peer: SocketAddr) -> bool {
+    if peer.port() == 0 || peer.ip().is_multicast() || peer.ip().is_unspecified() {
+        return false;
+    }
+    match peer.ip() {
+        IpAddr::V4(a) => {
+            !a.is_loopback()
+                && !a.is_link_local()
+                && (1..224).contains(&a.octets()[0])
+                && a.octets()[..3] != [10, 0, 2]
+        }
+        IpAddr::V6(a) => {
+            !a.is_loopback()
+                && a.to_ipv4().is_none()
+                && !a.is_unicast_link_local()
+                && a.octets()[..8] != net.gateway6.octets()[..8]
+        }
+    }
+}
+
 impl Runtime {
     fn route(&self, mut dest: SocketAddr) -> Option<(Arc<Upstream>, SocketAddr)> {
         if self.net.is_gateway(dest.ip()) {
@@ -100,38 +123,19 @@ impl Runtime {
             });
             return Some((Arc::new(Upstream::Direct), dest));
         }
-        match dest.ip() {
-            IpAddr::V4(a)
-                if a.is_loopback()
-                    || a.octets()[0] == 0
-                    || a.is_link_local()
-                    || a.octets()[..3] == [10, 0, 2] =>
-            {
-                return None;
-            }
-            IpAddr::V6(a)
-                if a.is_loopback()
-                    || a.to_ipv4().is_some()
-                    || a.is_unicast_link_local()
-                    || a.octets()[..8] == self.net.gateway6.octets()[..8] =>
-            {
-                return None;
-            }
-            _ => {}
-        }
-        Some((self.upstream.clone(), dest))
+        external(&self.net, dest).then(|| (self.upstream.clone(), dest))
     }
 
-    fn spawn<F>(&mut self, key: Key, peer: Option<Peer>, run: impl FnOnce(Relay) -> F)
+    fn spawn<F>(&mut self, key: Key, flow: Flow, peer: Option<Peer>, run: impl FnOnce(Relay) -> F)
     where
         F: Future<Output = ()> + Send + 'static,
     {
         if self.flows.len() >= self.max_flows || self.flows.contains_key(&key) {
             return;
         }
-        let (flow, capacity) = match key {
-            Key::Tcp(f) => (f, 128),
-            Key::Udp(f) => (f, 4),
+        let capacity = match key {
+            Key::Tcp(_) => 128,
+            Key::LocalUdp(_) | Key::Mapping(_) => 4,
         };
         let (tx, input) = mpsc::channel(capacity);
         self.flows.insert(key, tx);
@@ -152,7 +156,7 @@ impl Runtime {
 
     fn tcp(&mut self, flow: Flow, open: Open) {
         let pool = self.tx_pool.clone();
-        self.spawn(Key::Tcp(flow), None, |relay| relay.tcp(open, pool));
+        self.spawn(Key::Tcp(flow), flow, None, |relay| relay.tcp(open, pool));
     }
 
     fn guest(&mut self, action: Action) {
@@ -191,11 +195,19 @@ impl Runtime {
                 }
             }
             Action::Udp { flow, datagram } => {
-                let key = Key::Udp(flow);
-                if let Some(sender) = self.flows.get(&key) {
-                    let _ = sender.try_send(Job::Udp(datagram));
+                // Forward replies and gateway exceptions are exact matches.
+                // Validate every other destination before reusing a mapping.
+                let key = if self.net.is_gateway(flow.remote.ip()) {
+                    Key::LocalUdp(flow)
+                } else {
+                    Key::Mapping(flow.guest)
+                };
+                if let Some(sender) = self.flows.get(&key)
+                    && (matches!(key, Key::LocalUdp(_)) || external(&self.net, flow.remote))
+                {
+                    let _ = sender.try_send(Job::Udp(flow.remote, datagram));
                 } else if let Some((upstream, dest)) = self.route(flow.remote) {
-                    self.spawn(key, None, |relay| relay.udp(upstream, dest, datagram));
+                    self.spawn(key, flow, None, |relay| relay.udp(upstream, dest, datagram));
                 } else {
                     let error =
                         self.net
@@ -215,7 +227,7 @@ impl Runtime {
                 guest: (GUEST, guest_port).into(),
             };
             if !self.flows.contains_key(&Key::Tcp(flow))
-                && !self.flows.contains_key(&Key::Udp(flow))
+                && !self.flows.contains_key(&Key::LocalUdp(flow))
             {
                 return flow;
             }
@@ -237,8 +249,10 @@ impl Runtime {
                     let _ = self.flows[key].try_send(Job::Inbound(data));
                     return;
                 }
-                let key = Key::Udp(self.forwarded_flow(port));
-                self.spawn(key, Some(id), |relay| relay.forward_udp(socket, peer, data));
+                let flow = self.forwarded_flow(port);
+                self.spawn(Key::LocalUdp(flow), flow, Some(id), |relay| {
+                    relay.forward_udp(socket, peer, data)
+                });
             }
         }
     }

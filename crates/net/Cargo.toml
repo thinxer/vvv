@@ -16,3 +16,6 @@ vvv-net-upstream = { path = "../net-upstream" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 vhost-net = { path = "../vhost-net" }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

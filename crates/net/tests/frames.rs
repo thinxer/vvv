@@ -161,6 +161,20 @@ fn forwarded_udp_keeps_peers_distinct() {
     }
 }
 
+fn accept(server: &std::net::TcpListener) -> std::net::TcpStream {
+    server.set_nonblocking(true).unwrap();
+    let start = std::time::Instant::now();
+    let stream = loop {
+        if let Ok((client, _)) = server.accept() {
+            break client;
+        }
+        assert!(start.elapsed() < WAIT);
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    stream.set_read_timeout(Some(WAIT)).unwrap();
+    stream
+}
+
 #[test]
 fn guest_ipv6_dns_over_ipv4_socks5() {
     use std::{
@@ -176,16 +190,8 @@ fn guest_ipv6_dns_over_ipv4_socks5() {
     let mut frames = vec![];
     tcp.poll(Duration::ZERO, None, &mut frames);
     b.send(b.net.frame(&frames.remove(0)));
-    server.set_nonblocking(true).unwrap();
     let start = std::time::Instant::now();
-    let mut stream = loop {
-        if let Ok((client, _)) = server.accept() {
-            break client;
-        }
-        assert!(start.elapsed() < WAIT);
-        std::thread::sleep(Duration::from_millis(5));
-    };
-    stream.set_read_timeout(Some(WAIT)).unwrap();
+    let mut stream = accept(&server);
     let mut hello = [0; 3];
     stream.read_exact(&mut hello).unwrap();
     assert_eq!(hello, [5, 1, 0]);
@@ -207,4 +213,92 @@ fn guest_ipv6_dns_over_ipv4_socks5() {
     let mut got = [0; 5];
     stream.read_exact(&mut got).unwrap();
     assert_eq!(&got, data);
+}
+
+#[test]
+fn full_cone_udp_over_socks_keeps_local_paths_isolated() {
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+    };
+    let control = TcpListener::bind("127.0.0.1:0").unwrap();
+    let relay = UdpSocket::bind("127.0.0.1:0").unwrap();
+    relay.set_read_timeout(Some(WAIT)).unwrap();
+    let proxy = format!("socks5://{}", control.local_addr().unwrap());
+    // One slot for the mapping, one for the gateway exception.
+    let b = Backend::new(
+        "cone",
+        &["--proxy", &proxy, "--max-flows", "2", "--host-loopback"],
+    );
+    let guest = (GUEST, 3456).into();
+    b.udp(guest, "192.0.2.1:53".parse().unwrap(), b"A");
+    b.udp(guest, "192.0.2.2:123".parse().unwrap(), b"B");
+    let mut stream = accept(&control);
+    let mut hello = [0; 3];
+    stream.read_exact(&mut hello).unwrap();
+    assert_eq!(hello, [5, 1, 0]);
+    stream.write_all(&[5, 0]).unwrap();
+    let mut req = [0; 10];
+    stream.read_exact(&mut req).unwrap();
+    assert_eq!(req, [5, 3, 0, 1, 0, 0, 0, 0, 0, 0]);
+    let mut reply = vec![5, 0, 0, 1, 127, 0, 0, 1];
+    reply.extend_from_slice(&relay.local_addr().unwrap().port().to_be_bytes());
+    stream.write_all(&reply).unwrap();
+    let mut buf = [0; 128];
+    let (n, peer) = relay.recv_from(&mut buf).unwrap();
+    assert_eq!(&buf[..n], &[0, 0, 0, 1, 192, 0, 2, 1, 0, 53, b'A']);
+    let (n, peer2) = relay.recv_from(&mut buf).unwrap();
+    assert_eq!(peer, peer2);
+    assert_eq!(&buf[..n], &[0, 0, 0, 1, 192, 0, 2, 2, 0, 123, b'B']);
+
+    // An existing mapping cannot be used to bypass destination checks.
+    b.udp(guest, "127.0.0.1:53".parse().unwrap(), b"bad");
+    assert_eq!(&b.recv()[34..36], &[3, 13]);
+    let local = UdpSocket::bind("127.0.0.1:0").unwrap();
+    local.set_read_timeout(Some(WAIT)).unwrap();
+    let port = local.local_addr().unwrap().port();
+    b.udp(guest, (ROUTER, port).into(), b"local");
+    let (n, local_peer) = local.recv_from(&mut buf).unwrap();
+    assert_eq!(&buf[..n], b"local");
+    local.send_to(b"response", local_peer).unwrap();
+    let packet = b.recv();
+    assert_eq!(&packet[26..30], &ROUTER.octets());
+    assert_eq!(&packet[42..], b"response");
+
+    // Reject other relays, mixed families and forged local/synthetic sources.
+    let stranger = UdpSocket::bind("127.0.0.1:0").unwrap();
+    stranger
+        .send_to(&[0, 0, 0, 1, 192, 0, 2, 3, 0, 54, 1], peer)
+        .unwrap();
+    let mut v6 = vec![0, 0, 0, 4];
+    v6.extend("2001:db8::1".parse::<Ipv6Addr>().unwrap().octets());
+    v6.extend([0, 53, 0]);
+    relay.send_to(&v6, peer).unwrap();
+    for ip in [
+        [10, 0, 2, 2],
+        [10, 0, 2, 15],
+        [127, 0, 0, 1],
+        [169, 254, 1, 2],
+        [224, 0, 0, 1],
+        [255; 4],
+        [0; 4],
+    ] {
+        let mut invalid = vec![0, 0, 0, 1];
+        invalid.extend(ip);
+        invalid.extend([0, 53, 0]);
+        relay.send_to(&invalid, peer).unwrap();
+    }
+    relay
+        .send_to(&[0, 0, 0, 1, 192, 0, 2, 3, 0, 0, 0], peer)
+        .unwrap();
+    relay
+        .send_to(&[0, 0, 0, 1, 192, 0, 2, 3, 1, 2, b'C'], peer)
+        .unwrap();
+    let packet = b.recv();
+    assert_eq!(&packet[26..30], &[192, 0, 2, 3]);
+    assert_eq!(&packet[30..34], &GUEST.octets());
+    assert_eq!(&packet[34..36], &[1, 2]);
+    assert_eq!(&packet[36..38], &3456u16.to_be_bytes());
+    assert_eq!(&packet[42..], b"C");
+    assert!(control.accept().is_err(), "expected one SOCKS association");
 }

@@ -18,10 +18,11 @@ use vvv_net_core::{
     Datagram, Failure, Flow, Network,
     tcp::{State, Tcp},
 };
-use vvv_net_upstream::Upstream;
+use vvv_net_upstream::{Datagrams, Upstream};
 
 const CONNECT: Duration = Duration::from_secs(15);
-const UDP_IDLE: Duration = Duration::from_secs(60);
+const UDP_IDLE: Duration = Duration::from_secs(120);
+const FORWARD_IDLE: Duration = Duration::from_secs(60);
 pub type Frames = Sender<Vec<u8>>;
 
 // Each flow slot already accounts for the receive ring and MIN_TX. Only
@@ -192,51 +193,91 @@ impl Relay {
     }
 
     pub async fn udp(mut self, upstream: Arc<Upstream>, dest: SocketAddr, first: Datagram) {
-        let Ok(Ok(socket)) = timeout(CONNECT, upstream.associate(dest)).await else {
+        let guest = self.flow.guest;
+        let local = self.net.is_gateway(self.flow.remote.ip());
+        let open = async {
+            if local {
+                Datagrams::loopback(dest).await
+            } else {
+                upstream.associate(guest).await
+            }
+        };
+        let Ok(Ok(socket)) = timeout(CONNECT, open).await else {
             return self.error(&first.quote, Failure::Unreachable).await;
         };
         let mut buf = vec![0; 65536];
-        let mut quote = Vec::new();
-        let mut next = Some(first);
+        let mut next = Some((dest, first));
         let mut fragmentable = None;
-        let classify = |e: io::Error| {
-            if e.raw_os_error() == Some(libc::EMSGSIZE) {
-                Failure::TooBig(socket.guest_mtu(self.flow.guest.is_ipv4(), self.net.mtu()))
-            } else {
-                failure(e)
-            }
-        };
+        let mut deadline = Instant::now();
+        let mut local_quote = None;
         loop {
-            if let Some(datagram) = next.take() {
-                quote = datagram.quote;
+            if let Some((peer, datagram)) = next.take() {
                 if fragmentable != Some(datagram.fragmentable) {
                     if let Err(e) = socket.set_fragmentable(datagram.fragmentable) {
-                        return self.error(&quote, classify(e)).await;
+                        return self.error(&datagram.quote, failure(e)).await;
                     }
                     fragmentable = Some(datagram.fragmentable);
                 }
-                if let Err(e) = socket.send(&datagram.data).await {
-                    return self.error(&quote, classify(e)).await;
+                match socket.send_to(&datagram.data, peer).await {
+                    Ok(()) => {
+                        deadline = Instant::now() + UDP_IDLE;
+                        if local {
+                            local_quote = Some(datagram.quote);
+                        }
+                    }
+                    Err(e) => {
+                        let reason = if e.raw_os_error() == Some(libc::EMSGSIZE) {
+                            Failure::TooBig(socket.guest_mtu(peer, self.net.mtu()))
+                        } else {
+                            failure(e)
+                        };
+                        self.error(&datagram.quote, reason).await;
+                    }
                 }
+            }
+            // Inbound traffic must never extend the lifetime of a mapping.
+            if Instant::now() >= deadline {
+                return;
             }
             tokio::select! {
                 input = self.input.recv() => {
-                    let Some(Job::Udp(datagram)) = input else { return };
-                    next = Some(datagram);
+                    let Some(Job::Udp(peer, datagram)) = input else { return };
+                    next = Some((peer, datagram));
                 }
-                result = socket.recv(&mut buf) => {
+                result = socket.recv_from(&mut buf) => {
                     match result {
-                        Ok(data) => self.deliver(data).await,
-                        Err(e) => return self.error(&quote, classify(e)).await,
+                        Ok((peer, data)) => {
+                            let remote = if local {
+                                self.flow.remote
+                            } else if guest.is_ipv4() == peer.is_ipv4() && crate::external(&self.net, peer) {
+                                peer
+                            } else {
+                                continue;
+                            };
+                            if tokio::time::timeout_at(deadline, self.deliver(remote, data)).await.is_err() {
+                                return;
+                            }
+                        }
+                        Err(e) => {
+                            // A shared receive error cannot be attributed to the last sender.
+                            if let Some(quote) = local_quote {
+                                self.error(&quote, failure(e)).await;
+                            }
+                            return;
+                        }
                     }
                 }
-                _ = tokio::time::sleep(UDP_IDLE) => return,
+                _ = tokio::time::sleep_until(deadline) => return,
             }
         }
     }
 
-    async fn deliver(&self, data: &[u8]) {
-        for frame in self.net.datagram(self.flow, data, crate::nonce() as u32) {
+    async fn deliver(&self, remote: SocketAddr, data: &[u8]) {
+        let flow = Flow {
+            remote,
+            ..self.flow
+        };
+        for frame in self.net.datagram(flow, data, crate::nonce() as u32) {
             if self.output.send(frame).await.is_err() {
                 return;
             }
@@ -244,11 +285,11 @@ impl Relay {
     }
 
     pub async fn forward_udp(mut self, socket: Arc<UdpSocket>, peer: SocketAddr, first: Vec<u8>) {
-        self.deliver(&first).await;
-        while let Ok(Some(job)) = timeout(UDP_IDLE, self.input.recv()).await {
+        self.deliver(self.flow.remote, &first).await;
+        while let Ok(Some(job)) = timeout(FORWARD_IDLE, self.input.recv()).await {
             match job {
-                Job::Inbound(data) => self.deliver(&data).await,
-                Job::Udp(datagram) => {
+                Job::Inbound(data) => self.deliver(self.flow.remote, &data).await,
+                Job::Udp(_, datagram) => {
                     if socket.send_to(&datagram.data, peer).await.is_err() {
                         return;
                     }
@@ -271,6 +312,63 @@ fn failure(e: io::Error) -> Failure {
 mod tests {
     use super::*;
     use vvv_net_core::tcp::WINDOW;
+
+    #[tokio::test]
+    async fn only_guest_sends_refresh_the_udp_deadline() {
+        use tokio::sync::mpsc;
+        use vvv_net_core::{GUEST, ROUTER};
+
+        // Keep the clock running while awaiting real kernel I/O.
+        async fn skip(seconds: u64) {
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(seconds)).await;
+            tokio::time::resume();
+        }
+        const WAIT: Duration = Duration::from_secs(2);
+        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let dest = server.local_addr().unwrap();
+        let flow = Flow {
+            guest: (GUEST, 5555).into(),
+            remote: (ROUTER, dest.port()).into(),
+        };
+        let (tx, input) = mpsc::channel(4);
+        let (output, mut rx) = mpsc::channel(4);
+        let relay = Relay {
+            flow,
+            input,
+            output,
+            net: Network::new(17, 1500).unwrap(),
+        };
+        let packet = || Datagram {
+            data: vec![1],
+            quote: vec![],
+            fragmentable: false,
+        };
+        let task = tokio::spawn(relay.udp(Arc::new(Upstream::Direct), dest, packet()));
+        let mut buf = [0; 1];
+        let (_, peer) = timeout(WAIT, server.recv_from(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        skip(90).await;
+        tx.send(Job::Udp(flow.remote, packet())).await.unwrap();
+        assert_eq!(
+            timeout(WAIT, server.recv_from(&mut buf))
+                .await
+                .unwrap()
+                .unwrap()
+                .1,
+            peer
+        );
+        skip(90).await;
+        server.send_to(b"reply", peer).await.unwrap();
+        assert_eq!(
+            &timeout(WAIT, rx.recv()).await.unwrap().unwrap()[42..],
+            b"reply"
+        );
+        skip(31).await;
+        timeout(WAIT, task).await.unwrap().unwrap();
+    }
 
     #[tokio::test]
     async fn failed_host_write_flushes_reset_and_releases_flow() {
