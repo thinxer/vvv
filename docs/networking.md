@@ -164,7 +164,7 @@ on first use. Run `cargo fetch --locked` before building offline.
 
 When a published release includes both changes, switch `crates/net-core/Cargo.toml`
 back to the registry, update `Cargo.lock` and rerun the dual-stack TCP tests and
-the KVM smoke test below.
+both KVM download checks below.
 
 The guest-to-backend frame channel can hold 256 frames of up to 65,589 bytes each
 (14 bytes of Ethernet, 40 bytes of IPv6 and up to 65,535 bytes of payload).
@@ -184,8 +184,8 @@ launcher and MASQUE are outside this stage.
 cargo test --locked -p vvv-net-config -p vvv-net-core -p vvv-net-upstream -p vhost-net -p vvv-net -p vvv
 cargo run --locked --release -p vvv-net-core --example tcp
 cargo build --locked --release -p vvv-net
-python3 tools/smoke/net.py
-python3 tools/smoke/net.py --runs 5 --size-mib 1024
+python3 tools/smoke/net.py --require-tso
+python3 tools/smoke/net.py --require-tso --ipv6 --runs 5 --size-mib 1024
 python3 tools/smoke/net.py --upload --runs 7
 ```
 
@@ -193,12 +193,21 @@ The Rust tests exercise frames, real loopback sockets, local SOCKS5 peers and in
 virtqueues. The example measures a pair of in-memory TCP endpoints without host I/O.
 The smoke test requires Linux KVM, crosvm, cpio and the workspace AArch64 BusyBox
 initramfs and kernel used by the KDE profile. It boots without a disk, checks the lease,
-SLAAC, gateway pings, a SHA-256 download and TCP port forwarding.
+SLAAC, gateway pings and TCP port forwarding. It verifies a 4 MiB download and
+uploads the same random file over IPv4 and IPv6, checking all three SHA-256 hashes.
+Both host loopback families must be available for the smoke test. The script also
+prints the guest's negotiated segmentation and mergeable buffer features when
+available through sysfs. Use `--require-tso` to fail if the guest does not report
+the checksum and TCP segmentation features for both directions and IP families.
+Omit it for baseline comparisons.
 
 ### Profiling
 
 Use `--runs N` for timed downloads or `--upload` for uploads (five by default).
-Transfers default to 256 MiB over direct host loopback at MTU 1500 with two guest CPUs.
+Timed transfers and the verification download use IPv4 by default. Add `--ipv6`
+to use the guest's IPv6 gateway and a host listener bound to `::1`. The verification
+uploads always exercise both families. Transfers default to 256 MiB over direct
+host loopback at MTU 1500 with two guest CPUs.
 The upload test streams zeroes from BusyBox through TCP and waits for the host to confirm the
 entire byte count. Both tests include the guest tools and the VM data path. Neither uses SOCKS5.
 Use `VVV_NET_BIN` to compare release candidates without replacing a running binary.
@@ -215,5 +224,44 @@ schedules all processes normally. For a controlled run choose distinct CPU IDs f
 available, this places the host server on 9, the backend on 5 and crosvm on 6–8.
 
 ```sh
-taskset -c 9 python3 tools/smoke/net.py --runs 7 --backend-cpu 5 --vm-cpus 6-8
+taskset -c 9 python3 tools/smoke/net.py --ipv6 --runs 15 --size-mib 1024 --backend-cpu 5 --vm-cpus 6-8
+taskset -c 9 python3 tools/smoke/net.py --ipv6 --upload --runs 15 --size-mib 1024 --backend-cpu 5 --vm-cpus 6-8
 ```
+
+### TCP offload measurements
+
+On an AArch64 Linux KVM host, the release builds below used the same BusyBox
+guest and direct loopback test with 15 transfers of 1 GiB in each direction.
+The host server ran on CPU 9, the backend on 5 and crosvm on 6–8. The guest
+used MTU 1500. Both TSO builds negotiated IPv4 and IPv6 uploads. The IPv4-only
+download experiment negotiated `GUEST_TSO4`. The dual-stack build
+also negotiated `GUEST_TSO6` with the pinned smoltcp fix.
+
+| Guest traffic | Build | Median Gbit/s | Aggregate Gbit/s | Backend CPU s/GiB |
+| --- | --- | ---: | ---: | ---: |
+| IPv4 upload | Before TSO (022195f) | 9.14 | 8.06 | 0.773 |
+| IPv4 upload | Dual-stack TSO | 13.42 | 10.92 | 0.691 |
+| IPv4 download | Before TSO | 20.95 | 20.62 | 0.407 |
+| IPv4 download | IPv4 download TSO | 33.04 | 33.04 | 0.218 |
+| IPv4 download | Dual-stack TSO | 37.35 | 34.36 | 0.218 |
+| IPv6 upload | Before TSO | 7.95 | 7.44 | 0.817 |
+| IPv6 upload | Dual-stack TSO | 15.34 | 11.91 | 0.620 |
+| IPv6 download | Before TSO | 19.98 | 19.70 | 0.420 |
+| IPv6 download | IPv4 download TSO | 4.41 | 4.54 | 1.021 |
+| IPv6 download | Dual-stack TSO | 34.36 | 30.03 | 0.234 |
+
+Negotiating only `GUEST_TSO4` affected the entire RX queue while IPv6 downloads
+still used MTU-sized packets. In separate instrumented runs, the Linux guest
+supplied 18 writable descriptors (69,612 bytes) for a 1,514-byte IPv6 frame with
+`GUEST_TSO4` enabled and one descriptor (1,530 bytes) with it disabled.
+Disabling that feature restored IPv6 downloads to 19.52 Gbit/s median in a
+control run. Dual-stack TSO lets both families use those large receive buffers.
+
+Individual rates varied substantially. Repeating the download tests with the
+integrated build gave medians of 25.26 Gbit/s for IPv6 and 30.68 Gbit/s for
+IPv4. Backend CPU time was 0.254 and 0.235 seconds per GiB respectively.
+
+The 16 KiB limit was selected in a separate nine-transfer IPv4 download
+comparison. Both 8 and 16 KiB achieved a
+median 30.68 Gbit/s, with lower backend CPU time at 16 KiB. The 32 KiB and
+65,535-byte limits measured 20.95 and 16.21 Gbit/s respectively.

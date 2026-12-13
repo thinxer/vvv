@@ -32,13 +32,22 @@ $B mount -t devtmpfs devtmpfs /dev
 for m in virtio_pci virtio_net af_packet; do $B modprobe $m; done
 $B ip link set lo up
 $B ip link set eth0 up
+echo "virtio-features $($B cat /sys/class/net/eth0/device/features)"
 $B udhcpc -n -q -i eth0 -s /dhcp -t 3 -T 1
 $B ping -c 1 -W 1 10.0.2.2 && echo ipv4-ok
-$B sleep 3
+for i in 1 2 3 4 5 6 7 8; do
+    $B ip -6 addr show dev eth0 | $B grep 'inet6 fd' | $B grep -qv tentative && break
+    $B sleep 1
+done
 $B ip -6 addr
 $B ip -6 route
 $B ping6 -c 1 -W 1 fe80::1%eth0 && echo ipv6-ok
-$B wget -q -T 10 -O - http://10.0.2.2:@PORT@/verify | $B sha256sum
+$B wget -q -T 10 -O /verify http://@HTTP_HOST@:@PORT@/verify
+$B sha256sum /verify
+echo check4
+$B nc -w 10 10.0.2.2 @CHECK4@ < /verify
+echo check6
+$B nc -w 10 fd00:0:11::1 @CHECK6@ < /verify
 for i in @RUNS@; do
     read start rest < /proc/uptime
     @TRANSFER@
@@ -58,18 +67,29 @@ fi
 """
 
 
+class Server6(socketserver.ThreadingTCPServer):
+    address_family = socket.AF_INET6
+
+
+class HttpServer6(http.server.ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+
+
 class Upload(socketserver.BaseRequestHandler):
     """Acknowledge only after the entire upload crossed the proxy."""
 
     def handle(self):
         self.request.settimeout(15)
         remaining = self.server.size
+        digest = hashlib.sha256() if self.server.verify else None
         while remaining:
             data = self.request.recv(min(remaining, 256 * 1024))
             if not data:
                 return
+            if digest:
+                digest.update(data)
             remaining -= len(data)
-        self.request.sendall(b"received\n")
+        self.request.sendall(f"verified {digest.hexdigest()}\n".encode() if digest else b"received\n")
 
 
 def counters(pid):
@@ -102,15 +122,19 @@ def wait_for(proc, condition, seconds):
         time.sleep(0.02)
 
 
-def check(directory, port, args, upload_port):
+def check(directory, port, args, upload_port, check4, check6):
+    gateway = "fd00:0:11::1" if args.ipv6 else "10.0.2.2"
+    http_host = f"[{gateway}]" if args.ipv6 else gateway
     runs = args.runs
     size = args.size_mib * MIB
     if upload_port is not None:
         transfer = (f"$B dd if=/dev/zero bs=65536 count={size // 65536} 2>/dev/null | "
-                    f"$B nc -w 15 10.0.2.2 {upload_port} | $B grep -q received || break")
+                    f"$B nc -w 15 {gateway} {upload_port} | $B grep -q received || break")
     else:
-        transfer = "$B wget -q -T 15 -O /dev/null http://10.0.2.2:@PORT@/sample || break"
+        transfer = "$B wget -q -T 15 -O /dev/null http://@HTTP_HOST@:@PORT@/sample || break"
     init = INIT.replace("@TRANSFER@", transfer).replace("@PORT@", str(port))
+    init = init.replace("@HTTP_HOST@", http_host)
+    init = init.replace("@CHECK4@", str(check4)).replace("@CHECK6@", str(check6))
     init = init.replace("@RUNS@", " ".join(map(str, range(runs))))
     for filename, content in [("init", init), ("dhcp", DHCP)]:
         script = directory / filename
@@ -126,7 +150,7 @@ def check(directory, port, args, upload_port):
         address = probe.getsockname()
     rule = f"127.0.0.1/{address[1]}:8123"
     sock = "net.sock"
-    cmd = [NET, "--socket", sock, "--host-loopback", "--tcp-ports", rule]
+    cmd = [NET, "--socket", sock, "--id", "17", "--host-loopback", "--tcp-ports", rule]
     vm = [CROSVM, "run", "--disable-sandbox", "--mem", "1024", "--cpus", "2",
           "--vhost-user", f"type=net,socket={sock},max-queue-size=1024",
           "-i", "net.img", "-p", "console=ttyS0 quiet panic=-1", ROOT / "guest/vmlinux-virt.elf"]
@@ -154,9 +178,24 @@ def check(directory, port, args, upload_port):
         assert "lease 10.0.2.15 10.0.2.2 1500" in out
         assert "ipv4-ok" in out
         assert "ipv6-ok" in out and "default via fe80::1" in out and "inet6 fd" in out
-        assert hashlib.sha256((directory / "public" / "verify").read_bytes()).hexdigest() in out
+        digest = hashlib.sha256((directory / "public" / "verify").read_bytes()).hexdigest()
+        assert f"{digest}  /verify" in out
+        assert out.count(f"verified {digest}") == 2
         pairs = re.findall(r"transfer ([\d.]+) ([\d.]+)", out)
         assert len(pairs) == runs
+        features = re.search(r"virtio-features ([01]{16,})", out)
+        required = {0: "CSUM", 1: "GUEST_CSUM", 7: "GUEST_TSO4", 8: "GUEST_TSO6",
+                    11: "HOST_TSO4", 12: "HOST_TSO6"}
+        if features:
+            names = {**required, 15: "MRG_RXBUF"}
+            active = [name for bit, name in names.items() if features[1][bit] == "1"]
+            print("Negotiated virtio offloads:", ", ".join(active) or "none")
+        if args.require_tso:
+            if not features:
+                raise RuntimeError("guest did not report virtio features")
+            missing = [name for bit, name in required.items() if features[1][bit] != "1"]
+            if missing:
+                raise RuntimeError("missing virtio features: " + ", ".join(missing))
         print("vvv-net guest networking passed")
         if runs:
             durations = [float(b) - float(a) for a, b in pairs]
@@ -164,7 +203,8 @@ def check(directory, port, args, upload_port):
                 raise RuntimeError("guest timer resolution exceeded, try --size-mib 1024")
             rates = [size * 8e-9 / elapsed for elapsed in durations]
             direction = "uploads" if upload_port is not None else "downloads"
-            print(f"{args.size_mib} MiB {direction} (Gbit/s) {[round(x, 2) for x in rates]}, "
+            family = "IPv6" if args.ipv6 else "IPv4"
+            print(f"{args.size_mib} MiB {family} {direction} (Gbit/s) {[round(x, 2) for x in rates]}, "
                   f"median {statistics.median(rates):.2f}, aggregate {runs * size * 8e-9 / sum(durations):.2f}")
             user, system, voluntary, preempted = (b - a for a, b in zip(initial, final))
             gib = runs * size / 1024**3
@@ -181,6 +221,9 @@ if __name__ == "__main__":
     parser.add_argument("--runs", type=int, help="timed transfers (default 5 with --upload)")
     parser.add_argument("--size-mib", type=int, default=256, help="MiB per timed transfer (default 256)")
     parser.add_argument("--upload", action="store_true", help="time guest-to-host transfers instead")
+    parser.add_argument("--ipv6", action="store_true", help="use IPv6 for HTTP downloads and timed uploads")
+    parser.add_argument("--require-tso", action="store_true",
+                        help="require checksum and TCP segmentation offload in both directions for IPv4 and IPv6")
     parser.add_argument("--backend-cpu", type=int, help="pin the backend to a CPU with taskset")
     parser.add_argument("--vm-cpus", help="crosvm CPU list for taskset, e.g. 6-8")
     args = parser.parse_args()
@@ -207,10 +250,18 @@ if __name__ == "__main__":
                 stack.callback(server.shutdown)
                 return server.server_address[1]
 
-            port = serve(http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler))
-            upload_port = None
-            if args.upload:
-                sink = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Upload)
-                sink.size = args.size_mib * MIB
-                upload_port = serve(sink)
-            check(directory, port, args, upload_port)
+            host = "::1" if args.ipv6 else "127.0.0.1"
+            http_server = HttpServer6 if args.ipv6 else http.server.ThreadingHTTPServer
+            port = serve(http_server((host, 0), handler))
+
+            def upload(host, verify):
+                server = Server6 if host == "::1" else socketserver.ThreadingTCPServer
+                sink = server((host, 0), Upload)
+                sink.verify = verify
+                sink.size = (4 if verify else args.size_mib) * MIB
+                return serve(sink)
+
+            upload_port = upload(host, False) if args.upload else None
+            check4 = upload("127.0.0.1", True)
+            check6 = upload("::1", True)
+            check(directory, port, args, upload_port, check4, check6)
