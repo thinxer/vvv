@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use std::{
     fmt::Write as _,
     fs,
-    net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4},
     path::{Path, PathBuf},
     str::FromStr,
 };
@@ -97,16 +97,47 @@ pub struct DiskSpec {
     pub read_only: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum NetBackend {
+    Rust,
+    Passt,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NetSpec {
+    pub backend: NetBackend,
+    pub proxy: Option<SocketAddr>,
+    pub auth_file: Option<PathBuf>,
+    pub mtu: Option<u16>,
+    pub dns4: Option<Ipv4Addr>,
+    pub dns6: Option<Ipv6Addr>,
+    pub host_loopback: bool,
     pub mode: AutoBool,
     pub tcp_ports: Option<String>,
     pub udp_ports: Option<String>,
 }
 
+impl NetSpec {
+    pub fn validate(&self) -> Result<()> {
+        ensure!(self.proxy.is_some() || self.auth_file.is_none(), "SOCKS credentials require --net-proxy");
+        ensure!(self.mtu.is_none_or(|n| (1280..=1500).contains(&n)), "invalid guest MTU");
+        ensure!(self.backend != NetBackend::Passt ||
+            (self.proxy.is_none() && self.dns4.is_none() && self.dns6.is_none() && self.mtu.is_none()),
+            "proxy, DNS and MTU settings require the Rust backend");
+        Ok(())
+    }
+}
+
 impl Default for NetSpec {
     fn default() -> Self {
         Self {
+            backend: NetBackend::Rust,
+            proxy: None,
+            auth_file: None,
+            mtu: None,
+            dns4: None,
+            dns6: None,
+            host_loopback: false,
             mode: AutoBool::Auto,
             tcp_ports: None,
             udp_ports: None,
@@ -310,6 +341,26 @@ impl SessionSpec {
         let _ = writeln!(out, "gamepad = {}", self.gamepad);
         let _ = writeln!(out, "max_fps = {}", self.max_fps);
         write_kv(&mut out, "net.mode", self.net.mode.as_str());
+        write_kv(&mut out, "net.backend", match self.net.backend {
+            NetBackend::Rust => "rust",
+            NetBackend::Passt => "passt",
+        });
+        writeln!(out, "net.host_loopback = {}", self.net.host_loopback).unwrap();
+        if let Some(proxy) = self.net.proxy {
+            write_kv(&mut out, "net.proxy", &proxy.to_string());
+        }
+        if let Some(path) = &self.net.auth_file {
+            write_kv(&mut out, "net.auth_file", &path.to_string_lossy());
+        }
+        if let Some(mtu) = self.net.mtu {
+            writeln!(out, "net.mtu = {mtu}").unwrap();
+        }
+        if let Some(ip) = self.net.dns4 {
+            writeln!(out, "net.dns4 = {ip}").unwrap();
+        }
+        if let Some(ip) = self.net.dns6 {
+            writeln!(out, "net.dns6 = {ip}").unwrap();
+        }
         if let Some(tcp) = &self.net.tcp_ports {
             write_kv(&mut out, "net.tcp_ports", tcp);
         }
@@ -399,6 +450,17 @@ impl SessionSpec {
                 "gamepad" => spec.gamepad = val.parse()?,
                 "max_fps" => spec.max_fps = val.parse()?,
                 "net.mode" => spec.net.mode = val.parse()?,
+                "net.backend" => spec.net.backend = match val.as_str() {
+                    "rust" => NetBackend::Rust,
+                    "passt" => NetBackend::Passt,
+                    _ => bail!("invalid network backend"),
+                },
+                "net.proxy" => spec.net.proxy = Some(val.parse()?),
+                "net.auth_file" => spec.net.auth_file = Some(val.into()),
+                "net.mtu" => spec.net.mtu = Some(val.parse()?),
+                "net.dns4" => spec.net.dns4 = Some(val.parse()?),
+                "net.dns6" => spec.net.dns6 = Some(val.parse()?),
+                "net.host_loopback" => spec.net.host_loopback = val.parse()?,
                 "net.tcp_ports" => spec.net.tcp_ports = Some(val),
                 "net.udp_ports" => spec.net.udp_ports = Some(val),
                 "vnc.enabled" => spec.vnc.enabled = val.parse()?,
@@ -424,6 +486,7 @@ impl SessionSpec {
             (24..=120).contains(&spec.max_fps),
             "max_fps must be between 24 and 120"
         );
+        spec.net.validate()?;
         Ok(spec)
     }
 
@@ -507,6 +570,12 @@ mod tests {
         spec.cmdline = "console=ttyS0 root=/dev/vda rw quiet".into();
         spec.shm = true;
         spec.net.mode = AutoBool::On;
+        spec.net.proxy = Some("[::1]:1080".parse().unwrap());
+        spec.net.auth_file = Some("/private/socks-file".into());
+        spec.net.mtu = Some(1400);
+        spec.net.dns4 = Some("192.0.2.1".parse().unwrap());
+        spec.net.dns6 = Some("2001:db8::1".parse().unwrap());
+        spec.net.host_loopback = true;
         spec.net.tcp_ports = Some("127.0.0.1/2222:22".into());
         spec.vnc.dev_login = true;
         spec.vnc.apple_hdr = true;

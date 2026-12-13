@@ -1,4 +1,4 @@
-//! Per-session rootless supervisor managing `passt`, `vvv-bridge`, `crosvm`, `vvv-vnc`, and `vvv-rdp`.
+//! Per-session rootless supervisor managing `vvv-net`, `vvv-bridge`, `crosvm`, `vvv-vnc`, and `vvv-rdp`.
 use crate::{
     control::{ControlCommand, ControlReply, StreamerAction, StreamerName},
     provision::{
@@ -6,7 +6,7 @@ use crate::{
         find_rdp, find_vnc, prepare_session, resolve_balloon_enabled,
         resolve_direct_block_enabled, resolve_passt, resolve_rtc_enabled,
     },
-    spec::SessionSpec,
+    spec::{AutoBool, NetBackend, SessionSpec},
     systemd::SdNotify,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -371,7 +371,7 @@ impl SupervisorOptions {
 
 struct GuestSpawnCtx<'a> {
     crosvm_bin: &'a Path,
-    passt_bin: Option<&'a Path>,
+    net_bin: Option<&'a Path>,
     session_dir: &'a Path,
     crosvm_sock: &'a Path,
     console_vu_sock: &'a Path,
@@ -387,7 +387,7 @@ struct GuestSpawnCtx<'a> {
     sink: &'a LogSink,
 }
 
-async fn spawn_passt_process(
+async fn spawn_net_process(
     pbin: &Path,
     net_sock: &Path,
     net_repair: &Path,
@@ -398,13 +398,44 @@ async fn spawn_passt_process(
     let _ = fs::remove_file(net_sock);
     let _ = fs::remove_file(net_repair);
     let mut std_cmd = std::process::Command::new(pbin);
+    let net = &spec.net;
+    let name = match net.backend {
+        NetBackend::Rust => {
+            std_cmd.arg("--socket").arg(net_sock);
+            if let Some(proxy) = net.proxy {
+                std_cmd.arg("--proxy").arg(format!("socks5://{proxy}"));
+            }
+            if let Some(path) = &net.auth_file {
+                std_cmd.arg("--auth-file").arg(path);
+            }
+            if let Some(mtu) = net.mtu {
+                std_cmd.arg("--mtu").arg(mtu.to_string());
+            }
+            if let Some(ip) = net.dns4 {
+                std_cmd.arg("--dns4").arg(ip.to_string());
+            }
+            if let Some(ip) = net.dns6 {
+                std_cmd.arg("--dns6").arg(ip.to_string());
+            }
+            if net.host_loopback {
+                std_cmd.arg("--host-loopback");
+            }
+            "net"
+        }
+        NetBackend::Passt => {
+            std_cmd.args(["--vhost-user", "-f", "-q", "-e", "-s"])
+                .arg(net_sock).args(["-P", "/dev/null"]);
+            if !net.host_loopback {
+                std_cmd.arg("--no-map-gw");
+            }
+            "passt"
+        }
+    };
     std_cmd
-        .args(["--vhost-user", "-f", "-q", "-e", "-s"])
-        .arg(net_sock)
-        .args(["-P", "/dev/null", "-t"])
-        .arg(spec.net.tcp_ports.as_deref().unwrap_or("none"))
-        .arg("-u")
-        .arg(spec.net.udp_ports.as_deref().unwrap_or("none"))
+        .arg("--tcp-ports")
+        .arg(net.tcp_ports.as_deref().unwrap_or("none"))
+        .arg("--udp-ports")
+        .arg(net.udp_ports.as_deref().unwrap_or("none"))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -414,20 +445,20 @@ async fn spawn_passt_process(
         .with_context(|| format!("spawning {}", pbin.display()))?;
     pipe_child_output(
         &mut child,
-        "passt",
-        logs_dir.join("passt.log"),
+        name,
+        logs_dir.join(format!("{name}.log")),
         sink.clone(),
         false,
     )?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while !net_sock.exists() {
         if let Some(status) = child.try_wait()? {
-            bail!("passt exited early ({status}) before binding net.sock");
+            bail!("{name} exited early ({status}) before binding net.sock");
         }
         if tokio::time::Instant::now() >= deadline {
             let _ = child.kill().await;
             let _ = child.wait().await;
-            bail!("timed out waiting for passt net.sock");
+            bail!("timed out waiting for {name} net.sock");
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -594,14 +625,14 @@ fn spawn_crosvm_process(ctx: &GuestSpawnCtx<'_>, has_net: bool) -> Result<Child>
 
 async fn respawn_guest_stack(
     ctx: &GuestSpawnCtx<'_>,
-    passt_slot: &mut Option<Child>,
+    net_slot: &mut Option<Child>,
     console_vu_slot: &mut Option<Child>,
 ) -> Result<Child> {
     terminate_child(console_vu_slot, Duration::from_secs(2)).await;
-    if let Some(pbin) = ctx.passt_bin {
-        terminate_child(passt_slot, Duration::from_secs(2)).await;
-        *passt_slot = Some(
-            spawn_passt_process(
+    if let Some(pbin) = ctx.net_bin {
+        terminate_child(net_slot, Duration::from_secs(2)).await;
+        *net_slot = Some(
+            spawn_net_process(
                 pbin,
                 ctx.net_sock,
                 ctx.net_repair,
@@ -622,7 +653,7 @@ async fn respawn_guest_stack(
         )
         .await?,
     );
-    spawn_crosvm_process(ctx, passt_slot.is_some())
+    spawn_crosvm_process(ctx, net_slot.is_some())
 }
 
 fn drain_reboot_waiters(
@@ -711,7 +742,7 @@ async fn run_supervisor_inner(
 
     let logs_dir = session_dir.join("logs");
     ensure_private_dir(&logs_dir)?;
-    for f in ["vm.log", "bridge.log", "passt.log", "vnc.log", "rdp.log", "session.log"] {
+    for f in ["vm.log", "bridge.log", "net.log", "passt.log", "vnc.log", "rdp.log", "session.log"] {
         let _ = OpenOptions::new()
             .create(true)
             .write(true)
@@ -744,11 +775,27 @@ async fn run_supervisor_inner(
     let control_listener = UnixListener::bind(&control_sock)
         .with_context(|| format!("binding {}", control_sock.display()))?;
 
-    // 1. Optional unprivileged `passt --vhost-user` network backend
-    let passt_bin = resolve_passt(workspace, spec.net.mode)?;
-    let mut passt_slot: Option<Child> = match passt_bin.as_deref() {
+    // 1. Never silently substitute a direct connection for a requested proxy.
+    let net_bin = match (spec.net.mode, spec.net.backend) {
+        (AutoBool::Off, _) => None,
+        (mode, NetBackend::Passt) => resolve_passt(workspace, mode)?,
+        (mode, NetBackend::Rust) => {
+            let bin = crate::provision::find_binary(
+                "VVV_NET_BIN",
+                &[workspace.join("target/release/vvv-net"), workspace.join("target/debug/vvv-net")],
+                Some("vvv-net"),
+            );
+            if bin.is_none() {
+                ensure!(mode == AutoBool::Auto && spec.net.proxy.is_none(),
+                    "missing vvv-net binary, run ./build.sh or set VVV_NET_BIN");
+                tracing::warn!("vvv-net is missing, booting without networking");
+            }
+            bin
+        }
+    };
+    let mut net_slot: Option<Child> = match net_bin.as_deref() {
         Some(pbin) => Some(
-            spawn_passt_process(pbin, &net_sock, &net_repair, &spec, &logs_dir, &sink).await?,
+            spawn_net_process(pbin, &net_sock, &net_repair, &spec, &logs_dir, &sink).await?,
         ),
         None => None,
     };
@@ -823,7 +870,7 @@ async fn run_supervisor_inner(
     };
     let guest_ctx = GuestSpawnCtx {
         crosvm_bin: &crosvm_bin,
-        passt_bin: passt_bin.as_deref(),
+        net_bin: net_bin.as_deref(),
         session_dir,
         crosvm_sock: &crosvm_sock,
         console_vu_sock: &console_vu_sock,
@@ -838,7 +885,7 @@ async fn run_supervisor_inner(
         logs_dir: &logs_dir,
         sink: &sink,
     };
-    let mut crosvm_slot = Some(spawn_crosvm_process(&guest_ctx, passt_slot.is_some())?);
+    let mut crosvm_slot = Some(spawn_crosvm_process(&guest_ctx, net_slot.is_some())?);
 
     // 4. Spawn supervised standalone streamers (`vvv-vnc` & `vvv-rdp`)
     let mut vnc_mgr = ManagedStreamer {
@@ -941,7 +988,7 @@ async fn run_supervisor_inner(
                             &format!("guest stopped for reboot ({status}); respawning VM"),
                             true,
                         );
-                        match respawn_guest_stack(&guest_ctx, &mut passt_slot, &mut console_vu_slot).await {
+                        match respawn_guest_stack(&guest_ctx, &mut net_slot, &mut console_vu_slot).await {
                             Ok(child) => {
                                 let new_pid = child.id();
                                 crosvm_slot = Some(child);
@@ -976,7 +1023,7 @@ async fn run_supervisor_inner(
                                     &format!("guest requested reset ({status}); respawning VM"),
                                     true,
                                 );
-                                match respawn_guest_stack(&guest_ctx, &mut passt_slot, &mut console_vu_slot).await {
+                                match respawn_guest_stack(&guest_ctx, &mut net_slot, &mut console_vu_slot).await {
                                     Ok(child) => {
                                         let new_pid = child.id();
                                         crosvm_slot = Some(child);
@@ -1094,7 +1141,7 @@ async fn run_supervisor_inner(
                 if vm_restart_at.is_some_and(|t| now >= t) {
                     vm_restart_at = None;
                     if !lifecycle.is_stopping() && crosvm_slot.is_none() {
-                        match respawn_guest_stack(&guest_ctx, &mut passt_slot, &mut console_vu_slot).await {
+                        match respawn_guest_stack(&guest_ctx, &mut net_slot, &mut console_vu_slot).await {
                             Ok(child) => {
                                 let new_pid = child.id();
                                 crosvm_slot = Some(child);
@@ -1293,7 +1340,7 @@ async fn run_supervisor_inner(
                                 } else if crosvm_slot.is_none() {
                                     vm_restart_at = None;
                                     vm_restarts = 0;
-                                    match respawn_guest_stack(&guest_ctx, &mut passt_slot, &mut console_vu_slot).await {
+                                    match respawn_guest_stack(&guest_ctx, &mut net_slot, &mut console_vu_slot).await {
                                         Ok(child) => {
                                             let new_pid = child.id();
                                             crosvm_slot = Some(child);
@@ -1387,7 +1434,7 @@ async fn run_supervisor_inner(
     terminate_child(&mut rdp_mgr.child, Duration::from_secs(2)).await;
     terminate_child(&mut bridge_slot, Duration::from_secs(2)).await;
     terminate_child(&mut console_vu_slot, Duration::from_secs(2)).await;
-    terminate_child(&mut passt_slot, Duration::from_secs(2)).await;
+    terminate_child(&mut net_slot, Duration::from_secs(2)).await;
 
     for stale in [
         &control_sock,

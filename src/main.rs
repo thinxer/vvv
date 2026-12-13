@@ -45,7 +45,7 @@ enum Commands {
         /// Session name.
         session: String,
     },
-    /// View or follow logs (`session`, `vm`, `bridge`, `vnc`, `rdp`, `passt`).
+    /// View or follow logs (`session`, `vm`, `bridge`, `vnc`, `rdp`, `net`, `passt`).
     Logs(LogsArgs),
     /// View or follow the guest serial console (`ttyS0`).
     Console {
@@ -183,18 +183,8 @@ struct UpArgs {
     /// Maximum virtual display refresh rate in Hz (`24..=120`).
     #[arg(long, value_parser = clap::value_parser!(u32).range(24..=120))]
     max_fps: Option<u32>,
-    /// Disable guest networking (`passt`).
-    #[arg(long)]
-    no_net: bool,
-    /// Publish host-to-guest ports (`[IP:]HOST:GUEST[/tcp|/udp]`, e.g. `-p 2222:22`).
-    #[arg(short = 'p', long = "publish")]
-    publish: Vec<String>,
-    /// Raw `passt -t` TCP forwarding spec (e.g. `127.0.0.1/2222:22`).
-    #[arg(long)]
-    tcp_ports: Option<String>,
-    /// Raw `passt -u` UDP forwarding spec.
-    #[arg(long)]
-    udp_ports: Option<String>,
+    #[command(flatten)]
+    network: Option<NetworkArgs>,
     /// Bind IP applied to both VNC (`:5990`) and RDP (`:3389`), e.g. `--bind ::` or `--bind 0.0.0.0`.
     #[arg(long)]
     bind: Option<IpAddr>,
@@ -231,6 +221,7 @@ enum LogComponent {
     Bridge,
     Vnc,
     Rdp,
+    Net,
     Passt,
 }
 
@@ -242,6 +233,7 @@ impl LogComponent {
             Self::Bridge => "bridge.log",
             Self::Vnc => "vnc.log",
             Self::Rdp => "rdp.log",
+            Self::Net => "net.log",
             Self::Passt => "passt.log",
         }
     }
@@ -251,7 +243,7 @@ impl LogComponent {
 struct LogsArgs {
     /// Session name.
     session: String,
-    /// Optional component (`session`, `vm`, `bridge`, `vnc`, `rdp`, or `passt`).
+    /// Optional component (`session`, `vm`, `bridge`, `vnc`, `rdp`, `net`, or `passt`).
     #[arg(value_enum)]
     component: Option<LogComponent>,
     /// Explicit component flag (alias for the positional `[COMPONENT]`).
@@ -286,6 +278,111 @@ fn parse_mem_mib(raw: &str) -> Result<u32, String> {
         .filter(|&v| v >= 128)
         .ok_or_else(|| format!("memory size {raw:?} out of range (minimum 128M)"))?;
     Ok(mib)
+}
+
+#[derive(Args)]
+struct NetworkArgs {
+    /// Select the Rust network backend or the legacy passt process.
+    #[arg(long, value_enum, conflicts_with = "no_net")]
+    net_backend: Option<vvv::spec::NetBackend>,
+    /// Use socks5://IP:PORT or direct for outbound TCP and UDP.
+    #[arg(long, conflicts_with = "no_net")]
+    net_proxy: Option<String>,
+    /// Read SOCKS5 username:password from this file.
+    #[arg(long, conflicts_with = "no_net")]
+    net_auth_file: Option<PathBuf>,
+    /// Advertise this IP as a guest DNS resolver (one per family).
+    #[arg(long, conflicts_with = "no_net")]
+    net_dns: Vec<IpAddr>,
+    #[arg(long, value_parser = clap::value_parser!(u16).range(1280..=1500), conflicts_with = "no_net")]
+    net_mtu: Option<u16>,
+    /// Map gateway TCP/UDP ports to host loopback, bypassing any proxy.
+    #[arg(long, num_args=0..=1, default_missing_value="true", require_equals=true, conflicts_with = "no_net")]
+    net_host_loopback: Option<bool>,
+    /// Disable guest networking.
+    #[arg(long)]
+    no_net: bool,
+    /// Publish host-to-guest ports (`[IP:]HOST:GUEST[/tcp|/udp]`, e.g. `-p 2222:22`).
+    #[arg(short = 'p', long = "publish", conflicts_with = "no_net")]
+    publish: Vec<String>,
+    /// TCP forwarding list (e.g. `127.0.0.1/2222:22`).
+    #[arg(long, conflicts_with = "no_net")]
+    tcp_ports: Option<String>,
+    /// UDP forwarding list.
+    #[arg(long, conflicts_with = "no_net")]
+    udp_ports: Option<String>,
+}
+
+impl NetworkArgs {
+    fn apply(&self, net: &mut vvv::spec::NetSpec) -> Result<()> {
+        if self.no_net {
+            net.mode = AutoBool::Off;
+            net.tcp_ports = None;
+            net.udp_ports = None;
+            return Ok(());
+        }
+        net.mode = AutoBool::On;
+        if let Some(backend) = self.net_backend {
+            net.backend = backend;
+            if backend == vvv::spec::NetBackend::Passt {
+                net.proxy = None;
+                net.auth_file = None;
+                net.mtu = None;
+                net.dns4 = None;
+                net.dns6 = None;
+            }
+        }
+        if let Some(proxy) = &self.net_proxy {
+            net.proxy = if proxy == "direct" {
+                None
+            } else {
+                Some(
+                    proxy
+                        .strip_prefix("socks5://")
+                        .context("expected socks5://IP:PORT or direct")?
+                        .parse()
+                        .context("expected numeric SOCKS5 endpoint")?,
+                )
+            };
+            net.auth_file = None;
+        }
+        if let Some(file) = &self.net_auth_file {
+            net.auth_file = Some(path::absolute(file)?);
+        }
+        if let Some(mtu) = self.net_mtu {
+            net.mtu = Some(mtu);
+        }
+        if let Some(enable) = self.net_host_loopback {
+            net.host_loopback = enable;
+        }
+        if !self.net_dns.is_empty() {
+            net.dns4 = None;
+            net.dns6 = None;
+        }
+        for addr in &self.net_dns {
+            match addr {
+                IpAddr::V4(ip) => net.dns4 = Some(*ip),
+                IpAddr::V6(ip) => net.dns6 = Some(*ip),
+            }
+        }
+        let mut tcp_list: Vec<_> = self.tcp_ports.iter().cloned().collect();
+        let mut udp_list: Vec<_> = self.udp_ports.iter().cloned().collect();
+        for pub_spec in &self.publish {
+            let (is_udp, passt_str) = parse_publish_spec(pub_spec)?;
+            if is_udp {
+                udp_list.push(passt_str);
+            } else {
+                tcp_list.push(passt_str);
+            }
+        }
+        if !tcp_list.is_empty() {
+            net.tcp_ports = Some(tcp_list.join(","));
+        }
+        if !udp_list.is_empty() {
+            net.udp_ports = Some(udp_list.join(","));
+        }
+        net.validate()
+    }
 }
 
 /// Convert Docker/Podman `-p [IP:]HOST:GUEST[/tcp|/udp]` into `(is_udp, passt_spec)`.
@@ -363,11 +460,6 @@ fn find_ssh_endpoint(spec: &SessionSpec) -> Option<(String, u16)> {
 }
 
 fn build_session_spec(session_dir: &Path, args: &UpArgs) -> Result<SessionSpec> {
-    ensure!(
-        !(args.no_net
-            && (!args.publish.is_empty() || args.tcp_ports.is_some() || args.udp_ports.is_some())),
-        "--no-net cannot be combined with -p/--publish, --tcp-ports, or --udp-ports"
-    );
     ensure!(
         !(args.profile.is_some() && (args.kernel.is_some() || args.disk.is_some())),
         "specify either -P/--profile or --kernel/--disk, not both"
@@ -452,35 +544,8 @@ fn build_session_spec(session_dir: &Path, args: &UpArgs) -> Result<SessionSpec> 
         spec.max_fps = fps;
     }
 
-    if args.no_net {
-        spec.net.mode = AutoBool::Off;
-        spec.net.tcp_ports = None;
-        spec.net.udp_ports = None;
-    } else {
-        let mut tcp_list = Vec::new();
-        let mut udp_list = Vec::new();
-        if let Some(tcp) = &args.tcp_ports {
-            tcp_list.push(tcp.clone());
-        }
-        if let Some(udp) = &args.udp_ports {
-            udp_list.push(udp.clone());
-        }
-        for pub_spec in &args.publish {
-            let (is_udp, passt_str) = parse_publish_spec(pub_spec)?;
-            if is_udp {
-                udp_list.push(passt_str);
-            } else {
-                tcp_list.push(passt_str);
-            }
-        }
-        if !tcp_list.is_empty() {
-            spec.net.mode = AutoBool::On;
-            spec.net.tcp_ports = Some(tcp_list.join(","));
-        }
-        if !udp_list.is_empty() {
-            spec.net.mode = AutoBool::On;
-            spec.net.udp_ports = Some(udp_list.join(","));
-        }
+    if let Some(network) = &args.network {
+        network.apply(&mut spec.net)?;
     }
 
     if let Some(bind_ip) = args.bind {
@@ -855,6 +920,31 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn network_backend_and_proxy_selection() -> Result<()> {
+        let build = |options: &[&str]| -> Result<SessionSpec> {
+            let cli = Cli::try_parse_from(["vvv", "up", "demo", "-P", "kde"].into_iter()
+                .chain(options.iter().copied()))?;
+            let Commands::Up(args) = cli.command else { unreachable!() };
+            build_session_spec(Path::new("demo"), &args)
+        };
+        let spec = build(&["--net-proxy", "socks5://[::1]:1080", "--net-mtu", "1400",
+            "--net-dns", "192.0.2.53", "--net-host-loopback"])?;
+        assert_eq!(spec.net.proxy, Some("[::1]:1080".parse()?));
+        assert_eq!(spec.net.mode, AutoBool::On);
+        assert!(spec.net.host_loopback);
+        let defaults = build(&[])?.net;
+        assert_eq!(defaults.mode, AutoBool::Auto);
+        assert!(!defaults.host_loopback);
+        assert_eq!(build(&["--no-net"])?.net.mode, AutoBool::Off);
+        assert_eq!(build(&["--net-host-loopback=false"])?.net.mode, AutoBool::On);
+        assert!(build(&["--no-net", "-p", "2222:22"]).is_err());
+        assert!(build(&["--no-net", "--net-host-loopback"]).is_err());
+        assert!(build(&["--net-backend", "passt", "--net-proxy", "socks5://127.0.0.1:1080"]).is_err());
+        assert!(build(&["--net-proxy", "socks5://user:secret@127.0.0.1:1080"]).is_err());
+        Ok(())
+    }
 
     #[test]
     fn positional_cli_publish_bind_and_mem_suffix_work() -> Result<()> {

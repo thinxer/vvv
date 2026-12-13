@@ -23,6 +23,7 @@ const FORWARDED_ENV_VARS: &[&str] = &[
     "CROSVM_BIN",
     "CROSVM_IRQCHIP",
     "VVV_PASST_BIN",
+    "VVV_NET_BIN",
     "VVV_VENUS_BACKEND",
     "VK_DRIVER_FILES",
     "RUST_LOG",
