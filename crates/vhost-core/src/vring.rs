@@ -315,6 +315,15 @@ impl SplitVring {
             .hva_to_ptr_mut(self.used_addr, used_bytes)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "bad vring used addr"))?;
 
+        // Check backend addresses because the mapping offset can change alignment.
+        if !desc_ptr.cast::<VringDesc>().is_aligned()
+            || !avail_ptr.cast::<AtomicU16>().is_aligned()
+            || !used_ptr.cast::<VringUsedElem>().is_aligned()
+            || !used_ptr.cast::<AtomicU16>().is_aligned()
+        {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "misaligned vring"));
+        }
+
         self.desc_ptr = Some(desc_ptr);
         self.avail_ptr = Some(avail_ptr);
         self.used_ptr = Some(used_ptr);
@@ -681,6 +690,27 @@ mod tests {
         let mut f = unsafe { File::from_raw_fd(raw) };
         f.write_all(&vec![0u8; size]).unwrap();
         f.into()
+    }
+
+    #[test]
+    fn rejects_misaligned_translated_ring_addresses() {
+        let fd = make_memfd(8192);
+        let mem = GuestMemory::from_mmap_regions(&[(0, 4096, 0x1000, 1, fd.as_fd())]).unwrap();
+        let mut queue = SplitVring::default();
+        queue.size = 8;
+        queue.enabled = true;
+        // A one-byte mmap offset makes the translated addresses one byte higher.
+        for (desc, used, avail) in [
+            (0x1100, 0x11ff, 0x12ff),
+            (0x10ff, 0x1201, 0x12ff),
+            (0x10ff, 0x11ff, 0x1300),
+        ] {
+            let error = queue.set_addrs(&mem, desc, used, avail).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            assert!(!queue.is_ready());
+        }
+        queue.set_addrs(&mem, 0x10ff, 0x11ff, 0x12ff).unwrap();
+        assert!(queue.is_ready());
     }
 
     #[test]
