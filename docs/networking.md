@@ -114,11 +114,15 @@ MSS, retransmission and path MTU. The virtual link requires no TAP, namespace or
 
 UDP reassembly rejects overlapping fragments and expires incomplete datagrams after
 30 seconds. Responses larger than the link MTU are fragmented at the virtual endpoint.
-On a message-size error, Linux queries the destination route with a temporary
-connected socket for direct UDP. For SOCKS5 it queries the relay path and accounts
-for encapsulation and IP header size differences. Other platforms use a conservative
-fallback. The backend quotes the affected guest packet in synthesized ICMP errors
-for send failures. It discards shared receive errors with no identifiable destination.
+For direct UDP on Linux, the socket error queue identifies the affected destination
+and supplies path MTU feedback. Each mapping retains the last four outgoing packet
+quotes (up to 128 bytes each). Delayed ICMP errors use the latest quote for the
+reported destination. Errors without a matching quote are discarded. An unreachable
+peer does not close the mapping for other peers.
+
+For SOCKS5, Linux queries the connected relay path and accounts for encapsulation
+and IP header size differences. When MTU feedback is unavailable, including on
+macOS, the backend assumes a 1280-byte path after a message-size error.
 Remote ICMP echo and arbitrary IP protocols are outside the transport proxy.
 A SOCKS server can silently lose packets on its onward path.
 

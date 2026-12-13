@@ -1,5 +1,6 @@
 use crate::Job;
 use std::{
+    collections::VecDeque,
     io::{self, ErrorKind},
     net::SocketAddr,
     sync::Arc,
@@ -18,7 +19,7 @@ use vvv_net_core::{
     Datagram, Failure, Flow, Network,
     tcp::{State, Tcp},
 };
-use vvv_net_upstream::{Datagrams, Upstream};
+use vvv_net_upstream::{DatagramError, Datagrams, Upstream};
 
 const CONNECT: Duration = Duration::from_secs(15);
 const UDP_IDLE: Duration = Duration::from_secs(120);
@@ -60,6 +61,27 @@ impl TxPool {
                 .try_acquire_many_owned((units - 1) as u32)
                 .ok(),
         )
+    }
+}
+
+// Only guest sends contribute quotes. Never allocate state for a new sender.
+#[derive(Default)]
+struct Quotes(VecDeque<(SocketAddr, Vec<u8>)>);
+
+impl Quotes {
+    fn remember(&mut self, dest: SocketAddr, quote: Vec<u8>) {
+        if self.0.len() == 4 {
+            self.0.pop_front();
+        }
+        self.0.push_back((dest, quote));
+    }
+
+    fn find(&self, dest: SocketAddr) -> Option<&[u8]> {
+        self.0
+            .iter()
+            .rev()
+            .find(|(peer, _)| *peer == dest)
+            .map(|(_, quote)| quote.as_slice())
     }
 }
 
@@ -192,6 +214,53 @@ impl Relay {
             .await;
     }
 
+    fn delayed_error(&self, quotes: &Quotes, event: DatagramError) {
+        if let Some(quote) = quotes.find(event.dest) {
+            let reason = match event.mtu {
+                Some(mtu) => Failure::TooBig(mtu.clamp(68, self.net.mtu() as u32)),
+                None => failure(event.error),
+            };
+            let _ = self
+                .output
+                .try_send(self.net.error(self.flow.guest.ip(), quote, reason));
+        }
+    }
+
+    async fn send_udp(
+        &self,
+        socket: &Datagrams,
+        peer: SocketAddr,
+        packet: Datagram,
+        quotes: &mut Quotes,
+    ) -> bool {
+        // A pending ICMP error for a previous destination can interrupt
+        // sendto. Report it against its own quote, then retry at most once.
+        for _ in 0..2 {
+            let Err(e) = socket.send_to(&packet.data, peer).await else {
+                if self.net.is_gateway(self.flow.remote.ip()) || socket.reports_errors() {
+                    quotes.remember(peer, packet.quote);
+                }
+                return true;
+            };
+            let reason = match socket.take_error() {
+                Some(err) if !err.local => {
+                    self.delayed_error(quotes, err);
+                    continue;
+                }
+                Some(DatagramError { mtu: Some(mtu), .. }) => {
+                    Failure::TooBig(mtu.clamp(68, self.net.mtu() as u32))
+                }
+                _ if e.raw_os_error() == Some(libc::EMSGSIZE) => {
+                    Failure::TooBig(socket.guest_mtu(peer, self.net.mtu()))
+                }
+                _ => failure(e),
+            };
+            self.error(&packet.quote, reason).await;
+            break;
+        }
+        false
+    }
+
     pub async fn udp(mut self, upstream: Arc<Upstream>, dest: SocketAddr, first: Datagram) {
         let guest = self.flow.guest;
         let local = self.net.is_gateway(self.flow.remote.ip());
@@ -209,7 +278,7 @@ impl Relay {
         let mut next = Some((dest, first));
         let mut fragmentable = None;
         let mut deadline = Instant::now();
-        let mut local_quote = None;
+        let mut quotes = Quotes::default();
         loop {
             if let Some((peer, datagram)) = next.take() {
                 if fragmentable != Some(datagram.fragmentable) {
@@ -218,21 +287,8 @@ impl Relay {
                     }
                     fragmentable = Some(datagram.fragmentable);
                 }
-                match socket.send_to(&datagram.data, peer).await {
-                    Ok(()) => {
-                        deadline = Instant::now() + UDP_IDLE;
-                        if local {
-                            local_quote = Some(datagram.quote);
-                        }
-                    }
-                    Err(e) => {
-                        let reason = if e.raw_os_error() == Some(libc::EMSGSIZE) {
-                            Failure::TooBig(socket.guest_mtu(peer, self.net.mtu()))
-                        } else {
-                            failure(e)
-                        };
-                        self.error(&datagram.quote, reason).await;
-                    }
+                if self.send_udp(&socket, peer, datagram, &mut quotes).await {
+                    deadline = Instant::now() + UDP_IDLE;
                 }
             }
             // Inbound traffic must never extend the lifetime of a mapping.
@@ -242,7 +298,7 @@ impl Relay {
             tokio::select! {
                 input = self.input.recv() => {
                     let Some(Job::Udp(peer, datagram)) = input else { return };
-                    next = Some((peer, datagram));
+                    next = Some((if local { dest } else { peer }, datagram));
                 }
                 result = socket.recv_from(&mut buf) => {
                     match result {
@@ -259,12 +315,21 @@ impl Relay {
                             }
                         }
                         Err(e) => {
-                            // A shared receive error cannot be attributed to the last sender.
-                            if let Some(quote) = local_quote {
-                                self.error(&quote, failure(e)).await;
+                            if let Some(event) = socket.take_error() {
+                                self.delayed_error(&quotes, event);
+                                continue;
+                            }
+                            if local && let Some(quote) = quotes.find(dest) {
+                                self.error(quote, failure(e)).await;
                             }
                             return;
                         }
+                    }
+                }
+                result = socket.recv_error(), if socket.reports_errors() => {
+                    match result {
+                        Ok(event) => self.delayed_error(&quotes, event),
+                        Err(_) => return,
                     }
                 }
                 _ = tokio::time::sleep_until(deadline) => return,
@@ -312,6 +377,19 @@ fn failure(e: io::Error) -> Failure {
 mod tests {
     use super::*;
     use vvv_net_core::tcp::WINDOW;
+
+    #[test]
+    fn udp_error_quotes_are_bounded_and_destination_specific() {
+        let addr = |port| SocketAddr::from(([192, 0, 2, 1], port));
+        let mut quotes = Quotes::default();
+        for i in 1..=5 {
+            quotes.remember(addr(i), vec![i as u8]);
+        }
+        assert_eq!(quotes.find(addr(1)), None);
+        assert_eq!(quotes.find(addr(3)), Some(&[3][..]));
+        quotes.remember(addr(3), vec![6]);
+        assert_eq!(quotes.find(addr(3)), Some(&[6][..]));
+    }
 
     #[tokio::test]
     async fn only_guest_sends_refresh_the_udp_deadline() {

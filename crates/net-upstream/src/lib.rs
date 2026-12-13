@@ -1,4 +1,7 @@
 //! Host-side transports. UDP mappings preserve numeric peer addresses in both directions.
+#[cfg(target_os = "linux")]
+mod errqueue;
+
 use std::{
     io::{self, Error, ErrorKind},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
@@ -112,7 +115,12 @@ impl Upstream {
     /// Allocate one UDP mapping for a guest endpoint, independent of its peers.
     pub async fn associate(&self, guest: SocketAddr) -> io::Result<Datagrams> {
         let (socket, path) = match self {
-            Self::Direct => (UdpSocket::bind(wildcard(guest)).await?, Path::Direct),
+            Self::Direct => {
+                let socket = UdpSocket::bind(wildcard(guest)).await?;
+                #[cfg(target_os = "linux")]
+                errqueue::enable(&socket, guest.is_ipv4())?;
+                (socket, Path::Direct)
+            }
             Self::Socks5 { server, auth } => {
                 let (tcp, addr) = request(*server, auth.as_ref(), 3, wildcard(*server)).await?;
                 let relay = addr.ok_or(ErrorKind::Unsupported)?;
@@ -130,6 +138,15 @@ enum Path {
     Direct,
     Loopback,
     Socks5(TcpStream),
+}
+
+/// An error for a particular destination on a shared direct UDP socket.
+#[derive(Debug)]
+pub struct DatagramError {
+    pub dest: SocketAddr,
+    pub error: Error,
+    pub local: bool,
+    pub mtu: Option<u32>,
 }
 
 pub struct Datagrams {
@@ -155,6 +172,32 @@ fn decode(packet: &[u8]) -> Option<(SocketAddr, &[u8])> {
 }
 
 impl Datagrams {
+    /// Whether this mapping has a separate destination-specific error queue.
+    pub fn reports_errors(&self) -> bool {
+        cfg!(target_os = "linux") && matches!(self.path, Path::Direct)
+    }
+
+    /// A normal send or receive can surface an error for an earlier packet.
+    pub fn take_error(&self) -> Option<DatagramError> {
+        #[cfg(target_os = "linux")]
+        if matches!(self.path, Path::Direct) {
+            return errqueue::read(&self.socket).ok();
+        }
+        None
+    }
+
+    /// Receive asynchronous ICMP feedback where the OS identifies the peer.
+    pub async fn recv_error(&self) -> io::Result<DatagramError> {
+        #[cfg(target_os = "linux")]
+        if matches!(self.path, Path::Direct) {
+            return self
+                .socket
+                .async_io(tokio::io::Interest::ERROR, || errqueue::read(&self.socket))
+                .await;
+        }
+        std::future::pending().await
+    }
+
     /// The gateway exception is pinned to a single service on the host.
     pub async fn loopback(dest: SocketAddr) -> io::Result<Self> {
         if !dest.ip().is_loopback() {
@@ -179,29 +222,24 @@ impl Datagrams {
         } else {
             0
         };
-        let path = self.path_mtu(dest, outer_v4).unwrap_or(1280);
+        let path = self.path_mtu(outer_v4).unwrap_or(1280);
         let available = path.saturating_sub(outer + overhead) + inner;
         available.clamp(if v4 { 68 } else { 1280 }, link_mtu) as u32
     }
 
     #[cfg(target_os = "linux")]
-    fn path_mtu(&self, dest: SocketAddr, v4: bool) -> Option<usize> {
+    fn path_mtu(&self, v4: bool) -> Option<usize> {
         use std::os::fd::AsRawFd;
         let (level, option) = if v4 {
             (libc::IPPROTO_IP, libc::IP_MTU)
         } else {
             (libc::IPPROTO_IPV6, libc::IPV6_MTU)
         };
-        // IP_MTU needs a connected socket. On EMSGSIZE query the route
-        // separately, without changing the shared socket or emitting traffic.
-        let probe;
-        let fd = if matches!(self.path, Path::Direct) {
-            probe = std::net::UdpSocket::bind(wildcard(dest)).ok()?;
-            probe.connect(dest).ok()?;
-            probe.as_raw_fd()
-        } else {
-            self.socket.as_raw_fd()
-        };
+        // Direct UDP gets per-destination MTUs through the error queue.
+        if matches!(self.path, Path::Direct) {
+            return None;
+        }
+        let fd = self.socket.as_raw_fd();
         let mut mtu: libc::c_int = 0;
         let mut size = size_of_val(&mtu) as libc::socklen_t;
         // SAFETY: the connected socket remains live and both output pointers
@@ -211,7 +249,7 @@ impl Datagrams {
     }
 
     #[cfg(not(target_os = "linux"))]
-    fn path_mtu(&self, _: SocketAddr, _: bool) -> Option<usize> {
+    fn path_mtu(&self, _: bool) -> Option<usize> {
         None
     }
 
@@ -391,6 +429,33 @@ mod tests {
             packet[1] = 1;
             packet[3] = 1;
             assert_eq!(decode(&packet), None);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn delayed_errors_identify_the_destination_and_leave_the_mapping_usable() {
+        use tokio::time::{Duration, timeout};
+        for local in ["127.0.0.1:0", "[::1]:0"] {
+            let udp = Upstream::Direct
+                .associate(local.parse().unwrap())
+                .await
+                .unwrap();
+            let server = UdpSocket::bind(local).await.unwrap();
+            let live = server.local_addr().unwrap();
+            let closed = UdpSocket::bind(local).await.unwrap().local_addr().unwrap();
+            udp.send_to(b"test", closed).await.unwrap();
+            let err = timeout(Duration::from_secs(2), udp.recv_error())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(err.dest, closed);
+            assert!(!err.local);
+            assert_eq!(err.error.kind(), ErrorKind::ConnectionRefused);
+            udp.send_to(b"ok", live).await.unwrap();
+            let mut buf = [0; 2];
+            server.recv_from(&mut buf).await.unwrap();
+            assert_eq!(&buf, b"ok");
         }
     }
 
