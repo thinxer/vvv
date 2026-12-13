@@ -5,6 +5,7 @@ The top-level MIT license covers original vvv contributions. Keep existing copyr
 | Component | Where to find its terms |
 | --- | --- |
 | WayShare | See the [in-tree source and provenance](../crates/apple-screen-sharing/README.md), [Apache-2.0 license](../crates/apple-screen-sharing/LICENSE), and [upstream third-party notices](../crates/apple-screen-sharing/THIRD-PARTY-LICENSES). |
+| smoltcp | See the [source revision](https://github.com/thinxer/smoltcp/commit/538ee4b8de3c6075ebe957e16c71702d5740789d) and [0BSD license](https://github.com/thinxer/smoltcp/blob/538ee4b8de3c6075ebe957e16c71702d5740789d/LICENSE-0BSD.txt). |
 | IronRDP | The pinned upstream repository carries `LICENSE-MIT` and `LICENSE-APACHE`. Check individual crates and their dependencies when distributing binaries. |
 | crosvm and virglrenderer | Their source distributions contain `LICENSE` and `COPYING` respectively. `virglrenderer` is optional (used only for the `VVV_VENUS_BACKEND=virgl` fallback and Venus CTS comparison; its pinned revision is recorded in `vendor/venus-protocol/UPSTREAM`). |
 | NVIDIA NVENC header | The copyright and permission notice is embedded in `vendor/nvenc/nvEncodeAPI.h`. NVIDIA supplies the host driver separately. |

@@ -288,12 +288,22 @@ impl Gateway {
         self.fragments.expire(now);
     }
     pub fn receive(&mut self, now: Duration, frame: &[u8]) -> Option<Action> {
-        let data = frame.get(14..)?;
-        if frame[6..12] != self.net.guest_mac || data.len() > self.net.mtu {
+        if frame.len() > 14 + self.net.mtu {
             return None;
         }
+        self.receive_from_device(now, frame)
+    }
+
+    /// Like receive, but also accepts TCP superpackets validated by the device.
+    pub fn receive_from_device(&mut self, now: Duration, frame: &[u8]) -> Option<Action> {
+        let data = frame.get(14..)?;
         let kind = word(&frame[12..]);
-        if kind == 0x806 {
+        // Only IPv6 excludes the fixed header from its 16-bit length.
+        let max_ip = u16::MAX as usize + if kind == 0x86dd { 40 } else { 0 };
+        if frame[6..12] != self.net.guest_mac || data.len() > max_ip {
+            return None;
+        }
+        if kind == 0x806 && data.len() <= self.net.mtu {
             let mut arp = data.get(..28)?.to_vec();
             if arp[..8] != [0, 1, 8, 0, 6, 4, 0, 1] || arp[24..] != ROUTER.octets() {
                 return None;
@@ -305,6 +315,9 @@ impl Gateway {
             return Some(Action::Reply(ethernet(self.net.guest_mac, kind, &arp)));
         }
         let p = Ip::parse(data)?;
+        if data.len() > self.net.mtu && p.proto != 6 {
+            return None;
+        }
         if kind != if p.src.is_ipv4() { 0x800 } else { 0x86dd } {
             return None;
         }

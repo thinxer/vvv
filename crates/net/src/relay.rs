@@ -17,14 +17,14 @@ use tokio::{
 };
 use vvv_net_core::{
     Datagram, Failure, Flow, Network,
-    tcp::{State, Tcp},
+    tcp::{Packet, State, Tcp},
 };
 use vvv_net_upstream::{DatagramError, Datagrams, Upstream};
 
 const CONNECT: Duration = Duration::from_secs(15);
 const UDP_IDLE: Duration = Duration::from_secs(120);
 const FORWARD_IDLE: Duration = Duration::from_secs(60);
-pub type Frames = Sender<Vec<u8>>;
+pub type Frames = Sender<Packet>;
 
 // Each flow slot already accounts for the receive ring and MIN_TX. Only
 // additional transmit space competes for this shared pool, in 64 KiB units.
@@ -103,7 +103,7 @@ pub enum Open {
 }
 
 impl Relay {
-    pub async fn tcp(mut self, open: Open, pool: TxPool) {
+    pub async fn tcp(mut self, open: Open, pool: TxPool, tso: bool) {
         let (mut stream, mut packet) = match open {
             Open::Forward(s) => (s, None),
             Open::Connect {
@@ -116,7 +116,7 @@ impl Relay {
                 drop(permit);
                 let Ok(Ok(stream)) = result else {
                     if let Some(rst) = self.net.reset(self.flow, &syn) {
-                        let _ = self.output.send(rst).await;
+                        let _ = self.output.send((rst, None)).await;
                     }
                     return;
                 };
@@ -124,12 +124,13 @@ impl Relay {
             }
         };
         let allocation = pool.reserve();
-        let Some(mut tcp) = Tcp::with_tx_capacity(
+        let Some(mut tcp) = Tcp::with_offload(
             self.flow.remote,
             packet.is_none().then_some(self.flow.guest),
             self.net.mtu(),
             crate::nonce(),
             allocation.capacity(),
+            tso,
         ) else {
             return;
         };
@@ -148,15 +149,15 @@ impl Relay {
                     if !frames.is_empty() || tcp.socket().state() != State::Established {
                         break;
                     }
-                    let Ok(Job::Tcp(ip)) = self.input.try_recv() else {
+                    let Ok(Job::Tcp(ip, _permit)) = self.input.try_recv() else {
                         break;
                     };
                     tcp.ingest(now, &ip, &mut frames);
                 }
             }
             let delay = tcp.poll(now, None, &mut frames);
-            for ip in frames.drain(..) {
-                if self.output.send(self.net.frame(&ip)).await.is_err() {
+            for (ip, mss) in frames.drain(..) {
+                if self.output.send((self.net.frame(&ip), mss)).await.is_err() {
                     return;
                 }
             }
@@ -175,7 +176,7 @@ impl Relay {
             let can_write = s.can_recv();
             let io_result = tokio::select! {
                 input = self.input.recv() => {
-                    let Some(Job::Tcp(data)) = input else { return };
+                    let Some(Job::Tcp(data, _permit)) = input else { return };
                     packet = Some(data);
                     continue;
                 }
@@ -210,7 +211,7 @@ impl Relay {
     async fn error(&self, quote: &[u8], failure: Failure) {
         let _ = self
             .output
-            .send(self.net.error(self.flow.guest.ip(), quote, failure))
+            .send((self.net.error(self.flow.guest.ip(), quote, failure), None))
             .await;
     }
 
@@ -222,7 +223,7 @@ impl Relay {
             };
             let _ = self
                 .output
-                .try_send(self.net.error(self.flow.guest.ip(), quote, reason));
+                .try_send((self.net.error(self.flow.guest.ip(), quote, reason), None));
         }
     }
 
@@ -343,7 +344,7 @@ impl Relay {
             ..self.flow
         };
         for frame in self.net.datagram(flow, data, crate::nonce() as u32) {
-            if self.output.send(frame).await.is_err() {
+            if self.output.send((frame, None)).await.is_err() {
                 return;
             }
         }
@@ -441,7 +442,7 @@ mod tests {
         skip(90).await;
         server.send_to(b"reply", peer).await.unwrap();
         assert_eq!(
-            &timeout(WAIT, rx.recv()).await.unwrap().unwrap()[42..],
+            &timeout(WAIT, rx.recv()).await.unwrap().unwrap().0[42..],
             b"reply"
         );
         skip(31).await;
@@ -474,12 +475,12 @@ mod tests {
             output,
         };
         let pool = TxPool::new();
-        let task = tokio::spawn(relay.tcp(Open::Forward(stream), pool.clone()));
+        let task = tokio::spawn(relay.tcp(Open::Forward(stream), pool.clone(), false));
         let mut guest = Tcp::new(flow.guest, None, 1500, 1).unwrap();
         timeout(Duration::from_secs(3), async {
             let mut sent = false;
             let mut resets = 0;
-            while let Some(frame) = rx.recv().await {
+            while let Some((frame, _)) = rx.recv().await {
                 if frame[47] & 4 != 0 {
                     resets += 1;
                     continue;
@@ -491,8 +492,8 @@ mod tests {
                     guest.poll(Duration::ZERO, None, &mut packets);
                     sent = true;
                 }
-                for ip in packets {
-                    tx.send(Job::Tcp(ip)).await.unwrap();
+                for (ip, _) in packets {
+                    tx.send(Job::Tcp(ip, None)).await.unwrap();
                 }
             }
             task.await.unwrap();

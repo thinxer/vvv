@@ -101,7 +101,7 @@ addresses inside that prefix. The virtual link MTU defaults to 1500 and accepts
 The backend binds all published ports before creating the device socket. The
 dispatcher keys TCP flows by both endpoints. An outbound SYN starts an
 upstream connection attempt with a 15-second timeout. On success the relay feeds
-the SYN into an independent stock smoltcp endpoint. Rejected connections receive
+the SYN into an independent smoltcp endpoint. Rejected connections receive
 a reset without allocating TCP rings. Port forwards use active opens towards the
 guest. A handshake, transfer or shutdown that stalls for 120 seconds times out.
 An established connection with empty queues can remain idle indefinitely.
@@ -131,7 +131,7 @@ TCP opens, 256 listeners per protocol, and 64 incomplete UDP datagrams. Each TCP
 endpoint has a 128 KiB receive ring and at least 64 KiB for sending to the guest.
 Successful outbound connections and inbound forwards share an additional 32 MiB.
 As that pool fills, new sockets step down from 1 MiB of send space to 512, 256,
-128 and finally 64 KiB. Stock smoltcp fixes the size at creation. An idle socket
+128 and finally 64 KiB. smoltcp fixes the size at creation. An idle socket
 keeps its share until the endpoint is dropped. With the default flow limit the
 TCP rings together use at most 128 MiB. Changing the limit changes that bound to
 192 KiB per flow plus at most 32 MiB, excluding queues and kernel buffers.
@@ -142,9 +142,37 @@ drop packets. TCP retransmits, while UDP remains best effort. Explicit UDP forwa
 expire after 60 seconds idle. An outbound UDP mapping counts once regardless of
 peer count. Host file descriptor limits also apply.
 
-Linux uses `vhost-core` with one split RX/TX queue pair, batched notifications and
-negotiated checksum handling. Segmentation offload, mergeable buffers and multiple
-queue pairs remain future performance work. The portable executable also supports
+Linux uses `vhost-core` with one split RX/TX queue pair and batched notifications.
+With checksum offload and `HOST_TSO4` or `HOST_TSO6` negotiated, a guest can upload
+many TCP segments as one logical packet. The device checks the IP family, TCP
+headers, checksum offsets and segment size against the link MTU, then completes
+the partial checksum. The guest-facing smoltcp endpoint consumes the data directly.
+The host TCP connection uses its own segmentation. The guest MTU is unchanged.
+
+For TCP downloads the backend requires `GUEST_CSUM` and the offload feature
+for the connection's IP family (`GUEST_TSO4` or `GUEST_TSO6`). It delivers up to
+16 KiB per IP packet, with the segment size derived from the guest MSS and link
+MTU. The guest receives a partial TCP checksum and segmentation metadata. Each
+packet fits into one receive buffer chain, which may span several writable
+descriptors. Mergeable RX buffers remain disabled. Connections without the
+required features use ordinary MTU-sized packets.
+
+`vvv-net-core` pins [smoltcp 0.14.0 with the IPv6 transmit fix](https://github.com/thinxer/smoltcp/commit/538ee4b8de3c6075ebe957e16c71702d5740789d).
+The fix lets packets carrying segmentation metadata exceed the MTU and
+passes the segment size to the device. Cargo fetches the pinned Git revision
+on first use. Run `cargo fetch --locked` before building offline.
+
+When a published release includes both changes, switch `crates/net-core/Cargo.toml`
+back to the registry, update `Cargo.lock` and rerun the dual-stack TCP tests and
+the KVM smoke test below.
+
+The guest-to-backend frame channel can hold 256 frames of up to 65,589 bytes each
+(14 bytes of Ethernet, 40 bytes of IPv6 and up to 65,535 bytes of payload).
+Oversized TCP packets waiting in flow mailboxes share a separate 8 MiB budget.
+The reverse channel holds up to 256 frames. Each offloaded TCP connection can
+produce up to eight 16 KiB IP packets per output batch.
+
+The portable executable accepts ordinary MTU-sized frames. Use
 `--socket LOCAL --peer REMOTE --id 17` for a connected Unix datagram adapter. Bind
 REMOTE first and exchange one Ethernet frame per datagram. Use the guest MAC printed
 by the backend. The portable path builds for macOS. A native Virtualization.framework

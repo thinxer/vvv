@@ -5,4 +5,5 @@ edition = "2024"
 license = "MIT"
 
 [dependencies]
-smoltcp = { version = "0.14", default-features = false, features = ["std", "medium-ip", "medium-ethernet", "proto-ipv4", "proto-ipv6", "socket-tcp", "proto-dhcpv4"] }
+# smoltcp 0.14.0 plus IPv6 segmentation offload in the transmit path.
+smoltcp = { git = "https://github.com/thinxer/smoltcp", rev = "538ee4b8de3c6075ebe957e16c71702d5740789d", default-features = false, features = ["std", "medium-ip", "medium-ethernet", "proto-ipv4", "proto-ipv6", "socket-tcp", "segmentation-offload", "proto-dhcpv4"] }

@@ -23,13 +23,13 @@ fn main() {
             }
             tx.poll(now, None, &mut data);
             packets += data.len();
-            for packet in data.drain(..) {
+            for (packet, _) in data.drain(..) {
                 rx.poll(now, Some(&packet), &mut acks);
                 while rx.socket().can_recv() {
                     bytes += rx.socket().recv(|b| (b.len(), b.len())).unwrap();
                 }
             }
-            for ack in acks.drain(..) {
+            for (ack, _) in acks.drain(..) {
                 tx.poll(now, Some(&ack), &mut data);
             }
         }

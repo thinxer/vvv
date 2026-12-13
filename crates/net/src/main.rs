@@ -11,7 +11,7 @@ use std::{
     hash::BuildHasher,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, atomic::AtomicU64},
     time::Duration,
 };
 use tokio::{
@@ -62,7 +62,7 @@ fn nonce() -> u64 {
 }
 
 enum Job {
-    Tcp(Vec<u8>),
+    Tcp(Vec<u8>, Option<tokio::sync::OwnedSemaphorePermit>),
     Udp(SocketAddr, Datagram),
     Inbound(Vec<u8>),
 }
@@ -79,10 +79,13 @@ struct Runtime {
     upstream: Arc<Upstream>,
     loopback: bool,
     frames: relay::Frames,
+    #[cfg(target_os = "linux")]
+    guest_features: Arc<AtomicU64>,
     tasks: JoinSet<(Key, Option<Peer>)>,
     flows: HashMap<Key, mpsc::Sender<Job>>,
     forwarded: HashMap<Peer, Key>,
     pending: Arc<Semaphore>,
+    large_tcp: Arc<Semaphore>,
     tx_pool: TxPool,
     next_port: u16,
     max_flows: usize,
@@ -156,13 +159,23 @@ impl Runtime {
 
     fn tcp(&mut self, flow: Flow, open: Open) {
         let pool = self.tx_pool.clone();
-        self.spawn(Key::Tcp(flow), flow, None, |relay| relay.tcp(open, pool));
+        #[cfg(target_os = "linux")]
+        let tso = vhost_net::guest_tso(
+            self.guest_features
+                .load(std::sync::atomic::Ordering::Relaxed),
+            flow.remote.is_ipv6(),
+        );
+        #[cfg(not(target_os = "linux"))]
+        let tso = false;
+        self.spawn(Key::Tcp(flow), flow, None, |relay| {
+            relay.tcp(open, pool, tso)
+        });
     }
 
     fn guest(&mut self, action: Action) {
         match action {
             Action::Reply(frame) => {
-                let _ = self.frames.try_send(frame);
+                let _ = self.frames.try_send((frame, None));
             }
             Action::Tcp {
                 flow,
@@ -172,7 +185,20 @@ impl Runtime {
             } => {
                 let key = Key::Tcp(flow);
                 if let Some(sender) = self.flows.get(&key) {
-                    let _ = sender.try_send(Job::Tcp(ip));
+                    // The mailbox count alone would allow 8 MiB per stalled flow.
+                    let permit = if ip.len() > self.net.mtu() {
+                        let Ok(permit) = self
+                            .large_tcp
+                            .clone()
+                            .try_acquire_many_owned(ip.len() as u32)
+                        else {
+                            return;
+                        };
+                        Some(permit)
+                    } else {
+                        None
+                    };
+                    let _ = sender.try_send(Job::Tcp(ip, permit));
                     return;
                 }
                 if reset {
@@ -191,7 +217,7 @@ impl Runtime {
                         );
                     }
                 } else if let Some(rst) = self.net.reset(flow, &ip) {
-                    let _ = self.frames.try_send(rst);
+                    let _ = self.frames.try_send((rst, None));
                 }
             }
             Action::Udp { flow, datagram } => {
@@ -212,7 +238,7 @@ impl Runtime {
                     let error =
                         self.net
                             .error(flow.guest.ip(), &datagram.quote, Failure::Prohibited);
-                    let _ = self.frames.try_send(error);
+                    let _ = self.frames.try_send((error, None));
                 }
             }
         }
@@ -275,7 +301,7 @@ impl Runtime {
                     let batch = std::iter::once(frame)
                         .chain(std::iter::from_fn(|| frames.try_recv().ok()).take(63));
                     for frame in batch {
-                        if let Some(action) = gw.receive(now, &frame) {
+                        if let Some(action) = gw.receive_from_device(now, &frame) {
                             self.guest(action);
                         }
                     }
@@ -290,7 +316,7 @@ impl Runtime {
                 }
                 Some(done) = listeners.join_next() => done??,
                 _ = ra.tick() => {
-                    let _ = self.frames.try_send(self.net.advertisement());
+                    let _ = self.frames.try_send((self.net.advertisement(), None));
                 }
                 _ = expiry.tick() => gw.expire(start.elapsed()),
             }
@@ -301,8 +327,9 @@ impl Runtime {
 async fn device(
     args: &Args,
     net: Network,
-    tx: relay::Frames,
-    mut rx: mpsc::Receiver<Vec<u8>>,
+    tx: mpsc::Sender<Vec<u8>>,
+    mut rx: mpsc::Receiver<vvv_net_core::tcp::Packet>,
+    guest_features: Arc<AtomicU64>,
 ) -> Result<()> {
     if let Some(peer) = &args.peer {
         let socket = tokio::net::UnixDatagram::bind(&args.socket)?;
@@ -310,8 +337,11 @@ async fn device(
         let mut buf = [0; 2048];
         loop {
             tokio::select! {
-                n = socket.recv(&mut buf) => tx.send(buf[..n?].to_vec()).await?,
-                Some(frame) = rx.recv() => { socket.send(&frame).await?; }
+                n = socket.recv(&mut buf) => {
+                    let n = n?;
+                    if n <= net.mtu() + 14 { tx.send(buf[..n].to_vec()).await?; }
+                }
+                Some((frame, _)) = rx.recv() => { socket.send(&frame).await?; }
             }
         }
     }
@@ -321,13 +351,13 @@ async fn device(
             mac: net.guest_mac,
             mtu: net.mtu() as u16,
         }
-        .run(&args.socket, tx, rx)
+        .run(&args.socket, tx, rx, guest_features)
         .await?;
         Ok(())
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = net;
+        let _ = guest_features;
         anyhow::bail!("--peer required without Linux vhost-user")
     }
 }
@@ -381,7 +411,10 @@ async fn main() -> Result<()> {
     let listeners = forward::bind(&args.tcp_ports, &args.udp_ports, events).await?;
     let (tx, frames) = mpsc::channel(256);
     let (out, rx) = mpsc::channel(256);
+    let guest_features = Arc::new(AtomicU64::new(0));
     let runtime = Runtime {
+        #[cfg(target_os = "linux")]
+        guest_features: guest_features.clone(),
         net,
         upstream: Arc::new(upstream),
         loopback: args.host_loopback,
@@ -390,12 +423,13 @@ async fn main() -> Result<()> {
         flows: HashMap::new(),
         forwarded: HashMap::new(),
         pending: Arc::new(Semaphore::new(128)),
+        large_tcp: Arc::new(Semaphore::new(8 * 1024 * 1024)),
         tx_pool: TxPool::new(),
         next_port: 32767,
         max_flows: args.max_flows as usize,
     };
     tokio::select! {
         result = runtime.run(frames, incoming, listeners) => result,
-        result = device(&args, net, tx, rx) => result,
+        result = device(&args, net, tx, rx, guest_features) => result,
     }
 }

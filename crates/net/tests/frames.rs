@@ -105,7 +105,7 @@ fn host_loopback_requires_opt_in() {
     let mut client = Tcp::new((GUEST, 1234).into(), Some(dest), 1500, 123).unwrap();
     let mut syn = vec![];
     client.poll(Duration::ZERO, None, &mut syn);
-    b.send(b.net.frame(&syn[0]));
+    b.send(b.net.frame(&syn[0].0));
     let reply = b.recv();
     assert_ne!(reply[47] & 4, 0, "expected TCP reset");
 }
@@ -189,7 +189,7 @@ fn guest_ipv6_dns_over_ipv4_socks5() {
     let mut tcp = Tcp::new((guest, 5454).into(), Some((remote, 53).into()), 1500, 1).unwrap();
     let mut frames = vec![];
     tcp.poll(Duration::ZERO, None, &mut frames);
-    b.send(b.net.frame(&frames.remove(0)));
+    b.send(b.net.frame(&frames.remove(0).0));
     let start = std::time::Instant::now();
     let mut stream = accept(&server);
     let mut hello = [0; 3];
@@ -207,7 +207,7 @@ fn guest_ipv6_dns_over_ipv4_socks5() {
     let data = b"\0\x03abc";
     tcp.socket().send_slice(data).unwrap();
     tcp.poll(start.elapsed(), None, &mut frames);
-    for ip in frames {
+    for (ip, _) in frames {
         b.send(b.net.frame(&ip));
     }
     let mut got = [0; 5];
