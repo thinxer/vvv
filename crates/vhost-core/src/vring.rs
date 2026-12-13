@@ -9,41 +9,14 @@ use std::sync::atomic::{AtomicU16, Ordering, fence};
 
 enum MappedBacking {
     Mmap { ptr: *mut u8, len: usize },
-    Heap { ptr: *mut u8, len: usize, cap: usize },
-}
-
-impl MappedBacking {
-    unsafe fn from_mmap(ptr: *mut u8, len: usize) -> Self {
-        Self::Mmap { ptr, len }
-    }
-
-    fn from_vec(mut buf: Vec<u8>) -> Self {
-        let ptr = buf.as_mut_ptr();
-        let len = buf.len();
-        let cap = buf.capacity();
-        std::mem::forget(buf);
-        Self::Heap { ptr, len, cap }
-    }
-
-    #[inline]
-    fn as_mut_ptr(&self) -> *mut u8 {
-        match *self {
-            Self::Mmap { ptr, .. } | Self::Heap { ptr, .. } => ptr,
-        }
-    }
+    Heap { _bytes: Vec<u8> },
 }
 
 impl Drop for MappedBacking {
     fn drop(&mut self) {
-        match *self {
-            Self::Mmap { ptr, len } => {
-                if !ptr.is_null() && len > 0 {
-                    unsafe { libc::munmap(ptr.cast(), len) };
-                }
-            }
-            Self::Heap { ptr, len, cap } => {
-                unsafe { drop(Vec::from_raw_parts(ptr, len, cap)) };
-            }
+        if let Self::Mmap { ptr, len } = self {
+            // SAFETY: This variant owns the successful mmap and its full length.
+            unsafe { libc::munmap(ptr.cast(), *len) };
         }
     }
 }
@@ -133,8 +106,9 @@ impl GuestMemory {
             if ptr.is_null() {
                 return Err(io::Error::other("mmap returned null pointer"));
             }
-            let backing = unsafe { MappedBacking::from_mmap(ptr.cast::<u8>(), map_len) };
-            let region_ptr = unsafe { backing.as_mut_ptr().add(delta as usize) };
+            let ptr = ptr.cast::<u8>();
+            let backing = MappedBacking::Mmap { ptr, len: map_len };
+            let region_ptr = ptr.wrapping_add(delta as usize);
             regions.push(MemoryRegion {
                 guest_phys_addr: gpa,
                 memory_size: size,
@@ -158,8 +132,9 @@ impl GuestMemory {
                     "zero-sized guest memory region",
                 ));
             }
-            let backing = MappedBacking::from_vec(vec![0u8; size]);
-            let region_ptr = backing.as_mut_ptr();
+            let mut bytes = vec![0u8; size];
+            let region_ptr = bytes.as_mut_ptr();
+            let backing = MappedBacking::Heap { _bytes: bytes };
             regions.push(MemoryRegion {
                 guest_phys_addr: gpa,
                 memory_size: size as u64,
