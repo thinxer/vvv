@@ -29,6 +29,20 @@ pub fn as_pod_bytes<T: Pod>(val: &T) -> &[u8] {
     unsafe { std::slice::from_raw_parts((val as *const T).cast::<u8>(), size_of_val(val)) }
 }
 
+/// Fill an initialized wire value without allocating a temporary buffer.
+pub(crate) fn fill_pod<T: Pod>(
+    fill: impl FnOnce(&mut [u8]) -> std::io::Result<()>,
+) -> std::io::Result<T> {
+    // SAFETY: Pod permits zero and every subsequent byte pattern, has no
+    // padding, and the slice exclusively borrows the initialized value.
+    let mut value: T = unsafe { std::mem::zeroed() };
+    let bytes = unsafe {
+        std::slice::from_raw_parts_mut(ptr::from_mut(&mut value).cast::<u8>(), size_of::<T>())
+    };
+    fill(bytes)?;
+    Ok(value)
+}
+
 /// Copy bytes starting at `offset` from a `Pod` config struct into `dst`, zero-filling past the end.
 pub fn read_pod_slice<T: Pod>(val: &T, offset: u32, dst: &mut [u8]) {
     let bytes = as_pod_bytes(val);

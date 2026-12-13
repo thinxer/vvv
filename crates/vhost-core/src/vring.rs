@@ -4,45 +4,19 @@ use libc::{MAP_FAILED, MAP_SHARED, PROT_READ, PROT_WRITE};
 use std::io;
 use std::os::fd::{BorrowedFd, OwnedFd};
 use std::ptr;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU16, Ordering, fence};
 
 enum MappedBacking {
     Mmap { ptr: *mut u8, len: usize },
-    Heap { ptr: *mut u8, len: usize, cap: usize },
-}
-
-impl MappedBacking {
-    unsafe fn from_mmap(ptr: *mut u8, len: usize) -> Self {
-        Self::Mmap { ptr, len }
-    }
-
-    fn from_vec(mut buf: Vec<u8>) -> Self {
-        let ptr = buf.as_mut_ptr();
-        let len = buf.len();
-        let cap = buf.capacity();
-        std::mem::forget(buf);
-        Self::Heap { ptr, len, cap }
-    }
-
-    #[inline]
-    fn as_mut_ptr(&self) -> *mut u8 {
-        match *self {
-            Self::Mmap { ptr, .. } | Self::Heap { ptr, .. } => ptr,
-        }
-    }
+    Heap { _bytes: Vec<u8> },
 }
 
 impl Drop for MappedBacking {
     fn drop(&mut self) {
-        match *self {
-            Self::Mmap { ptr, len } => {
-                if !ptr.is_null() && len > 0 {
-                    unsafe { libc::munmap(ptr.cast(), len) };
-                }
-            }
-            Self::Heap { ptr, len, cap } => {
-                unsafe { drop(Vec::from_raw_parts(ptr, len, cap)) };
-            }
+        if let Self::Mmap { ptr, len } = self {
+            // SAFETY: This variant owns the successful mmap and its full length.
+            unsafe { libc::munmap(ptr.cast(), *len) };
         }
     }
 }
@@ -82,6 +56,8 @@ unsafe impl Send for MemoryRegion {}
 
 #[derive(Default)]
 pub struct GuestMemory {
+    // Each table has a unique identity, even if a later mmap reuses its addresses.
+    identity: Arc<()>,
     regions: Vec<MemoryRegion>,
 }
 
@@ -130,8 +106,9 @@ impl GuestMemory {
             if ptr.is_null() {
                 return Err(io::Error::other("mmap returned null pointer"));
             }
-            let backing = unsafe { MappedBacking::from_mmap(ptr.cast::<u8>(), map_len) };
-            let region_ptr = unsafe { backing.as_mut_ptr().add(delta as usize) };
+            let ptr = ptr.cast::<u8>();
+            let backing = MappedBacking::Mmap { ptr, len: map_len };
+            let region_ptr = ptr.wrapping_add(delta as usize);
             regions.push(MemoryRegion {
                 guest_phys_addr: gpa,
                 memory_size: size,
@@ -140,7 +117,10 @@ impl GuestMemory {
                 region_ptr,
             });
         }
-        Ok(Self { regions })
+        Ok(Self {
+            identity: Arc::new(()),
+            regions,
+        })
     }
 
     pub fn from_in_memory_regions(specs: &[(u64, usize, u64)]) -> io::Result<Self> {
@@ -152,8 +132,9 @@ impl GuestMemory {
                     "zero-sized guest memory region",
                 ));
             }
-            let backing = MappedBacking::from_vec(vec![0u8; size]);
-            let region_ptr = backing.as_mut_ptr();
+            let mut bytes = vec![0u8; size];
+            let region_ptr = bytes.as_mut_ptr();
+            let backing = MappedBacking::Heap { _bytes: bytes };
             regions.push(MemoryRegion {
                 guest_phys_addr: gpa,
                 memory_size: size as u64,
@@ -162,7 +143,10 @@ impl GuestMemory {
                 region_ptr,
             });
         }
-        Ok(Self { regions })
+        Ok(Self {
+            identity: Arc::new(()),
+            regions,
+        })
     }
 
     pub fn is_empty(&self) -> bool {
@@ -225,14 +209,24 @@ impl GuestMemory {
     }
 }
 
+struct ResolvedRing {
+    memory: Arc<()>,
+    desc: *mut u8,
+    avail: *mut u8,
+    used: *mut u8,
+}
+
+// SAFETY: Dereferencing requires a borrow of the original, non-Sync GuestMemory.
+// Moving these cached addresses alone grants no access to the mapping.
+unsafe impl Send for ResolvedRing {}
+
+#[derive(Default)]
 pub struct SplitVring {
-    pub size: u16,
+    size: u16,
     pub desc_addr: u64,
     pub avail_addr: u64,
     pub used_addr: u64,
-    desc_ptr: Option<*mut u8>,
-    avail_ptr: Option<*mut u8>,
-    used_ptr: Option<*mut u8>,
+    resolved: Option<ResolvedRing>,
     pub next_avail: u16,
     last_used: u16,
     pub enabled: bool,
@@ -240,33 +234,27 @@ pub struct SplitVring {
     pub call_fd: Option<OwnedFd>,
 }
 
-// SAFETY: Pointers inside SplitVring point into GuestMemory owned alongside it on one thread.
-unsafe impl Send for SplitVring {}
-
-impl Default for SplitVring {
-    fn default() -> Self {
-        Self {
-            size: 0,
-            desc_addr: 0,
-            avail_addr: 0,
-            used_addr: 0,
-            desc_ptr: None,
-            avail_ptr: None,
-            used_ptr: None,
-            next_avail: 0,
-            last_used: 0,
-            enabled: false,
-            kick_fd: None,
-            call_fd: None,
-        }
-    }
-}
-
 impl SplitVring {
+    pub fn size(&self) -> u16 {
+        self.size
+    }
+
+    pub fn set_size(&mut self, size: u16) -> io::Result<()> {
+        if !size.is_power_of_two() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid vring size",
+            ));
+        }
+        if self.size != size {
+            self.resolved = None;
+            self.size = size;
+        }
+        Ok(())
+    }
+
     pub fn reset(&mut self) {
-        self.desc_ptr = None;
-        self.avail_ptr = None;
-        self.used_ptr = None;
+        self.resolved = None;
         self.desc_addr = 0;
         self.avail_addr = 0;
         self.used_addr = 0;
@@ -284,7 +272,7 @@ impl SplitVring {
         used_hva: u64,
         avail_hva: u64,
     ) -> io::Result<()> {
-        if self.size == 0 || !self.size.is_power_of_two() {
+        if self.size == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!("invalid vring size {}", self.size),
@@ -297,6 +285,7 @@ impl SplitVring {
     }
 
     pub fn resolve_ptrs(&mut self, mem: &GuestMemory) -> io::Result<()> {
+        self.resolved = None;
         if self.size == 0 || self.desc_addr == 0 {
             return Ok(());
         }
@@ -315,9 +304,24 @@ impl SplitVring {
             .hva_to_ptr_mut(self.used_addr, used_bytes)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "bad vring used addr"))?;
 
-        self.desc_ptr = Some(desc_ptr);
-        self.avail_ptr = Some(avail_ptr);
-        self.used_ptr = Some(used_ptr);
+        // Check backend addresses because the mapping offset can change alignment.
+        if !desc_ptr.cast::<VringDesc>().is_aligned()
+            || !avail_ptr.cast::<AtomicU16>().is_aligned()
+            || !used_ptr.cast::<VringUsedElem>().is_aligned()
+            || !used_ptr.cast::<AtomicU16>().is_aligned()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "misaligned vring",
+            ));
+        }
+
+        self.resolved = Some(ResolvedRing {
+            memory: Arc::clone(&mem.identity),
+            desc: desc_ptr,
+            avail: avail_ptr,
+            used: used_ptr,
+        });
         // Sync last_used with guest's used->idx when reconnecting or restoring base.
         let used_idx_ptr = unsafe { used_ptr.add(2).cast::<AtomicU16>() };
         self.last_used = unsafe { (&*used_idx_ptr).load(Ordering::Acquire) };
@@ -325,11 +329,13 @@ impl SplitVring {
     }
 
     pub fn is_ready(&self) -> bool {
-        self.enabled
-            && self.size > 0
-            && self.desc_ptr.is_some()
-            && self.avail_ptr.is_some()
-            && self.used_ptr.is_some()
+        self.enabled && self.resolved.is_some()
+    }
+
+    fn ring_for(&self, mem: &GuestMemory) -> Option<&ResolvedRing> {
+        self.resolved
+            .as_ref()
+            .filter(|ring| Arc::ptr_eq(&ring.memory, &mem.identity))
     }
 
     pub fn drain_kick(&self) {
@@ -362,12 +368,15 @@ impl SplitVring {
         }
     }
 
-    pub fn pop_avail(&mut self, mem: &GuestMemory) -> io::Result<Option<DescChain>> {
+    pub fn pop_avail<'m>(&mut self, mem: &'m GuestMemory) -> io::Result<Option<DescChain<'m>>> {
         if !self.is_ready() {
             return Ok(None);
         }
-        let avail_ptr = self.avail_ptr.unwrap();
-        let desc_table = self.desc_ptr.unwrap().cast::<VringDesc>();
+        let ring = self.ring_for(mem).ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "vring memory table changed")
+        })?;
+        let avail_ptr = ring.avail;
+        let desc_table = ring.desc.cast::<VringDesc>();
         let avail_idx_atomic = unsafe { &*(avail_ptr.add(2).cast::<AtomicU16>()) };
         let avail_idx = avail_idx_atomic.load(Ordering::Acquire);
         if self.next_avail == avail_idx {
@@ -459,14 +468,15 @@ impl SplitVring {
         }
 
         Ok(Some(DescChain {
+            _memory: mem,
             head,
             readable,
             writable,
         }))
     }
 
-    pub fn push_used(&mut self, head: u16, len: u32) {
-        let Some(used_ptr) = self.used_ptr else {
+    pub fn push_used(&mut self, mem: &GuestMemory, head: u16, len: u32) {
+        let Some(used_ptr) = self.ring_for(mem).map(|ring| ring.used) else {
             return;
         };
         let mask = self.size - 1;
@@ -489,9 +499,9 @@ impl SplitVring {
         }
     }
 
-    pub fn signal_used(&self) {
+    pub fn signal_used(&self, mem: &GuestMemory) {
         use std::os::fd::AsRawFd;
-        let Some(avail_ptr) = self.avail_ptr else {
+        let Some(avail_ptr) = self.ring_for(mem).map(|ring| ring.avail) else {
             return;
         };
         let Some(call_fd) = &self.call_fd else {
@@ -532,13 +542,14 @@ fn push_segment(
     Ok(())
 }
 
-pub struct DescChain {
+pub struct DescChain<'m> {
+    _memory: &'m GuestMemory,
     pub head: u16,
     readable: Vec<(*mut u8, usize)>,
     writable: Vec<(*mut u8, usize)>,
 }
 
-impl DescChain {
+impl DescChain<'_> {
     pub fn split(&self) -> (Reader<'_>, Writer<'_>) {
         (
             Reader {
@@ -599,12 +610,7 @@ impl<'a> Reader<'a> {
     }
 
     pub fn read_pod<T: crate::pod::Pod>(&mut self) -> io::Result<T> {
-        let mut val = std::mem::MaybeUninit::<T>::uninit();
-        let bytes = unsafe {
-            std::slice::from_raw_parts_mut(val.as_mut_ptr().cast::<u8>(), std::mem::size_of::<T>())
-        };
-        self.read_exact(bytes)?;
-        Ok(unsafe { val.assume_init() })
+        self.read_pod_with_prefix(&[])
     }
 
     /// Reconstruct a `Pod` struct whose leading bytes were already read into `prefix`.
@@ -616,13 +622,11 @@ impl<'a> Reader<'a> {
                 "prefix exceeds Pod struct size",
             ));
         }
-        let mut val = std::mem::MaybeUninit::<T>::uninit();
-        let bytes = unsafe { std::slice::from_raw_parts_mut(val.as_mut_ptr().cast::<u8>(), total) };
-        bytes[..prefix.len()].copy_from_slice(prefix);
-        if total > prefix.len() {
-            self.read_exact(&mut bytes[prefix.len()..])?;
-        }
-        Ok(unsafe { val.assume_init() })
+        crate::pod::fill_pod(|bytes| {
+            let (head, tail) = bytes.split_at_mut(prefix.len());
+            head.copy_from_slice(prefix);
+            self.read_exact(tail)
+        })
     }
 }
 
@@ -691,13 +695,116 @@ mod tests {
     }
 
     #[test]
+    fn ring_requires_current_memory_and_validated_size() {
+        let memory = || GuestMemory::from_in_memory_regions(&[(0, 4096, 0x1000)]).unwrap();
+        let original = memory();
+        let replacement = memory();
+        let mut queue = SplitVring::default();
+        queue.set_size(8).unwrap();
+        queue.set_addrs(&original, 0x1000, 0x1100, 0x1200).unwrap();
+        queue.enabled = true;
+        assert!(queue.pop_avail(&replacement).is_err());
+        queue.push_used(&replacement, 0, 1);
+        let mut idx = [0; 2];
+        original.read_gpa(0x102, &mut idx).unwrap();
+        assert_eq!(idx, [0; 2]);
+
+        drop(original);
+        queue.resolve_ptrs(&replacement).unwrap();
+        assert!(queue.is_ready());
+        assert!(queue.set_size(0).is_err());
+        assert!(queue.set_size(3).is_err());
+        assert_eq!(queue.size(), 8);
+        queue.set_size(512).unwrap();
+        assert!(!queue.is_ready());
+        queue.push_used(&replacement, 0, 1);
+        replacement.read_gpa(0x102, &mut idx).unwrap();
+        assert_eq!(idx, [0; 2]);
+        assert!(queue.resolve_ptrs(&replacement).is_err());
+        assert!(!queue.is_ready());
+
+        queue.set_size(8).unwrap();
+        queue.resolve_ptrs(&replacement).unwrap();
+        assert!(queue.is_ready());
+        assert!(
+            queue
+                .set_addrs(&replacement, 0x1001, 0x1100, 0x1200)
+                .is_err()
+        );
+        assert!(!queue.is_ready());
+        queue
+            .set_addrs(&replacement, 0x1000, 0x1100, 0x1200)
+            .unwrap();
+        queue.set_addrs(&replacement, 0, 0, 0).unwrap();
+        assert!(!queue.is_ready());
+    }
+
+    #[test]
+    fn rejects_misaligned_translated_ring_addresses() {
+        let fd = make_memfd(8192);
+        let mem = GuestMemory::from_mmap_regions(&[(0, 4096, 0x1000, 1, fd.as_fd())]).unwrap();
+        let mut queue = SplitVring::default();
+        queue.set_size(8).unwrap();
+        queue.enabled = true;
+        // A one-byte mmap offset makes the translated addresses one byte higher.
+        for (desc, used, avail) in [
+            (0x1100, 0x11ff, 0x12ff),
+            (0x10ff, 0x1201, 0x12ff),
+            (0x10ff, 0x11ff, 0x1300),
+        ] {
+            let error = queue.set_addrs(&mem, desc, used, avail).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+            assert!(!queue.is_ready());
+        }
+        queue.set_addrs(&mem, 0x10ff, 0x11ff, 0x12ff).unwrap();
+        assert!(queue.is_ready());
+    }
+
+    #[test]
+    fn pod_reads_handle_prefixes_and_short_segments() {
+        let mut data = [3u8, 4, 5, 6];
+        let segments = [(data.as_mut_ptr(), 1), (data[1..].as_mut_ptr(), 3)];
+        let mut reader = Reader {
+            segs: &segments,
+            seg_idx: 0,
+            seg_off: 0,
+        };
+        assert_eq!(
+            reader
+                .read_pod_with_prefix::<u16>(&[0; 3])
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            reader
+                .read_pod_with_prefix::<u16>(&[1, 2])
+                .unwrap()
+                .to_ne_bytes(),
+            [1, 2]
+        );
+        assert_eq!(
+            reader
+                .read_pod_with_prefix::<u32>(&[1, 2])
+                .unwrap()
+                .to_ne_bytes(),
+            [1, 2, 3, 4]
+        );
+        assert_eq!(reader.read_pod::<u16>().unwrap().to_ne_bytes(), [5, 6]);
+        assert_eq!(
+            reader.read_pod::<u8>().unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+    }
+
+    #[test]
     fn split_vring_direct_and_indirect_chains() {
         let fd = make_memfd(65536);
         let mem = GuestMemory::from_mmap_regions(&[(0x1000_0000, 65536, 0x7f00_0000_0000, 0, fd.as_fd())])
             .unwrap();
 
         let mut vq = SplitVring::default();
-        vq.size = 16;
+        vq.set_size(16).unwrap();
         // Set desc=0x0, avail=0x1000, used=0x2000 via frontend HVA!
         vq.set_addrs(&mem, 0x7f00_0000_0000, 0x7f00_0000_2000, 0x7f00_0000_1000)
             .unwrap();
@@ -782,7 +889,7 @@ mod tests {
             w.write_all(b"OK!").unwrap();
             assert_eq!(w.written(), 3);
         }
-        vq.push_used(c0.head, 3);
+        vq.push_used(&mem, c0.head, 3);
 
         let c1 = vq.pop_avail(&mem).unwrap().unwrap();
         assert_eq!(c1.head, 2);
@@ -793,7 +900,7 @@ mod tests {
             assert_eq!(&got, b"hello");
             w.write_all(b"DONE").unwrap();
         }
-        vq.push_used(c1.head, 4);
+        vq.push_used(&mem, c1.head, 4);
         assert!(vq.pop_avail(&mem).unwrap().is_none());
 
         let used_ptr = mem.hva_to_ptr_mut(0x7f00_0000_2000, 64).unwrap();
@@ -830,7 +937,7 @@ mod tests {
 
         // In-memory SplitVring roundtrip using HVA/GPA inside region 0 & region 1.
         let mut vq = SplitVring::default();
-        vq.size = 8;
+        vq.set_size(8).unwrap();
         vq.set_addrs(
             &mem,
             0x7f00_0000_0000,
@@ -873,7 +980,7 @@ mod tests {
         r.read_exact(&mut got).unwrap();
         assert_eq!(&got, b"in_mem_vring");
         w.write_all(b"OK").unwrap();
-        vq.push_used(chain.head, w.written());
+        vq.push_used(&mem, chain.head, w.written());
 
         let used_ptr = mem.hva_to_ptr_mut(0x7f00_0000_2000, 32).unwrap();
         let used_idx = unsafe { (&*used_ptr.add(2).cast::<AtomicU16>()).load(Ordering::Acquire) };

@@ -12,7 +12,7 @@ use venus_backend::BlobFdType;
 pub enum MappedBacking {
     Mmap { ptr: *mut u8, len: usize },
     #[cfg(test)]
-    Heap { ptr: *mut u8, len: usize, cap: usize },
+    Heap { ptr: *mut u8, bytes: Vec<u8> },
 }
 
 // SAFETY: Access to the underlying buffer is synchronized by the owning container.
@@ -31,10 +31,7 @@ impl MappedBacking {
     #[cfg(test)]
     pub fn from_vec(mut buf: Vec<u8>) -> Self {
         let ptr = buf.as_mut_ptr();
-        let len = buf.len();
-        let cap = buf.capacity();
-        std::mem::forget(buf);
-        Self::Heap { ptr, len, cap }
+        Self::Heap { ptr, bytes: buf }
     }
 
     #[inline]
@@ -51,7 +48,7 @@ impl MappedBacking {
         match *self {
             Self::Mmap { len, .. } => len,
             #[cfg(test)]
-            Self::Heap { len, .. } => len,
+            Self::Heap { ref bytes, .. } => bytes.len(),
         }
     }
 }
@@ -65,9 +62,7 @@ impl Drop for MappedBacking {
                 }
             }
             #[cfg(test)]
-            Self::Heap { ptr, len, cap } => {
-                unsafe { drop(Vec::from_raw_parts(ptr, len, cap)) };
-            }
+            Self::Heap { .. } => {}
         }
     }
 }

@@ -668,7 +668,7 @@ impl<S> VhostState<S> {
             FE_SET_VRING_NUM => {
                 let st: VhostUserVringState = read_pod(payload).ok_or_else(invalid_msg)?;
                 let q = self.queue_mut(st.index)?;
-                q.size = u16::try_from(st.num).map_err(|_| invalid_msg())?;
+                q.set_size(u16::try_from(st.num).map_err(|_| invalid_msg())?)?;
                 Ok(None)
             }
             FE_SET_VRING_ADDR => {
@@ -1148,7 +1148,7 @@ mod tests {
             .dispatch_message(&hdr(FE_RESET_DEVICE, FLAG_VERSION_1, 0), &[], vec![], &mut handler)
             .unwrap();
         assert!(handler.reset_called);
-        assert_eq!(state.queues[0].size, 16);
+        assert_eq!(state.queues[0].size(), 16);
         assert_eq!(state.queues[0].desc_addr, 0);
 
         // SET_MEM_TABLE without FDs and unsupported request return errors.

@@ -33,7 +33,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
         result.map_err(|_| VIRTIO_GPU_RESP_ERR_UNSPEC)
     }
 
-    pub fn retire_fences(&mut self, ctrlq: &mut SplitVring) -> bool {
+    pub fn retire_fences(&mut self, mem: &GuestMemory, ctrlq: &mut SplitVring) -> bool {
         let retired = self.backend.take_retired_fences();
         if retired.is_empty() {
             return false;
@@ -52,7 +52,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
                 .get(&(pf.ctx_id, pf.ring_idx))
                 .is_some_and(|&max_id| pf.fence_id <= max_id);
             if done {
-                ctrlq.push_used(pf.head, pf.written);
+                ctrlq.push_used(mem, pf.head, pf.written);
                 completed = true;
             } else {
                 keep.push(pf);
