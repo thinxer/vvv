@@ -178,35 +178,42 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
         ctx_id: u32,
         cmd: &VirtioGpuCmdSubmit,
         reader: &mut Reader<'_>,
-    ) -> GpuReply {
+        async_fence: Option<(u32, u32, u64)>,
+    ) -> (GpuReply, bool) {
         let num_in_fences = cmd.num_in_fences as usize;
         let cmd_size = cmd.size as usize;
         if cmd_size == 0 && reader.remaining() == 0 {
-            return GpuReply::NoData;
+            return (GpuReply::NoData, false);
         }
         if cmd_size % 4 != 0 || num_in_fences > 1024 {
-            return GpuReply::Err(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER);
+            return (GpuReply::Err(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER), false);
         }
         let mut in_fences = Vec::with_capacity(num_in_fences);
         for _ in 0..num_in_fences {
             let Ok(f) = reader.read_pod::<u64>() else {
-                return GpuReply::Err(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER);
+                return (GpuReply::Err(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER), false);
             };
             in_fences.push(f);
         }
         let mut bytes = vec![0u8; cmd_size];
         if reader.read_exact(&mut bytes).is_err() {
-            return GpuReply::Err(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER);
+            return (GpuReply::Err(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER), false);
         }
         let words: Vec<u32> = bytes
             .chunks_exact(4)
             .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
             .collect();
-        match self.backend.submit_cmd(ctx_id, &words, &in_fences) {
-            Ok(()) => GpuReply::NoData,
+        match self
+            .backend
+            .submit_cmd_with_fence(ctx_id, &words, &in_fences, async_fence)
+        {
+            Ok(fence_submitted) => (GpuReply::NoData, fence_submitted),
             Err(rc) => {
-                eprintln!("vhost-gpu: SUBMIT_3D FAILED ctx={ctx_id} ndw={} err={rc}", words.len());
-                GpuReply::Err(VIRTIO_GPU_RESP_ERR_UNSPEC)
+                eprintln!(
+                    "vhost-gpu: SUBMIT_3D FAILED ctx={ctx_id} ndw={} err={rc}",
+                    words.len()
+                );
+                (GpuReply::Err(VIRTIO_GPU_RESP_ERR_UNSPEC), false)
             }
         }
     }

@@ -410,11 +410,21 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
         let thresh = stall_threshold_ms();
         let t0 = (thresh > 0).then(Instant::now);
         let mut chains = 0usize;
+        if self.retire_fences(mem, ctrlq) {
+            ctrlq.signal_used(mem);
+        }
         let mut completed_any = false;
         while let Some(chain) = ctrlq.pop_avail(mem)? {
             chains += 1;
-            if self.handle_ctrl_chain(chain, mem, ctrlq, backend_req, sink) {
-                completed_any = true;
+            let (retired_sync, flush_now) =
+                self.handle_ctrl_chain(chain, mem, ctrlq, backend_req, sink);
+            if retired_sync {
+                if flush_now {
+                    ctrlq.signal_used(mem);
+                    completed_any = false;
+                } else {
+                    completed_any = true;
+                }
             }
         }
         if self.retire_fences(mem, ctrlq) {
@@ -488,9 +498,9 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
         ctrlq: &mut SplitVring,
         backend_req: Option<&dyn BackendReq>,
         sink: &mut impl DisplaySink,
-    ) -> bool {
+    ) -> (bool, bool) {
         let head = chain.head;
-        let (hdr, reply, destroyed_ctx) = {
+        let (hdr, reply, destroyed_ctx, async_fence, fence_submitted) = {
             let (mut reader, _writer) = chain.split();
             let mut hdr_bytes = [0u8; size_of::<VirtioGpuCtrlHdr>()];
             if reader.read_exact(&mut hdr_bytes).is_err() {
@@ -499,7 +509,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
                 let dummy = VirtioGpuCtrlHdr::default();
                 let written = GpuReply::Err(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER).encode(&dummy, &mut w);
                 ctrlq.push_used(mem, head, written);
-                return true;
+                return (true, false);
             }
             let hdr: VirtioGpuCtrlHdr = read_pod(&hdr_bytes).unwrap();
             let destroyed_ctx = if hdr.type_ == VIRTIO_GPU_CMD_CTX_DESTROY {
@@ -507,9 +517,40 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
             } else {
                 None
             };
+            let is_async_fence = (hdr.flags & VIRTIO_GPU_FLAG_FENCE) != 0
+                && (hdr.flags & VIRTIO_GPU_FLAG_INFO_RING_IDX) != 0
+                && hdr.ctx_id != 0;
+            let async_fence = if is_async_fence && destroyed_ctx.is_none() {
+                let key = (hdr.ctx_id, u32::from(hdr.ring_idx));
+                let already_done = self
+                    .completed_fences
+                    .get(&key)
+                    .is_some_and(|&max_id| hdr.fence_id <= max_id);
+                if already_done {
+                    None
+                } else {
+                    Some((
+                        VIRGL_RENDERER_FENCE_FLAG_MERGEABLE,
+                        u32::from(hdr.ring_idx),
+                        hdr.fence_id,
+                    ))
+                }
+            } else {
+                None
+            };
             let thresh = stall_threshold_ms();
             let t0 = (thresh > 0).then(Instant::now);
-            let reply = self.dispatch_ctrl(&hdr_bytes, &hdr, &mut reader, mem, backend_req, sink);
+            let (reply, fence_submitted) = if hdr.type_ == VIRTIO_GPU_CMD_SUBMIT_3D {
+                match read_rest::<VirtioGpuCmdSubmit>(&hdr_bytes, &mut reader) {
+                    Some(cmd) => self.cmd_submit_3d(hdr.ctx_id, &cmd, &mut reader, async_fence),
+                    None => (GpuReply::Err(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER), false),
+                }
+            } else {
+                (
+                    self.dispatch_ctrl(&hdr_bytes, &hdr, &mut reader, mem, backend_req, sink),
+                    false,
+                )
+            };
             if let Some(t0) = t0 {
                 let elapsed_ms = t0.elapsed().as_secs_f64() * 1e3;
                 if elapsed_ms >= thresh as f64 {
@@ -523,7 +564,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
                     );
                 }
             }
-            (hdr, reply, destroyed_ctx)
+            (hdr, reply, destroyed_ctx, async_fence, fence_submitted)
         };
 
         let (_, mut writer) = chain.split();
@@ -533,27 +574,15 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
             0
         };
 
-        let is_async_fence = (hdr.flags & VIRTIO_GPU_FLAG_FENCE) != 0
-            && (hdr.flags & VIRTIO_GPU_FLAG_INFO_RING_IDX) != 0
-            && hdr.ctx_id != 0;
-
-        if is_async_fence && destroyed_ctx.is_none() {
-            let key = (hdr.ctx_id, u32::from(hdr.ring_idx));
-            let already_done = self
-                .completed_fences
-                .get(&key)
-                .is_some_and(|&max_id| hdr.fence_id <= max_id);
-            if !already_done {
+        if let Some((flags, ring_idx, fence_id)) = async_fence {
+            let fence_ok = if fence_submitted {
+                true
+            } else {
                 let thresh = stall_threshold_ms();
                 let t0 = (thresh > 0).then(Instant::now);
-                let fence_ok = self
+                let ok = self
                     .backend
-                    .create_context_fence(
-                        hdr.ctx_id,
-                        VIRGL_RENDERER_FENCE_FLAG_MERGEABLE,
-                        u32::from(hdr.ring_idx),
-                        hdr.fence_id,
-                    )
+                    .create_context_fence(hdr.ctx_id, flags, ring_idx, fence_id)
                     .is_ok();
                 if let Some(t0) = t0 {
                     let elapsed_ms = t0.elapsed().as_secs_f64() * 1e3;
@@ -567,20 +596,20 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
                         );
                     }
                 }
-                if fence_ok {
-                    self.pending_fences.push(PendingFence {
-                        ctx_id: hdr.ctx_id,
-                        ring_idx: u32::from(hdr.ring_idx),
-                        fence_id: hdr.fence_id,
-                        head,
-                        written,
-                    });
-                    return false;
-                }
+                ok
+            };
+            if fence_ok {
+                self.pending_fences.push(PendingFence {
+                    ctx_id: hdr.ctx_id,
+                    ring_idx,
+                    fence_id,
+                    head,
+                    written,
+                });
+                return (false, false);
             }
         }
 
-        let retired_sync = true;
         if let Some(ctx_id) = destroyed_ctx {
             self.completed_fences.retain(|&(c, _), _| c != ctx_id);
             let mut keep = Vec::new();
@@ -595,7 +624,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
         }
 
         ctrlq.push_used(mem, head, written);
-        retired_sync
+        (true, hdr.type_ == VIRTIO_GPU_CMD_RESOURCE_FLUSH)
     }
 
     fn dispatch_ctrl(
@@ -767,12 +796,6 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
                     self.backend.ctx_detach_resource(hdr.ctx_id, cmd.resource_id);
                 }
                 GpuReply::NoData
-            }
-            VIRTIO_GPU_CMD_SUBMIT_3D => {
-                let Some(cmd) = read_rest::<VirtioGpuCmdSubmit>(hdr_bytes, reader) else {
-                    return GpuReply::Err(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER);
-                };
-                self.cmd_submit_3d(hdr.ctx_id, &cmd, reader)
             }
             VIRTIO_GPU_CMD_TRANSFER_TO_HOST_3D | VIRTIO_GPU_CMD_TRANSFER_FROM_HOST_3D => {
                 let Some(cmd) = read_rest::<VirtioGpuTransferHost3d>(hdr_bytes, reader) else {

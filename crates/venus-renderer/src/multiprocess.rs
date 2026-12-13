@@ -21,6 +21,10 @@ use crate::backend::{venus_capset_info, venus_fill_caps};
 use crate::context::VenusContext;
 use crate::device::VenusDevice;
 use crate::device_pool::HostDevicePool;
+use crate::generated::vk_sys::{
+    VK_COMMAND_TYPE_vkNotifyRingMESA_EXT, VK_COMMAND_TYPE_vkSubmitVirtqueueSeqnoMESA_EXT,
+    VK_COMMAND_TYPE_vkWaitRingSeqnoMESA_EXT, VK_COMMAND_TYPE_vkWriteRingExtraMESA_EXT,
+};
 use crate::resources::{
     VIRGL_RENDERER_BLOB_MEM_GUEST, VIRGL_RENDERER_BLOB_MEM_HOST3D,
     VIRGL_RENDERER_BLOB_MEM_HOST3D_GUEST, VIRGL_RENDERER_MAP_CACHE_CACHED,
@@ -37,6 +41,7 @@ const VIRGL_RENDERER_CONTEXT_FLAG_CAPSET_ID_MASK: u32 = 0xff;
 const MAX_MSG_PAYLOAD: usize = 64 * 1024 * 1024;
 const REQ_HDR_LEN: usize = 8;
 const REP_HDR_LEN: usize = 12;
+const REQ_FLAG_NO_REPLY: u8 = 1 << 0;
 
 const OP_INIT: u8 = 1;
 const OP_SUBMIT_CMD: u8 = 2;
@@ -227,15 +232,35 @@ fn recv_exact_with_optional_fd(
     Ok(true)
 }
 
-fn send_request(sock: RawFd, op: u8, payload: &[u8], fd: Option<RawFd>) -> Result<(), i32> {
+fn send_request_with_flags(
+    sock: RawFd,
+    op: u8,
+    flags: u8,
+    payload: &[u8],
+    fd: Option<RawFd>,
+) -> Result<(), i32> {
     if payload.len() > MAX_MSG_PAYLOAD {
         return Err(-libc::EINVAL);
     }
     let mut hdr = [0u8; REQ_HDR_LEN];
     hdr[0] = op;
     hdr[1] = u8::from(fd.is_some());
+    hdr[2] = flags;
     hdr[4..8].copy_from_slice(&(payload.len() as u32).to_le_bytes());
     send_msg(sock, &hdr, payload, fd)
+}
+
+fn send_request(sock: RawFd, op: u8, payload: &[u8], fd: Option<RawFd>) -> Result<(), i32> {
+    send_request_with_flags(sock, op, 0, payload, fd)
+}
+
+fn send_request_no_reply(
+    sock: RawFd,
+    op: u8,
+    payload: &[u8],
+    fd: Option<RawFd>,
+) -> Result<(), i32> {
+    send_request_with_flags(sock, op, REQ_FLAG_NO_REPLY, payload, fd)
 }
 
 fn send_reply(sock: RawFd, status: i32, payload: &[u8], fd: Option<RawFd>) -> Result<(), i32> {
@@ -249,7 +274,7 @@ fn send_reply(sock: RawFd, status: i32, payload: &[u8], fd: Option<RawFd>) -> Re
     send_msg(sock, &hdr, payload, fd)
 }
 
-fn recv_request(sock: RawFd) -> Result<Option<(u8, Vec<u8>, Option<OwnedFd>)>, i32> {
+fn recv_request(sock: RawFd) -> Result<Option<(u8, u8, Vec<u8>, Option<OwnedFd>)>, i32> {
     let mut hdr = [0u8; REQ_HDR_LEN];
     let mut fd_out = None;
     if !recv_exact_with_optional_fd(sock, &mut hdr, &mut fd_out)? {
@@ -257,6 +282,7 @@ fn recv_request(sock: RawFd) -> Result<Option<(u8, Vec<u8>, Option<OwnedFd>)>, i
     }
     let op = hdr[0];
     let has_fd = hdr[1] != 0;
+    let flags = hdr[2];
     let payload_len = u32::from_le_bytes(hdr[4..8].try_into().unwrap()) as usize;
     if payload_len > MAX_MSG_PAYLOAD {
         return Err(-libc::EMSGSIZE);
@@ -268,7 +294,7 @@ fn recv_request(sock: RawFd) -> Result<Option<(u8, Vec<u8>, Option<OwnedFd>)>, i
     if has_fd && fd_out.is_none() {
         return Err(-libc::EPROTO);
     }
-    Ok(Some((op, payload, fd_out)))
+    Ok(Some((op, flags, payload, fd_out)))
 }
 
 fn recv_reply(sock: RawFd) -> Result<(i32, Vec<u8>, Option<OwnedFd>), i32> {
@@ -307,11 +333,60 @@ fn rpc_call(
     Ok((rep_payload, rep_fd))
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum PipelineMode {
+    /// Non-blocking ring control commands with no guest-visible synchronous memory writes.
+    NoWait,
+    /// Ring control commands that may write shared memory or block on ring progress;
+    /// safe to pipeline only when followed by an async fence on the same FIFO worker socket.
+    FenceOrdered,
+    /// Must execute synchronously before returning to the guest.
+    Sync,
+}
+
+#[allow(non_upper_case_globals)]
+fn cmd_stream_pipeline_mode(cmd_words: &[u32]) -> PipelineMode {
+    if cmd_words.is_empty() {
+        return PipelineMode::Sync;
+    }
+    let mut mode = PipelineMode::NoWait;
+    let mut i = 0usize;
+    while i < cmd_words.len() {
+        if i + 2 > cmd_words.len() {
+            return PipelineMode::Sync;
+        }
+        let cmd_type = cmd_words[i] as i32;
+        let cmd_flags = cmd_words[i + 1];
+        if cmd_flags != 0 {
+            return PipelineMode::Sync;
+        }
+        let step = match cmd_type {
+            VK_COMMAND_TYPE_vkNotifyRingMESA_EXT
+            | VK_COMMAND_TYPE_vkSubmitVirtqueueSeqnoMESA_EXT => 6,
+            VK_COMMAND_TYPE_vkWriteRingExtraMESA_EXT => {
+                mode = PipelineMode::FenceOrdered;
+                7
+            }
+            VK_COMMAND_TYPE_vkWaitRingSeqnoMESA_EXT => {
+                mode = PipelineMode::FenceOrdered;
+                6
+            }
+            _ => return PipelineMode::Sync,
+        };
+        if i + step > cmd_words.len() {
+            return PipelineMode::Sync;
+        }
+        i += step;
+    }
+    mode
+}
+
 struct WorkerHandle {
     generation: u64,
     ctrl_fd: OwnedFd,
     child: Child,
     budget_slot: Option<usize>,
+    has_pipelined_ops: bool,
 }
 
 struct MpGlobalResource {
@@ -636,6 +711,7 @@ impl VenusBackend for ProcessVenusBackend {
                 ctrl_fd: parent_fd,
                 child,
                 budget_slot,
+                has_pipelined_ops: false,
             },
         );
         Ok(())
@@ -656,7 +732,7 @@ impl VenusBackend for ProcessVenusBackend {
     }
 
     fn ctx_attach_resource(&mut self, ctx_id: u32, res_id: u32) {
-        let Some(worker) = self.workers.get(&ctx_id) else {
+        let Some(worker) = self.workers.get_mut(&ctx_id) else {
             return;
         };
         let Some(res) = self.resources.get_mut(&res_id) else {
@@ -682,27 +758,43 @@ impl VenusBackend for ProcessVenusBackend {
         )
         .is_ok()
         {
+            worker.has_pipelined_ops = false;
             res.attached_ctxs.insert(ctx_id);
         }
     }
 
     fn ctx_detach_resource(&mut self, ctx_id: u32, res_id: u32) {
-        let Some(worker) = self.workers.get(&ctx_id) else {
+        let Some(worker) = self.workers.get_mut(&ctx_id) else {
             return;
         };
         if let Some(res) = self.resources.get_mut(&res_id) {
             res.attached_ctxs.remove(&ctx_id);
         }
-        let _ = rpc_call(
+        if send_request_no_reply(
             worker.ctrl_fd.as_raw_fd(),
             OP_DETACH_RESOURCE,
             &res_id.to_le_bytes(),
             None,
-        );
+        )
+        .is_ok()
+        {
+            worker.has_pipelined_ops = true;
+        }
     }
 
-    fn submit_cmd(&mut self, ctx_id: u32, cmd_words: &[u32], _in_fences: &[u64]) -> Result<(), i32> {
-        let Some(worker) = self.workers.get(&ctx_id) else {
+    fn submit_cmd(&mut self, ctx_id: u32, cmd_words: &[u32], in_fences: &[u64]) -> Result<(), i32> {
+        self.submit_cmd_with_fence(ctx_id, cmd_words, in_fences, None)
+            .map(|_| ())
+    }
+
+    fn submit_cmd_with_fence(
+        &mut self,
+        ctx_id: u32,
+        cmd_words: &[u32],
+        _in_fences: &[u64],
+        fence: Option<(u32, u32, u64)>,
+    ) -> Result<bool, i32> {
+        let Some(worker) = self.workers.get_mut(&ctx_id) else {
             return Err(-libc::EINVAL);
         };
         let payload: Vec<u8>;
@@ -714,8 +806,30 @@ impl VenusBackend for ProcessVenusBackend {
             payload = cmd_words.iter().flat_map(|w| w.to_le_bytes()).collect();
             &payload
         };
+        let can_pipeline = match cmd_stream_pipeline_mode(cmd_words) {
+            PipelineMode::NoWait => true,
+            PipelineMode::FenceOrdered => fence.is_some(),
+            PipelineMode::Sync => false,
+        };
+        if can_pipeline {
+            send_request_no_reply(worker.ctrl_fd.as_raw_fd(), OP_SUBMIT_CMD, bytes, None)?;
+            worker.has_pipelined_ops = true;
+            if let Some((flags, ring_idx, fence_id)) = fence {
+                let mut req = [0u8; 16];
+                req[0..4].copy_from_slice(&flags.to_le_bytes());
+                req[4..8].copy_from_slice(&ring_idx.to_le_bytes());
+                req[8..16].copy_from_slice(&fence_id.to_le_bytes());
+                if send_request_no_reply(worker.ctrl_fd.as_raw_fd(), OP_CREATE_FENCE, &req, None)
+                    .is_ok()
+                {
+                    return Ok(true);
+                }
+            }
+            return Ok(false);
+        }
         rpc_call(worker.ctrl_fd.as_raw_fd(), OP_SUBMIT_CMD, bytes, None)?;
-        Ok(())
+        worker.has_pipelined_ops = false;
+        Ok(false)
     }
 
     fn create_blob(&mut self, args: &CreateBlobArgs) -> Result<(), i32> {
@@ -757,7 +871,7 @@ impl VenusBackend for ProcessVenusBackend {
             return Ok(());
         }
 
-        let Some(worker) = self.workers.get(&args.ctx_id) else {
+        let Some(worker) = self.workers.get_mut(&args.ctx_id) else {
             return Err(-libc::EINVAL);
         };
         let mut req = [0u8; 24];
@@ -767,6 +881,7 @@ impl VenusBackend for ProcessVenusBackend {
         req[16..24].copy_from_slice(&args.size.to_le_bytes());
 
         let (rep, rep_fd) = rpc_call(worker.ctrl_fd.as_raw_fd(), OP_CREATE_BLOB, &req, None)?;
+        worker.has_pipelined_ops = false;
         if rep.len() != 16 {
             return Err(-libc::EPROTO);
         }
@@ -801,14 +916,16 @@ impl VenusBackend for ProcessVenusBackend {
 
     fn resource_unref(&mut self, res_id: u32) {
         if let Some(ctx_id) = self.resources.remove(&res_id).and_then(|r| r.sync_ctx)
-            && let Some(worker) = self.workers.get(&ctx_id)
-        {
-            let _ = rpc_call(
+            && let Some(worker) = self.workers.get_mut(&ctx_id)
+            && send_request_no_reply(
                 worker.ctrl_fd.as_raw_fd(),
                 OP_RELEASE_BLOB_SYNC,
                 &res_id.to_le_bytes(),
                 None,
-            );
+            )
+            .is_ok()
+        {
+            worker.has_pipelined_ops = true;
         }
     }
 
@@ -852,13 +969,14 @@ impl VenusBackend for ProcessVenusBackend {
             return Ok(());
         }
         let ctx_id = res.sync_ctx.ok_or(-libc::ENODEV)?;
-        let worker = self.workers.get(&ctx_id).ok_or(-libc::ENODEV)?;
+        let worker = self.workers.get_mut(&ctx_id).ok_or(-libc::ENODEV)?;
         rpc_call(
             worker.ctrl_fd.as_raw_fd(),
             OP_SYNC_BLOB,
             &res_id.to_le_bytes(),
             None,
         )?;
+        worker.has_pipelined_ops = false;
         Ok(())
     }
 
@@ -879,10 +997,10 @@ impl VenusBackend for ProcessVenusBackend {
         ring_idx: u32,
         fence_id: u64,
     ) -> Result<(), i32> {
-        let Some(worker) = self.workers.get(&ctx_id) else {
+        let Some(worker) = self.workers.get_mut(&ctx_id) else {
             return Err(-libc::EINVAL);
         };
-        if ring_idx == 0 {
+        if ring_idx == 0 && !worker.has_pipelined_ops {
             let rec = encode_pipe_fence(
                 worker.generation,
                 RetiredFence {
@@ -914,7 +1032,8 @@ impl VenusBackend for ProcessVenusBackend {
         req[0..4].copy_from_slice(&flags.to_le_bytes());
         req[4..8].copy_from_slice(&ring_idx.to_le_bytes());
         req[8..16].copy_from_slice(&fence_id.to_le_bytes());
-        rpc_call(worker.ctrl_fd.as_raw_fd(), OP_CREATE_FENCE, &req, None)?;
+        send_request_no_reply(worker.ctrl_fd.as_raw_fd(), OP_CREATE_FENCE, &req, None)?;
+        worker.has_pipelined_ops = true;
         Ok(())
     }
 
@@ -984,7 +1103,7 @@ where
     F: FnOnce() -> Result<Arc<VulkanLibrary>, i32>,
 {
     let sock = ctrl_fd.as_raw_fd();
-    let Some((op, payload, init_fd)) =
+    let Some((op, _init_flags, payload, init_fd)) =
         recv_request(sock).map_err(|e| format!("worker failed reading init request: {e}"))?
     else {
         return Ok(());
@@ -1021,6 +1140,7 @@ where
         }
     };
     let fences = FenceChannel::with_pipe_writer(fence_fd, worker_gen);
+    let worker_fences = fences.clone();
     let pool = Arc::new(HostDevicePool::with_sharing(false));
     let ctx = VenusContext::with_pool_and_budget(ctx_id, name, vulkan, pool, fences, vram_budget);
     let mut sync_devs: HashMap<u32, Weak<VenusDevice>> = HashMap::new();
@@ -1033,17 +1153,20 @@ where
     loop {
         match recv_request(sock) {
             Ok(None) => break,
-            Ok(Some((op, payload, fd))) => match op {
-                OP_SUBMIT_CMD => {
-                    if payload.len() % 4 != 0 {
-                        if send_reply(sock, -libc::EINVAL, &[], None).is_err() {
-                            break;
+            Ok(Some((op, req_flags, payload, fd))) => {
+                let no_reply = (req_flags & REQ_FLAG_NO_REPLY) != 0;
+                match op {
+                    OP_SUBMIT_CMD => {
+                        if payload.len() % 4 != 0 {
+                            if !no_reply && send_reply(sock, -libc::EINVAL, &[], None).is_err() {
+                                break;
+                            }
+                            continue;
                         }
-                        continue;
-                    }
-                    let aligned_words: Vec<u32>;
-                    let words: &[u32] =
-                        if cfg!(target_endian = "little") && (payload.as_ptr() as usize) % 4 == 0 {
+                        let aligned_words: Vec<u32>;
+                        let words: &[u32] = if cfg!(target_endian = "little")
+                            && (payload.as_ptr() as usize) % 4 == 0
+                        {
                             unsafe {
                                 std::slice::from_raw_parts(
                                     payload.as_ptr().cast::<u32>(),
@@ -1057,140 +1180,155 @@ where
                                 .collect();
                             &aligned_words
                         };
-                    let status = match ctx.submit_cmd(words) {
-                        Ok(()) => 0,
-                        Err(rc) => rc,
-                    };
-                    if send_reply(sock, status, &[], None).is_err() {
-                        break;
-                    }
-                }
-                OP_CREATE_BLOB => {
-                    if payload.len() != 24 {
-                        if send_reply(sock, -libc::EINVAL, &[], None).is_err() {
+                        let status = match ctx.submit_cmd(words) {
+                            Ok(()) => 0,
+                            Err(rc) => rc,
+                        };
+                        if !no_reply && send_reply(sock, status, &[], None).is_err() {
                             break;
                         }
-                        continue;
                     }
-                    let res_handle = u32::from_le_bytes(payload[0..4].try_into().unwrap());
-                    let blob_flags = u32::from_le_bytes(payload[4..8].try_into().unwrap());
-                    let blob_id = u64::from_le_bytes(payload[8..16].try_into().unwrap());
-                    let size = u64::from_le_bytes(payload[16..24].try_into().unwrap());
-                    match ctx.create_resource(res_handle, blob_id, size, blob_flags) {
-                        Ok((fd_type, blob_fd, map_info, alloc_size, sync_dev)) => {
-                            let needs_sync = sync_dev.is_some();
-                            if let Some(dev_w) = sync_dev {
-                                sync_devs.insert(res_handle, dev_w);
+                    OP_CREATE_BLOB => {
+                        if payload.len() != 24 {
+                            if send_reply(sock, -libc::EINVAL, &[], None).is_err() {
+                                break;
                             }
-                            let mut rep = [0u8; 16];
-                            rep[0] = blob_fd_type_to_u8(fd_type);
-                            rep[1] = u8::from(needs_sync);
-                            rep[2] = u8::from(alloc_size.is_some());
-                            rep[4..8].copy_from_slice(&map_info.to_le_bytes());
-                            rep[8..16].copy_from_slice(&alloc_size.unwrap_or(0).to_le_bytes());
-                            if send_reply(sock, 0, &rep, Some(blob_fd.as_raw_fd())).is_err() {
+                            continue;
+                        }
+                        let res_handle = u32::from_le_bytes(payload[0..4].try_into().unwrap());
+                        let blob_flags = u32::from_le_bytes(payload[4..8].try_into().unwrap());
+                        let blob_id = u64::from_le_bytes(payload[8..16].try_into().unwrap());
+                        let size = u64::from_le_bytes(payload[16..24].try_into().unwrap());
+                        match ctx.create_resource(res_handle, blob_id, size, blob_flags) {
+                            Ok((fd_type, blob_fd, map_info, alloc_size, sync_dev)) => {
+                                let needs_sync = sync_dev.is_some();
+                                if let Some(dev_w) = sync_dev {
+                                    sync_devs.insert(res_handle, dev_w);
+                                }
+                                let mut rep = [0u8; 16];
+                                rep[0] = blob_fd_type_to_u8(fd_type);
+                                rep[1] = u8::from(needs_sync);
+                                rep[2] = u8::from(alloc_size.is_some());
+                                rep[4..8].copy_from_slice(&map_info.to_le_bytes());
+                                rep[8..16].copy_from_slice(&alloc_size.unwrap_or(0).to_le_bytes());
+                                if send_reply(sock, 0, &rep, Some(blob_fd.as_raw_fd())).is_err() {
+                                    break;
+                                }
+                            }
+                            Err(rc) => {
+                                if send_reply(sock, rc, &[], None).is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    OP_ATTACH_RESOURCE => {
+                        if payload.len() != 16 {
+                            if send_reply(sock, -libc::EINVAL, &[], None).is_err() {
+                                break;
+                            }
+                            continue;
+                        }
+                        let res_id = u32::from_le_bytes(payload[0..4].try_into().unwrap());
+                        let Some(fd_type) = blob_fd_type_from_u8(payload[4]) else {
+                            if send_reply(sock, -libc::EINVAL, &[], None).is_err() {
+                                break;
+                            }
+                            continue;
+                        };
+                        let size = u64::from_le_bytes(payload[8..16].try_into().unwrap());
+                        let Some(fd) = fd else {
+                            if send_reply(sock, -libc::EINVAL, &[], None).is_err() {
+                                break;
+                            }
+                            continue;
+                        };
+                        let status = match ctx.import_resource_if_absent(res_id, fd_type, fd, size) {
+                            Ok(()) => 0,
+                            Err(rc) => rc,
+                        };
+                        if send_reply(sock, status, &[], None).is_err() {
+                            break;
+                        }
+                    }
+                    OP_DETACH_RESOURCE => {
+                        if payload.len() != 4 {
+                            if !no_reply && send_reply(sock, -libc::EINVAL, &[], None).is_err() {
+                                break;
+                            }
+                            continue;
+                        }
+                        let res_id = u32::from_le_bytes(payload[0..4].try_into().unwrap());
+                        // Closing a GEM handle can detach and later reattach a live
+                        // scanout. Only final blob unref releases the sync owner.
+                        ctx.destroy_resource(res_id);
+                        if !no_reply && send_reply(sock, 0, &[], None).is_err() {
+                            break;
+                        }
+                    }
+                    OP_CREATE_FENCE => {
+                        if payload.len() != 16 {
+                            if !no_reply && send_reply(sock, -libc::EINVAL, &[], None).is_err() {
+                                break;
+                            }
+                            continue;
+                        }
+                        let flags = u32::from_le_bytes(payload[0..4].try_into().unwrap());
+                        let ring_idx = u32::from_le_bytes(payload[4..8].try_into().unwrap());
+                        let fence_id = u64::from_le_bytes(payload[8..16].try_into().unwrap());
+                        let res = ctx.submit_fence(flags, ring_idx, fence_id);
+                        if no_reply {
+                            if res.is_err() {
+                                // Parent already queued this fence in pending_fences; retire it
+                                // immediately on error so the guest never hangs.
+                                worker_fences.push(RetiredFence {
+                                    ctx_id,
+                                    ring_idx,
+                                    fence_id,
+                                });
+                            }
+                        } else {
+                            let status = res.err().unwrap_or(0);
+                            if send_reply(sock, status, &[], None).is_err() {
                                 break;
                             }
                         }
-                        Err(rc) => {
-                            if send_reply(sock, rc, &[], None).is_err() {
+                    }
+                    OP_SYNC_BLOB | OP_RELEASE_BLOB_SYNC => {
+                        if payload.len() != 4 {
+                            if !(op == OP_RELEASE_BLOB_SYNC && no_reply)
+                                && send_reply(sock, -libc::EINVAL, &[], None).is_err()
+                            {
                                 break;
                             }
+                            continue;
+                        }
+                        let res_id = u32::from_le_bytes(payload[0..4].try_into().unwrap());
+                        let status = if op == OP_RELEASE_BLOB_SYNC {
+                            sync_devs.remove(&res_id);
+                            0
+                        } else {
+                            sync_devs
+                                .get(&res_id)
+                                .and_then(Weak::upgrade)
+                                .ok_or(-libc::ENODEV)
+                                .and_then(|dev| dev.sync_scanout())
+                                .err()
+                                .unwrap_or(0)
+                        };
+                        if !(op == OP_RELEASE_BLOB_SYNC && no_reply)
+                            && send_reply(sock, status, &[], None).is_err()
+                        {
+                            break;
+                        }
+                    }
+                    _ => {
+                        if !no_reply && send_reply(sock, -libc::EINVAL, &[], None).is_err() {
+                            break;
                         }
                     }
                 }
-                OP_ATTACH_RESOURCE => {
-                    if payload.len() != 16 {
-                        if send_reply(sock, -libc::EINVAL, &[], None).is_err() {
-                            break;
-                        }
-                        continue;
-                    }
-                    let res_id = u32::from_le_bytes(payload[0..4].try_into().unwrap());
-                    let Some(fd_type) = blob_fd_type_from_u8(payload[4]) else {
-                        if send_reply(sock, -libc::EINVAL, &[], None).is_err() {
-                            break;
-                        }
-                        continue;
-                    };
-                    let size = u64::from_le_bytes(payload[8..16].try_into().unwrap());
-                    let Some(fd) = fd else {
-                        if send_reply(sock, -libc::EINVAL, &[], None).is_err() {
-                            break;
-                        }
-                        continue;
-                    };
-                    let status = match ctx.import_resource_if_absent(res_id, fd_type, fd, size) {
-                        Ok(()) => 0,
-                        Err(rc) => rc,
-                    };
-                    if send_reply(sock, status, &[], None).is_err() {
-                        break;
-                    }
-                }
-                OP_DETACH_RESOURCE => {
-                    if payload.len() != 4 {
-                        if send_reply(sock, -libc::EINVAL, &[], None).is_err() {
-                            break;
-                        }
-                        continue;
-                    }
-                    let res_id = u32::from_le_bytes(payload[0..4].try_into().unwrap());
-                    // Closing a GEM handle can detach and later reattach a live
-                    // scanout. Only final blob unref releases the sync owner.
-                    ctx.destroy_resource(res_id);
-                    if send_reply(sock, 0, &[], None).is_err() {
-                        break;
-                    }
-                }
-                OP_CREATE_FENCE => {
-                    if payload.len() != 16 {
-                        if send_reply(sock, -libc::EINVAL, &[], None).is_err() {
-                            break;
-                        }
-                        continue;
-                    }
-                    let flags = u32::from_le_bytes(payload[0..4].try_into().unwrap());
-                    let ring_idx = u32::from_le_bytes(payload[4..8].try_into().unwrap());
-                    let fence_id = u64::from_le_bytes(payload[8..16].try_into().unwrap());
-                    let status = match ctx.submit_fence(flags, ring_idx, fence_id) {
-                        Ok(()) => 0,
-                        Err(rc) => rc,
-                    };
-                    if send_reply(sock, status, &[], None).is_err() {
-                        break;
-                    }
-                }
-                OP_SYNC_BLOB | OP_RELEASE_BLOB_SYNC => {
-                    if payload.len() != 4 {
-                        if send_reply(sock, -libc::EINVAL, &[], None).is_err() {
-                            break;
-                        }
-                        continue;
-                    }
-                    let res_id = u32::from_le_bytes(payload[0..4].try_into().unwrap());
-                    let status = if op == OP_RELEASE_BLOB_SYNC {
-                        sync_devs.remove(&res_id);
-                        0
-                    } else {
-                        sync_devs
-                            .get(&res_id)
-                            .and_then(Weak::upgrade)
-                            .ok_or(-libc::ENODEV)
-                            .and_then(|dev| dev.sync_scanout())
-                            .err()
-                            .unwrap_or(0)
-                    };
-                    if send_reply(sock, status, &[], None).is_err() {
-                        break;
-                    }
-                }
-                _ => {
-                    if send_reply(sock, -libc::EINVAL, &[], None).is_err() {
-                        break;
-                    }
-                }
-            },
+            }
             Err(_) => break,
         }
     }
@@ -1252,8 +1390,9 @@ mod tests {
         }
 
         send_request(a.as_raw_fd(), OP_ATTACH_RESOURCE, b"payload-data", Some(memfd.as_raw_fd())).unwrap();
-        let (op, payload, recv_fd) = recv_request(b.as_raw_fd()).unwrap().unwrap();
+        let (op, req_flags, payload, recv_fd) = recv_request(b.as_raw_fd()).unwrap().unwrap();
         assert_eq!(op, OP_ATTACH_RESOURCE);
+        assert_eq!(req_flags, 0);
         assert_eq!(payload, b"payload-data");
         let got_fd = recv_fd.expect("expected received fd");
         let fd_flags = unsafe { libc::fcntl(got_fd.as_raw_fd(), libc::F_GETFD) };
@@ -1401,6 +1540,7 @@ mod tests {
                 ctrl_fd: p2,
                 child: Command::new("/bin/true").spawn().unwrap(),
                 budget_slot: None,
+                has_pipelined_ops: false,
             },
         );
         let retired = backend.take_retired_fences();
@@ -1418,5 +1558,191 @@ mod tests {
         backend.reset();
         h1.join().unwrap().unwrap();
         h2.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn cmd_stream_pipeline_mode_classifies_ring_ops_and_rejects_sync_or_replies() {
+        assert_eq!(cmd_stream_pipeline_mode(&[]), PipelineMode::Sync);
+        let notify = [
+            VK_COMMAND_TYPE_vkNotifyRingMESA_EXT as u32,
+            0,
+            1,
+            0,
+            2,
+            0,
+        ];
+        assert_eq!(cmd_stream_pipeline_mode(&notify), PipelineMode::NoWait);
+
+        let mut submit_vq_and_notify = vec![
+            VK_COMMAND_TYPE_vkSubmitVirtqueueSeqnoMESA_EXT as u32,
+            0,
+            1,
+            0,
+            9,
+            0,
+        ];
+        submit_vq_and_notify.extend_from_slice(&notify);
+        assert_eq!(
+            cmd_stream_pipeline_mode(&submit_vq_and_notify),
+            PipelineMode::NoWait
+        );
+
+        let wait_ring = [
+            VK_COMMAND_TYPE_vkWaitRingSeqnoMESA_EXT as u32,
+            0,
+            1,
+            0,
+            4,
+            0,
+        ];
+        assert_eq!(
+            cmd_stream_pipeline_mode(&wait_ring),
+            PipelineMode::FenceOrdered
+        );
+
+        let write_extra = [
+            VK_COMMAND_TYPE_vkWriteRingExtraMESA_EXT as u32,
+            0,
+            1,
+            0,
+            8,
+            0,
+            42,
+        ];
+        assert_eq!(
+            cmd_stream_pipeline_mode(&write_extra),
+            PipelineMode::FenceOrdered
+        );
+
+        // Reply bit or truncated stream or unknown command must remain synchronous.
+        let notify_with_reply = [
+            VK_COMMAND_TYPE_vkNotifyRingMESA_EXT as u32,
+            VK_COMMAND_GENERATE_REPLY_BIT_EXT as u32,
+            1,
+            0,
+            2,
+            0,
+        ];
+        assert_eq!(
+            cmd_stream_pipeline_mode(&notify_with_reply),
+            PipelineMode::Sync
+        );
+        assert_eq!(
+            cmd_stream_pipeline_mode(&notify[..5]),
+            PipelineMode::Sync
+        );
+        let other = [VK_COMMAND_TYPE_vkExecuteCommandStreamsMESA_EXT as u32, 0, 1, 0];
+        assert_eq!(cmd_stream_pipeline_mode(&other), PipelineMode::Sync);
+    }
+
+    #[test]
+    fn pipelined_no_reply_submit_and_fence_preserve_order_and_retire_on_error() {
+        let (p1, c1) = unix_pair();
+        let (fence_rd, fence_wr) = pipe_pair();
+        let fence_wr1 = clone_fd(&fence_wr).unwrap();
+        let h1 = thread::spawn(move || run_worker_loop(c1, fence_wr1, || Ok(mock_vulkan())));
+
+        let mut init1 = Vec::new();
+        init1.extend_from_slice(&1u32.to_le_bytes());
+        init1.extend_from_slice(&33u64.to_le_bytes());
+        init1.extend_from_slice(b"ctx-pipe\0");
+        rpc_call(p1.as_raw_fd(), OP_INIT, &init1, None).unwrap();
+
+        let mut backend = ProcessVenusBackend {
+            worker_exe: PathBuf::from("/bin/true"),
+            fence_rd,
+            fence_wr,
+            fence_partial: [0u8; PIPE_FENCE_RECORD_SIZE],
+            fence_partial_len: 0,
+            next_gen: 34,
+            vram_budget: None,
+            free_budget_slots: Vec::new(),
+            workers: HashMap::new(),
+            reaping: Vec::new(),
+            resources: HashMap::new(),
+        };
+        backend.workers.insert(
+            1,
+            WorkerHandle {
+                generation: 33,
+                ctrl_fd: p1,
+                child: Command::new("/bin/true").spawn().unwrap(),
+                budget_slot: None,
+                has_pipelined_ops: false,
+            },
+        );
+
+        // Pipelined detach + async ring_idx=0 fence + invalid ring_idx=7 fence (must still retire).
+        backend.ctx_detach_resource(1, 999);
+        assert!(backend.workers.get(&1).unwrap().has_pipelined_ops);
+        backend.create_context_fence(1, 0, 0, 101).unwrap();
+        backend.create_context_fence(1, 0, 7, 102).unwrap();
+
+        // Sync create_blob acts as a FIFO barrier and clears has_pipelined_ops.
+        backend
+            .create_blob(&CreateBlobArgs {
+                res_handle: 50,
+                ctx_id: 1,
+                blob_mem: VIRGL_RENDERER_BLOB_MEM_HOST3D,
+                blob_flags: BLOB_FLAG_USE_MAPPABLE,
+                blob_id: 0,
+                size: 4096,
+                iovecs: ptr::null(),
+                num_iovs: 0,
+            })
+            .unwrap();
+        assert!(!backend.workers.get(&1).unwrap().has_pipelined_ops);
+
+        let retired = backend.take_retired_fences();
+        assert_eq!(
+            retired,
+            vec![
+                RetiredFence {
+                    ctx_id: 1,
+                    ring_idx: 0,
+                    fence_id: 101,
+                },
+                RetiredFence {
+                    ctx_id: 1,
+                    ring_idx: 7,
+                    fence_id: 102,
+                },
+            ]
+        );
+
+        // Pipelined vkWaitRingSeqnoMESA with async fence submits both without blocking, and
+        // worker retires fence 103 even though ring 99 does not exist (sets context fatal).
+        let wait_ring = [
+            VK_COMMAND_TYPE_vkWaitRingSeqnoMESA_EXT as u32,
+            0,
+            99,
+            0,
+            1,
+            0,
+        ];
+        assert!(
+            backend
+                .submit_cmd_with_fence(1, &wait_ring, &[], Some((0, 0, 103)))
+                .unwrap()
+        );
+        // Wait for worker to process the pipelined commands before closing.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let mut got_103 = false;
+        while Instant::now() < deadline {
+            if backend
+                .take_retired_fences()
+                .iter()
+                .any(|f| f.fence_id == 103)
+            {
+                got_103 = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(got_103, "pipelined fence 103 must retire");
+
+        backend.workers.clear();
+        backend.reset();
+        h1.join().unwrap().unwrap();
     }
 }

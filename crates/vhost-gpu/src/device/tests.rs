@@ -2,11 +2,12 @@ use super::*;
 use crate::backend::{BlobFdType, CreateBlobArgs, RetiredFence};
 use std::fs::File;
 use std::io::Write;
-use std::os::fd::{AsFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
 use std::ptr;
 
 struct MockBackend {
     sync_result: Result<(), i32>,
+    sync_calls: Vec<u32>,
     retired: Vec<RetiredFence>,
     fences_created: Vec<(u32, u32, u32, u64)>,
     unreffed: Vec<u32>,
@@ -16,12 +17,15 @@ struct MockBackend {
     attached: Vec<(u32, u32)>,
     detached: Vec<(u32, u32)>,
     submits: Vec<(u32, Vec<u32>, Vec<u64>)>,
+    submits_with_fence: Vec<(u32, Vec<u32>, Option<(u32, u32, u64)>)>,
+    pipeline_fence: bool,
 }
 
 impl MockBackend {
     fn new() -> Self {
         Self {
             sync_result: Ok(()),
+            sync_calls: Vec::new(),
             retired: Vec::new(),
             fences_created: Vec::new(),
             unreffed: Vec::new(),
@@ -31,12 +35,15 @@ impl MockBackend {
             attached: Vec::new(),
             detached: Vec::new(),
             submits: Vec::new(),
+            submits_with_fence: Vec::new(),
+            pipeline_fence: false,
         }
     }
 }
 
 impl VenusBackend for MockBackend {
-    fn sync_blob(&mut self, _res_id: u32) -> Result<(), i32> {
+    fn sync_blob(&mut self, res_id: u32) -> Result<(), i32> {
+        self.sync_calls.push(res_id);
         self.sync_result
     }
     fn fence_fd(&self) -> Option<&OwnedFd> {
@@ -67,6 +74,17 @@ impl VenusBackend for MockBackend {
     fn submit_cmd(&mut self, ctx_id: u32, cmd: &[u32], f: &[u64]) -> Result<(), i32> {
         self.submits.push((ctx_id, cmd.to_vec(), f.to_vec()));
         Ok(())
+    }
+    fn submit_cmd_with_fence(
+        &mut self,
+        ctx_id: u32,
+        cmd: &[u32],
+        f: &[u64],
+        fence: Option<(u32, u32, u64)>,
+    ) -> Result<bool, i32> {
+        self.submits.push((ctx_id, cmd.to_vec(), f.to_vec()));
+        self.submits_with_fence.push((ctx_id, cmd.to_vec(), fence));
+        Ok(self.pipeline_fence && fence.is_some())
     }
     fn create_blob(&mut self, args: &CreateBlobArgs) -> Result<(), i32> {
         let raw = unsafe { libc::memfd_create(c"mock-blob".as_ptr(), libc::MFD_CLOEXEC) };
@@ -1111,4 +1129,180 @@ fn blob_mem_guest_cursor_reads_backing_iovecs() {
     assert!(sink.cursor_dmabufs.is_empty());
     assert_eq!(sink.cursor_shms.last().copied(), Some((64, 64, 19, 23, 1, 2)));
     assert_eq!(sink.cursor_shm_pixels.last().unwrap(), &expected);
+}
+
+#[test]
+fn move_cursor_skips_sync_blob_while_update_cursor_syncs() {
+    let mut dev = VirtioGpuDevice::new(MockBackend::new(), false);
+    let mut sink = TestSink::default();
+
+    let cursor_bytes = 64 * 64 * 4;
+    dev.backend
+        .create_blob(&CreateBlobArgs {
+            res_handle: 91,
+            ctx_id: 1,
+            blob_mem: VIRTIO_GPU_BLOB_MEM_HOST3D,
+            blob_flags: VIRTIO_GPU_BLOB_FLAG_USE_SHAREABLE,
+            blob_id: 1,
+            size: cursor_bytes,
+            iovecs: ptr::null(),
+            num_iovs: 0,
+        })
+        .unwrap();
+    dev.resources.insert(
+        91,
+        Resource::Blob(BlobResource {
+            size: cursor_bytes,
+            blob_mem: VIRTIO_GPU_BLOB_MEM_HOST3D,
+            backing_iovecs: Box::new([]),
+            shmem_offset: None,
+            scanout_meta: None,
+            imported: None,
+        }),
+    );
+
+    let update = VirtioGpuUpdateCursor {
+        hdr: Default::default(),
+        pos: VirtioGpuCursorPos {
+            scanout_id: 0,
+            x: 10,
+            y: 20,
+            padding: 0,
+        },
+        resource_id: 91,
+        hot_x: 3,
+        hot_y: 4,
+        padding: 0,
+    };
+    assert_eq!(
+        dev.cmd_update_cursor(&update, &mut sink).resp_type(),
+        VIRTIO_GPU_RESP_OK_NODATA
+    );
+    assert_eq!(dev.backend.sync_calls, vec![91]);
+
+    // Moving the cursor must emit cursor_dmabuf without calling sync_blob again.
+    let moved = VirtioGpuUpdateCursor {
+        pos: VirtioGpuCursorPos {
+            scanout_id: 0,
+            x: 50,
+            y: 60,
+            padding: 0,
+        },
+        ..update
+    };
+    assert_eq!(
+        dev.cmd_move_cursor(&moved, &mut sink).resp_type(),
+        VIRTIO_GPU_RESP_OK_NODATA
+    );
+    assert_eq!(dev.backend.sync_calls, vec![91]);
+    assert_eq!(sink.cursor_dmabufs.len(), 2);
+    assert_eq!(sink.cursor_dmabufs[1].1, 50);
+    assert_eq!(sink.cursor_dmabufs[1].2, 60);
+
+    // Subsequent UPDATE_CURSOR on the existing blob must still sync pixels.
+    assert_eq!(
+        dev.cmd_update_cursor(&moved, &mut sink).resp_type(),
+        VIRTIO_GPU_RESP_OK_NODATA
+    );
+    assert_eq!(dev.backend.sync_calls, vec![91, 91]);
+}
+
+#[test]
+fn process_ctrlq_signals_flush_and_early_fences_and_pipelines_submit_3d() {
+    let mem = GuestMemory::from_in_memory_regions(&[(0x1000_0000, 128 * 1024, 0x7f00_0000_0000)])
+        .unwrap();
+    let mut ctrlq = SplitVring::default();
+    ctrlq.set_size(32).unwrap();
+    ctrlq
+        .set_addrs(&mem, 0x7f00_0000_0000, 0x7f00_0000_2000, 0x7f00_0000_1000)
+        .unwrap();
+    let call_raw = unsafe { libc::eventfd(0, libc::EFD_NONBLOCK | libc::EFD_CLOEXEC) };
+    assert!(call_raw >= 0);
+    let call_fd = unsafe { OwnedFd::from_raw_fd(call_raw) };
+    let call_dup = call_fd.try_clone().unwrap();
+    ctrlq.call_fd = Some(call_fd);
+    ctrlq.enabled = true;
+
+    let drain_signals = || -> u64 {
+        let mut val = 0u64;
+        let n = unsafe { libc::read(call_dup.as_raw_fd(), (&mut val as *mut u64).cast(), 8) };
+        if n == 8 { val } else { 0 }
+    };
+
+    let mut backend = MockBackend::new();
+    backend.pipeline_fence = true;
+    let mut dev = VirtioGpuDevice::new(backend, false);
+    let mut sink = TestSink::default();
+
+    // 1. SUBMIT_3D with async fence routes through submit_cmd_with_fence and skips create_context_fence.
+    let mut submit_bytes = Vec::new();
+    let submit_cmd = VirtioGpuCmdSubmit {
+        hdr: VirtioGpuCtrlHdr {
+            type_: VIRTIO_GPU_CMD_SUBMIT_3D,
+            flags: VIRTIO_GPU_FLAG_FENCE | VIRTIO_GPU_FLAG_INFO_RING_IDX,
+            fence_id: 7,
+            ctx_id: 3,
+            ring_idx: 2,
+            padding: [0; 3],
+        },
+        size: 4,
+        num_in_fences: 0,
+    };
+    submit_bytes.extend_from_slice(as_pod_bytes(&submit_cmd));
+    submit_bytes.extend_from_slice(&0xdead_beefu32.to_le_bytes());
+    enqueue_vring_req(&mem, &ctrlq, 0, &submit_bytes, 24, 1);
+
+    // 2. Empty SUBMIT_3D with async fence still falls back to create_context_fence.
+    let empty_submit = VirtioGpuCmdSubmit {
+        hdr: VirtioGpuCtrlHdr {
+            type_: VIRTIO_GPU_CMD_SUBMIT_3D,
+            flags: VIRTIO_GPU_FLAG_FENCE | VIRTIO_GPU_FLAG_INFO_RING_IDX,
+            fence_id: 8,
+            ctx_id: 3,
+            ring_idx: 2,
+            padding: [0; 3],
+        },
+        size: 0,
+        num_in_fences: 0,
+    };
+    enqueue_vring_req(&mem, &ctrlq, 1, as_pod_bytes(&empty_submit), 24, 2);
+    dev.process_ctrlq(&mem, &mut ctrlq, None, &mut sink).unwrap();
+    assert_eq!(used_idx(&mem, 0x7f00_0000_2000), 0);
+    assert_eq!(dev.backend.submits_with_fence.len(), 1);
+    assert_eq!(
+        dev.backend.submits_with_fence[0].2,
+        Some((VIRGL_RENDERER_FENCE_FLAG_MERGEABLE, 2, 7))
+    );
+    assert_eq!(
+        dev.backend.fences_created,
+        vec![(3, VIRGL_RENDERER_FENCE_FLAG_MERGEABLE, 2, 8)]
+    );
+    assert_eq!(drain_signals(), 0);
+
+    // 3. Batch containing a pre-retired fence + RESOURCE_FLUSH + trailing GET_DISPLAY_INFO
+    // must signal used 3 times: once up front for retired fences, once immediately for FLUSH,
+    // and once at batch end for GET_DISPLAY_INFO.
+    dev.backend.retired.push(RetiredFence {
+        ctx_id: 3,
+        ring_idx: 2,
+        fence_id: 8,
+    });
+    let flush_cmd = VirtioGpuResourceFlush {
+        hdr: VirtioGpuCtrlHdr {
+            type_: VIRTIO_GPU_CMD_RESOURCE_FLUSH,
+            ..Default::default()
+        },
+        r: Default::default(),
+        resource_id: 0,
+        padding: 0,
+    };
+    let info_hdr = VirtioGpuCtrlHdr {
+        type_: VIRTIO_GPU_CMD_GET_DISPLAY_INFO,
+        ..Default::default()
+    };
+    enqueue_vring_req(&mem, &ctrlq, 2, as_pod_bytes(&flush_cmd), 24, 3);
+    enqueue_vring_req(&mem, &ctrlq, 3, as_pod_bytes(&info_hdr), 24 + 16 * 24, 4);
+    dev.process_ctrlq(&mem, &mut ctrlq, None, &mut sink).unwrap();
+    assert_eq!(used_idx(&mem, 0x7f00_0000_2000), 4);
+    assert_eq!(drain_signals(), 3);
 }

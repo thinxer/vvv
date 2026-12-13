@@ -19,7 +19,7 @@ struct QueueSync {
     fence: VkFence,
     device_lost: bool,
     generation: u64,
-    retire: Option<RetiredFence>,
+    retires: Vec<RetiredFence>,
 }
 
 const _: fn() = || {
@@ -121,24 +121,41 @@ impl VenusQueue {
         .is_ok()
     }
 
-    /// Guest fences must each retire. A scanout can reuse any existing marker
-    /// covering the latest successful submission, even if it is still pending.
+    /// Guest fences must each retire in FIFO order once all work up to `generation`
+    /// has finished. Both scanout syncs and guest fences reuse an already-completed
+    /// generation or an existing pending marker covering `generation`.
     pub(crate) fn enqueue_marker(&self, retire: Option<RetiredFence>) -> Result<u64, i32> {
         let _guard = self.vk_mutex.lock().unwrap();
         let generation = self.submitted.load(Ordering::Relaxed);
         {
-            let state = self.sync_state.lock().unwrap();
+            let mut state = self.sync_state.lock().unwrap();
             if state.join || (retire.is_none() && state.failed) {
                 return Err(-libc::EIO);
             }
-            if retire.is_none()
-                && (state.completed >= generation
-                    || state
-                        .pending
-                        .back()
-                        .is_some_and(|s| s.generation >= generation))
-            {
-                return Ok(generation);
+            match retire {
+                None => {
+                    if state.completed >= generation
+                        || state
+                            .pending
+                            .back()
+                            .is_some_and(|s| s.generation >= generation)
+                    {
+                        return Ok(generation);
+                    }
+                }
+                Some(rf) => {
+                    let failed = state.failed;
+                    if let Some(back) = state.pending.back_mut()
+                        && (failed || back.generation >= generation)
+                    {
+                        back.retires.push(rf);
+                        return Ok(generation);
+                    }
+                    if state.pending.is_empty() && (failed || state.completed >= generation) {
+                        self.fences.push(rf);
+                        return Ok(generation);
+                    }
+                }
             }
         }
         let submit = self.dev.proc_table.QueueSubmit.ok_or(-libc::ENOSYS)?;
@@ -157,7 +174,7 @@ impl VenusQueue {
             fence,
             device_lost: result == VK_ERROR_DEVICE_LOST,
             generation,
-            retire,
+            retires: retire.into_iter().collect(),
         });
         self.sync_cond.notify_one();
         Ok(generation)
@@ -223,7 +240,7 @@ impl VenusQueue {
         }
         let leftover: Vec<QueueSync> = self.sync_state.lock().unwrap().pending.drain(..).collect();
         for s in leftover {
-            if let Some(retire) = s.retire {
+            for retire in s.retires {
                 self.fences.push(retire);
             }
             // Only destroy a leftover fence after its submission has finished.
@@ -281,11 +298,9 @@ fn queue_wait_thread(q: &VenusQueue) {
                 g.failed = true;
             }
             q.progress.notify_all();
-            drop(g);
-            if let Some(retire) = done.retire {
+            for retire in done.retires {
                 q.fences.push(retire);
             }
-            g = q.sync_state.lock().unwrap();
         }
     }
 }

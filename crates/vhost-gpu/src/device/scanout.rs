@@ -246,7 +246,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
             }
         }
         if self.cursor_resource == Some(res_id) {
-            let _ = self.emit_cursor_resource(res_id, sink);
+            let _ = self.emit_cursor_resource(res_id, true, sink);
         }
         GpuReply::NoData
     }
@@ -404,7 +404,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
         }
         self.cursor_resource = Some(cmd.resource_id);
         self.cursor_hot = (cmd.hot_x, cmd.hot_y);
-        match self.emit_cursor_resource(cmd.resource_id, sink) {
+        match self.emit_cursor_resource(cmd.resource_id, true, sink) {
             Ok(()) => GpuReply::NoData,
             Err(code) => GpuReply::Err(code),
         }
@@ -417,7 +417,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
     ) -> GpuReply {
         self.cursor_pos = (cmd.pos.x as i32, cmd.pos.y as i32);
         if let Some(res_id) = self.cursor_resource {
-            let _ = self.emit_cursor_resource(res_id, sink);
+            let _ = self.emit_cursor_resource(res_id, false, sink);
         }
         GpuReply::NoData
     }
@@ -425,6 +425,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
     fn emit_cursor_resource(
         &mut self,
         res_id: u32,
+        sync_pixels: bool,
         sink: &mut impl DisplaySink,
     ) -> Result<(), u32> {
         let (x, y) = self.cursor_pos;
@@ -481,7 +482,9 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
                 Ok(())
             }
             CursorAction::DmabufExisting(buf_id) => {
-                self.sync_blob_traced(res_id)?;
+                if sync_pixels {
+                    self.sync_blob_traced(res_id)?;
+                }
                 sink.cursor_dmabuf(buf_id, x, y, hot_x, hot_y)
                     .map_err(|_| VIRTIO_GPU_RESP_ERR_UNSPEC)
             }

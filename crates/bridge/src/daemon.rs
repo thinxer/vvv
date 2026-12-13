@@ -357,6 +357,7 @@ impl BridgeState {
         let writes = self.core.frame_dmabuf(display, id, monotonic_ns())?;
         self.sync_closed_streams();
         self.apply_writes(writes);
+        self.flush_all_streamers();
         Ok(())
     }
 
@@ -366,6 +367,7 @@ impl BridgeState {
             .frame_shm(display, width, height, pixels, monotonic_ns());
         self.sync_closed_streams();
         self.apply_writes(writes);
+        self.flush_all_streamers();
     }
 
     fn audio_pcm(&mut self, sample_rate: u32, channels: u16, pcm: &[u8]) {
@@ -898,7 +900,7 @@ mod tests {
     }
 
     #[test]
-    fn coalesces_presents_and_purges_destroyed_buffer_before_present() -> io::Result<()> {
+    fn frame_dmabuf_and_frame_shm_flush_immediately_to_writable_streamer() -> io::Result<()> {
         let mut st = BridgeState::new();
         let dmabuf = Dmabuf {
             width: 640,
@@ -911,36 +913,114 @@ mod tests {
         };
         let (tx, rx) = UnixStream::pair()?;
         st.connect_streamer(tx)?;
+        let _ = drain_available(&rx)?;
+
+        let fd1 = temp_fd(b"one")?;
+        st.import_dmabuf(1, &dmabuf, fd1.as_fd())?;
+        st.frame_dmabuf(0, 1)?;
+
+        // Must be flushed immediately without waiting for an end-of-loop flush_all_streamers().
+        let msgs = drain_available(&rx)?;
+        let tags: Vec<u8> = msgs.iter().map(|m| m.0).collect();
+        assert_eq!(tags, vec![protocol::TAG_IMPORT_DMABUF, protocol::TAG_PRESENT]);
+        assert_eq!(protocol::decode_u64(&msgs[1].2[4..12]), 1);
+
+        st.frame_shm(0, 2, 2, vec![0xaa; 16]);
+        let msgs = drain_available(&rx)?;
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0].0, protocol::TAG_SHM_FRAME);
+        Ok(())
+    }
+
+    #[test]
+    fn coalesces_presents_and_purges_destroyed_buffer_before_present() -> io::Result<()> {
+        use std::os::fd::AsRawFd;
+        let mut st = BridgeState::new();
+        let dmabuf = Dmabuf {
+            width: 640,
+            height: 480,
+            fourcc: u32::from_le_bytes(*b"AB24"),
+            stride: 2560,
+            offset: 0,
+            modifier: 0,
+            opaque_size: None,
+        };
+        let (tx, rx) = UnixStream::pair()?;
+        let sndbuf: libc::c_int = 4096;
+        let rc = unsafe {
+            libc::setsockopt(
+                tx.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_SNDBUF,
+                (&sndbuf as *const libc::c_int).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        assert_eq!(rc, 0);
+        st.connect_streamer(tx)?;
 
         let fd1 = temp_fd(b"one")?;
         let fd2 = temp_fd(b"two")?;
         st.import_dmabuf(1, &dmabuf, fd1.as_fd())?;
         st.import_dmabuf(2, &dmabuf, fd2.as_fd())?;
+
+        // Fill the streamer send buffer so subsequent frames stay queued under backpressure.
+        for _ in 0..64 {
+            st.frame_shm(0, 64, 64, vec![0x55; 64 * 64 * 4]);
+            if st.core.has_any_pending_output() {
+                break;
+            }
+        }
+        assert!(st.core.has_any_pending_output());
+
         st.frame_dmabuf(0, 1)?;
         st.frame_dmabuf(0, 2)?;
         st.frame_dmabuf(0, 1)?;
         st.destroy_dmabuf(1);
-        st.flush_all_streamers();
 
-        let msgs = drain_available(&rx)?;
-        let tags: Vec<u8> = msgs.iter().map(|m| m.0).collect();
+        // Drain rx on a helper thread so a partially-written SHM frame can finish flushing.
+        let reader = std::thread::spawn(move || -> io::Result<Vec<(u8, u8, Vec<u8>, Option<OwnedFd>)>> {
+            let mut out = Vec::new();
+            while let Some(item) = read_frame(rx.as_fd())? {
+                out.push(item);
+            }
+            Ok(out)
+        });
+        while st.core.has_any_pending_output() {
+            st.flush_all_streamers();
+            std::thread::yield_now();
+        }
+
+        st.frame_dmabuf(0, 2)?;
+        while st.core.has_any_pending_output() {
+            st.flush_all_streamers();
+            std::thread::yield_now();
+        }
+        drop(st);
+
+        let msgs = reader.join().unwrap()?;
+        let tags: Vec<u8> = msgs
+            .iter()
+            .map(|m| m.0)
+            .filter(|&t| t != protocol::TAG_SHM_FRAME)
+            .collect();
         assert_eq!(
             tags,
             vec![
                 protocol::TAG_DISPLAY_CONFIG,
                 protocol::TAG_IMPORT_DMABUF,
                 protocol::TAG_IMPORT_DMABUF,
-                protocol::TAG_DESTROY_DMABUF
+                protocol::TAG_DESTROY_DMABUF,
+                protocol::TAG_PRESENT,
             ]
         );
-        assert_eq!(protocol::decode_u64(&msgs[3].2[0..8]), 1);
-
-        st.frame_dmabuf(0, 2)?;
-        st.flush_all_streamers();
-        let msgs = drain_available(&rx)?;
-        assert_eq!(msgs.len(), 1);
-        assert_eq!(msgs[0].0, protocol::TAG_PRESENT);
-        assert_eq!(protocol::decode_u64(&msgs[0].2[4..12]), 2);
+        let destroy_msg = msgs
+            .iter()
+            .find(|m| m.0 == protocol::TAG_DESTROY_DMABUF)
+            .unwrap();
+        assert_eq!(protocol::decode_u64(&destroy_msg.2[0..8]), 1);
+        let present_msg = msgs.iter().find(|m| m.0 == protocol::TAG_PRESENT).unwrap();
+        assert_eq!(protocol::decode_u64(&present_msg.2[4..12]), 2);
         Ok(())
     }
 

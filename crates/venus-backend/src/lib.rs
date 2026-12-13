@@ -70,6 +70,19 @@ pub trait VenusBackend {
     fn ctx_attach_resource(&mut self, ctx_id: u32, res_id: u32);
     fn ctx_detach_resource(&mut self, ctx_id: u32, res_id: u32);
     fn submit_cmd(&mut self, ctx_id: u32, cmd_words: &[u32], in_fences: &[u64]) -> Result<(), i32>;
+    /// Submit 3D commands and optionally attach an async context fence `(flags, ring_idx, fence_id)`.
+    /// Returns `Ok(true)` if the backend also submitted `fence`, or `Ok(false)` if the caller
+    /// should fall back to `create_context_fence`.
+    fn submit_cmd_with_fence(
+        &mut self,
+        ctx_id: u32,
+        cmd_words: &[u32],
+        in_fences: &[u64],
+        _fence: Option<(u32, u32, u64)>,
+    ) -> Result<bool, i32> {
+        self.submit_cmd(ctx_id, cmd_words, in_fences)?;
+        Ok(false)
+    }
     fn create_blob(&mut self, args: &CreateBlobArgs) -> Result<(), i32>;
     fn resource_unref(&mut self, res_id: u32);
     fn attach_backing(
@@ -161,6 +174,16 @@ impl VenusBackend for Box<dyn VenusBackend + Send> {
 
     fn submit_cmd(&mut self, ctx_id: u32, cmd_words: &[u32], in_fences: &[u64]) -> Result<(), i32> {
         (**self).submit_cmd(ctx_id, cmd_words, in_fences)
+    }
+
+    fn submit_cmd_with_fence(
+        &mut self,
+        ctx_id: u32,
+        cmd_words: &[u32],
+        in_fences: &[u64],
+        fence: Option<(u32, u32, u64)>,
+    ) -> Result<bool, i32> {
+        (**self).submit_cmd_with_fence(ctx_id, cmd_words, in_fences, fence)
     }
 
     fn create_blob(&mut self, args: &CreateBlobArgs) -> Result<(), i32> {

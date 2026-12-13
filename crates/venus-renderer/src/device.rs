@@ -2122,6 +2122,119 @@ mod tests {
     }
 
     #[test]
+    fn guest_submit_sync_reuses_completed_and_pending_markers_in_fifo_order() {
+        use crate::queue::dispatch_queue_submit;
+
+        static MARKERS: AtomicU32 = AtomicU32::new(0);
+        static WAIT_RESULT: AtomicI32 = AtomicI32::new(VK_TIMEOUT);
+        unsafe extern "C" fn create(
+            _: VkDevice,
+            _: *const VkFenceCreateInfo,
+            _: *const VkAllocationCallbacks,
+            out: *mut VkFence,
+        ) -> VkResult {
+            unsafe { *out = 99 };
+            VK_SUCCESS
+        }
+        unsafe extern "C" fn reset(_: VkDevice, _: u32, _: *const VkFence) -> VkResult {
+            VK_SUCCESS
+        }
+        unsafe extern "C" fn submit(
+            _: VkQueue,
+            _: u32,
+            _: *const VkSubmitInfo,
+            fence: VkFence,
+        ) -> VkResult {
+            if fence != 0 {
+                MARKERS.fetch_add(1, Ordering::Relaxed);
+            }
+            VK_SUCCESS
+        }
+        unsafe extern "C" fn wait(
+            _: VkDevice,
+            _: u32,
+            _: *const VkFence,
+            _: VkBool32,
+            _: u64,
+        ) -> VkResult {
+            let result = WAIT_RESULT.load(Ordering::Relaxed);
+            if result == VK_TIMEOUT {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            result
+        }
+        let dev = Arc::new(test_device(DeviceProcTable {
+            CreateFence: Some(create),
+            ResetFences: Some(reset),
+            QueueSubmit: Some(submit),
+            WaitForFences: Some(wait),
+            ..Default::default()
+        }));
+        let channel = FenceChannel::in_memory();
+        let queue = VenusQueue::create(
+            4,
+            dev.clone(),
+            0,
+            0,
+            0,
+            1 as VkQueue,
+            Arc::new(Mutex::new(())),
+            channel.clone(),
+        )
+        .unwrap();
+        dev.queues.lock().unwrap().push(queue.clone());
+        let objects = ObjectTable::new();
+        assert!(objects.insert(
+            1,
+            VK_OBJECT_TYPE_QUEUE,
+            1,
+            ObjectPayload::Queue(queue.clone())
+        ));
+        let work = || {
+            let mut args = Cmd_vkQueueSubmit {
+                queue: 1 as VkQueue,
+                ..Default::default()
+            };
+            dispatch_queue_submit(&objects, &mut args).unwrap();
+            assert_eq!(args.ret, VK_SUCCESS);
+        };
+
+        // Idle queue retires guest fence immediately with zero vkQueueSubmit markers.
+        assert!(queue.submit_sync(1, 5));
+        assert_eq!(MARKERS.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            channel.drain().into_iter().map(|r| r.fence_id).collect::<Vec<_>>(),
+            vec![5]
+        );
+
+        // Two guest fences covering the same submission share one pending marker and retire FIFO.
+        work();
+        assert!(queue.submit_sync(1, 10));
+        assert!(queue.submit_sync(1, 11));
+        assert_eq!(MARKERS.load(Ordering::Relaxed), 1);
+        assert!(channel.drain().is_empty());
+
+        WAIT_RESULT.store(VK_SUCCESS, Ordering::Relaxed);
+        dev.sync_scanout().unwrap();
+        assert_eq!(MARKERS.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            channel.drain().into_iter().map(|r| r.fence_id).collect::<Vec<_>>(),
+            vec![10, 11]
+        );
+
+        // Another guest fence on the already-completed generation retires immediately without a marker.
+        assert!(queue.submit_sync(1, 12));
+        assert_eq!(MARKERS.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            channel.drain().into_iter().map(|r| r.fence_id).collect::<Vec<_>>(),
+            vec![12]
+        );
+
+        dev.queues.lock().unwrap().clear();
+        queue.destroy(&objects, &Mutex::new([const { None }; 64]));
+    }
+
+    #[test]
     fn alloc_sync_fence_is_non_exportable_and_reuses_pool() {
         let dev = test_device(DeviceProcTable {
             CreateFence: Some(mock_create_fence),
