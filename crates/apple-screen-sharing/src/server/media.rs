@@ -427,8 +427,9 @@ fn ip_udp_overhead(peer: SocketAddr) -> usize {
 /// - Under `loss_limited` (recent loss or stale RCTL), disables optimistic refresh/BWE burst
 ///   acceleration while retaining base wire-overhead headroom (`1.20x` single-tile / `1.25x`
 ///   multi-tile) so the pacer does not permanently starve behind the encoder.
-/// - When a fresh receiver BWE is present, enforces a hard `0.95x` ceiling even below the
-///   encoder's quality floor.
+/// - The controller supplies a pacing ceiling that accounts for the receiver estimate,
+///   probes and backoff. Reserve 5% headroom even when backoff takes it below the
+///   encoder's quality floor or the receiver estimate expires.
 fn live_frame_pace(
     target: u32,
     bwe: u32,
