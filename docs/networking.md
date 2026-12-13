@@ -1,0 +1,148 @@
+# Guest networking
+
+Run `./build.sh` to build the supervisor and its network process. The supervisor looks for
+`VVV_NET_BIN`, then `target/release/vvv-net`, `target/debug/vvv-net`, and finally
+`vvv-net` on PATH. When the backend is missing, automatic mode warns and boots offline.
+Explicit network settings require a backend. The supervisor creates a private per-session
+`net.sock` for crosvm and captures output in `logs/net.log`.
+
+## Using the backend
+
+```sh
+vvv up demo -P kde --dev-login -p 127.0.0.1:2222:22
+vvv ssh demo
+vvv logs demo net
+vvv stop demo
+
+vvv up demo --net-proxy socks5://127.0.0.1:1080 --net-dns 192.0.2.53
+vvv stop demo
+vvv up demo --net-proxy direct
+```
+
+Replace the example DNS address with a resolver reachable from your proxy. The guest
+performs DNS resolution. By default DHCP advertises `1.1.1.1` and the router advertises
+`2606:4700:4700::1111`. Any `--net-dns` setting replaces both defaults. Supply the flag
+once per desired family. DNS travels over ordinary UDP or TCP on the selected upstream.
+There is no interception, hostname mapping, host resolver lookup or automatic TCP retry.
+A SOCKS server that lacks UDP support will need a guest configured to use TCP for DNS.
+
+* Direct mode uses ordinary host sockets with the host's available routes. Both guest
+  families are configured even when only one can reach the Internet.
+* SOCKS5 uses numeric proxy endpoints, including `socks5://[::1]:1080`. The proxy can
+  reach a different destination family than the host. CONNECT and UDP ASSOCIATE are
+  independent. Each UDP flow owns a control connection and a connected datagram socket.
+  The relay address must be numeric and reachable. The backend rejects SOCKS fragments
+  and unexpected source tuples. It never retries proxy failures over direct sockets.
+* For password authentication pass `--net-auth-file /path/to/private-file` with one
+  `username:password` line. Only the file path is saved. SOCKS5 does not encrypt these
+  credentials. Replacing the proxy clears the saved credential path.
+* `--net-host-loopback` exposes host loopback services at gateway addresses, even in
+  proxy mode. Disable this persistent exception with `--net-host-loopback=false`.
+  Direct mode can still reach routable addresses on the host and LAN.
+* `-p [IP:]HOST:GUEST[/tcp|/udp]` creates a local listener in either mode. An omitted
+  address binds all IPv4 interfaces. Use an explicit address for local-only access or
+  IPv6, for example `-p '[::1]:2222:22'`. Both families forward to the guest IPv4 lease.
+  Guest services see the gateway and an allocated source port. Forwarded UDP replies
+  use a separate mapping per listener and client. The backend also accepts comma-separated
+  `--tcp-ports` and `--udp-ports` lists such as `127.0.0.1/8000-8002:80-82,9000`.
+* `--net-backend passt` selects the compatibility binary found via `VVV_PASST_BIN`,
+  `.local/bin/passt`, or PATH. Use it for passt-specific rules like exclusions or
+  interface selectors. Switching to passt clears saved proxy, MTU and DNS overrides.
+  Use `--net-backend rust` to switch back. `--no-net` disables networking and clears forwards.
+
+## Data path
+
+`vvv-net-core` accepts Ethernet frames and explicit elapsed time. It supplies DHCPv4
+(`10.0.2.15/24` via `10.0.2.2`), ARP, NDP, SLAAC on a per-session ULA /64, router
+advertisements from `fe80::1`, and gateway echo replies. It accepts temporary IPv6
+addresses inside that prefix. The virtual link MTU defaults to 1500 and accepts
+`--net-mtu` from 1280 through 1500.
+
+The backend binds all published ports before creating the device socket. The
+dispatcher keys flows by protocol and both endpoints. An outbound SYN starts an
+upstream connection attempt with a 15-second timeout. On success the relay feeds
+the SYN into an independent stock smoltcp endpoint. Rejected connections receive
+a reset without allocating TCP rings. Port forwards use active opens towards the
+guest. A handshake, transfer or shutdown that stalls for 120 seconds times out.
+An established connection with empty queues can remain idle indefinitely.
+
+The relay consumes only bytes successfully written
+upstream and reads only into available send space. For established connections it
+processes up to 32 already queued packets before sending cumulative acknowledgments
+and writing to the host. It never waits to fill a batch. Host and guest TCP handle their own
+MSS, retransmission and path MTU. The virtual link requires no TAP, namespace or raw socket.
+
+UDP reassembly rejects overlapping fragments and expires incomplete datagrams after
+30 seconds. Responses larger than the link MTU are fragmented at the virtual endpoint.
+Linux uses connected-socket MTU feedback, including SOCKS overhead and IP header size
+differences. Other platforms use a conservative fallback after a message-size error.
+The backend synthesizes ICMP errors from local failures and includes a guest packet
+quote. Remote ICMP echo and arbitrary IP protocols are outside the transport proxy.
+A SOCKS server can silently lose packets on its onward path.
+
+The default limit is 512 combined flows (`vvv-net --max-flows`), 128 pending outbound
+TCP opens, 256 listeners per protocol, and 64 incomplete UDP datagrams. Each TCP
+endpoint has a 128 KiB receive ring and at least 64 KiB for sending to the guest.
+Successful outbound connections and inbound forwards share an additional 32 MiB.
+As that pool fills, new sockets step down from 1 MiB of send space to 512, 256,
+128 and finally 64 KiB. Stock smoltcp fixes the size at creation. An idle socket
+keeps its share until the endpoint is dropped. With the default flow limit the
+TCP rings together use at most 128 MiB. Changing the limit changes that bound to
+192 KiB per flow plus at most 32 MiB, excluding queues and kernel buffers.
+
+The frame channels hold 256 packets per direction.
+Per-flow input queues hold 128 TCP packets or four UDP messages. Full queues may
+drop packets. TCP retransmits, while UDP remains best effort. UDP mappings expire
+after 60 seconds idle. Host file descriptor limits also apply.
+
+Linux uses `vhost-core` with one split RX/TX queue pair, batched notifications and
+negotiated checksum handling. Segmentation offload, mergeable buffers and multiple
+queue pairs remain future performance work. The portable executable also supports
+`--socket LOCAL --peer REMOTE --id 17` for a connected Unix datagram adapter. Bind
+REMOTE first and exchange one Ethernet frame per datagram. Use the guest MAC printed
+by the backend. The portable path builds for macOS. A native Virtualization.framework
+launcher and MASQUE are outside this stage.
+
+## Verification
+
+```sh
+cargo test --locked -p vvv-net-core -p vvv-net-upstream -p vhost-net -p vvv-net -p vvv
+cargo run --locked --release -p vvv-net-core --example tcp
+cargo build --locked --release -p vvv-net
+python3 tools/smoke/net.py
+python3 tools/smoke/net.py --compare
+python3 tools/smoke/net.py --compare --runs 5 --size-mib 1024
+python3 tools/smoke/net.py --compare --upload --runs 7
+```
+
+The Rust tests exercise frames, real loopback sockets, local SOCKS5 peers and in-memory
+virtqueues. The example measures a pair of in-memory TCP endpoints without host I/O.
+The smoke test requires Linux KVM, crosvm, cpio and the workspace AArch64 BusyBox
+initramfs and kernel used by the KDE profile. It boots without a disk, checks the lease,
+SLAAC, gateway pings, a SHA-256 download and TCP port forwarding. The comparison
+also requires the workspace passt binary. Legacy gateway ping depends on host
+ping-socket permissions and is only asserted for the Rust backend.
+
+### Profiling
+
+Use `--runs N` to measure the Rust backend alone or add `--compare` to run the same
+test with passt. The default comparison times five 256 MiB HTTP downloads per backend
+over direct host loopback at MTU 1500 with two guest CPUs. The upload test streams
+zeroes from BusyBox through TCP and waits for the host to confirm the entire byte
+count. Both tests include the guest tools and the VM data path. Neither uses SOCKS5.
+Use `VVV_NET_BIN` to compare release candidates without replacing a running binary.
+
+The script reports individual rates, median rate and aggregate bytes divided by total
+transfer time. Guest uptime has 10 ms resolution. Prefer larger transfers for high
+rates. The backend CPU and context switch counters come from Linux procfs between
+socket readiness and the inbound test. They include the VM boot and verification
+traffic. CPU seconds per GiB uses only the timed bytes as its denominator.
+
+On heterogeneous CPUs, record the affinity alongside results. By default the OS
+schedules all processes normally. For a controlled run choose distinct CPU IDs from
+`lscpu -e` and the allowed affinity mask. For example, on a machine with CPUs 5–9
+available, this places the host server on 9, the backend on 5 and crosvm on 6–8.
+
+```sh
+taskset -c 9 python3 tools/smoke/net.py --compare --runs 7 --backend-cpu 5 --vm-cpus 6-8
+```
