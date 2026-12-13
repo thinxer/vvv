@@ -1,0 +1,8 @@
+[package]
+name = "vvv-net-core"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+smoltcp = { version = "0.14", default-features = false, features = ["std", "medium-ip", "medium-ethernet", "proto-ipv4", "proto-ipv6", "socket-tcp", "proto-dhcpv4"] }
