@@ -175,7 +175,9 @@ impl GuestCapture {
                 self.cursor(width, height, &pixels, x, y, hotspot);
             }
             BridgeEvent::CursorHide => {
-                self.cursor(0, 0, &[], 0, 0, None);
+                // VNC retains its last shape when no image is available. Publish the
+                // same transparent shape as a fully transparent guest cursor plane.
+                self.cursor(1, 1, &[0; 4], 0, 0, None);
             }
             BridgeEvent::ShmFrame {
                 scanout_id,
@@ -437,5 +439,41 @@ impl Drop for Capture {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursor_hide_replaces_the_shape_even_for_late_viewers() {
+        let mut guest = GuestCapture {
+            hotspots: HashMap::new(),
+            explicit_hotspots_seen: false,
+            dmabuf: None,
+            dmabuf_logged: false,
+            last_shm_size: None,
+            screen: Arc::default(),
+            seat: Arc::default(),
+        };
+        let visible = || BridgeEvent::CursorShm {
+            width: 1,
+            height: 1,
+            x: 0,
+            y: 0,
+            hotspot: Some((0, 0)),
+            pixels: vec![0xff; 4],
+        };
+        let screen = guest.screen.clone();
+        let current = || screen.cursor.lock().unwrap().clone().unwrap();
+        guest.handle(visible()).unwrap();
+        let shape = current();
+        guest.handle(BridgeEvent::CursorHide).unwrap();
+        let hidden = current();
+        assert_eq!(hidden.serial, 0);
+        assert_eq!(hidden.pixels, [0]);
+        guest.handle(visible()).unwrap();
+        assert_eq!(current().serial, shape.serial);
     }
 }
