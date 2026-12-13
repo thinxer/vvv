@@ -1,0 +1,9 @@
+[package]
+name = "vhost-net"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+vhost-core = { path = "../vhost-core" }
+tokio = { workspace = true, features = ["net","macros","sync","rt"] }

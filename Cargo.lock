@@ -2357,6 +2357,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "vhost-net"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+ "vhost-core",
+]
+
+[[package]]
 name = "vhost-rtc"
 version = "0.1.0"
 dependencies = [
