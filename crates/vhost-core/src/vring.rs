@@ -599,12 +599,7 @@ impl<'a> Reader<'a> {
     }
 
     pub fn read_pod<T: crate::pod::Pod>(&mut self) -> io::Result<T> {
-        let mut val = std::mem::MaybeUninit::<T>::uninit();
-        let bytes = unsafe {
-            std::slice::from_raw_parts_mut(val.as_mut_ptr().cast::<u8>(), std::mem::size_of::<T>())
-        };
-        self.read_exact(bytes)?;
-        Ok(unsafe { val.assume_init() })
+        self.read_pod_with_prefix(&[])
     }
 
     /// Reconstruct a `Pod` struct whose leading bytes were already read into `prefix`.
@@ -616,13 +611,11 @@ impl<'a> Reader<'a> {
                 "prefix exceeds Pod struct size",
             ));
         }
-        let mut val = std::mem::MaybeUninit::<T>::uninit();
-        let bytes = unsafe { std::slice::from_raw_parts_mut(val.as_mut_ptr().cast::<u8>(), total) };
-        bytes[..prefix.len()].copy_from_slice(prefix);
-        if total > prefix.len() {
-            self.read_exact(&mut bytes[prefix.len()..])?;
-        }
-        Ok(unsafe { val.assume_init() })
+        crate::pod::fill_pod(|bytes| {
+            let (head, tail) = bytes.split_at_mut(prefix.len());
+            head.copy_from_slice(prefix);
+            self.read_exact(tail)
+        })
     }
 }
 
@@ -688,6 +681,43 @@ mod tests {
         let mut f = unsafe { File::from_raw_fd(raw) };
         f.write_all(&vec![0u8; size]).unwrap();
         f.into()
+    }
+
+    #[test]
+    fn pod_reads_handle_prefixes_and_short_segments() {
+        let mut data = [3u8, 4, 5, 6];
+        let segments = [(data.as_mut_ptr(), 1), (data[1..].as_mut_ptr(), 3)];
+        let mut reader = Reader {
+            segs: &segments,
+            seg_idx: 0,
+            seg_off: 0,
+        };
+        assert_eq!(
+            reader
+                .read_pod_with_prefix::<u16>(&[0; 3])
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            reader
+                .read_pod_with_prefix::<u16>(&[1, 2])
+                .unwrap()
+                .to_ne_bytes(),
+            [1, 2]
+        );
+        assert_eq!(
+            reader
+                .read_pod_with_prefix::<u32>(&[1, 2])
+                .unwrap()
+                .to_ne_bytes(),
+            [1, 2, 3, 4]
+        );
+        assert_eq!(reader.read_pod::<u16>().unwrap().to_ne_bytes(), [5, 6]);
+        assert_eq!(
+            reader.read_pod::<u8>().unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
     }
 
     #[test]
