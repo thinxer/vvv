@@ -4,9 +4,9 @@ use crate::{
     provision::{
         PreparedBoot, apply_cpu_affinity_current, ensure_private_dir, find_bridge, find_crosvm,
         find_rdp, find_vnc, prepare_session, resolve_balloon_enabled,
-        resolve_direct_block_enabled, resolve_passt, resolve_rtc_enabled,
+        resolve_direct_block_enabled, resolve_net, resolve_rtc_enabled,
     },
-    spec::{AutoBool, NetBackend, SessionSpec},
+    spec::SessionSpec,
     systemd::SdNotify,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -376,7 +376,6 @@ struct GuestSpawnCtx<'a> {
     crosvm_sock: &'a Path,
     console_vu_sock: &'a Path,
     net_sock: &'a Path,
-    net_repair: &'a Path,
     rtc_enabled: bool,
     balloon_enabled: bool,
     direct_block: bool,
@@ -388,49 +387,34 @@ struct GuestSpawnCtx<'a> {
 }
 
 async fn spawn_net_process(
-    pbin: &Path,
+    net_bin: &Path,
     net_sock: &Path,
-    net_repair: &Path,
     spec: &SessionSpec,
     logs_dir: &Path,
     sink: &LogSink,
 ) -> Result<Child> {
     let _ = fs::remove_file(net_sock);
-    let _ = fs::remove_file(net_repair);
-    let mut std_cmd = std::process::Command::new(pbin);
+    let mut std_cmd = std::process::Command::new(net_bin);
     let net = &spec.net;
-    let name = match net.backend {
-        NetBackend::Rust => {
-            std_cmd.arg("--socket").arg(net_sock);
-            if let Some(proxy) = net.proxy {
-                std_cmd.arg("--proxy").arg(format!("socks5://{proxy}"));
-            }
-            if let Some(path) = &net.auth_file {
-                std_cmd.arg("--auth-file").arg(path);
-            }
-            if let Some(mtu) = net.mtu {
-                std_cmd.arg("--mtu").arg(mtu.to_string());
-            }
-            if let Some(ip) = net.dns4 {
-                std_cmd.arg("--dns4").arg(ip.to_string());
-            }
-            if let Some(ip) = net.dns6 {
-                std_cmd.arg("--dns6").arg(ip.to_string());
-            }
-            if net.host_loopback {
-                std_cmd.arg("--host-loopback");
-            }
-            "net"
-        }
-        NetBackend::Passt => {
-            std_cmd.args(["--vhost-user", "-f", "-q", "-e", "-s"])
-                .arg(net_sock).args(["-P", "/dev/null"]);
-            if !net.host_loopback {
-                std_cmd.arg("--no-map-gw");
-            }
-            "passt"
-        }
-    };
+    std_cmd.arg("--socket").arg(net_sock);
+    if let Some(proxy) = net.proxy {
+        std_cmd.arg("--proxy").arg(format!("socks5://{proxy}"));
+    }
+    if let Some(path) = &net.auth_file {
+        std_cmd.arg("--auth-file").arg(path);
+    }
+    if let Some(mtu) = net.mtu {
+        std_cmd.arg("--mtu").arg(mtu.to_string());
+    }
+    if let Some(ip) = net.dns4 {
+        std_cmd.arg("--dns4").arg(ip.to_string());
+    }
+    if let Some(ip) = net.dns6 {
+        std_cmd.arg("--dns6").arg(ip.to_string());
+    }
+    if net.host_loopback {
+        std_cmd.arg("--host-loopback");
+    }
     std_cmd
         .arg("--tcp-ports")
         .arg(net.tcp_ports.as_deref().unwrap_or("none"))
@@ -442,23 +426,23 @@ async fn spawn_net_process(
     configure_isolated_child(&mut std_cmd, None);
     let mut child = Command::from(std_cmd)
         .spawn()
-        .with_context(|| format!("spawning {}", pbin.display()))?;
+        .with_context(|| format!("spawning {}", net_bin.display()))?;
     pipe_child_output(
         &mut child,
-        name,
-        logs_dir.join(format!("{name}.log")),
+        "net",
+        logs_dir.join("net.log"),
         sink.clone(),
         false,
     )?;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while !net_sock.exists() {
         if let Some(status) = child.try_wait()? {
-            bail!("{name} exited early ({status}) before binding net.sock");
+            bail!("vvv-net exited early ({status}) before binding net.sock");
         }
         if tokio::time::Instant::now() >= deadline {
             let _ = child.kill().await;
             let _ = child.wait().await;
-            bail!("timed out waiting for {name} net.sock");
+            bail!("timed out waiting for vvv-net net.sock");
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -629,13 +613,12 @@ async fn respawn_guest_stack(
     console_vu_slot: &mut Option<Child>,
 ) -> Result<Child> {
     terminate_child(console_vu_slot, Duration::from_secs(2)).await;
-    if let Some(pbin) = ctx.net_bin {
+    if let Some(net_bin) = ctx.net_bin {
         terminate_child(net_slot, Duration::from_secs(2)).await;
         *net_slot = Some(
             spawn_net_process(
-                pbin,
+                net_bin,
                 ctx.net_sock,
-                ctx.net_repair,
                 ctx.spec,
                 ctx.logs_dir,
                 ctx.sink,
@@ -700,6 +683,7 @@ async fn run_supervisor_inner(
     spec: SessionSpec,
     opts: SupervisorOptions,
 ) -> Result<()> {
+    let net_bin = resolve_net(workspace, &spec.net)?;
     let sd_notify = SdNotify::take_from_env();
     ensure_private_dir(session_dir)?;
     let lock = acquire_supervisor_lock(&session_dir.join("supervisor.lock"), &spec.name)?;
@@ -742,7 +726,7 @@ async fn run_supervisor_inner(
 
     let logs_dir = session_dir.join("logs");
     ensure_private_dir(&logs_dir)?;
-    for f in ["vm.log", "bridge.log", "net.log", "passt.log", "vnc.log", "rdp.log", "session.log"] {
+    for f in ["vm.log", "bridge.log", "net.log", "vnc.log", "rdp.log", "session.log"] {
         let _ = OpenOptions::new()
             .create(true)
             .write(true)
@@ -761,13 +745,11 @@ async fn run_supervisor_inner(
     let crosvm_sock = session_dir.join("crosvm.sock");
     let console_vu_sock = session_dir.join("console-vu.sock");
     let net_sock = session_dir.join("net.sock");
-    let net_repair = session_dir.join("net.sock.repair");
     for stale in [
         &control_sock,
         &crosvm_sock,
         &console_vu_sock,
         &net_sock,
-        &net_repair,
     ] {
         let _ = fs::remove_file(stale);
     }
@@ -775,27 +757,10 @@ async fn run_supervisor_inner(
     let control_listener = UnixListener::bind(&control_sock)
         .with_context(|| format!("binding {}", control_sock.display()))?;
 
-    // 1. Never silently substitute a direct connection for a requested proxy.
-    let net_bin = match (spec.net.mode, spec.net.backend) {
-        (AutoBool::Off, _) => None,
-        (mode, NetBackend::Passt) => resolve_passt(workspace, mode)?,
-        (mode, NetBackend::Rust) => {
-            let bin = crate::provision::find_binary(
-                "VVV_NET_BIN",
-                &[workspace.join("target/release/vvv-net"), workspace.join("target/debug/vvv-net")],
-                Some("vvv-net"),
-            );
-            if bin.is_none() {
-                ensure!(mode == AutoBool::Auto && spec.net.proxy.is_none(),
-                    "missing vvv-net binary, run ./build.sh or set VVV_NET_BIN");
-                tracing::warn!("vvv-net is missing, booting without networking");
-            }
-            bin
-        }
-    };
+    // 1. Guest networking
     let mut net_slot: Option<Child> = match net_bin.as_deref() {
-        Some(pbin) => Some(
-            spawn_net_process(pbin, &net_sock, &net_repair, &spec, &logs_dir, &sink).await?,
+        Some(net_bin) => Some(
+            spawn_net_process(net_bin, &net_sock, &spec, &logs_dir, &sink).await?,
         ),
         None => None,
     };
@@ -875,7 +840,6 @@ async fn run_supervisor_inner(
         crosvm_sock: &crosvm_sock,
         console_vu_sock: &console_vu_sock,
         net_sock: &net_sock,
-        net_repair: &net_repair,
         rtc_enabled,
         balloon_enabled,
         direct_block,
@@ -1441,7 +1405,6 @@ async fn run_supervisor_inner(
         &crosvm_sock,
         &console_vu_sock,
         &net_sock,
-        &net_repair,
     ] {
         let _ = fs::remove_file(stale);
     }
@@ -1864,7 +1827,7 @@ sys.exit(1)
         fs::set_permissions(&mock_crosvm, fs::Permissions::from_mode(0o755))?;
 
         let mut spec = SessionSpec::for_custom("mock", kernel, disk, None);
-        spec.net.mode = AutoBool::Off;
+        spec.net.enabled = false;
         spec.rtc = AutoBool::Off;
         spec.apply_streamers(StreamerSelection::None);
 

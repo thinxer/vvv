@@ -2,9 +2,10 @@
 
 Run `./build.sh` to build the supervisor and its network process. The supervisor looks for
 `VVV_NET_BIN`, then `target/release/vvv-net`, `target/debug/vvv-net`, and finally
-`vvv-net` on PATH. When the backend is missing, automatic mode warns and boots offline.
-Explicit network settings require a backend. The supervisor creates a private per-session
-`net.sock` for crosvm and captures output in `logs/net.log`.
+`vvv-net` on PATH. Networking is enabled by default. If the binary is missing,
+startup fails with instructions for building it or explicitly booting offline.
+The supervisor creates a private per-session `net.sock` for crosvm and captures
+output in `logs/net.log`.
 
 ## Using the backend
 
@@ -47,13 +48,25 @@ A SOCKS server that lacks UDP support will need a guest configured to use TCP fo
   `--tcp-ports` and `--udp-ports` lists such as `127.0.0.1/8000-8002:80-82,9000`.
   Each entry uses `[IP/]HOST[:GUEST]`. Omitting the guest port keeps the host port.
   Ranges are inclusive and must have equal lengths. Use `none` alone to clear a list.
-  The Rust backend accepts up to 256 listeners per protocol, including repeated
+  `vvv-net` accepts up to 256 listeners per protocol, including repeated
   `-p` options. The CLI checks the combined list before starting the session.
   `vvv ssh` uses the first TCP mapping to guest port 22, including one inside a range.
-* `--net-backend passt` selects the compatibility binary found via `VVV_PASST_BIN`,
-  `.local/bin/passt`, or PATH. Use it for passt-specific rules like exclusions or
-  interface selectors. Switching to passt clears saved proxy, MTU and DNS overrides.
-  Use `--net-backend rust` to switch back. `--no-net` disables networking and clears forwards.
+* `--no-net` disables networking and clears published ports. Use `--net` to enable
+  networking again with the saved proxy, DNS, MTU and loopback settings. Publish
+  any needed ports again. Supplying another network option also enables networking.
+
+## Upgrading existing sessions
+
+Remove `--net-backend` from launch scripts. The supervisor now always uses
+`vvv-net` when networking is enabled. Existing `net.backend = "rust"` entries
+are accepted. A saved `"passt"` selection produces a migration warning. The next
+save drops the selector. Legacy `net.mode = "auto"` becomes `"on"`, and explicit
+`"off"` remains disabled. Use `vvv logs SESSION net` for the network log.
+
+Replace passt-specific rules such as interface selectors or port exclusions
+with explicit address and port lists. The CLI checks the result after applying
+your overrides. For example, `vvv up demo --tcp-ports 127.0.0.1/2222:22 --udp-ports none`
+replaces both lists without having to edit the saved file by hand.
 
 ## Data path
 
@@ -111,30 +124,26 @@ launcher and MASQUE are outside this stage.
 ## Verification
 
 ```sh
-cargo test --locked -p vvv-net-core -p vvv-net-upstream -p vhost-net -p vvv-net -p vvv
+cargo test --locked -p vvv-net-config -p vvv-net-core -p vvv-net-upstream -p vhost-net -p vvv-net -p vvv
 cargo run --locked --release -p vvv-net-core --example tcp
 cargo build --locked --release -p vvv-net
 python3 tools/smoke/net.py
-python3 tools/smoke/net.py --compare
-python3 tools/smoke/net.py --compare --runs 5 --size-mib 1024
-python3 tools/smoke/net.py --compare --upload --runs 7
+python3 tools/smoke/net.py --runs 5 --size-mib 1024
+python3 tools/smoke/net.py --upload --runs 7
 ```
 
 The Rust tests exercise frames, real loopback sockets, local SOCKS5 peers and in-memory
 virtqueues. The example measures a pair of in-memory TCP endpoints without host I/O.
 The smoke test requires Linux KVM, crosvm, cpio and the workspace AArch64 BusyBox
 initramfs and kernel used by the KDE profile. It boots without a disk, checks the lease,
-SLAAC, gateway pings, a SHA-256 download and TCP port forwarding. The comparison
-also requires the workspace passt binary. Legacy gateway ping depends on host
-ping-socket permissions and is only asserted for the Rust backend.
+SLAAC, gateway pings, a SHA-256 download and TCP port forwarding.
 
 ### Profiling
 
-Use `--runs N` to measure the Rust backend alone or add `--compare` to run the same
-test with passt. The default comparison times five 256 MiB HTTP downloads per backend
-over direct host loopback at MTU 1500 with two guest CPUs. The upload test streams
-zeroes from BusyBox through TCP and waits for the host to confirm the entire byte
-count. Both tests include the guest tools and the VM data path. Neither uses SOCKS5.
+Use `--runs N` for timed downloads or `--upload` for uploads (five by default).
+Transfers default to 256 MiB over direct host loopback at MTU 1500 with two guest CPUs.
+The upload test streams zeroes from BusyBox through TCP and waits for the host to confirm the
+entire byte count. Both tests include the guest tools and the VM data path. Neither uses SOCKS5.
 Use `VVV_NET_BIN` to compare release candidates without replacing a running binary.
 
 The script reports individual rates, median rate and aggregate bytes divided by total
@@ -149,5 +158,5 @@ schedules all processes normally. For a controlled run choose distinct CPU IDs f
 available, this places the host server on 9, the backend on 5 and crosvm on 6–8.
 
 ```sh
-taskset -c 9 python3 tools/smoke/net.py --compare --runs 7 --backend-cpu 5 --vm-cpus 6-8
+taskset -c 9 python3 tools/smoke/net.py --runs 7 --backend-cpu 5 --vm-cpus 6-8
 ```

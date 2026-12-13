@@ -19,8 +19,9 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 CROSVM = os.getenv("CROSVM_BIN", ROOT / "crosvm/target/release/crosvm")
-PASST = os.getenv("VVV_PASST_BIN", ROOT / ".local/bin/passt")
-NET = os.getenv("VVV_NET_BIN", ROOT / "target/release/vvv-net")
+NET = os.getenv("VVV_NET_BIN", str(ROOT / "target/release/vvv-net"))
+if "/" in NET:
+    NET = os.path.abspath(NET)
 MIB = 1024**2
 
 INIT = """#!/bin/busybox sh
@@ -33,7 +34,10 @@ $B ip link set lo up
 $B ip link set eth0 up
 $B udhcpc -n -q -i eth0 -s /dhcp -t 3 -T 1
 $B ping -c 1 -W 1 10.0.2.2 && echo ipv4-ok
-@V6@
+$B sleep 3
+$B ip -6 addr
+$B ip -6 route
+$B ping6 -c 1 -W 1 fe80::1%eth0 && echo ipv6-ok
 $B wget -q -T 10 -O - http://10.0.2.2:@PORT@/verify | $B sha256sum
 for i in @RUNS@; do
     read start rest < /proc/uptime
@@ -52,10 +56,6 @@ if [ "$1" = bound ]; then
     /bin/busybox ip route add default via "$router"
 fi
 """
-V6 = """$B sleep 3
-$B ip -6 addr
-$B ip -6 route
-$B ping6 -c 1 -W 1 fe80::1%eth0 && echo ipv6-ok"""
 
 
 class Upload(socketserver.BaseRequestHandler):
@@ -102,17 +102,15 @@ def wait_for(proc, condition, seconds):
         time.sleep(0.02)
 
 
-def check(directory, port, args, upload_port, legacy=False):
+def check(directory, port, args, upload_port):
     runs = args.runs
     size = args.size_mib * MIB
-    name = "passt" if legacy else "vvv-net"
     if upload_port is not None:
         transfer = (f"$B dd if=/dev/zero bs=65536 count={size // 65536} 2>/dev/null | "
                     f"$B nc -w 15 10.0.2.2 {upload_port} | $B grep -q received || break")
     else:
         transfer = "$B wget -q -T 15 -O /dev/null http://10.0.2.2:@PORT@/sample || break"
     init = INIT.replace("@TRANSFER@", transfer).replace("@PORT@", str(port))
-    init = init.replace("@V6@", "" if legacy else V6)
     init = init.replace("@RUNS@", " ".join(map(str, range(runs))))
     for filename, content in [("init", init), ("dhcp", DHCP)]:
         script = directory / filename
@@ -127,12 +125,8 @@ def check(directory, port, args, upload_port, legacy=False):
         probe.bind(("127.0.0.1", 0))
         address = probe.getsockname()
     rule = f"127.0.0.1/{address[1]}:8123"
-    sock = f"{name}.sock"
-    if legacy:
-        cmd = [PASST, "--vhost-user", "-f", "-q", "-s", sock, "-P", "/dev/null", "-4",
-               "-a", "10.0.2.15/24", "-g", "10.0.2.2", "-m", "1500", "-t", rule, "-u", "none"]
-    else:
-        cmd = [NET, "--socket", sock, "--host-loopback", "--tcp-ports", rule]
+    sock = "net.sock"
+    cmd = [NET, "--socket", sock, "--host-loopback", "--tcp-ports", rule]
     vm = [CROSVM, "run", "--disable-sandbox", "--mem", "1024", "--cpus", "2",
           "--vhost-user", f"type=net,socket={sock},max-queue-size=1024",
           "-i", "net.img", "-p", "console=ttyS0 quiet panic=-1", ROOT / "guest/vmlinux-virt.elf"]
@@ -157,15 +151,13 @@ def check(directory, port, args, upload_port, legacy=False):
                     assert client.makefile("rb").readline().strip() == b"guest-ok"
                 assert guest.wait(timeout=10) == 0
         out = console.read_text()
-        # Legacy passt needs host ping-socket permissions even for a gateway ping.
         assert "lease 10.0.2.15 10.0.2.2 1500" in out
-        if not legacy:
-            assert "ipv4-ok" in out
-            assert "ipv6-ok" in out and "default via fe80::1" in out and "inet6 fd" in out
+        assert "ipv4-ok" in out
+        assert "ipv6-ok" in out and "default via fe80::1" in out and "inet6 fd" in out
         assert hashlib.sha256((directory / "public" / "verify").read_bytes()).hexdigest() in out
         pairs = re.findall(r"transfer ([\d.]+) ([\d.]+)", out)
         assert len(pairs) == runs
-        print(f"{name} guest networking passed")
+        print("vvv-net guest networking passed")
         if runs:
             durations = [float(b) - float(a) for a, b in pairs]
             if min(durations) <= 0:
@@ -186,8 +178,7 @@ def check(directory, port, args, upload_port, legacy=False):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--compare", action="store_true", help="also boot passt and time both backends")
-    parser.add_argument("--runs", type=int, help="transfers per backend (default 5 with --compare or --upload)")
+    parser.add_argument("--runs", type=int, help="timed transfers (default 5 with --upload)")
     parser.add_argument("--size-mib", type=int, default=256, help="MiB per timed transfer (default 256)")
     parser.add_argument("--upload", action="store_true", help="time guest-to-host transfers instead")
     parser.add_argument("--backend-cpu", type=int, help="pin the backend to a CPU with taskset")
@@ -196,7 +187,7 @@ if __name__ == "__main__":
     if not 16 <= args.size_mib <= 1024:
         parser.error("--size-mib must be between 16 and 1024")
     if args.runs is None:
-        args.runs = 5 if args.compare or args.upload else 0
+        args.runs = 5 if args.upload else 0
     elif not 1 <= args.runs <= 1000:
         parser.error("--runs must be between 1 and 1000")
     (ROOT / "target").mkdir(exist_ok=True)
@@ -223,5 +214,3 @@ if __name__ == "__main__":
                 sink.size = args.size_mib * MIB
                 upload_port = serve(sink)
             check(directory, port, args, upload_port)
-            if args.compare:
-                check(directory, port, args, upload_port, legacy=True)

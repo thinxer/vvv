@@ -35,7 +35,7 @@ Inspect and manage running sessions, boot persistence (`loginctl enable-linger`)
 
 `vvv up` accepts `-c`/`--cpus`, `-m`/`--mem` (e.g. `-m 16G` or `-m 8192M`), `--streamers both|vnc|rdp|none`, `--max-fps HZ` (`24–120`, default `120`), and `--shm` (CPU SHM capture). Omit `--initrd` for a kernel that can boot the disk directly, and pass `--cmdline` to override the default `console=ttyS0 root=/dev/vda rw` command line. Desktop-specific provisioning and DPI automation live in the built-in [KDE profile](examples/kde/README.md) and [Debian GNOME profile](examples/debian/README.md).
 
-The [Rust networking backend](docs/networking.md) gives each VM an isolated dual-stack Ethernet link over vhost-user. Use `-p 127.0.0.1:2222:22` for local SSH access, `--net-proxy socks5://127.0.0.1:1080` for proxied TCP and UDP, `--net-backend passt` for the legacy backend, or `--no-net` to disable networking. Guest access to host loopback through the gateway requires `--net-host-loopback`.
+[Guest networking](docs/networking.md) uses `vvv-net` to provide an isolated dual-stack Ethernet link over vhost-user. Networking is enabled by default and requires the `vvv-net` binary. Use `--no-net` to boot offline and `--net` to re-enable it. Use `-p 127.0.0.1:2222:22` for local SSH access or `--net-proxy socks5://127.0.0.1:1080` for proxied TCP and UDP. Guest access to host loopback through the gateway requires `--net-host-loopback`.
 
 ## Integrate as Rust components
 

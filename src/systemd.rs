@@ -22,7 +22,6 @@ use std::{
 const FORWARDED_ENV_VARS: &[&str] = &[
     "CROSVM_BIN",
     "CROSVM_IRQCHIP",
-    "VVV_PASST_BIN",
     "VVV_NET_BIN",
     "VVV_VENUS_BACKEND",
     "VK_DRIVER_FILES",
@@ -298,6 +297,7 @@ pub fn start_session_service(
     if let Some(pid) = probe_locked_supervisor_pid(session_dir)? {
         bail!("session {:?} is already running (pid {pid})", spec.name);
     }
+    crate::provision::resolve_net(workspace, &spec.net)?;
     ensure_private_dir(session_dir)?;
     spec.save(&session_dir.join("session.conf"))?;
     write_session_env_file(session_dir)?;

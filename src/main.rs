@@ -45,7 +45,7 @@ enum Commands {
         /// Session name.
         session: String,
     },
-    /// View or follow logs (`session`, `vm`, `bridge`, `vnc`, `rdp`, `net`, `passt`).
+    /// View or follow logs (`session`, `vm`, `bridge`, `vnc`, `rdp`, `net`).
     Logs(LogsArgs),
     /// View or follow the guest serial console (`ttyS0`).
     Console {
@@ -222,7 +222,6 @@ enum LogComponent {
     Vnc,
     Rdp,
     Net,
-    Passt,
 }
 
 impl LogComponent {
@@ -234,7 +233,6 @@ impl LogComponent {
             Self::Vnc => "vnc.log",
             Self::Rdp => "rdp.log",
             Self::Net => "net.log",
-            Self::Passt => "passt.log",
         }
     }
 }
@@ -243,7 +241,7 @@ impl LogComponent {
 struct LogsArgs {
     /// Session name.
     session: String,
-    /// Optional component (`session`, `vm`, `bridge`, `vnc`, `rdp`, `net`, or `passt`).
+    /// Optional component (`session`, `vm`, `bridge`, `vnc`, `rdp`, or `net`).
     #[arg(value_enum)]
     component: Option<LogComponent>,
     /// Explicit component flag (alias for the positional `[COMPONENT]`).
@@ -282,9 +280,9 @@ fn parse_mem_mib(raw: &str) -> Result<u32, String> {
 
 #[derive(Args)]
 struct NetworkArgs {
-    /// Select the Rust network backend or the legacy passt process.
-    #[arg(long, value_enum, conflicts_with = "no_net")]
-    net_backend: Option<vvv::spec::NetBackend>,
+    /// Enable guest networking with the saved upstream settings.
+    #[arg(long, conflicts_with = "no_net")]
+    net: bool,
     /// Use socks5://IP:PORT or direct for outbound TCP and UDP.
     #[arg(long, conflicts_with = "no_net")]
     net_proxy: Option<String>,
@@ -299,7 +297,7 @@ struct NetworkArgs {
     /// Map gateway TCP/UDP ports to host loopback, bypassing any proxy.
     #[arg(long, num_args=0..=1, default_missing_value="true", require_equals=true, conflicts_with = "no_net")]
     net_host_loopback: Option<bool>,
-    /// Disable guest networking.
+    /// Disable guest networking and clear published ports.
     #[arg(long)]
     no_net: bool,
     /// Publish host-to-guest ports (`[IP:]HOST:GUEST[/tcp|/udp]`, e.g. `-p 2222:22`).
@@ -316,22 +314,13 @@ struct NetworkArgs {
 impl NetworkArgs {
     fn apply(&self, net: &mut vvv::spec::NetSpec) -> Result<()> {
         if self.no_net {
-            net.mode = AutoBool::Off;
+            net.enabled = false;
             net.tcp_ports = None;
             net.udp_ports = None;
             return Ok(());
         }
-        net.mode = AutoBool::On;
-        if let Some(backend) = self.net_backend {
-            net.backend = backend;
-            if backend == vvv::spec::NetBackend::Passt {
-                net.proxy = None;
-                net.auth_file = None;
-                net.mtu = None;
-                net.dns4 = None;
-                net.dns6 = None;
-            }
-        }
+        // Clap constructs this group only when a networking option was supplied.
+        net.enabled = true;
         if let Some(proxy) = &self.net_proxy {
             net.proxy = if proxy == "direct" {
                 None
@@ -485,8 +474,6 @@ fn build_session_spec(session_dir: &Path, args: &UpArgs) -> Result<SessionSpec> 
     if let Some(network) = &args.network {
         network.apply(&mut spec.net)?;
     }
-
-    spec.net.validate_forwards()?;
 
     if let Some(bind_ip) = args.bind {
         spec.vnc.listen = SocketAddr::new(bind_ip, spec.vnc.listen.port());
@@ -862,7 +849,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn network_backend_and_proxy_selection() -> Result<()> {
+    fn network_enablement_and_proxy_selection() -> Result<()> {
         let build = |options: &[&str]| -> Result<SessionSpec> {
             let cli = Cli::try_parse_from(["vvv", "up", "demo", "-P", "kde"].into_iter()
                 .chain(options.iter().copied()))?;
@@ -872,19 +859,42 @@ mod tests {
         let spec = build(&["--net-proxy", "socks5://[::1]:1080", "--net-mtu", "1400",
             "--net-dns", "192.0.2.53", "--net-host-loopback"])?;
         assert_eq!(spec.net.proxy, Some("[::1]:1080".parse()?));
-        assert_eq!(spec.net.mode, AutoBool::On);
+        assert!(spec.net.enabled);
         assert!(spec.net.host_loopback);
         let defaults = build(&[])?.net;
-        assert_eq!(defaults.mode, AutoBool::Auto);
+        assert!(defaults.enabled);
         assert!(!defaults.host_loopback);
-        assert_eq!(build(&["--no-net"])?.net.mode, AutoBool::Off);
-        assert_eq!(build(&["--net-host-loopback=false"])?.net.mode, AutoBool::On);
+        assert!(!build(&["--no-net"])?.net.enabled);
+        assert!(build(&["--net-host-loopback=false"])?.net.enabled);
+        assert!(build(&["--net", "--no-net"]).is_err());
         assert!(build(&["--no-net", "-p", "2222:22"]).is_err());
-        assert!(build(&["--tcp-ports", "1-3:22"]).is_err());
-        assert!(build(&["--udp-ports", "1-256", "-p", "300:5/udp"]).is_err());
         assert!(build(&["--no-net", "--net-host-loopback"]).is_err());
-        assert!(build(&["--net-backend", "passt", "--net-proxy", "socks5://127.0.0.1:1080"]).is_err());
+        assert!(build(&["--net-backend", "rust"]).is_err());
         assert!(build(&["--net-proxy", "socks5://user:secret@127.0.0.1:1080"]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn enabling_saved_network_preserves_upstream_settings() -> Result<()> {
+        let mut saved = SessionSpec::for_profile("demo", ProfileKind::Kde);
+        saved.net.enabled = false;
+        saved.net.proxy = Some("[::1]:1080".parse()?);
+        saved.net.auth_file = Some("/private/socks-file".into());
+        saved.net.mtu = Some(1400);
+        saved.net.dns4 = Some("192.0.2.53".parse()?);
+        saved.net.host_loopback = true;
+
+        let dir = env::temp_dir().join(format!("vvv-saved-net-{}", std::process::id()));
+        fs::create_dir(&dir)?;
+        saved.save(&dir.join("session.conf"))?;
+        for (options, enabled) in [(vec![], false), (vec!["--net"], true)] {
+            let cli = Cli::try_parse_from(["vvv", "up", "demo"].into_iter().chain(options))?;
+            let Commands::Up(args) = cli.command else { unreachable!() };
+            saved.net.enabled = enabled;
+            assert_eq!(build_session_spec(&dir, &args)?.net, saved.net);
+        }
+        fs::remove_file(dir.join("session.conf"))?;
+        fs::remove_dir(dir)?;
         Ok(())
     }
 

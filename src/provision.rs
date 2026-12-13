@@ -1,7 +1,7 @@
 //! Pure-Rust VM provisioning, CoW disk staging, initramfs overlays, and host capability probes.
 use crate::{
     cpio::{CpioEntry, append_newc_overlay},
-    spec::{AutoBool, DiskSpec, ProfileKind, SessionSpec},
+    spec::{AutoBool, DiskSpec, NetSpec, ProfileKind, SessionSpec},
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -547,45 +547,21 @@ pub fn find_vdagent(workspace: &Path) -> Result<PathBuf> {
     .context("missing vvv-vdagent binary; run ./build.sh")
 }
 
-pub fn resolve_passt(workspace: &Path, mode: AutoBool) -> Result<Option<PathBuf>> {
-    if mode == AutoBool::Off {
+pub(crate) fn resolve_net(workspace: &Path, net: &NetSpec) -> Result<Option<PathBuf>> {
+    if !net.enabled {
         return Ok(None);
     }
-    let mut cands = Vec::new();
-    if let Some(val) = env::var_os("VVV_PASST_BIN") {
-        cands.push(PathBuf::from(val));
-    }
-    cands.push(workspace.join(".local/bin/passt"));
-    if let Some(path_env) = env::var_os("PATH") {
-        for dir in env::split_paths(&path_env) {
-            cands.push(dir.join("passt"));
-        }
-    }
-    for cand in cands {
-        if !is_executable(&cand) {
-            continue;
-        }
-        if let Ok(out) = Command::new(&cand).arg("--help").output() {
-            let combined = format!(
-                "{}{}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
-            if combined.contains("--vhost-user") {
-                return Ok(Some(cand));
-            }
-        }
-    }
-    match mode {
-        AutoBool::On => bail!(
-            "guest networking requested, but no passt with --vhost-user was found (check .local/bin/passt or VVV_PASST_BIN)"
-        ),
-        AutoBool::Auto => {
-            tracing::warn!("no passt with --vhost-user found; booting guest without networking");
-            Ok(None)
-        }
-        AutoBool::Off => Ok(None),
-    }
+    net.validate_forwards()?;
+    find_binary(
+        "VVV_NET_BIN",
+        &[
+            workspace.join("target/release/vvv-net"),
+            workspace.join("target/debug/vvv-net"),
+        ],
+        Some("vvv-net"),
+    )
+    .map(Some)
+    .context("missing vvv-net binary, run ./build.sh, set VVV_NET_BIN or use --no-net")
 }
 
 pub fn resolve_rtc_enabled(crosvm_bin: &Path, mode: AutoBool) -> bool {
