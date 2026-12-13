@@ -2390,6 +2390,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "vvv-net-config",
 ]
 
 [[package]]
@@ -2442,8 +2443,16 @@ dependencies = [
  "libc",
  "tokio",
  "vhost-net",
+ "vvv-net-config",
  "vvv-net-core",
  "vvv-net-upstream",
+]
+
+[[package]]
+name = "vvv-net-config"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
 ]
 
 [[package]]

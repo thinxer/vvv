@@ -252,14 +252,12 @@ fn format_ports_summary(spec: Option<&SessionSpec>) -> String {
         return "-".into();
     };
     let mut parts = Vec::new();
-    if let Some(tcp) = spec.net.tcp_ports.as_deref().filter(|s| *s != "none") {
-        for item in tcp.split(',').filter(|s| !s.is_empty()) {
-            parts.push(format!("{}/tcp", item.replace(':', "->")));
-        }
-    }
-    if let Some(udp) = spec.net.udp_ports.as_deref().filter(|s| *s != "none") {
-        for item in udp.split(',').filter(|s| !s.is_empty()) {
-            parts.push(format!("{}/udp", item.replace(':', "->")));
+    for (proto, list) in [("tcp", &spec.net.tcp_ports), ("udp", &spec.net.udp_ports)] {
+        let Some(list) = list.as_deref().filter(|s| *s != "none") else { continue };
+        for item in list.split(',').filter(|s| !s.is_empty()) {
+            // Only the port separator becomes an arrow. Keep IPv6 addresses intact.
+            let (bind, ports) = item.split_at(item.find('/').map_or(0, |i| i + 1));
+            parts.push(format!("{bind}{}/{proto}", ports.replace(':', "->")));
         }
     }
     if parts.is_empty() {
@@ -412,6 +410,14 @@ pub fn remove_session(session_dir: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn port_summary_preserves_ipv6_addresses() {
+        let mut spec = SessionSpec::for_profile("demo", crate::spec::ProfileKind::Kde);
+        spec.net.tcp_ports = Some("::1/2222:22".into());
+        spec.net.udp_ports = Some("5353:53".into());
+        assert_eq!(format_ports_summary(Some(&spec)), "::1/2222->22/tcp,5353->53/udp");
+    }
 
     #[test]
     fn control_wire_roundtrips_commands_and_replies() -> Result<()> {

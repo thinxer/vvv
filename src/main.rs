@@ -368,11 +368,12 @@ impl NetworkArgs {
         let mut tcp_list: Vec<_> = self.tcp_ports.iter().cloned().collect();
         let mut udp_list: Vec<_> = self.udp_ports.iter().cloned().collect();
         for pub_spec in &self.publish {
-            let (is_udp, passt_str) = parse_publish_spec(pub_spec)?;
+            let (is_udp, rule) = vvv_net_config::publish(pub_spec)
+                .with_context(|| format!("invalid published port {pub_spec:?}"))?;
             if is_udp {
-                udp_list.push(passt_str);
+                udp_list.push(rule);
             } else {
-                tcp_list.push(passt_str);
+                tcp_list.push(rule);
             }
         }
         if !tcp_list.is_empty() {
@@ -385,78 +386,15 @@ impl NetworkArgs {
     }
 }
 
-/// Convert Docker/Podman `-p [IP:]HOST:GUEST[/tcp|/udp]` into `(is_udp, passt_spec)`.
-fn parse_publish_spec(raw: &str) -> Result<(bool, String)> {
-    let (body, is_udp) = if let Some(b) = raw.strip_suffix("/udp") {
-        (b, true)
-    } else if let Some(b) = raw.strip_suffix("/tcp") {
-        (b, false)
-    } else {
-        (raw, false)
-    };
-
-    // Handle bracketed IPv6 `[::1]:2222:22` or IPv4 `127.0.0.1:2222:22` or bare `2222:22`.
-    let (ip_part, ports_part) = if let Some(rest) = body.strip_prefix('[') {
-        let Some((ipv6, after)) = rest.split_once("]:") else {
-            bail!("invalid IPv6 publish spec {raw:?} (expected [IPv6]:HOST:GUEST)");
-        };
-        (Some(ipv6), after)
-    } else {
-        let segments: Vec<&str> = body.split(':').collect();
-        match segments.as_slice() {
-            [_, _] => (None, body),
-            [ip, _, _] => {
-                let prefix_len = ip.len() + 1;
-                (Some(*ip), &body[prefix_len..])
-            }
-            _ => bail!("invalid publish spec {raw:?} (expected [IP:]HOST_PORT:GUEST_PORT[/tcp|/udp])"),
-        }
-    };
-
-    let Some((h_str, g_str)) = ports_part.split_once(':') else {
-        bail!("invalid publish ports in {raw:?}");
-    };
-    let h_port: u16 = h_str
-        .parse()
-        .with_context(|| format!("invalid host port in {raw:?}"))?;
-    let g_port: u16 = g_str
-        .parse()
-        .with_context(|| format!("invalid guest port in {raw:?}"))?;
-    ensure!(h_port > 0 && g_port > 0, "port must be > 0 in {raw:?}");
-
-    let passt_spec = match ip_part {
-        Some(ip) => {
-            let parsed_ip: IpAddr = ip
-                .parse()
-                .with_context(|| format!("invalid bind IP {ip:?} in {raw:?}"))?;
-            format!("{parsed_ip}/{h_port}:{g_port}")
-        }
-        None => format!("{h_port}:{g_port}"),
-    };
-    Ok((is_udp, passt_spec))
-}
-
-/// Extract `(bind_host, host_port)` mapped to guest port 22 from `net.tcp_ports`.
 fn find_ssh_endpoint(spec: &SessionSpec) -> Option<(String, u16)> {
     let tcp = spec.net.tcp_ports.as_deref()?;
-    for entry in tcp.split(',').map(str::trim).filter(|s| !s.is_empty() && *s != "none") {
-        let (addr_opt, ports) = match entry.split_once('/') {
-            Some((addr, p)) => (Some(addr), p),
-            None => (None, entry),
-        };
-        if let Some((host_p, guest_p)) = ports.split_once(':')
-            && guest_p.parse::<u16>().ok() == Some(22)
-            && let Ok(hp) = host_p.parse::<u16>()
-        {
-            let connect_host = match addr_opt {
-                None | Some("") | Some("0.0.0.0") => "127.0.0.1".to_owned(),
-                Some("::") => "::1".to_owned(),
-                Some(ip) => ip.trim_matches(['[', ']']).to_owned(),
-            };
-            return Some((connect_host, hp));
-        }
-    }
-    None
+    let (addr, _) = vvv_net_config::forwards(tcp).ok()?.into_iter().find(|&(_, guest)| guest == 22)?;
+    let host = match addr.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => std::net::Ipv4Addr::LOCALHOST.into(),
+        IpAddr::V6(ip) if ip.is_unspecified() => std::net::Ipv6Addr::LOCALHOST.into(),
+        ip => ip,
+    };
+    Some((host.to_string(), addr.port()))
 }
 
 fn build_session_spec(session_dir: &Path, args: &UpArgs) -> Result<SessionSpec> {
@@ -547,6 +485,8 @@ fn build_session_spec(session_dir: &Path, args: &UpArgs) -> Result<SessionSpec> 
     if let Some(network) = &args.network {
         network.apply(&mut spec.net)?;
     }
+
+    spec.net.validate_forwards()?;
 
     if let Some(bind_ip) = args.bind {
         spec.vnc.listen = SocketAddr::new(bind_ip, spec.vnc.listen.port());
@@ -940,10 +880,21 @@ mod tests {
         assert_eq!(build(&["--no-net"])?.net.mode, AutoBool::Off);
         assert_eq!(build(&["--net-host-loopback=false"])?.net.mode, AutoBool::On);
         assert!(build(&["--no-net", "-p", "2222:22"]).is_err());
+        assert!(build(&["--tcp-ports", "1-3:22"]).is_err());
+        assert!(build(&["--udp-ports", "1-256", "-p", "300:5/udp"]).is_err());
         assert!(build(&["--no-net", "--net-host-loopback"]).is_err());
         assert!(build(&["--net-backend", "passt", "--net-proxy", "socks5://127.0.0.1:1080"]).is_err());
         assert!(build(&["--net-proxy", "socks5://user:secret@127.0.0.1:1080"]).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn ssh_finds_guest_port_in_ranges_and_identity_rules() {
+        let mut spec = SessionSpec::for_profile("demo", ProfileKind::Kde);
+        spec.net.tcp_ports = Some("8080:80,::/2220-2223:20-23".into());
+        assert_eq!(find_ssh_endpoint(&spec), Some(("::1".into(), 2222)));
+        spec.net.tcp_ports = Some("22".into());
+        assert_eq!(find_ssh_endpoint(&spec), Some(("127.0.0.1".into(), 22)));
     }
 
     #[test]

@@ -45,6 +45,11 @@ A SOCKS server that lacks UDP support will need a guest configured to use TCP fo
   Guest services see the gateway and an allocated source port. Forwarded UDP replies
   use a separate mapping per listener and client. The backend also accepts comma-separated
   `--tcp-ports` and `--udp-ports` lists such as `127.0.0.1/8000-8002:80-82,9000`.
+  Each entry uses `[IP/]HOST[:GUEST]`. Omitting the guest port keeps the host port.
+  Ranges are inclusive and must have equal lengths. Use `none` alone to clear a list.
+  The Rust backend accepts up to 256 listeners per protocol, including repeated
+  `-p` options. The CLI checks the combined list before starting the session.
+  `vvv ssh` uses the first TCP mapping to guest port 22, including one inside a range.
 * `--net-backend passt` selects the compatibility binary found via `VVV_PASST_BIN`,
   `.local/bin/passt`, or PATH. Use it for passt-specific rules like exclusions or
   interface selectors. Switching to passt clears saved proxy, MTU and DNS overrides.

@@ -118,6 +118,20 @@ pub struct NetSpec {
 }
 
 impl NetSpec {
+    // Validate after CLI overrides so a user can repair old rules on startup.
+    pub fn validate_forwards(&self) -> Result<()> {
+        if self.backend == NetBackend::Rust && self.mode != AutoBool::Off {
+            for (flag, rules) in [("--tcp-ports", &self.tcp_ports), ("--udp-ports", &self.udp_ports)] {
+                if let Some(list) = rules {
+                    vvv_net_config::forwards(list).with_context(|| {
+                        format!("invalid {flag} {list:?}, use [IP/]HOST[:GUEST] or {flag} none")
+                    })?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<()> {
         ensure!(self.proxy.is_some() || self.auth_file.is_none(), "SOCKS credentials require --net-proxy");
         ensure!(self.mtu.is_none_or(|n| (1280..=1500).contains(&n)), "invalid guest MTU");

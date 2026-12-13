@@ -42,7 +42,7 @@ The [Rust networking backend](docs/networking.md) gives each VM an isolated dual
 | Cargo package | Integration point |
 | --- | --- |
 | `vvv` (`src/`) | `SessionSpec`, pure-Rust `FICLONE` / `copy_file_range` + `cpio` guest provisioner, `systemd --user` (`vvv@.service` + `sd_notify`) unit manager, `run_supervisor`, and `control.sock` client/server managing `crosvm`, `vvv-bridge`, `vvv-net`, `vvv-vnc`, and `vvv-rdp`. |
-| `vvv-net-core`, `vvv-net-upstream`, `vhost-net` | Guest Ethernet protocols and TCP endpoints, direct and SOCKS5 transports, and the Linux virtio-net adapter used by `vvv-net`. |
+| `vvv-net-config`, `vvv-net-core`, `vvv-net-upstream`, `vhost-net` | Shared forwarding rules, guest Ethernet protocols and TCP endpoints, direct and SOCKS5 transports, and the Linux virtio-net adapter used by `vvv-net`. |
 | `vvv-vnc` (`crates/vnc`) | Standalone VNC / Apple Screen Sharing binary and embeddable `serve(VncConfig, shutdown)` service connected directly to `vvv-bridge` (`streamer.sock`). |
 | `vvv-rdp` (`crates/rdp`, bin `vvv-rdp`) | Standalone RDP binary, embeddable `serve(RdpConfig, shutdown)` service connected to `vvv-bridge`, and `start_on` / `start_on_with_tls` / `Receiver` / `RdpEvent` runtime API. |
 | `vvv-bridge-client` (`crates/bridge-client`) | Shared protocol-agnostic `streamer.sock` client, auto-reconnecting capture loop, cursor decoder, `VirtioInput`, `GuestDisplay`, and `ViewerSeat` cross-process seat arbitration. |
