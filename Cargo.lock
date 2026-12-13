@@ -2433,6 +2433,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "vvv-net-upstream"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "tokio",
+]
+
+[[package]]
 name = "vvv-nvenc-driver"
 version = "0.1.0"
 dependencies = [
