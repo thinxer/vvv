@@ -111,11 +111,11 @@ fn transmit(
                 }
             }
         }
-        q.push_used(chain.head, 0);
+        q.push_used(mem, chain.head, 0);
         count += 1;
     }
     if count > 0 {
-        q.signal_used();
+        q.signal_used(mem);
     }
     Ok(count == BATCH)
 }
@@ -149,11 +149,11 @@ fn receive(
             w.write_all(frame)?;
             *pending = None;
         }
-        q.push_used(chain.head, w.written());
+        q.push_used(mem, chain.head, w.written());
         count += 1;
     }
     if count > 0 {
-        q.signal_used();
+        q.signal_used(mem);
     }
     Ok(count == BATCH)
 }
@@ -269,7 +269,7 @@ mod tests {
     fn rx_waits_for_a_guest_buffer() {
         let mem = GuestMemory::from_in_memory_regions(&[(0x1000, 0x5000, 0x1000)]).unwrap();
         let mut q = SplitVring::default();
-        q.size = 8;
+        q.set_size(8).unwrap();
         q.set_addrs(&mem, 0x1000, 0x3000, 0x2000).unwrap();
         q.enabled = true;
         let (tx, mut rx) = tokio::sync::mpsc::channel(1);
