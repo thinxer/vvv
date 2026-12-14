@@ -8,6 +8,9 @@ pub struct DmabufBuffer {
     pub width: u32,
     pub height: u32,
     storage: Storage,
+    // VMApple exports a reusable allocation. The lease belongs to this
+    // presentation (including every clone), not to the cached import.
+    lease: Option<Arc<std::os::fd::OwnedFd>>,
     badge: Option<Arc<Stamp>>,
 }
 
@@ -44,6 +47,7 @@ impl DmabufBuffer {
             width,
             height,
             storage: Storage::Cpu(pixels.into()),
+            lease: None,
             badge: None,
         })
     }
@@ -63,6 +67,7 @@ impl DmabufBuffer {
             width: dmabuf.width,
             height: dmabuf.height,
             storage: Storage::Dmabuf(dmabuf),
+            lease: None,
             badge: None,
         }
     }
@@ -76,8 +81,14 @@ impl DmabufBuffer {
             width,
             height,
             storage: Storage::Fitted(frame),
+            lease: None,
             badge: None,
         }
+    }
+
+    pub fn with_lease(mut self, lease: Option<std::os::fd::OwnedFd>) -> Self {
+        self.lease = lease.map(Arc::new);
+        self
     }
 
     pub fn with_badge(&self, badge: Option<Arc<Stamp>>) -> Self {
@@ -85,6 +96,7 @@ impl DmabufBuffer {
             width: self.width,
             height: self.height,
             storage: self.storage.clone(),
+            lease: self.lease.clone(),
             badge,
         }
     }

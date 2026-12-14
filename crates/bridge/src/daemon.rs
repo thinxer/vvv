@@ -526,8 +526,12 @@ fn open_venus_backend(vram_limit_bytes: Option<u64>) -> Result<Box<dyn VenusBack
     }
 }
 
+mod apple;
+
+#[allow(clippy::too_many_arguments)]
 pub fn run_with_options(
     session_dir: &Path,
+    apple: bool,
     shm: bool,
     persistent: bool,
     vram_mib: Option<u32>,
@@ -540,16 +544,22 @@ pub fn run_with_options(
     let rtc_path = dir.join("rtc.sock");
     let snd_path = dir.join("snd.sock");
     let vram_limit_bytes = vram_mib.map(|m| u64::from(m) * 1024 * 1024);
-    let backend = open_venus_backend(vram_limit_bytes)?;
-    let mut vhost_gpu = VhostGpuServer::bind_with_backend(gpu_path.clone(), backend, shm)?;
-    let mut vhost_rtc = VhostRtcServer::bind(rtc_path.clone())?;
-    let mut vhost_snd = VhostSndServer::bind(snd_path.clone())?;
-
+    let mut source = apple.then(|| apple::Source::new(dir.join("desktop/scanout.sock")));
+    let mut gpu = if apple {
+        None
+    } else {
+        let backend = open_venus_backend(vram_limit_bytes)?;
+        Some(VhostGpuServer::bind_with_backend(
+            gpu_path.clone(),
+            backend,
+            shm,
+        )?)
+    };
     let state = Rc::new(RefCell::new(BridgeState::new()));
-    state
-        .borrow_mut()
-        .core
-        .set_initial_display_config(vhost_gpu.display_config());
+    let config = gpu
+        .as_ref()
+        .map_or((3840, 2160, 192, 60), |g| g.display_config());
+    state.borrow_mut().core.set_initial_display_config(config);
     let mut sink = BridgeSink {
         state: state.clone(),
     };
@@ -574,20 +584,34 @@ pub fn run_with_options(
         streamer_path.clone(),
     ]);
 
-    let _rtc_guard = WorkerThreadGuard::spawn("vvv-vhost-rtc", move |stop| {
-        if let Err(err) = vhost_rtc.run_until_stopped(stop) {
-            eprintln!("vhost-rtc: event loop error: {err}");
-        }
-    })?;
-
+    let apple_pcm = if apple {
+        let _ = fs::remove_file(dir.join("snd.sock"));
+        let socket = std::os::unix::net::UnixDatagram::bind(dir.join("snd.sock"))?;
+        socket.set_nonblocking(true)?;
+        Some(socket)
+    } else {
+        None
+    };
     let audio_channel = AudioChannel::new()?;
-    let audio_sink_channel = Arc::clone(&audio_channel);
-    let _snd_guard = WorkerThreadGuard::spawn("vvv-vhost-snd", move |stop| {
-        let mut snd_sink = ThreadedAudioSink(audio_sink_channel);
-        if let Err(err) = vhost_snd.run_until_stopped(stop, &mut snd_sink) {
-            eprintln!("vhost-snd: event loop error: {err}");
-        }
-    })?;
+    let _workers = if apple {
+        None
+    } else {
+        let mut vhost_rtc = VhostRtcServer::bind(dir.join("rtc.sock"))?;
+        let mut vhost_snd = VhostSndServer::bind(dir.join("snd.sock"))?;
+        let rtc = WorkerThreadGuard::spawn("vvv-vhost-rtc", move |stop| {
+            if let Err(err) = vhost_rtc.run_until_stopped(stop) {
+                eprintln!("vhost-rtc: event loop error: {err}");
+            }
+        })?;
+        let audio_sink_channel = Arc::clone(&audio_channel);
+        let snd = WorkerThreadGuard::spawn("vvv-vhost-snd", move |stop| {
+            let mut sink = ThreadedAudioSink(audio_sink_channel);
+            if let Err(err) = vhost_snd.run_until_stopped(stop, &mut sink) {
+                eprintln!("vhost-snd: event loop error: {err}");
+            }
+        })?;
+        Some((rtc, snd))
+    };
     let mut pending_audio = Vec::with_capacity(MAX_AUDIO_QUEUE);
 
     let mouse_listener = bind_unix(&mouse_path)?;
@@ -618,7 +642,9 @@ pub fn run_with_options(
         );
     }
 
-    while !stop.load(Ordering::Acquire) && (persistent || !vhost_gpu.guest_exited()) {
+    while !stop.load(Ordering::Acquire)
+        && (persistent || gpu.as_ref().is_none_or(|g| !g.guest_exited()))
+    {
         if power_button.swap(false, Ordering::AcqRel) {
             let mut st = state.borrow_mut();
             accept_latest(&keyboard_listener, &mut st.keyboard_stream)?;
@@ -634,7 +660,15 @@ pub fn run_with_options(
         let (readable_streamers, writable_streamers, vdagent_readable) = {
             let st = state.borrow();
             let mut fds = Vec::with_capacity(22 + st.streamer_streams.len());
-            vhost_gpu.push_poll_fds(&mut fds);
+            if let Some(vhost_gpu) = &gpu {
+                vhost_gpu.push_poll_fds(&mut fds);
+            }
+            if let Some(source) = &mut source {
+                source.poll_fd(&mut fds)?;
+            }
+            if let Some(pcm) = &apple_pcm {
+                fds.push(PollFd::new(pcm, PollFlags::IN));
+            }
             fds.push(PollFd::new(audio_channel.wake_fd(), PollFlags::IN));
             fds.push(PollFd::new(&mouse_listener, PollFlags::IN));
             fds.push(PollFd::new(&mouse_rel_listener, PollFlags::IN));
@@ -736,7 +770,15 @@ pub fn run_with_options(
             resizes
         };
 
+        if let Some(source) = &mut source {
+            // Streamers stay connected even when their last viewer leaves.
+            source.update(
+                resizes.last().copied(),
+                state.borrow().core.primary_refresh_hz(),
+            );
+        }
         for (w, h, dpi, refresh_hz) in resizes {
+            let Some(vhost_gpu) = &mut gpu else { continue };
             if let Err(err) = vhost_gpu.resize(w, h, dpi, refresh_hz) {
                 eprintln!(
                     "vvv-bridge: display resize to {w}x{h}@{dpi}/{refresh_hz}Hz failed: {err}"
@@ -749,9 +791,14 @@ pub fn run_with_options(
         }
 
         let gpu_t0 = (stall_thresh > 0).then(Instant::now);
-        vhost_gpu.poll_once(&mut sink)?;
-        if vhost_gpu.take_guest_disconnected() {
-            state.borrow_mut().core.clear_held_inputs();
+        if let Some(vhost_gpu) = &mut gpu {
+            vhost_gpu.poll_once(&mut sink)?;
+            if vhost_gpu.take_guest_disconnected() {
+                state.borrow_mut().core.clear_held_inputs();
+            }
+        }
+        if let Some(source) = &mut source {
+            source.receive(&mut state.borrow_mut())?;
         }
         if let Some(t0) = gpu_t0 {
             let ms = t0.elapsed().as_secs_f64() * 1e3;
@@ -764,6 +811,19 @@ pub fn run_with_options(
             }
         }
 
+        if let Some(socket) = &apple_pcm {
+            let mut pcm = [0; 16384];
+            for _ in 0..MAX_AUDIO_QUEUE {
+                match socket.recv(&mut pcm) {
+                    Ok(n) if n > 0 && n % 4 == 0 => {
+                        state.borrow_mut().audio_pcm(48000, 2, &pcm[..n])
+                    }
+                    Ok(_) => {}
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(e) => return Err(e.into()),
+                }
+            }
+        }
         audio_channel.drain(&mut pending_audio);
         if !pending_audio.is_empty() {
             let mut st = state.borrow_mut();
@@ -1113,6 +1173,39 @@ mod tests {
     }
 
     #[test]
+    fn apple_lease_survives_late_join_coalescing_and_a_slow_reader() {
+        let mut core = BridgeCore::<std::sync::Arc<()>>::new();
+        let info = Dmabuf {
+            width: 1024,
+            height: 768,
+            fourcc: u32::from_le_bytes(*b"XR24"),
+            stride: 4096,
+            offset: 0,
+            modifier: 0,
+            opaque_size: None,
+        };
+        for id in 1..=4 {
+            core.import_dmabuf(id, &info, std::sync::Arc::new(()));
+        }
+        let lease = std::sync::Arc::new(());
+        let weak = std::sync::Arc::downgrade(&lease);
+        core.present_with_lease(0, 1, 1, Some(lease)).unwrap();
+        let late = core.connect_streamer();
+        let slow = core.connect_streamer();
+        let mut sent = drain_core(&mut core, slow);
+        let reader = sent.pop().unwrap();
+        assert_eq!(reader.bytes[0], protocol::TAG_PRESENT);
+        assert!(reader.fd.is_some());
+        for seq in 2..=14 {
+            core.frame_dmabuf(0, 2 + seq % 3, seq).unwrap();
+        }
+        assert_eq!(weak.strong_count(), 1);
+        drop(reader);
+        assert!(weak.upgrade().is_none());
+        assert!(drain_core(&mut core, late).last().unwrap().fd.is_none());
+    }
+
+    #[test]
     fn sans_io_bridge_core_replay_coalesce_partial_write_and_control_overflow() {
         let mut core = BridgeCore::<u32>::new();
         core.set_initial_display_config((1920, 1080, 144, 120));
@@ -1217,6 +1310,35 @@ mod tests {
         assert_eq!(overflow_writes.len(), 2);
         assert_eq!(overflow_writes[0].device, InputDevice::Keyboard);
         assert_eq!(overflow_writes[1].device, InputDevice::Tablet);
+    }
+
+    #[test]
+    fn refresh_follows_primary_until_last_viewer_leaves() {
+        let mut core = BridgeCore::<u32>::new();
+        let apple = core.connect_streamer();
+        let rdp = core.connect_streamer();
+        assert_eq!(core.primary_refresh_hz(), None);
+        let join = protocol::encode_seat_join(1, SeatProtocol::Apple);
+        core.feed_streamer_bytes(apple, &join.bytes, 1);
+        assert_eq!(core.primary_refresh_hz(), Some(60));
+        let layout = protocol::encode_seat_layout(
+            1,
+            SeatLayoutWire {
+                backing: (1952, 1664),
+                logical: (976, 832),
+                refresh_hz: 120,
+            },
+        );
+        core.feed_streamer_bytes(apple, &layout.bytes, 2);
+        let join_rdp = protocol::encode_seat_join(1, SeatProtocol::Rdp);
+        core.feed_streamer_bytes(rdp, &join_rdp.bytes, 3);
+        assert_eq!(core.primary_refresh_hz(), Some(120));
+        core.feed_streamer_bytes(rdp, &protocol::encode_seat_take_control(1).bytes, 4);
+        assert_eq!(core.primary_refresh_hz(), Some(60));
+        core.disconnect_streamer(rdp, 5);
+        assert_eq!(core.primary_refresh_hz(), Some(120));
+        core.feed_streamer_bytes(apple, &protocol::encode_seat_leave(1).bytes, 6);
+        assert_eq!(core.primary_refresh_hz(), None);
     }
 
     #[test]

@@ -127,6 +127,7 @@ impl GuestCapture {
                 }
             }
             BridgeEvent::Present {
+                lease,
                 scanout_id,
                 buf_id,
                 timestamp_ns,
@@ -140,7 +141,7 @@ impl GuestCapture {
                 self.last_shm_size = None;
                 self.screen.commit(
                     scanout_id,
-                    DmabufBuffer::from_dmabuf(imported),
+                    DmabufBuffer::from_dmabuf(imported).with_lease(lease),
                     Duration::from_nanos(timestamp_ns),
                 );
             }

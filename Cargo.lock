@@ -2402,6 +2402,7 @@ dependencies = [
  "vhost-gpu",
  "vhost-rtc",
  "vhost-snd",
+ "vvv-bridge-client",
  "vvv-bridge-proto",
 ]
 

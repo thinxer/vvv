@@ -31,6 +31,8 @@ pub enum BridgeEvent {
         buf_id: u64,
     },
     Present {
+        /// Keep this descriptor open until the last reader releases the frame.
+        lease: Option<OwnedFd>,
         scanout_id: u32,
         buf_id: u64,
         timestamp_ns: u64,
@@ -313,6 +315,7 @@ fn decode_event(
                 return Err(invalid("bad Present payload size"));
             }
             Ok(BridgeEvent::Present {
+                lease: fd,
                 scanout_id: decode_u32(&payload[0..4]),
                 buf_id: decode_u64(&payload[4..12]),
                 timestamp_ns: decode_u64(&payload[12..20]),

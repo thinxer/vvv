@@ -23,6 +23,8 @@ pub const MAX_AUDIO_PAYLOAD: usize = 65_536;
 pub const TAG_IMPORT_DMABUF: u8 = 1;
 pub const IMPORT_FLAG_OPAQUE_OPTIMAL: u8 = 1;
 pub const TAG_DESTROY_DMABUF: u8 = 2;
+/// May carry one release FD. Retain it through the last buffer read, including
+/// queued or asynchronous work. Close it to allow the producer to reuse the slot.
 pub const TAG_PRESENT: u8 = 3;
 pub const TAG_SCANOUT_REMOVED: u8 = 4;
 pub const TAG_CURSOR_DMABUF: u8 = 5;
