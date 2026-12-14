@@ -356,6 +356,22 @@ fn adaptive_fps(display_fps: u32, current_fps: u32, pixels: u64, target_bps: u32
     chosen
 }
 
+// The guest can present faster than the viewer, even at the highest adaptive
+// tier. Recovery frames may bypass a lower tier but still share the viewer cap.
+fn submission_wait(
+    elapsed: Duration,
+    display_fps: u32,
+    current_fps: u32,
+    urgent: bool,
+) -> Duration {
+    let fps = if urgent {
+        display_fps
+    } else {
+        current_fps.min(display_fps)
+    };
+    Duration::from_secs_f64(1.0 / f64::from(fps)).saturating_sub(elapsed)
+}
+
 fn max_frame_pace_duration(fps: u32) -> Duration {
     Duration::from_secs_f64((1.5 / f64::from(fps.max(1))).clamp(0.010, 0.035))
 }
@@ -1209,21 +1225,17 @@ fn encode_loop<B: FrameBuffer>(
                 .saturating_sub(sent_frames.load(Ordering::Acquire));
             let can_submit = in_flight < MAX_IN_FLIGHT_FRAMES;
             let urgent = enc.wants_frame();
-            let throttled = current_fps < display_fps;
-            let cadence_due =
-                !throttled || urgent || last_submit.is_none_or(|t| t.elapsed() >= frame_interval);
+            let elapsed = last_submit.map_or(Duration::MAX, |t| t.elapsed());
+            let delay = submission_wait(elapsed, display_fps, current_fps, urgent);
 
-            let picked = if !can_submit {
+            let picked = if !can_submit || !delay.is_zero() {
                 None
-            } else if s.latest.is_some() && cadence_due {
+            } else if s.latest.is_some() {
                 needs_settle = true;
                 s.latest.take()
-            } else if s.latest.is_none() && urgent {
+            } else if urgent {
                 last.as_ref().map(|f| repeat_frame(f, false))
-            } else if s.latest.is_none()
-                && needs_settle
-                && last_submit.is_some_and(|t| t.elapsed() >= settle_delay)
-            {
+            } else if needs_settle && elapsed >= settle_delay {
                 needs_settle = false;
                 last.as_ref().map(|f| repeat_frame(f, true))
             } else {
@@ -1233,14 +1245,10 @@ fn encode_loop<B: FrameBuffer>(
             let Some(frame) = picked else {
                 let wait = if !can_submit {
                     Duration::from_millis(10)
-                } else if s.latest.is_some() {
-                    last_submit
-                        .map_or(Duration::ZERO, |t| frame_interval.saturating_sub(t.elapsed()))
-                        .max(Duration::from_millis(1))
+                } else if !delay.is_zero() && (s.latest.is_some() || urgent) {
+                    delay
                 } else if needs_settle {
-                    last_submit
-                        .map_or(settle_delay, |t| settle_delay.saturating_sub(t.elapsed()))
-                        .max(Duration::from_millis(1))
+                    settle_delay.saturating_sub(elapsed)
                 } else {
                     Duration::from_millis(50)
                 };
@@ -1263,6 +1271,8 @@ fn encode_loop<B: FrameBuffer>(
             frame
         };
 
+        // Pace submission starts so encoder time counts toward the interval.
+        last_submit = Some(Instant::now());
         let res = enc.submit(&frame);
         let mut s = mailbox.state.lock().unwrap();
         s.busy = false;
@@ -1272,7 +1282,6 @@ fn encode_loop<B: FrameBuffer>(
             }
             return;
         }
-        last_submit = Some(Instant::now());
         s.submit_ms.push(frame.ready_at.elapsed().as_secs_f64() * 1e3);
         s.submitted += 1;
         last = Some(frame);
@@ -1874,6 +1883,22 @@ mod tests {
         assert_eq!(s.dropped, 1);
         assert_eq!(s.latest.as_ref().unwrap().seq, 3);
         assert_eq!(s.latest.as_ref().unwrap().damage.len(), 3);
+    }
+
+    #[test]
+    fn viewer_ceiling_applies_to_full_rate_and_recovery_frames() {
+        let interval = Duration::from_secs_f64(1.0 / 60.0);
+        let early = Duration::from_secs_f64(1.0 / 144.0);
+        for (tier, urgent) in [(60, false), (60, true), (30, true), (120, false)] {
+            assert_eq!(submission_wait(early, 60, tier, urgent), interval - early);
+            assert_eq!(submission_wait(interval, 60, tier, urgent), Duration::ZERO);
+        }
+        // A normal frame still observes the lower adaptive tier.
+        assert!(!submission_wait(interval, 60, 30, false).is_zero());
+        assert_eq!(
+            submission_wait(Duration::MAX, 60, 30, false),
+            Duration::ZERO
+        );
     }
 
     #[test]

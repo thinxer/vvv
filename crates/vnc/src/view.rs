@@ -287,7 +287,10 @@ impl ExternalScreen<ScanoutBuffer> for AppleView {
     }
 
     fn refresh_hz(&self) -> u32 {
-        self.screen.refresh_hz()
+        let hz = self.screen.refresh_hz();
+        self.state
+            .preferred_layout(self.session)
+            .map_or(hz, |layout| hz.min(layout.refresh_hz))
     }
 
     fn frame_updates(&self) -> Option<apple_screen_sharing::source::FrameUpdates> {
@@ -428,8 +431,9 @@ mod tests {
         assert!(!v1.observing());
         assert!(v2.observing());
 
-        let layout1 = DisplayLayout::from_rdp((1280, 720), None);
-        let layout2 = DisplayLayout::from_rdp((800, 600), None);
+        screen.set_refresh_hz(120);
+        let layout1 = DisplayLayout::from_rdp((1280, 720), None).with_refresh_hz(120);
+        let layout2 = DisplayLayout::from_rdp((800, 600), None).with_refresh_hz(60);
         assert!(v1.layout(layout1));
         assert!(!v2.layout(layout2));
         state.set_preferred_layout(1, layout1);
@@ -446,11 +450,16 @@ mod tests {
         // Primary gets native guest size; observer gets its own preferred canvas size.
         assert_eq!(view1.size(), (1280, 720));
         assert_eq!(view2.size(), (800, 600));
+        assert_eq!(view1.refresh_hz(), 120);
+        assert_eq!(view2.refresh_hz(), 60);
 
         // Observer clicks Take Control: v2 becomes primary, v1 becomes observer.
         v2.pointer(1, 1, (20, 20), || {});
         assert!(v1.observing());
         assert!(!v2.observing());
+        screen.set_refresh_hz(60);
+        assert_eq!(view1.refresh_hz(), 60);
+        assert_eq!(view2.refresh_hz(), 60);
         assert_eq!(view1.size(), (1280, 720));
         assert_eq!(view2.size(), (1280, 720));
 
