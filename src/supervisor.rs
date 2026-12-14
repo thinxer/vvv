@@ -397,6 +397,9 @@ async fn spawn_net_process(
     let mut std_cmd = std::process::Command::new(net_bin);
     let net = &spec.net;
     std_cmd.arg("--socket").arg(net_sock);
+    if spec.vmapple.is_some() {
+        std_cmd.arg("--ethernet");
+    }
     if let Some(proxy) = net.proxy {
         std_cmd.arg("--proxy").arg(format!("socks5://{proxy}"));
     }
@@ -493,6 +496,75 @@ async fn spawn_console_vu_process(
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     Ok(console_vu_child)
+}
+
+async fn wait_for_vmapple(ready: OwnedFd) -> Result<()> {
+    // First boot can require a sparse copy of a large image pair. Never
+    // announce the session or start streamers while this is still pending.
+    let mut pipe = tokio::fs::File::from_std(File::from(ready));
+    let mut byte = [0u8; 1];
+    tokio::time::timeout(Duration::from_secs(900), pipe.read_exact(&mut byte))
+        .await
+        .context("timed out waiting for VMApple initialization")?
+        .context("VMApple exited before it was ready, see logs/vm.log")?;
+    ensure!(byte == *b"1", "unexpected VMApple readiness response");
+    Ok(())
+}
+
+async fn spawn_guest_process(ctx: &GuestSpawnCtx<'_>, has_net: bool) -> Result<Child> {
+    let Some(pvg) = &ctx.spec.vmapple else {
+        return spawn_crosvm_process(ctx, has_net);
+    };
+    let mut cmd = std::process::Command::new(ctx.crosvm_bin);
+    cmd.arg("--pvg")
+        .arg(pvg)
+        .arg("--disk")
+        .arg(&ctx.prepared.disk)
+        .arg("--aux")
+        .arg(
+            ctx.spec
+                .aux
+                .as_deref()
+                .context("missing VMApple auxiliary storage")?,
+        )
+        .arg("--cpus")
+        .arg(ctx.spec.cpus.to_string())
+        .arg("--memory-gib")
+        .arg((ctx.spec.mem_mib / 1024).to_string())
+        .arg("--bridge")
+        .arg(ctx.session_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if has_net {
+        // Only a new VM needs a new NIC. A replacement network worker must
+        // leave the running guest's bound datagram socket reachable.
+        let _ = fs::remove_file(ctx.net_sock.with_extension("nic"));
+        cmd.arg("--net-socket").arg(ctx.net_sock);
+    }
+    if ctx.spec.audio {
+        cmd.arg("--audio");
+    }
+    if ctx.spec.gb10_clock {
+        cmd.arg("--gb10-clock");
+    }
+    if ctx.spec.shm {
+        cmd.arg("--shm");
+    }
+    configure_isolated_child(&mut cmd, ctx.prepared.cpu_affinity.clone());
+    let (mut child, ready) = spawn_with_ready_pipe(cmd).context("launching vvv-vmapple")?;
+    pipe_child_output(
+        &mut child,
+        "vmapple",
+        ctx.logs_dir.join("vm.log"),
+        ctx.sink.clone(),
+        false,
+    )?;
+    if let Err(err) = wait_for_vmapple(ready).await {
+        let _ = child.kill().await;
+        return Err(err);
+    }
+    Ok(child)
 }
 
 fn spawn_crosvm_process(ctx: &GuestSpawnCtx<'_>, has_net: bool) -> Result<Child> {
@@ -626,6 +698,9 @@ async fn respawn_guest_stack(
             .await?,
         );
     }
+    if ctx.spec.vmapple.is_some() {
+        return spawn_guest_process(ctx, net_slot.is_some()).await;
+    }
     *console_vu_slot = Some(
         spawn_console_vu_process(
             ctx.crosvm_bin,
@@ -636,7 +711,7 @@ async fn respawn_guest_stack(
         )
         .await?,
     );
-    spawn_crosvm_process(ctx, net_slot.is_some())
+    spawn_guest_process(ctx, net_slot.is_some()).await
 }
 
 fn drain_reboot_waiters(
@@ -683,6 +758,8 @@ async fn run_supervisor_inner(
     spec: SessionSpec,
     opts: SupervisorOptions,
 ) -> Result<()> {
+    spec.validate_guest()?;
+    let apple = spec.vmapple.is_some();
     let net_bin = resolve_net(workspace, &spec.net)?;
     let sd_notify = SdNotify::take_from_env();
     ensure_private_dir(session_dir)?;
@@ -699,6 +776,17 @@ async fn run_supervisor_inner(
 
     let crosvm_bin = match opts.crosvm_bin {
         Some(bin) => bin,
+        None if apple => {
+            ensure!(
+                workspace.join(".cache/vmapple/vvv-vmapple-pvg").is_file(),
+                "build the macOS frontend with tools/vmapple/build-pvg"
+            );
+            ensure!(
+                spec.aux.as_ref().is_some_and(|path| path.is_file()),
+                "missing macOS auxiliary storage"
+            );
+            workspace.join("tools/vmapple/desktop")
+        }
         None => find_crosvm(workspace)?,
     };
     let bridge_bin = match opts.bridge_bin {
@@ -768,6 +856,9 @@ async fn run_supervisor_inner(
     // 2. `vvv-bridge --persistent` with event-driven `--ready-fd`
     let mut bridge_std = std::process::Command::new(&bridge_bin);
     bridge_std.arg(session_dir).arg("--persistent");
+    if apple {
+        bridge_std.arg("--vmapple");
+    }
     if spec.shm {
         bridge_std.arg("--shm");
     }
@@ -818,15 +909,19 @@ async fn run_supervisor_inner(
     // (`--serial hardware=virtio-console` in crosvm only creates an unnamed single-port `/dev/hvc0`
     // console, which triggers guest `serial-getty@hvc0`; multiport vhost-user console exposes
     // `/dev/virtio-ports/com.redhat.spice.0` cleanly without an HVC TTY).
-    let mut console_vu_slot = Some(
-        spawn_console_vu_process(&crosvm_bin, session_dir, &console_vu_sock, &logs_dir, &sink)
-            .await?,
-    );
+    let mut console_vu_slot = if apple {
+        None
+    } else {
+        Some(
+            spawn_console_vu_process(&crosvm_bin, session_dir, &console_vu_sock, &logs_dir, &sink)
+                .await?,
+        )
+    };
 
     // 3. `crosvm --extended-status run --socket crosvm.sock`
-    let rtc_enabled = resolve_rtc_enabled(&crosvm_bin, spec.rtc);
-    let balloon_enabled = resolve_balloon_enabled(&crosvm_bin, spec.balloon);
-    let direct_block = resolve_direct_block_enabled(&prepared.disk, spec.direct_block);
+    let rtc_enabled = !apple && resolve_rtc_enabled(&crosvm_bin, spec.rtc);
+    let balloon_enabled = !apple && resolve_balloon_enabled(&crosvm_bin, spec.balloon);
+    let direct_block = !apple && resolve_direct_block_enabled(&prepared.disk, spec.direct_block);
     let irqchip = match env::var("CROSVM_IRQCHIP") {
         Ok(val) if val.is_empty() => None,
         Ok(val) => Some(val),
@@ -849,7 +944,7 @@ async fn run_supervisor_inner(
         logs_dir: &logs_dir,
         sink: &sink,
     };
-    let mut crosvm_slot = Some(spawn_crosvm_process(&guest_ctx, net_slot.is_some())?);
+    let mut crosvm_slot = Some(spawn_guest_process(&guest_ctx, net_slot.is_some()).await?);
 
     // 4. Spawn supervised standalone streamers (`vvv-vnc` & `vvv-rdp`)
     let mut vnc_mgr = ManagedStreamer {
@@ -921,6 +1016,8 @@ async fn run_supervisor_inner(
     let mut lifecycle = LifecycleAction::Running;
     let mut stage_deadline: Option<tokio::time::Instant> = None;
     let mut bridge_slot = Some(bridge_child);
+    let mut net_retry = tokio::time::interval(Duration::from_secs(2));
+    net_retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     loop {
         let next_restart = [vnc_mgr.restart_at, rdp_mgr.restart_at, vm_restart_at]
@@ -929,6 +1026,21 @@ async fn run_supervisor_inner(
             .min();
 
         tokio::select! {
+            _ = net_retry.tick(), if apple && net_bin.is_some() && crosvm_slot.is_some()
+                && matches!(lifecycle, LifecycleAction::Running) => {
+                if let Some(child) = &mut net_slot {
+                    if let Some(status) = child.try_wait()? {
+                        sink.emit("vvv", &format!("network worker exited ({status}), reconnecting"), true);
+                        net_slot = None;
+                    }
+                }
+                if let Some(bin) = net_bin.as_deref().filter(|_| net_slot.is_none()) {
+                    match spawn_net_process(bin, &net_sock, &spec, &logs_dir, &sink).await {
+                        Ok(child) => net_slot = Some(child),
+                        Err(err) => sink.emit("vvv", &format!("network restart failed: {err:#}"), true),
+                    }
+                }
+            }
             res = async {
                 match &mut crosvm_slot {
                     Some(c) => c.wait().await,
@@ -939,7 +1051,7 @@ async fn run_supervisor_inner(
                 crosvm_slot = None;
                 match lifecycle {
                     LifecycleAction::Stopping { .. } => {
-                        sink.emit("vvv", &format!("crosvm exited ({status})"), true);
+                        sink.emit("vvv", &format!("guest VM exited ({status})"), true);
                         drain_reboot_waiters(&mut reboot_waiters, Err("aborted by session stop".into()));
                         break;
                     }
@@ -1020,7 +1132,7 @@ async fn run_supervisor_inner(
                                 }
                             }
                         } else {
-                            sink.emit("vvv", &format!("crosvm exited ({status})"), true);
+                            sink.emit("vvv", &format!("guest VM exited ({status})"), true);
                             break;
                         }
                     }
@@ -1043,7 +1155,7 @@ async fn run_supervisor_inner(
                     }
                     if let Some(crosvm_child) = crosvm_slot.as_mut() {
                         stage_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(5));
-                        let _ = Command::new(&crosvm_bin).arg("stop").arg(&crosvm_sock).status().await;
+                        if !apple { let _ = Command::new(&crosvm_bin).arg("stop").arg(&crosvm_sock).status().await; }
                         send_signal(crosvm_child.id(), libc::SIGTERM);
                     } else {
                         break;
@@ -1154,7 +1266,7 @@ async fn run_supervisor_inner(
                         };
                         stage_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(5));
                         sink.emit("vvv", reason, true);
-                        let _ = Command::new(&crosvm_bin).arg("stop").arg(&crosvm_sock).status().await;
+                        if !apple { let _ = Command::new(&crosvm_bin).arg("stop").arg(&crosvm_sock).status().await; }
                         send_signal(crosvm_child.id(), libc::SIGTERM);
                     } else if cur_stage >= 2 {
                         lifecycle = match lifecycle {
@@ -1187,7 +1299,7 @@ async fn run_supervisor_inner(
                     &mut stage_deadline,
                     DEFAULT_GRACEFUL_TIMEOUT_SECS,
                     &bridge_slot,
-                    &crosvm_bin,
+                    (!apple).then_some(crosvm_bin.as_path()),
                     &crosvm_sock,
                     crosvm_child,
                     &sink,
@@ -1209,7 +1321,7 @@ async fn run_supervisor_inner(
                     &mut stage_deadline,
                     DEFAULT_GRACEFUL_TIMEOUT_SECS,
                     &bridge_slot,
-                    &crosvm_bin,
+                    (!apple).then_some(crosvm_bin.as_path()),
                     &crosvm_sock,
                     crosvm_child,
                     &sink,
@@ -1279,7 +1391,7 @@ async fn run_supervisor_inner(
                                                 &mut stage_deadline,
                                                 timeout_secs.max(1),
                                                 &bridge_slot,
-                                                &crosvm_bin,
+                                                (!apple).then_some(crosvm_bin.as_path()),
                                                 &crosvm_sock,
                                                 crosvm_child,
                                                 &sink,
@@ -1347,7 +1459,7 @@ async fn run_supervisor_inner(
                                             &mut stage_deadline,
                                             timeout_secs.max(1),
                                             &bridge_slot,
-                                            &crosvm_bin,
+                                            (!apple).then_some(crosvm_bin.as_path()),
                                             &crosvm_sock,
                                             crosvm_child,
                                             &sink,
@@ -1409,6 +1521,9 @@ async fn run_supervisor_inner(
         let _ = fs::remove_file(stale);
     }
 
+    if apple {
+        let _ = fs::remove_file(net_sock.with_extension("nic"));
+    }
     drop(lock);
     for tx in stop_waiters {
         let _ = tx.send(());
@@ -1425,7 +1540,7 @@ async fn initiate_graceful_phase(
     stage_deadline: &mut Option<tokio::time::Instant>,
     graceful_secs: u64,
     bridge_slot: &Option<Child>,
-    crosvm_bin: &Path,
+    crosvm_bin: Option<&Path>,
     crosvm_sock: &Path,
     crosvm_child: &mut Child,
     sink: &LogSink,
@@ -1437,7 +1552,8 @@ async fn initiate_graceful_phase(
             LifecycleAction::Stopping { stage }
         }
     };
-    if let Some(bridge) = bridge_slot
+    if crosvm_bin.is_some()
+        && let Some(bridge) = bridge_slot
         && bridge.id().is_some()
     {
         *lifecycle = make_stage(1);
@@ -1453,7 +1569,13 @@ async fn initiate_graceful_phase(
     }
     *lifecycle = make_stage(2);
     *stage_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(5));
-    let _ = Command::new(crosvm_bin).arg("stop").arg(crosvm_sock).status().await;
+    if let Some(bin) = crosvm_bin {
+        let _ = Command::new(bin)
+            .arg("stop")
+            .arg(crosvm_sock)
+            .status()
+            .await;
+    }
     send_signal(crosvm_child.id(), libc::SIGTERM);
 }
 
@@ -1463,7 +1585,7 @@ async fn advance_stop_shutdown(
     stage_deadline: &mut Option<tokio::time::Instant>,
     graceful_secs: u64,
     bridge_slot: &Option<Child>,
-    crosvm_bin: &Path,
+    crosvm_bin: Option<&Path>,
     crosvm_sock: &Path,
     crosvm_child: &mut Child,
     sink: &LogSink,
@@ -1486,7 +1608,13 @@ async fn advance_stop_shutdown(
         *lifecycle = LifecycleAction::Stopping { stage: 2 };
         *stage_deadline = Some(tokio::time::Instant::now() + Duration::from_secs(5));
         sink.emit("vvv", "escalating shutdown to crosvm stop", true);
-        let _ = Command::new(crosvm_bin).arg("stop").arg(crosvm_sock).status().await;
+        if let Some(bin) = crosvm_bin {
+            let _ = Command::new(bin)
+                .arg("stop")
+                .arg(crosvm_sock)
+                .status()
+                .await;
+        }
         send_signal(crosvm_child.id(), libc::SIGTERM);
     } else {
         *lifecycle = LifecycleAction::Stopping { stage: 3 };
@@ -1658,6 +1786,16 @@ mod tests {
             line.split_whitespace()
                 .find_map(|tok| tok.strip_prefix(key)?.strip_prefix('=').map(str::to_owned))
         })
+    }
+
+    #[tokio::test]
+    async fn vmapple_readiness_requires_positive_acknowledgement() -> Result<()> {
+        for (payload, expected) in [("", false), ("0", false), ("1", true)] {
+            let (rx, tx) = create_cloexec_pipe()?;
+            File::from(tx).write_all(payload.as_bytes())?;
+            assert_eq!(wait_for_vmapple(rx).await.is_ok(), expected);
+        }
+        Ok(())
     }
 
     #[test]

@@ -23,6 +23,7 @@ const FORWARDED_ENV_VARS: &[&str] = &[
     "CROSVM_BIN",
     "CROSVM_IRQCHIP",
     "VVV_NET_BIN",
+    "VVV_FDK_AAC_LIB",
     "VVV_VENUS_BACKEND",
     "VK_DRIVER_FILES",
     "RUST_LOG",
@@ -77,6 +78,24 @@ impl SdNotify {
 
 pub fn unit_name(session: &str) -> String {
     format!("vvv@{session}.service")
+}
+
+// A VMApple worktree can run alongside an existing Linux installation.
+// Never repoint the user's vvv@.service template at the experimental tree.
+fn apple_unit(session: &str) -> String {
+    format!("vvv-vmapple-{session}.service")
+}
+
+pub fn uses_transient_unit(session_dir: &Path) -> bool {
+    SessionSpec::load(&session_dir.join("session.conf")).is_ok_and(|s| s.vmapple.is_some())
+}
+
+pub fn session_unit(session_dir: &Path, session: &str) -> String {
+    if uses_transient_unit(session_dir) {
+        apple_unit(session)
+    } else {
+        unit_name(session)
+    }
 }
 
 pub fn user_systemd_dir() -> Result<PathBuf> {
@@ -219,22 +238,28 @@ fn write_session_env_file(session_dir: &Path) -> Result<()> {
 }
 
 pub fn is_unit_active(session: &str) -> bool {
-    let unit = unit_name(session);
+    active(&unit_name(session))
+}
+
+fn active(unit: &str) -> bool {
     Command::new("systemctl")
-        .args(["--user", "is-active", "--quiet", &unit])
+        .args(["--user", "is-active", "--quiet", unit])
         .status()
         .is_ok_and(|s| s.success())
 }
 
 pub fn unit_state_summary(session: &str) -> Option<(String, String)> {
-    let unit = unit_name(session);
+    state_summary(&unit_name(session))
+}
+
+pub fn state_summary(unit: &str) -> Option<(String, String)> {
     let active = Command::new("systemctl")
-        .args(["--user", "is-active", &unit])
+        .args(["--user", "is-active", unit])
         .output()
         .ok()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())?;
     let enabled = Command::new("systemctl")
-        .args(["--user", "is-enabled", &unit])
+        .args(["--user", "is-enabled", unit])
         .output()
         .ok()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
@@ -286,7 +311,40 @@ fn collect_failure_diagnostics(unit: &str, session_dir: &Path) -> String {
     details.trim().to_owned()
 }
 
-/// Start `vvv@<session>.service` via `systemd --user` and wait for `Type=notify` (`READY=1`).
+// A transient unit name remains reserved until systemd collects the old
+// unit, even after its process releases the session lock. List units to
+// avoid reloading an absent unit while checking for collection.
+fn wait_for_unit_collection(unit: &str) -> Result<()> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let out = Command::new("systemctl")
+            .args([
+                "--user",
+                "list-units",
+                "--all",
+                "--no-legend",
+                "--no-pager",
+                unit,
+            ])
+            .output()
+            .with_context(|| format!("checking {unit}"))?;
+        ensure!(
+            out.status.success(),
+            "checking {unit}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if out.stdout.is_empty() {
+            return Ok(());
+        }
+        ensure!(
+            std::time::Instant::now() < deadline,
+            "systemd still has {unit} loaded"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Start the session via `systemd --user` and wait for `Type=notify` (`READY=1`).
 pub fn start_session_service(
     workspace: &Path,
     session_dir: &Path,
@@ -301,6 +359,38 @@ pub fn start_session_service(
     ensure_private_dir(session_dir)?;
     spec.save(&session_dir.join("session.conf"))?;
     write_session_env_file(session_dir)?;
+    if spec.vmapple.is_some() {
+        let unit = apple_unit(&spec.name);
+        wait_for_unit_collection(&unit)?;
+        let out = Command::new("systemd-run")
+            .args([
+                "--user",
+                "--collect",
+                "--service-type=notify",
+                "--unit",
+                &unit,
+            ])
+            .args(["--property=KillMode=mixed", "--property=TimeoutStopSec=40"])
+            .arg("--property=TimeoutStartSec=16min")
+            .arg(format!(
+                "--property=EnvironmentFile={}",
+                session_dir.join("systemd.env").display()
+            ))
+            .arg("--working-directory")
+            .arg(workspace)
+            .arg(vvv_exe)
+            .arg("up")
+            .arg(&spec.name)
+            .output()
+            .with_context(|| format!("starting {unit}"))?;
+        ensure!(
+            out.status.success(),
+            "starting {unit}: {}\n{}",
+            String::from_utf8_lossy(&out.stderr),
+            collect_failure_diagnostics(&unit, session_dir)
+        );
+        return Ok(unit);
+    }
     ensure_user_unit(workspace, vvv_exe)?;
 
     let unit = unit_name(&spec.name);
@@ -326,7 +416,7 @@ pub fn start_session_service(
 /// Stop a running session (works for both `vvv@<session>.service` and foreground `vvv up <session>`).
 pub fn stop_session(session_dir: &Path, name: &str, timeout_secs: u64) -> Result<bool> {
     validate_session_name(name)?;
-    let unit = unit_name(name);
+    let unit = session_unit(session_dir, name);
     let mut stopped_any = false;
 
     if probe_locked_supervisor_pid(session_dir)?.is_some() {
@@ -339,7 +429,7 @@ pub fn stop_session(session_dir: &Path, name: &str, timeout_secs: u64) -> Result
         stopped_any = true;
     }
 
-    if is_unit_active(name) {
+    if active(&unit) {
         let out = Command::new("systemctl")
             .args(["--user", "stop", &unit])
             .output()
@@ -352,9 +442,11 @@ pub fn stop_session(session_dir: &Path, name: &str, timeout_secs: u64) -> Result
         stopped_any = true;
     }
 
-    let _ = Command::new("systemctl")
-        .args(["--user", "reset-failed", &unit])
-        .output();
+    if !uses_transient_unit(session_dir) {
+        let _ = Command::new("systemctl")
+            .args(["--user", "reset-failed", &unit])
+            .output();
+    }
     Ok(stopped_any)
 }
 
@@ -384,6 +476,10 @@ pub fn enable_session_service(
     ensure!(
         session_dir.join("session.conf").is_file(),
         "session {name:?} has no saved session.conf; run `vvv up {name} ...` first"
+    );
+    ensure!(
+        !uses_transient_unit(session_dir),
+        "VMApple uses a transient unit. Start it with vvv up {name} -d"
     );
     ensure_user_unit(workspace, vvv_exe)?;
     let unit = unit_name(name);

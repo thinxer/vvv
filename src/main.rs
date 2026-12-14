@@ -20,7 +20,7 @@ use vvv::{
     list_sessions,
     provision::{ensure_private_dir, find_vnc},
     remove_session, reboot_session, run_supervisor, send_control, session_dir_for,
-    start_session_service, stop_session, unit_name, unit_state_summary,
+    start_session_service, stop_session,
 };
 
 #[derive(Parser)]
@@ -47,7 +47,7 @@ enum Commands {
     },
     /// View or follow logs (`session`, `vm`, `bridge`, `vnc`, `rdp`, `net`).
     Logs(LogsArgs),
-    /// View or follow the guest serial console (`ttyS0`).
+    /// View or follow the guest serial console for the current boot.
     Console {
         /// Session name.
         session: String,
@@ -144,7 +144,16 @@ struct UpArgs {
     /// Custom guest kernel path (when not using `--profile`).
     #[arg(long)]
     kernel: Option<PathBuf>,
-    /// Custom writable guest root disk path (when not using `--profile`).
+    /// Use the macOS VMM with this patched Ambrosia/Reims build directory.
+    #[arg(long, requires_all = ["disk", "aux"], conflicts_with_all = ["kernel", "profile", "initrd"])]
+    vmapple: Option<PathBuf>,
+    /// Matching read-only macOS auxiliary storage.
+    #[arg(long, requires = "vmapple")]
+    aux: Option<PathBuf>,
+    /// Enable 1 GHz Swift and CoreAudio timing compatibility for the tested GB10 image.
+    #[arg(long)]
+    gb10_clock: bool,
+    /// Guest root disk (copied into private persistent storage for VMApple).
     #[arg(long)]
     disk: Option<PathBuf>,
     /// Optional custom initramfs path.
@@ -393,7 +402,14 @@ fn build_session_spec(session_dir: &Path, args: &UpArgs) -> Result<SessionSpec> 
     );
 
     let conf_path = session_dir.join("session.conf");
-    let mut spec = if let Some(profile) = args.profile {
+    let mut spec = if let Some(pvg) = &args.vmapple {
+        SessionSpec::for_vmapple(
+            &args.session,
+            path::absolute(pvg)?,
+            path::absolute(args.disk.as_ref().context("missing --disk")?)?,
+            path::absolute(args.aux.as_ref().context("missing --aux")?)?,
+        )
+    } else if let Some(profile) = args.profile {
         SessionSpec::for_profile(&args.session, profile)
     } else if args.kernel.is_some() || args.disk.is_some() {
         let kernel = path::absolute(
@@ -421,6 +437,9 @@ fn build_session_spec(session_dir: &Path, args: &UpArgs) -> Result<SessionSpec> 
         );
     };
 
+    if args.gb10_clock {
+        spec.gb10_clock = true;
+    }
     if let Some(initrd) = &args.initrd {
         spec.initrd = Some(path::absolute(initrd)?);
     }
@@ -503,6 +522,7 @@ fn build_session_spec(session_dir: &Path, args: &UpArgs) -> Result<SessionSpec> 
     if let Some(cmd) = &args.cmdline {
         spec.cmdline = cmd.clone();
     }
+    spec.validate_guest()?;
     Ok(spec)
 }
 
@@ -642,13 +662,14 @@ async fn main() -> Result<()> {
         }
         Commands::Status { session } => {
             let session_dir = session_dir_for(&workspace, &session)?;
-            let unit_info = unit_state_summary(&session);
+            let unit = vvv::systemd::session_unit(&session_dir, &session);
+            let unit_info = vvv::systemd::state_summary(&unit);
             let Some(sup_pid) = probe_locked_supervisor_pid(&session_dir)? else {
                 match unit_info {
                     Some((active, enabled)) => {
                         println!(
                             "session {session}: stopped (unit={} {active}/{enabled})",
-                            unit_name(&session)
+                            unit
                         );
                     }
                     None => println!("session {session}: stopped"),
@@ -658,7 +679,7 @@ async fn main() -> Result<()> {
             match unit_info {
                 Some((active, enabled)) => println!(
                     "supervisor_pid={sup_pid} unit={} ({active}/{enabled}) dir={}",
-                    unit_name(&session),
+                    unit,
                     session_dir.display()
                 ),
                 None => println!("supervisor_pid={sup_pid} dir={}", session_dir.display()),
@@ -689,7 +710,11 @@ async fn main() -> Result<()> {
             lines,
         } => {
             let session_dir = session_dir_for(&workspace, &session)?;
-            let log_path = session_dir.join("logs/vm.log");
+            let log_path = if vvv::systemd::uses_transient_unit(&session_dir) {
+                session_dir.join("desktop/serial.log")
+            } else {
+                session_dir.join("logs/vm.log")
+            };
             tail_file(&log_path, lines, follow)
         }
         Commands::Streamer {
@@ -820,6 +845,11 @@ async fn main() -> Result<()> {
         }
         Commands::Disable { sessions } => {
             for session in sessions {
+                let session_dir = session_dir_for(&workspace, &session)?;
+                if vvv::systemd::uses_transient_unit(&session_dir) {
+                    println!("{session} uses a transient unit without autostart");
+                    continue;
+                }
                 let unit = disable_session_service(&session)?;
                 println!("disabled {unit}");
             }
@@ -835,8 +865,11 @@ async fn main() -> Result<()> {
                 if force && stop_session(&session_dir, &session, timeout)? {
                     println!("stopped {session}");
                 }
+                let transient = vvv::systemd::uses_transient_unit(&session_dir);
                 remove_session(&session_dir)?;
-                cleanup_session_unit(&session);
+                if !transient {
+                    cleanup_session_unit(&session);
+                }
                 println!("removed {session}");
             }
             Ok(())
@@ -847,6 +880,42 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vmapple_up_requires_matching_storage_and_saves_ports() -> Result<()> {
+        let base = [
+            "vvv",
+            "up",
+            "macos",
+            "--vmapple",
+            "/pvg",
+            "--disk",
+            "/mac.img",
+        ];
+        assert!(Cli::try_parse_from(base).is_err());
+        let cli = Cli::try_parse_from(base.into_iter().chain([
+            "--aux",
+            "/nvram.bin",
+            "--gb10-clock",
+            "--vnc-listen",
+            "127.0.0.1:6090",
+            "--media-port",
+            "6092",
+            "--rdp-listen",
+            "127.0.0.1:3399",
+            "-d",
+        ]))?;
+        let Commands::Up(args) = cli.command else {
+            unreachable!()
+        };
+        let spec = build_session_spec(Path::new("macos"), &args)?;
+        assert!(spec.gb10_clock);
+        assert_eq!(spec.vnc.listen.port(), 6090);
+        assert_eq!(spec.vnc.media_port, 6092);
+        assert_eq!(spec.rdp.listen.port(), 3399);
+        assert_eq!(SessionSpec::parse(&spec.serialize())?, spec);
+        Ok(())
+    }
 
     #[test]
     fn network_enablement_and_proxy_selection() -> Result<()> {
