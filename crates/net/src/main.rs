@@ -30,6 +30,9 @@ struct Args {
     /// Peer path for a connected Unix Ethernet datagram socket.
     #[arg(long)]
     peer: Option<PathBuf>,
+    /// Accept a VMApple Ethernet client under the private session directory.
+    #[arg(long, conflicts_with = "peer")]
+    ethernet: bool,
     #[arg(long, default_value_t = 1500)]
     mtu: usize,
     #[arg(long)]
@@ -331,17 +334,44 @@ async fn device(
     mut rx: mpsc::Receiver<vvv_net_core::tcp::Packet>,
     guest_features: Arc<AtomicU64>,
 ) -> Result<()> {
-    if let Some(peer) = &args.peer {
+    if args.ethernet || args.peer.is_some() {
         let socket = tokio::net::UnixDatagram::bind(&args.socket)?;
-        socket.connect(peer)?;
         let mut buf = [0; 2048];
+        let mut link = [0; 8];
+        if let Some(peer) = &args.peer {
+            socket.connect(peer)?;
+        } else {
+            // The supervisor waits for our socket before starting the VM.
+            // Exchange the link identity before sending any Ethernet frames.
+            let peer = args.socket.with_extension("nic");
+            loop {
+                let (n, from) = socket.recv_from(&mut buf).await?;
+                if from.as_pathname() == Some(peer.as_path()) && &buf[..n] == b"VVV-NET1" {
+                    break;
+                }
+            }
+            socket.connect(peer)?;
+            link[..6].copy_from_slice(&net.guest_mac);
+            link[6..].copy_from_slice(&(net.mtu() as u16).to_le_bytes());
+            socket.send(&link).await?;
+        }
         loop {
             tokio::select! {
                 n = socket.recv(&mut buf) => {
                     let n = n?;
-                    if n <= net.mtu() + 14 { tx.send(buf[..n].to_vec()).await?; }
+                    if args.ethernet && &buf[..n] == b"VVV-NET1" {
+                        socket.send(&link).await?;
+                    } else if (14..=net.mtu() + 14).contains(&n) {
+                        tx.send(buf[..n].to_vec()).await?;
+                    }
                 }
-                Some((frame, _)) = rx.recv() => { socket.send(&frame).await?; }
+                Some((frame, _)) = rx.recv() => {
+                    match socket.send(&frame).await {
+                        // A VMApple reboot closes the peer before replacing the backend.
+                        Err(e) if args.ethernet && e.kind() == std::io::ErrorKind::ConnectionRefused => return Ok(()),
+                        result => { result?; }
+                    }
+                }
             }
         }
     }
