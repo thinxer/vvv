@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Build from pinned sources by default. A prebuilt tree may be supplied for relinking.
+set -euo pipefail
+if [[ $# -eq 0 ]]; then
+    "$(dirname "$0")/pvg/bootstrap"
+    set -- "$(dirname "$0")/../../.cache/pvg"
+fi
+pvg=$(realpath "$1")
+cd "$(dirname "$0")/../.."
+release="$pvg/reims/target/release"
+mapfile -t rlibs < <(find "$release" -name 'libreims_vgpu-*.rlib')
+if [[ ${#rlibs[@]} != 1 ]]; then
+    echo "Expected one patched reims-vgpu release rlib under $release" >&2
+    exit 1
+fi
+args=()
+mapfile -t ash < <(find "$release" -name "libash-*.rlib")
+[[ ${#ash[@]} == 1 ]] || { echo "Expected a single ash release rlib" >&2; exit 1; }
+args+=(--extern "ash=${ash[0]}")
+while read -r dir; do
+    args+=("-Ldependency=$dir")
+done < <(find "$release" \( -name '*.rlib' -o -name 'lib*.so' \) -printf '%h\n' | sort -u)
+tools/vmapple/build rustc --locked --release --bin vvv-vmapple -- \
+    -C target-feature=+rcpc,+lse --cfg vvv_pvg --extern "reims_vgpu=${rlibs[0]}" "${args[@]}"
+tmp=$(mktemp .cache/vmapple/pvg-bin.XXXXXXXX)
+install -m755 .cache/vmapple/target/release/vvv-vmapple "$tmp"
+mv -f "$tmp" .cache/vmapple/vvv-vmapple-pvg

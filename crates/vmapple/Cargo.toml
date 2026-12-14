@@ -1,0 +1,29 @@
+[package]
+name = "vvv-vmapple"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+# Keep crosvm and its lockfile independent of the standard vvv build.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+aarch64_sys_reg = { path = "../../.cache/vmapple/crosvm/aarch64_sys_reg" }
+aes = "0.8.4"
+sha2 = "0.10"
+base = { path = "../../.cache/vmapple/crosvm/base" }
+clap = { version = "4", features = ["derive"] }
+hypervisor = { path = "../../.cache/vmapple/crosvm/hypervisor" }
+kvm_sys = { path = "../../.cache/vmapple/crosvm/kvm_sys" }
+libc = "0.2"
+vvv-bridge-proto = { path = "../bridge-proto" }
+vm_memory = { path = "../../.cache/vmapple/crosvm/vm_memory" }
+vhost-core = { path = "../vhost-core" }
+vhost-snd = { path = "../vhost-snd" }
+
+tempfile = "3"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(vvv_pvg)"] }

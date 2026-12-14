@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Boot a macOS desktop with the native Rust PVG frontend."""
+
+import argparse
+import os
+import sys
+from pathlib import Path
+import tempfile
+
+from storage import provision
+from ambrosia import CACHE, boot_args
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for option in ("pvg", "disk", "aux"):
+        parser.add_argument("--" + option, required=True, type=Path)
+    parser.add_argument("--cpus", type=int, default=16)
+    parser.add_argument("--memory-gib", type=int, default=8)
+    parser.add_argument("--refresh", type=int, default=144)
+    parser.add_argument("--session", type=Path, help="New private directory for logs and sockets")
+    parser.add_argument("--bridge", type=Path, help="vvv session with input sockets")
+    parser.add_argument("--gb10-clock", action="store_true")
+    parser.add_argument("--ready-fd", type=int, help=argparse.SUPPRESS)
+    parser.add_argument("--audio", action="store_true")
+    parser.add_argument("--shm", action="store_true")
+    parser.add_argument("--net-socket", type=Path, help="vvv-net Ethernet datagram socket")
+    args = parser.parse_args()
+    args.pvg = args.pvg.resolve()
+    binary = CACHE / "vvv-vmapple-pvg"
+    if not binary.is_file():
+        parser.error("run tools/vmapple/build-pvg first")
+    os.umask(0o077)
+    if args.bridge:
+        bridge = args.bridge.resolve()
+        work = Path(tempfile.mkdtemp(dir=bridge, prefix="boot-"))
+        link = bridge / (work.name + ".link")
+        link.symlink_to(work.name)
+        link.replace(bridge / "desktop")
+    elif args.session:
+        work = args.session.resolve()
+        work.mkdir(mode=0o700)
+    else:
+        work = Path(tempfile.mkdtemp(dir=CACHE, prefix="desktop-"))
+    args.disk, args.aux = args.disk.resolve(), args.aux.resolve()
+    if args.bridge:
+        state = provision(bridge.parent.parent / "vmapple" / bridge.name, args.disk, args.aux)
+    cmd = [binary, *boot_args(args, work), "--cpus", str(args.cpus),
+           "--memory-gib", str(args.memory_gib), "--refresh", str(args.refresh),
+           "--pvg", ".", "--serial-input", "uart.sock"]
+    if args.bridge:
+        cmd.extend(["--input-dir", bridge, "--state-dir", state])
+        if args.audio:
+            cmd.extend(["--audio-socket", bridge / "snd.sock"])
+        if args.shm:
+            cmd.append("--shm")
+    if args.ready_fd is not None:
+        cmd.extend(["--ready-fd", str(args.ready_fd)])
+    if args.gb10_clock:
+        cmd.append("--swift-clock")
+    if args.net_socket:
+        cmd.extend(["--net-socket", args.net_socket.resolve()])
+    home = CACHE / "renderer-home"
+    (home / ".cache").mkdir(parents=True, exist_ok=True)
+    os.environ.update(HOME=str(home), XDG_CACHE_HOME=str(home / ".cache"),
+                      TMPDIR=str(work), REIMS_VGPU_WINDOW="0", VVV_PVG_UHD_CACHE="1")
+    os.chdir(work)
+    print(f"Session {work}", flush=True)
+    with open("serial.log", "xb") as serial:
+        os.dup2(serial.fileno(), sys.stdout.fileno())
+    if not args.bridge:
+        with open("host.log", "xb") as host:
+            os.dup2(host.fileno(), sys.stderr.fileno())
+    os.execv(binary, cmd)
+
+
+if __name__ == "__main__":
+    main()

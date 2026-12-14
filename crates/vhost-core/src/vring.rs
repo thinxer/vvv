@@ -235,6 +235,10 @@ pub struct SplitVring {
 }
 
 impl SplitVring {
+    pub fn used_index(&self) -> u16 {
+        self.last_used
+    }
+
     pub fn size(&self) -> u16 {
         self.size
     }

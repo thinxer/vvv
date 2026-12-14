@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Run both client probes in the repository's smoke container.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+if [[ ${1:-} == --input ]]; then
+    exec python3 tools/vmapple/check_input.py "${2:-.local/sessions/macos/desktop}"
+fi
+unset VVV_SMOKE_INPUT VVV_SMOKE_SIZE VVV_SMOKE_RESIZE
+if [[ ${1:-} == --probe-input ]]; then
+    export VVV_SMOKE_INPUT=1
+elif [[ ${1:-} == --resize && $# == 1 ]]; then
+    export VVV_SMOKE_RESIZE=1 VVV_SMOKE_SIZE=2752x2048
+elif [[ ${1:-} == --size && $# == 2 && $2 =~ ^[1-9][0-9]*x[1-9][0-9]*$ ]]; then
+    export VVV_SMOKE_SIZE=$2
+elif [[ $# != 0 ]]; then
+    echo "usage: $0 [--input [desktop-dir] | --size WIDTHxHEIGHT | --resize]" >&2
+    exit 2
+fi
+main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+podman=${VVV_PODMAN:-"$main/tools/podman"}
+if ! "$podman" image exists localhost/vvv-smoke; then
+    "$podman" build -t localhost/vvv-smoke -f tools/smoke/Containerfile tools/smoke
+fi
+out=$(mktemp -d "$PWD/.cache/vmapple/remote-XXXXXX")
+echo "$out"
+"$podman" run --rm --network host --http-proxy=false \
+    -e VVV_SMOKE_UHD=1 -e VVV_SMOKE_VNC_PORT="${VVV_SMOKE_VNC_PORT:-6090}" \
+    -e VVV_SMOKE_MEDIA_PORT="${VVV_SMOKE_MEDIA_PORT:-6092}" -e VVV_SMOKE_RESIZE \
+    -e VVV_SMOKE_RDP_PORT="${VVV_SMOKE_RDP_PORT:-3399}" -e VVV_SMOKE_DUMP -e VVV_SMOKE_INPUT -e VVV_SMOKE_SIZE \
+    -v "$out:/out" -v "$PWD/tools/smoke:/probe:ro" \
+    -v "$PWD/crates/apple-screen-sharing/tests/fixtures/msg29-0.bin:/smoke/msg29.bin:ro" \
+    --entrypoint /bin/sh localhost/vvv-smoke -ec '
+        cc -O2 -Wno-deprecated-declarations -o /tmp/rdp-probe /probe/rdp.c $(pkg-config --cflags --libs freerdp-client3 freerdp3 winpr3)
+        PATH=/tmp:$PATH python -u /probe/apple.py'

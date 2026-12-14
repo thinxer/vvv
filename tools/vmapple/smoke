@@ -1,0 +1,51 @@
+#!/usr/bin/env python3
+"""Verify Ambrosia -> Darwin -> APFS root and Data mounts using existing local inputs."""
+
+import argparse
+from pathlib import Path
+import subprocess
+import tempfile
+
+from ambrosia import CACHE, boot_args
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pvg", required=True, type=Path,
+                        help="PVG build directory containing ambrosia/ and kvm.plist")
+    parser.add_argument("--disk", required=True, type=Path)
+    parser.add_argument("--aux", required=True, type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
+        work = Path(tmp)
+        # Keep identifiers and the guest's serial output in a private local file.
+        with tempfile.NamedTemporaryFile(dir=CACHE, prefix="boot-", suffix=".log",
+                                         delete=False) as log:
+            print(f"Serial log in {log.name}", flush=True)
+            subprocess.run([
+                CACHE / "target/release/vvv-vmapple",
+                *boot_args(args, work),
+                "--until", "userspace",
+            ], stdout=log, timeout=30, check=True)
+            log.seek(0)
+            serial = log.read()
+        for marker in (b"ambrosia: entering the kernel", b"Darwin Kernel Version ",
+                       b"ApplePSCI - started", b"PCI configuration end",
+                       b"apfs_module_start:", b"createBlockStorageDevice for fDeviceRole 1",
+                       b"createBlockStorageDevice for fDeviceRole 2",
+                       b"successfully validated on-disk root hash", b"mounted as the root fs",
+                       b"mount-complete volume Data,", b"parent: launchd (pid 1)"):
+            if marker not in serial:
+                raise SystemExit(f"Missing boot milestone {marker!r}")
+        if b"panic(cpu " in serial or b"Debugger message: panic" in serial:
+            raise SystemExit("Guest panic")
+        print("Apple virtio-blk mounted the verified APFS root. Data mounted under launchd.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except subprocess.CalledProcessError as error:
+        raise SystemExit(f"{Path(error.cmd[0]).name} exited with status {error.returncode}") from None
+    except subprocess.TimeoutExpired:
+        raise SystemExit("Timed out waiting for the Data mount") from None

@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Prefer the GB10's fast cores for the macOS desktop on this boot.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+if [[ $# -gt 1 || ( $# -eq 1 && $1 != --restore ) ]]; then
+    echo "usage: $0 [--restore]" >&2
+    exit 2
+fi
+pid=$(target/release/vvv status macos | sed -n 's/^vm_pid=\([0-9]*\) .*/\1/p')
+[[ -n "$pid" && $(cat "/proc/$pid/comm") == vvv-vmapple-pvg ]] || {
+    echo "Expected the running macos PVG session" >&2
+    exit 1
+}
+# Refuse a different CPU layout. Leave host settings and other VMs alone.
+[[ $(cat /sys/devices/system/cpu/online) == 0-19 ]]
+cores=5-9,15-19
+for cpu in {5..9} {15..19}; do
+    [[ $(cat "/sys/devices/system/cpu/cpu$cpu/cpufreq/cpuinfo_max_freq") == 3900000 ]]
+done
+if [[ ${1:-} == --restore ]]; then
+    cores=0-19
+fi
+while read -r tid name; do
+    case $name in
+        vcpu[0-7]|scanout|bridge-out|reims-vgpu*|metal2v*)
+            [[ -d /proc/$pid/task/$tid ]] || continue
+            taskset -pc "$cores" "$tid" >/dev/null
+            ;;
+    esac
+done < <(ps -L -p "$pid" -o tid=,comm=)
+echo "macos PID $pid desktop threads allowed on CPUs $cores"

@@ -1,0 +1,162 @@
+diff --git a/crates/metal2vulkan-runtime/src/command_buffer/mod.rs b/crates/metal2vulkan-runtime/src/command_buffer/mod.rs
+index e36e4a7..6380afe 100644
+--- a/crates/metal2vulkan-runtime/src/command_buffer/mod.rs
++++ b/crates/metal2vulkan-runtime/src/command_buffer/mod.rs
+@@ -3316,11 +3316,22 @@ impl CommandBuffer {
+         // Every byte the CPU changed in a copied host buffer's pages is in its copy before any of
+         // this command buffer's work is submitted (`copied.rs`): copied in with no lock of the
+         // command buffer's held, as a copy over logged pages waits for the log's publication.
+-        shared
+-            .copied
+-            .copy_in(&shared.counts, shared.dirty.tally(), || {
+-                shared.dirty.in_flight()
+-            });
++        if shared.copied.any() {
++            let used = {
++                let state = self.state();
++                if state.reaches_unnamed || stepped || self.0.unnoted.load(Ordering::Relaxed) {
++                    None
++                } else {
++                    let mut keys = self.dirty().accessed.clone();
++                    for encoder in &state.ended {
++                        keys.extend(encoder.keys.iter().copied());
++                    }
++                    Some(keys)
++                }
++            };
++            shared.copied.copy_in_for(&shared.counts, shared.dirty.tally(),
++                || shared.dirty.in_flight(), used.as_ref());
++        }
+         let (waits, away, reaches, unreplayable, reset) = {
+             let mut state = self.state();
+             state.committing = false;
+diff --git a/crates/metal2vulkan-runtime/src/copied.rs b/crates/metal2vulkan-runtime/src/copied.rs
+index fa40054..ef8fa0f 100644
+--- a/crates/metal2vulkan-runtime/src/copied.rs
++++ b/crates/metal2vulkan-runtime/src/copied.rs
+@@ -432,11 +432,22 @@ impl CopiedBuffers {
+     /// asked before the stamps: those committed command buffers wrote in place whose writes were
+     /// not reported as run yet (`DirtyShadows::in_flight`), which the program may know ran (a
+     /// host wait for an event they signal) before the logs hear it.
++    #[cfg(test)]
+     pub(crate) fn copy_in(
+         &self,
+         counts: &Counters,
+         tally: &DirtyTally,
+         in_flight: impl FnOnce() -> Vec<Range<u64>>,
++    ) {
++        self.copy_in_for(counts, tally, in_flight, None);
++    }
++
++    pub(crate) fn copy_in_for(
++        &self,
++        counts: &Counters,
++        tally: &DirtyTally,
++        in_flight: impl FnOnce() -> Vec<Range<u64>>,
++        used: Option<&std::collections::BTreeSet<ResourceKey>>,
+     ) {
+         if self.live.load(Ordering::Relaxed) == 0 {
+             return;
+@@ -459,6 +470,14 @@ impl CopiedBuffers {
+         let plans = planned(asked, tally, &in_flight);
+         let (mut moved, mut skipped) = (0u64, 0u64);
+         for entry in lock(&self.entries).iter_mut() {
++            // Delay refreshing read-only mirrors until a command may read them.
++            // Keep the prior snapshot so all intervening changes are compared.
++            if entry.drops_writes && entry.log.is_none() && !entry.keys.is_empty()
++                && used.is_some_and(|set| entry.keys.iter().all(|(key, _)| !set.contains(key)))
++            {
++                skipped += entry.snapshot.len() as u64;
++                continue;
++            }
+             let plan = match &entry.log {
+                 Some(_) => (plans.binary_search_by_key(&entry.id, |(id, _)| *id).ok())
+                     .map(|at| &plans[at].1),
+diff --git a/crates/metal2vulkan-runtime/src/dirty_pages.rs b/crates/metal2vulkan-runtime/src/dirty_pages.rs
+index 307b9eb..a3b14e0 100644
+--- a/crates/metal2vulkan-runtime/src/dirty_pages.rs
++++ b/crates/metal2vulkan-runtime/src/dirty_pages.rs
+@@ -1198,6 +1198,7 @@ impl DirtyShadows {
+ /// back and merges into logged pages, and its writes into logged pages imported in place.
+ #[derive(Default)]
+ pub(crate) struct DirtyCommit {
++    pub(crate) accessed: std::collections::BTreeSet<ResourceKey>,
+     written: Vec<Use<ResourceKey>>,
+     /// For each of `written`, the logs of host pages imported in place its write is reported to
+     /// ([`DirtyCommit::report_host_writes`]): indices into `host`.
+@@ -1240,6 +1241,7 @@ impl DirtyCommit {
+     /// Note a command's `uses`: its writes, each once; and of them, those into logged host pages
+     /// imported in place (`shadows`' [`Imports`]).
+     pub(crate) fn note(&mut self, uses: &[Use<ResourceKey>], shadows: &DirtyShadows) {
++        self.accessed.extend(uses.iter().map(|u| u.key));
+         let imports = shadows.in_place().then(|| lock(&shadows.imports));
+         for used in uses.iter().filter(|used| !used.write.is_empty()) {
+             let seen = (self.written.iter().rev().take(8))
+diff --git a/crates/metal2vulkan-runtime/src/recycle.rs b/crates/metal2vulkan-runtime/src/recycle.rs
+index fc916fd..79cc0c5 100644
+--- a/crates/metal2vulkan-runtime/src/recycle.rs
++++ b/crates/metal2vulkan-runtime/src/recycle.rs
+@@ -197,6 +197,16 @@ pub(crate) type Gone<R> = Vec<(R, Placement)>;
+ impl<R: Copy + Eq + Hash, M: Clone + Eq + Hash> Recycler<R, M> {
+     /// A recycler that parks within `bounds`.
+     pub(crate) fn new(bounds: Bounds) -> Self {
++        // A UHD frame needs 63.75 MiB per transient image and 126.56 MiB
++        // for a 16-byte-per-pixel buffer. Retain two sets with room for
++        // smaller resources. Keep the existing object count and expiry.
++        let bounds = if std::env::var_os("VVV_PVG_UHD_CACHE").as_deref()
++            == Some(std::ffi::OsStr::new("1"))
++        {
++            Bounds { most_bytes: 384 << 20, ..bounds }
++        } else {
++            bounds
++        };
+         Recycler {
+             bounds,
+             live: KeyMap::default(),
+diff --git a/crates/metal2vulkan-runtime/src/tests/copied_log.rs b/crates/metal2vulkan-runtime/src/tests/copied_log.rs
+index 154eeb1..d97be63 100644
+--- a/crates/metal2vulkan-runtime/src/tests/copied_log.rs
++++ b/crates/metal2vulkan-runtime/src/tests/copied_log.rs
+@@ -521,3 +521,42 @@ fn a_cpu_write_the_gpu_did_not_make_survives_both_ways_logged_or_not() {
+         drop(copied);
+     }
+ }
++
++/// An unused read-only mirror can wait until an alias is used. Unknown
++/// access and writable or unregistered buffers always synchronize.
++#[test]
++fn named_read_only_copies_catch_up_on_use() {
++    use crate::resource::ResourceKey;
++    use std::collections::BTreeSet;
++
++    for drops in [false, true] {
++        let buffers = Arc::new(CopiedBuffers::default());
++        let (counts, tally) = (Counters::default(), DirtyTally::default());
++        let mut pages = vec![1u8; 32];
++        let mut mirror = vec![0u8; 32];
++        // SAFETY: both vectors stay allocated until after the copy is dropped.
++        let copy = unsafe {
++            buffers.add_reading(at(&mut pages), at(&mut mirror), 32, read, drops)
++        }.unwrap();
++        let key = ResourceKey::new();
++        let alias = ResourceKey::new();
++        let used = BTreeSet::from([alias]);
++        let refresh = |keys| buffers.copy_in_for(&counts, &tally, Vec::new, keys);
++        pages[0] = 2;
++        refresh(Some(&used));
++        assert_eq!(mirror[0], 2);
++        copy.name(key);
++        pages[0] = 3;
++        refresh(Some(&used));
++        assert_eq!(mirror[0], if drops { 2 } else { 3 });
++        copy.name(alias);
++        pages[1] = 4;
++        refresh(Some(&used));
++        assert_eq!(&mirror[..2], &[3, 4]);
++        copy.unname(alias);
++        pages[1] = 5;
++        refresh(None);
++        assert_eq!(mirror[1], 5);
++        copy.unname(key);
++    }
++}

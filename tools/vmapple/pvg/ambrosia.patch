@@ -1,0 +1,291 @@
+diff --git a/crates/ambrosia/src/tree.rs b/crates/ambrosia/src/tree.rs
+index 9ae3be8..4589b48 100644
+--- a/crates/ambrosia/src/tree.rs
++++ b/crates/ambrosia/src/tree.rs
+@@ -53,6 +53,10 @@ pub struct Machine {
+     /// calendar time with: its ID register reads 0xf001, which is how iBoot
+     /// tells.
+     pub avp_rtc: bool,
++    /// The VMM supplies both Apple PVG MMIO regions.
++    pub pvg: bool,
++    /// The generic timer frequency reported by the guest CPU.
++    pub timebase_hz: u32,
+ }
+
+ /// What Ambrosia read from the guest's disks, besides the kernel.
+@@ -506,6 +510,7 @@ pub fn populate(
+
+     // Only the CPUs the machine has.
+     let cpus = find(tree, "/cpus")?;
++    set_timebase(cpus, m.timebase_hz);
+     cpus.set_u32("max_cpus", cpus.children.len() as u32);
+     cpus.children
+         .retain(|c| c.get_u32("cpu-id").is_some_and(|id| id < m.cpus));
+@@ -523,6 +528,25 @@ pub fn populate(
+     Ok(())
+ }
+
++/// Preserve the template's cell width and leave unrelated clock rates alone.
++fn set_timebase(cpus: &mut Node, hz: u32) {
++    if hz == 0 {
++        return;
++    }
++    update_timebase(cpus, hz);
++    for cpu in &mut cpus.children {
++        update_timebase(cpu, hz);
++    }
++}
++
++fn update_timebase(node: &mut Node, hz: u32) {
++    match node.get("timebase-frequency").map(<[u8]>::len) {
++        Some(4) => node.set_u32("timebase-frequency", hz),
++        Some(8) => node.set_u64("timebase-frequency", u64::from(hz)),
++        _ => {}
++    }
++}
++
+ /// Fills in or drops each flagged property anywhere in the tree, as its
+ /// directive says.
+ fn fill_directives(tree: &mut Node, m: &Machine) -> Result<(), Error> {
+@@ -840,18 +864,27 @@ fn carveouts(cmm: &mut Node, at: &Placement) {
+ /// kernel reaches its restore OS with it; an installed-system boot removes it,
+ /// since the machine has no CTRR device and the kernel then skips the lockdown.
+ fn arm_io(io: &mut Node, m: &Machine, keep_ctrr: bool) -> Result<(), Error> {
+-    // The tree lists the devices the machine has. Ambrosia supports none of
+-    // Apple's paravirtual devices, so the paravirtual display and its
+-    // IOSurface mapper go (docs/machine.md). The tree keeps one clock, as
++    // The stock driver needs both devices. Retain the original register and
++    // interrupt data only when QEMU advertises the pair in its config block.
++    if m.pvg {
++        for (name, path) in [
++            ("gfx", "/arm-io/gfx"),
++            ("iosurface-mapper", "/arm-io/iosurface-mapper"),
++        ] {
++            io.child(name).ok_or(Error::Missing(path))?;
++        }
++    } else {
++        io.remove_child("gfx");
++        io.remove_child("iosurface-mapper");
++    }
++    // Keep one clock as
+     // iBoot does: avp-rtc, the one macOS keeps its offset to calendar time
+     // with, if the machine has it, and otherwise the PL031. Templates before
+     // 14's have only the PL031, named rtc, and keep it. avp-sealed-registers
+     // stays, though the machine has none: without the node, 27.0.1 doesn't
+     // reach userspace's network.
+     let other_clock = if m.avp_rtc { "pl031-rtc" } else { "avp-rtc" };
+-    for name in ["gfx", "iosurface-mapper", other_clock] {
+-        io.remove_child(name);
+-    }
++    io.remove_child(other_clock);
+     if !keep_ctrr {
+         io.remove_child("avp-ctrr");
+     }
+@@ -975,6 +1008,8 @@ mod tests {
+             display: None,
+             display_nodes: Vec::new(),
+             avp_rtc: true,
++            pvg: false,
++            timebase_hz: 24_000_000,
+         }
+     }
+
+@@ -1152,6 +1187,44 @@ mod tests {
+         }
+     }
+
++    #[test]
++    fn pvg_requires_both_devices() {
++        let mut m = machine();
++        m.pvg = true;
++        let mut io = arm_io();
++        for name in ["gfx", "iosurface-mapper"] {
++            assert!(super::arm_io(&mut io, &m, false).is_err());
++            let mut node = Node::default();
++            node.set_str("name", name);
++            node.set_u32("interrupts", 17);
++            io.children.push(node);
++        }
++        for restore in [false, true] {
++            super::arm_io(&mut io, &m, restore).unwrap();
++            assert_eq!(io.child("gfx").unwrap().get_u32("interrupts"), Some(17));
++            assert!(io.child("iosurface-mapper").is_some());
++        }
++    }
++
++    #[test]
++    fn timebase_tracks_guest_counter() {
++        let mut cpus = Node::default();
++        cpus.set_u32("timebase-frequency", 24_000_000);
++        let mut cpu = Node::default();
++        cpu.set_u64("timebase-frequency", 24_000_000);
++        cpu.set_u32("clock-frequency", 42);
++        cpus.children.push(cpu);
++        cpus.children.push(Node::default());
++        set_timebase(&mut cpus, 1_000_000_000);
++        assert_eq!(cpus.get_u32("timebase-frequency"), Some(1_000_000_000));
++        assert_eq!(
++            cpus.children[0].get("timebase-frequency"),
++            Some(1_000_000_000u64.to_le_bytes().as_slice())
++        );
++        assert_eq!(cpus.children[0].get_u32("clock-frequency"), Some(42));
++        assert!(cpus.children[1].get("timebase-frequency").is_none());
++    }
++
+     /// A restore boot keeps avp-ctrr; an installed-system boot removes it.
+     /// Both remove the paravirtual display and its IOSurface mapper.
+     #[test]
+diff --git a/crates/ambrosia/tests/boot.rs b/crates/ambrosia/tests/boot.rs
+index 8f69dbf..e4205f3 100644
+--- a/crates/ambrosia/tests/boot.rs
++++ b/crates/ambrosia/tests/boot.rs
+@@ -58,6 +58,8 @@ fn prepares_a_guest() {
+         display: None,
+         display_nodes: Vec::new(),
+         avp_rtc: true,
++        pvg: false,
++        timebase_hz: 24_000_000,
+     };
+     let files = Files {
+         volume_group: &vg,
+diff --git a/crates/ambrosia/tests/restore.rs b/crates/ambrosia/tests/restore.rs
+index 07fd215..7eb44bc 100644
+--- a/crates/ambrosia/tests/restore.rs
++++ b/crates/ambrosia/tests/restore.rs
+@@ -50,6 +50,8 @@ fn machine() -> Machine {
+         display: None,
+         display_nodes: Vec::new(),
+         avp_rtc: true,
++        pvg: false,
++        timebase_hz: 24_000_000,
+     }
+ }
+
+diff --git a/crates/firmware/src/main.rs b/crates/firmware/src/main.rs
+index cc60ab6..5137a5e 100644
+--- a/crates/firmware/src/main.rs
++++ b/crates/firmware/src/main.rs
+@@ -88,6 +88,11 @@ mod cfg {
+         String::from_utf8_lossy(&b[..end]).into()
+     }
+
++    /// Both PVG regions are present only with this machine extension.
++    pub fn pvg() -> bool {
++        read::<[u8; 4]>(0x5a4) == *b"PVG1"
++    }
++
+     /// The number of CPUs the machine has.
+     pub fn nr_cpus() -> u32 {
+         read(0x04)
+@@ -145,6 +150,45 @@ impl Memory for Ram {
+     }
+ }
+
++// Reserve the last 8 MiB of RAM for the 1920x1080 BGRA console. The kernel
++// receives its physical address but never allocates pages from the range.
++const PVG_BYTES: u64 = 8 << 20;
++
++fn pvg_console(base: u64) -> ambrosia::graphics::Framebuffer {
++    const GPU: usize = 0x3020_0000;
++    let fb = ambrosia::graphics::Framebuffer {
++        base,
++        width: 1920,
++        height: 1080,
++        stride: 1920 * 4,
++        displays: 1,
++    };
++    assert_eq!(base & 0x3fff, 0);
++    assert!(ambrosia::console::check(&fb, (base, PVG_BYTES)).is_ok());
++    // SAFETY: only called with the PVG1 config marker, after identity mapping
++    // the device regions and reserving the framebuffer outside guest OS RAM.
++    unsafe {
++        let mapper = mmio::read32(0x3021_1028);
++        mmio::write32(GPU + 0x1200, 1);
++        let modes = mmio::read32(GPU + 0x1204);
++        log!("PVG EFI modes={} mapper features={:#x}", modes, mapper);
++        assert_ne!(modes, 0);
++        mmio::write32(GPU + 0x1210, u32::try_from(base >> 14).unwrap());
++        mmio::write32(GPU + 0x1214, PVG_BYTES as u32);
++        mmio::write32(GPU + 0x1218, 32);
++        mmio::write32(GPU + 0x1228, fb.stride);
++        mmio::write32(GPU + 0x121c, fb.width | (fb.height << 16));
++    }
++    fb
++}
++
++fn timebase_hz() -> u32 {
++    let hz: u64;
++    // SAFETY: reads the generic timer frequency at EL1.
++    unsafe { asm!("mrs {}, cntfrq_el0", out(reg) hz) };
++    hz as u32
++}
++
+ fn timer() -> u64 {
+     let t: u64;
+     // SAFETY: reads the virtual counter.
+@@ -155,6 +199,7 @@ fn timer() -> u64 {
+ #[unsafe(no_mangle)]
+ extern "C" fn main() -> ! {
+     log!("Ambrosia {}", env!("CARGO_PKG_VERSION"));
++    log!("vmapple PVG={} timebase={} Hz", cfg::pvg(), timebase_hz());
+     let ram_base = mmu::RAM_BASE;
+     let ram_end = ram_base + cfg::ram_size();
+     log!(
+@@ -221,7 +266,15 @@ extern "C" fn main() -> ! {
+
+     // The graphics driver, before any disk read, so the early console shows
+     // the rest of the boot.
++    let ram_end = if cfg::pvg() {
++        assert!(config.driver.is_none(), "PVG owns the early console");
++        assert!(cfg::ram_size() >= 2 << 30);
++        ram_end - PVG_BYTES
++    } else {
++        ram_end
++    };
+     let framebuffer = match &config.driver {
++        None if cfg::pvg() => Some(pvg_console(ram_end)),
+         None => None,
+         Some(d) => match driver::start(d, ECAM, PCIE_WINDOW) {
+             Ok(fb) => fb,
+@@ -232,8 +285,8 @@ extern "C" fn main() -> ! {
+         },
+     };
+     if let Some(fb) = &framebuffer {
+-        // SAFETY: `driver::start` returns a framebuffer only once it has
+-        // passed `console::check` for the PCIe window.
++        // SAFETY: both paths check the framebuffer against the reserved
++        // RAM or PCIe window before returning it.
+         unsafe { screen::start(fb) };
+         log!(
+             "Ambrosia {}: early console, {}x{} at {:#x}",
+@@ -258,6 +311,8 @@ extern "C" fn main() -> ! {
+         display: framebuffer,
+         display_nodes: config.display_nodes.clone(),
+         avp_rtc: avp_rtc(),
++        pvg: cfg::pvg(),
++        timebase_hz: timebase_hz(),
+     };
+
+     let found = match files::read_all(
+@@ -351,6 +406,8 @@ fn restore_boot(
+         display: None,
+         display_nodes: alloc::vec::Vec::new(),
+         avp_rtc: avp_rtc(),
++        pvg: cfg::pvg(),
++        timebase_hz: timebase_hz(),
+     };
+     // The guest's NVRAM, from the aux disk, which the restore device tree
+     // locates. The restore kernel needs it, and it is the one disk a restore
+diff --git a/crates/firmware/src/screen.rs b/crates/firmware/src/screen.rs
+index 85f2d77..ad03b5d 100644
+--- a/crates/firmware/src/screen.rs
++++ b/crates/firmware/src/screen.rs
+@@ -35,7 +35,7 @@ static SCREEN: Screen = Screen(UnsafeCell::new(None));
+ ///
+ /// # Safety
+ ///
+-/// `fb` must have passed [`ambrosia::console::check`] for the PCIe window it
++/// `fb` must have passed [`ambrosia::console::check`] for the reserved range it
+ /// lies in, so its base points at a framebuffer of its width, height and
+ /// stride that the console may write.
+ pub unsafe fn start(fb: &Framebuffer) {

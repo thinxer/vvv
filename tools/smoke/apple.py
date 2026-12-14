@@ -1,6 +1,7 @@
 """Hold an Apple High Performance session open while an RDP client takes control."""
 import hashlib
 import os
+import plistlib
 import secrets
 import socket
 import struct
@@ -17,7 +18,10 @@ from isharescreen.proxy.protocol.srtp import SRTCPEncryptor, SRTPDecryptor
 
 HOST = "127.0.0.1"
 CLIENT = "127.0.0.2"
-VIDEO_PORT = 45992
+SIZE = os.getenv("VVV_SMOKE_SIZE")
+UHD = os.getenv("VVV_SMOKE_UHD") == "1"
+VIDEO_PORT = int(os.getenv("VVV_SMOKE_MEDIA_PORT", "45992"))
+TCP_PORT = int(os.getenv("VVV_SMOKE_VNC_PORT", "45990"))
 EXPECTED_FORMAT = os.getenv("VVV_SMOKE_APPLE_FORMAT", "")
 HDR = EXPECTED_FORMAT in ("yuv420p10le", "yuv444p10le")
 
@@ -171,15 +175,41 @@ def login(sock, stream):
     assert b"vvv" in field(stream, 4)
 
 
+def two_finger_gestures(sock):
+    # Message 38, report 9. Two stable contacts spread, pinch, then pan.
+    def report(points):
+        data = bytearray(28)
+        data[:3] = bytes([9, len(points), 5])
+        for i, (x, y) in enumerate(points):
+            struct.pack_into("<BHH", data, 3 + 5*i, 0xc0 | i, x, y)
+        sock.sendall(struct.pack("<BBH10xIH", 38, 0, 44, 0, len(data)) + data)
+        time.sleep(0.12)
+
+    for span in (5000, 7500, 5000):
+        report([(32000 - span, 30000), (32000 + span, 30000)])
+    report([])
+    for y in (30000, 32000):
+        report([(27000, y), (37000, y)])
+    report([])
+
+
 def negotiate(sock):
     sock.sendall(struct.pack(">BBHiii", 2, 0, 3, 1010, -223, 1105))
     display = bytearray(Path("/smoke/msg29.bin").read_bytes())
-    struct.pack_into(">IIII", display, 12 + 0x9c, 1360, 900, 680, 450)
+    dims = (3840, 2160, 1920, 1080) if UHD else (1360, 900, 680, 450)
+    if SIZE:
+        w, h = map(int, SIZE.split("x"))
+        dims = (w, h, w // 2, h // 2)
+    struct.pack_into(">IIII", display, 12 + 0x9c, *dims)
     if HDR:
         preferred = struct.unpack_from(">H", display, 12 + 0x94)[0]
         struct.pack_into(">I", display, 12 + 0x9c + preferred * 0x1c + 24, 1)
     sock.sendall(display)
     video, audio = create_offers()
+    if SIZE:
+        offer = plistlib.loads(video)
+        offer["avcMediaStreamNegotiatorMode"] = 5
+        video = plistlib.dumps(offer, fmt=plistlib.FMT_BINARY)
     if HDR:
         video = Path("/smoke/offer7.bin").read_bytes()
     audio_keys = os.urandom(92)
@@ -197,22 +227,54 @@ def decode(udp, decryptor, feedback):
     decoded = set()
     report = struct.pack(">BBHI", 128, 201, 1, 12345)
     next_report = 0
+    if UHD:
+        # A wildcard server can own the media port on every local address.
+        # Latch the ephemeral client port with authenticated receiver reports.
+        udp.settimeout(0.15)
     deadline = time.monotonic() + 25
     while time.monotonic() < deadline:
-        packet, source = udp.recvfrom(4096)
+        try:
+            packet, source = udp.recvfrom(4096)
+        except TimeoutError:
+            if not UHD:
+                raise
+            udp.sendto(feedback.protect(report), (HOST, VIDEO_PORT))
+            continue
         if time.monotonic() >= next_report:
             udp.sendto(feedback.protect(report), source)
             next_report = time.monotonic() + 0.15
         if 200 <= packet[1] <= 207:
             continue
-        header, payload = decryptor.decrypt(packet)
+        decoded_packet = decryptor.decrypt(packet)
+        if decoded_packet is None:
+            # Late packets from the previous size use the previous stream keys.
+            continue
+        header, payload = decoded_packet
         ssrc = int.from_bytes(header[8:12], "big")
+        if SIZE:
+            # Mode 5 omits the two-byte decoding order number expected by
+            # the multi-strip reassembler. It follows the FU header, if any.
+            pos = 3 if ((payload[0] >> 1) & 63) == 49 else 2
+            payload = payload[:pos] + b"\0\0" + payload[pos:]
         groups[ssrc].append(payload)
         if header[1] & 128:
             nals = reassemble_group(groups.pop(ssrc))
             unit = b"".join(b"\0\0\0\1" + nal for nal in nals)
             for frame in decoder.decode(av.Packet(unit)):
-                assert (frame.width, frame.height) == (1360, 240)
+                if SIZE:
+                    actual = f"{frame.width}x{frame.height}"
+                    assert actual == SIZE, f"requested {SIZE}, received {actual}"
+                    print(f"Decoded low-bandwidth Apple HEVC at {actual}")
+                    return
+                expected = (3840, 544) if UHD else (1360, 240)
+                assert (frame.width, frame.height) == expected, (frame.width, frame.height)
+                if UHD and ssrc & 3 not in decoded:
+                    rgb = frame.reformat(format="rgb24").planes[0]
+                    data = bytes(rgb)
+                    assert len(set(data[::311])) > 24, "empty HEVC strip"
+                    print(f"HEVC strip {ssrc & 3}: {frame.width}x{frame.height}, {frame.format.name}")
+                    if os.getenv("VVV_SMOKE_DUMP"):
+                        Path(f"/out/strip{ssrc & 3}.rgb").write_bytes(data)
                 if EXPECTED_FORMAT:
                     actual = frame.format.name.replace("yuvj", "yuv")
                     assert actual == EXPECTED_FORMAT, (actual, EXPECTED_FORMAT)
@@ -225,10 +287,10 @@ def decode(udp, decryptor, feedback):
 
 
 with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
-    udp.bind((CLIENT, VIDEO_PORT))
+    udp.bind((CLIENT, 0 if UHD else VIDEO_PORT))
     udp.settimeout(10)
     udp.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 << 20)
-    with socket.create_connection((HOST, 45990), 10, (CLIENT, 0)) as sock:
+    with socket.create_connection((HOST, TCP_PORT), 10, (CLIENT, 0)) as sock:
         login(sock, sock.makefile("rb"))
         sock.settimeout(None)
         def drain_control():
@@ -236,5 +298,36 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
                 pass
         threading.Thread(target=drain_control, daemon=True).start()
         decode(udp, *negotiate(sock))
+        if os.getenv("VVV_SMOKE_RESIZE") == "1":
+            # Change the display and renegotiate media on this same RFB connection.
+            SIZE = "1984x1344"
+            decode(udp, *negotiate(sock))
+            sock.shutdown(socket.SHUT_RDWR)
+            time.sleep(0.5)
+            subprocess.run(["rdp-probe"], env={**os.environ, "VVV_SMOKE_UHD": "0"},
+                           check=True, timeout=45)
+        if SIZE:
+            raise SystemExit(0)
         print("Decoded all four Apple HEVC strips")
+        if UHD and os.getenv("VVV_SMOKE_INPUT") == "1":
+            for buttons in (0, 1, 0, 2, 0, 4, 0):
+                sock.sendall(struct.pack(">BBHH", 5, buttons, 1800, 1080))
+                time.sleep(0.06)
+            for letter in "vnc":
+                for down in (1, 0):
+                    sock.sendall(struct.pack(">BBHI", 4, down, 0, ord(letter)))
+                    time.sleep(0.04)
+            two_finger_gestures(sock)
+            time.sleep(0.4)
         subprocess.run(["rdp-probe"], check=True, timeout=45)
+        if UHD:
+            # Check the actual EGFX bitstream independently of FreeRDP's GDI
+            # color conversion (3.15 on ARM can offset alternating rows).
+            path = Path("/tmp/rdp.h264")
+            with av.open(str(path), format="h264") as video:
+                frame = next(video.decode(video=0))
+                assert (frame.width, frame.height) == (3840, 2160)
+                assert len(set(bytes(frame.planes[0])[::311])) > 24, "empty AVC420 frame"
+                print("Decoded 3840x2160 RDP AVC420 payload independently")
+            if os.getenv("VVV_SMOKE_DUMP"):
+                Path("/out/rdp.h264").write_bytes(path.read_bytes())
