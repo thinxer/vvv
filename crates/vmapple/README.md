@@ -5,6 +5,8 @@ It uses crosvm's `hypervisor`, `vm_memory`, `base` and `kvm_sys` libraries
 with a VMApple board, Ambrosia and optional Apple paravirtual graphics.
 Run it under the vvv supervisor for remote access or standalone for local measurements. No QEMU process is involved.
 
+See [VMApple architecture](../../docs/vmapple-architecture.md) for process boundaries, device ownership and the Linux comparison.
+
 ## Reproduce on GB10
 
 Use trusted local images. The VMM and renderer run in the same host process.
@@ -258,37 +260,14 @@ windows matter. Keep the foreground and background measurements separate
 when comparing with other VMMs. The original QEMU benchmark counted console
 updates with a different set of visible windows.
 
-### Data path
+### Local display and serial interfaces
 
-* Ambrosia reads disk metadata through BDIF. XNU boots up to 16 virtual CPUs
-  using forwarded PSCI CPU_ON calls and inherited pointer authentication keys.
-  Apple virtio-blk devices use MSI-X, split queues and indirect descriptors.
-  A modern virtio-net device uses one RX and one TX queue with MSI-X.
-  With networking enabled, it exchanges Ethernet frames with vvv-net over
-  a private datagram socket. The backend supplies the MAC and MTU.
-  Transmission uses a bounded queue so network congestion cannot block MMIO.
-* The Rust host maps the crosvm RAM region and its shared file into Reims
-  for the Apple GPU and IOSurface devices. The existing patches implement
-  16 KiB guest pages, surface reuse, filtered buffer refreshes and a larger
-  4K resource cache. Metal commands go through metal2vulkan to NVIDIA Vulkan.
-* A display worker waits for GPU completion before publishing mapped BGRA
-  targets. It allocates additional targets while readers hold frames.
-  A slow receiver skips older frames.
-* For remote access the VMM copies each selected frame once on the CPU
-  into a ring of four coherent Vulkan DMA-BUFs. It passes descriptors to
-  vvv-bridge over `scanout.sock`. The existing VNC and RDP streamers use
-  CUDA and NVENC. Each present carries a pipe descriptor. The VMM can
-  reuse a slot only when the bridge and all consumers have released it.
-  When all four are busy, the sender waits for a release and retries
-  the newest frame. The renderer can keep producing frames.
-* The bridge sends evdev reports to a USB HID keyboard on an emulated
-  xHCI controller, a virtio tablet and a relative virtio mouse.
-* Each `display.sock` frame begins with ASCII
-  `BGRA width height sequence monotonic_ns\n` and carries exactly
-  `width * height * 4` bytes. The sequence increases on completed frames.
-  `frames.log` records completion time, sequence, width, height and the
-  sampled guest presentation counter. `uart.sock` accepts console input.
-  Standalone console output and diagnostics go to `serial.log` and `host.log`.
+Each `display.sock` frame begins with ASCII
+`BGRA width height sequence monotonic_ns\n` and carries exactly
+`width * height * 4` bytes. The sequence increases on completed frames.
+`frames.log` records completion time, sequence, width, height and the
+sampled guest presentation counter. `uart.sock` accepts console input.
+Standalone console output and diagnostics go to `serial.log` and `host.log`.
 
 ### Limits
 
