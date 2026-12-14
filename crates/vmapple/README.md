@@ -5,7 +5,9 @@ It uses crosvm's `hypervisor`, `vm_memory`, `base` and `kvm_sys` libraries
 with a VMApple board, Ambrosia and optional Apple paravirtual graphics.
 Run it under the vvv supervisor for remote access or standalone for local measurements. No QEMU process is involved.
 
-See [VMApple architecture](../../docs/vmapple-architecture.md) for process boundaries, device ownership and the Linux comparison.
+See [VMApple architecture](../../docs/vmapple-architecture.md) for device
+ownership and the Linux comparison. The [workaround inventory](../../docs/vmapple-workarounds.md)
+covers boot patches, optional timing changes and checks after a guest update.
 
 ## Reproduce on GB10
 
