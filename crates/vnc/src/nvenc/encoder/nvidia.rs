@@ -11,18 +11,34 @@ const HEVC_TUNING: NV_ENC_TUNING_INFO = NV_ENC_TUNING_INFO_LOW_LATENCY;
 const MIN_QP_INTRA: u32 = 18;
 const MIN_QP_INTER: u32 = 20;
 
-/// Size the CBR VBV buffer to 1.5 frame intervals for single-picture streams (bounding single-frame
-/// spikes on policed WAN/relay paths) and 3 frame intervals for multi-tile streams so busy and idle
-/// horizontal strips share bit budget smoothly during window drags.
+/// At very low rates NVENC can spend several hundred milliseconds of
+/// video on a single inter picture even with a one-frame VBV. Limit peak
+/// inter quality progressively below 0.3 bits/pixel/s. Keep intra, tiled
+/// streams and normal desktop rates unchanged.
+fn inter_qp_floor(bitrate: u32, pixels: u64, tiles: u32) -> u32 {
+    if tiles != 1 || pixels == 0 {
+        return MIN_QP_INTER;
+    }
+    let per_pixel = u64::from(bitrate) * 100 / pixels;
+    MIN_QP_INTER + 30_u64.saturating_sub(per_pixel).min(22) as u32
+}
+
+/// Below 30 Hz avoid increasing the buffer when we reduce capture
+/// cadence. Allow one frame for single-picture streams, two for shared
+/// tile budgets. Bound even slow displays to 100 ms of encoded video.
+/// NVENC's VBV is a rate-control hint, not a hard per-picture size cap.
 fn vbv_buffer_bits(bitrate: u32, fps: u32, tile_count: u32) -> u32 {
-    let denom = if tile_count <= 1 {
-        u64::from(fps.max(1)) * 2
-    } else {
-        u64::from(fps.max(1))
+    let fps = u64::from(fps.max(1));
+    let half_frames = match (tile_count <= 1, fps < 30) {
+        (true, true) => 2,
+        (true, false) => 3,
+        (false, true) => 4,
+        (false, false) => 6,
     };
-    (u64::from(bitrate) * 3)
-        .div_ceil(denom)
-        .min(u64::from(u32::MAX)) as u32
+    let bits = u64::from(bitrate);
+    (bits * half_frames)
+        .div_ceil(fps * 2)
+        .min(bits.div_ceil(10)) as u32
 }
 
 enum GpuSurface {
@@ -85,6 +101,11 @@ impl Nvidia {
         let bitrate = u32::try_from(cfg.bitrate_bps.context("missing average bitrate")?)?;
         ensure!(picture_rate > 0 && bitrate > 0, "invalid encoder rate");
         let vbv = vbv_buffer_bits(bitrate, fps, tile_count);
+        let min_qp = inter_qp_floor(
+            bitrate,
+            u64::from(layout.width) * u64::from(layout.height),
+            tile_count,
+        );
         let ltr_enabled = tile_count == 1
             && driver
                 .get_encode_caps(guid::CODEC_HEVC, NV_ENC_CAPS_NUM_MAX_LTR_FRAMES)
@@ -96,7 +117,7 @@ impl Nvidia {
             multipass = "DISABLED",
             chroma = if full_chroma { "444" } else { "420" },
             min_qp_i = MIN_QP_INTRA,
-            min_qp_p = MIN_QP_INTER,
+            min_qp_p = min_qp,
             bitrate_bps = ?cfg.bitrate_bps,
             fps,
             picture_rate,
@@ -120,7 +141,7 @@ impl Nvidia {
         c.rcParams.multiPass = NV_ENC_MULTI_PASS_DISABLED;
         c.rcParams.set_enableMinQP(1);
         c.rcParams.minQP = NV_ENC_QP {
-            qpInterP: MIN_QP_INTER,
+            qpInterP: min_qp,
             qpInterB: MIN_QP_INTER,
             qpIntra: MIN_QP_INTRA,
         };
@@ -227,6 +248,8 @@ impl Nvidia {
         config.rcParams.vbvBufferSize = vbv;
         config.rcParams.vbvInitialDelay = vbv;
         config.rcParams.averageBitRate = bitrate;
+        let pixels = u64::from(self.params.encodeWidth) * u64::from(self.params.encodeHeight);
+        config.rcParams.minQP.qpInterP = inter_qp_floor(bitrate, pixels, self.tile_count);
         self.driver.reconfigure_encoder(&self.params, &mut config)?;
         self.config = config;
         Ok(())
@@ -404,8 +427,7 @@ impl Nvidia {
             "NVENC tile still in use"
         );
         if slot.surface.is_none() {
-            let (surface, registered, format_name) = if self.format == NV_ENC_BUFFER_FORMAT_YUV444
-            {
+            let (surface, registered, format_name) = if self.format == NV_ENC_BUFFER_FORMAT_YUV444 {
                 let s = cuda_scanout::Yuv444Surface::new(
                     self.params.encodeWidth,
                     self.params.encodeHeight,
@@ -557,14 +579,85 @@ mod tests {
     use apple_screen_sharing::encode::TileLayout;
 
     #[test]
+    fn constrained_inter_quality_is_limited_to_low_rate_single_picture_streams() {
+        let pixels = 2752 * 2064;
+        assert_eq!(super::inter_qp_floor(448_642, pixels, 1), 42);
+        assert_eq!(super::inter_qp_floor(1_000_000, pixels, 1), 33);
+        assert_eq!(super::inter_qp_floor(2_000_000, pixels, 1), 20);
+        assert_eq!(super::inter_qp_floor(448_642, pixels, 4), 20);
+    }
+
+    #[test]
     fn vbv_buffer_scales_by_single_vs_multi_tile_layout() {
         assert_eq!(vbv_buffer_bits(20_000_000, 60, 1), 500_000);
         assert_eq!(vbv_buffer_bits(20_000_000, 60, 4), 1_000_000);
         assert_eq!(vbv_buffer_bits(6_000_000, 60, 1), 150_000);
         assert_eq!(vbv_buffer_bits(6_000_000, 60, 4), 300_000);
         assert_eq!(vbv_buffer_bits(20_000_000, 120, 4), 500_000);
-        assert_eq!(vbv_buffer_bits(20_000_000, 0, 1), 30_000_000);
-        assert_eq!(vbv_buffer_bits(u32::MAX, 1, 4), u32::MAX);
+        assert_eq!(vbv_buffer_bits(400_000, 15, 1), 26_667);
+        assert_eq!(vbv_buffer_bits(800_000, 20, 1), 40_000);
+        assert_eq!(vbv_buffer_bits(400_000, 15, 4), 40_000);
+        assert_eq!(vbv_buffer_bits(20_000_000, 0, 1), 2_000_000);
+        assert_eq!(vbv_buffer_bits(u32::MAX, 1, 4), u32::MAX.div_ceil(10));
+    }
+
+    #[test]
+    #[ignore = "requires an NVIDIA GPU"]
+    fn low_rate_window_motion() {
+        // Compare the old cadence floor with lower tiers on a Retina
+        // desktop. Exercise live reconfiguration after a high-rate IDR.
+        const W: usize = 2752;
+        const H: usize = 2064;
+        let uv = vec![128; W * H];
+        for fps in [30, 20, 15] {
+            let cfg = EncoderConfig {
+                bitrate_bps: Some(8_000_000),
+                ..EncoderConfig::default()
+            };
+            let mut nv = Nvidia::open(TileLayout::single(W as u32, H as u32), &cfg).unwrap();
+            let mut y = vec![24; W * H];
+            let mut sizes = Vec::new();
+            for frame in 0..=60 {
+                if frame == 1 {
+                    nv.set_fps(fps).unwrap();
+                    nv.rate(448_642).unwrap();
+                }
+                y.fill(24);
+                let x = (frame * 53) % (W - 1200);
+                for row in 0..900 {
+                    let start = (row + 200) * W + x;
+                    y[start..start + 1200].fill(220);
+                    if row % 24 < 12 {
+                        for col in (24..1152).step_by(24) {
+                            y[start + col..start + col + 12].fill(48);
+                        }
+                    }
+                }
+                let pic = TilePic {
+                    tile: 0,
+                    kind: if frame == 0 {
+                        PicKind::Idr
+                    } else {
+                        PicKind::Inter
+                    },
+                    ltr_mark_slot: None,
+                    ltr_use_slot: None,
+                };
+                let data = nv.encode(&y, &uv, &uv, H, &pic).unwrap();
+                assert!(!data.is_empty());
+                if frame > 0 {
+                    sizes.push(data.len());
+                }
+            }
+            assert_eq!(nv.config.rcParams.minQP.qpInterP, 42);
+            nv.rate(8_000_000).unwrap();
+            assert_eq!(nv.config.rcParams.minQP.qpInterP, super::MIN_QP_INTER);
+            sizes.sort_unstable();
+            eprintln!(
+                "fps={fps} median={} p95={} max={} bytes",
+                sizes[30], sizes[56], sizes[59]
+            );
+        }
     }
 
     #[test]
@@ -647,7 +740,9 @@ mod tests {
         bitstream.extend_from_slice(&f6);
 
         let mut child = std::process::Command::new("ffmpeg")
-            .args(["-v", "error", "-f", "hevc", "-i", "pipe:0", "-f", "null", "-"])
+            .args([
+                "-v", "error", "-f", "hevc", "-i", "pipe:0", "-f", "null", "-",
+            ])
             .stdin(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
