@@ -71,7 +71,10 @@ impl GuestDisplay {
         let refresh_hz = refresh_hz.clamp(vvv_desktop::MIN_REFRESH_HZ, self.max_fps);
         let mut active = self.mode.lock().unwrap();
         let target = (w as u16, h as u16);
-        if self.screen.size() == target && *active == (dpi, refresh_hz) {
+        if self.screen.size() == target
+            && *active == (dpi, refresh_hz)
+            && self.screen.refresh_hz() == refresh_hz
+        {
             return Ok(());
         }
         self.bridge
@@ -138,6 +141,21 @@ mod tests {
             vvv_bridge_proto::protocol::decode_u32(&payload[12..16]),
         );
         assert_eq!(decoded, (1280, 720, 96, 90));
+
+        // Simulate bridge dropping refresh rate while idle (--idle-refresh-hz 30)
+        // and a viewer reconnecting with the same dimensions and 90 Hz.
+        screen.set_refresh_hz(30);
+        display.apply_layout(layout)?;
+        assert_eq!(screen.refresh_hz(), 90);
+        rx.read_exact(&mut buf)?;
+        let payload = &buf[vvv_bridge_proto::protocol::HEADER_LEN..];
+        let reconnected = (
+            vvv_bridge_proto::protocol::decode_u32(&payload[0..4]),
+            vvv_bridge_proto::protocol::decode_u32(&payload[4..8]),
+            vvv_bridge_proto::protocol::decode_u32(&payload[8..12]),
+            vvv_bridge_proto::protocol::decode_u32(&payload[12..16]),
+        );
+        assert_eq!(reconnected, (1280, 720, 96, 90));
 
         display.apply_layout(layout)?;
         rx.set_nonblocking(true)?;
