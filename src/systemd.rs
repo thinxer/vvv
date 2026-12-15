@@ -24,6 +24,7 @@ const FORWARDED_ENV_VARS: &[&str] = &[
     "CROSVM_IRQCHIP",
     "VVV_NET_BIN",
     "VVV_GPU_BIN",
+    "VVV_FDK_AAC_LIB",
     "VVV_VENUS_BACKEND",
     "VK_DRIVER_FILES",
     "RUST_LOG",

@@ -45,7 +45,7 @@ enum Commands {
         /// Session name.
         session: String,
     },
-    /// View or follow logs (`session`, `vm`, `bridge`, `vnc`, `rdp`, `net`).
+    /// View or follow logs (`session`, `vm`, `bridge`, `gpu`, `vnc`, `rdp`, `net`).
     Logs(LogsArgs),
     /// View or follow the guest serial console (`ttyS0`).
     Console {
