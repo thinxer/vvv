@@ -912,9 +912,6 @@ async fn run_supervisor_inner(
     // 2. `vvv-bridge --persistent` with event-driven `--ready-fd`
     let mut bridge_std = std::process::Command::new(&bridge_bin);
     bridge_std.arg(session_dir).arg("--persistent");
-    if apple {
-        bridge_std.args(["--idle-refresh-hz", "30"]);
-    }
     bridge_std
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

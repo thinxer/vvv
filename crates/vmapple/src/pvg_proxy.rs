@@ -3,7 +3,7 @@
 //! over `pvg.sock` to the standalone `vvv-pvg` daemon.
 use crate::kvm;
 use anyhow::{Context, Result, anyhow, bail, ensure};
-use base::AsRawDescriptor;
+use base::{AsRawDescriptor, Event};
 use devices::{BusAccessInfo, BusDevice, Suspendable};
 use hypervisor::{Vm, kvm::KvmVm};
 use std::{
@@ -20,14 +20,22 @@ use std::{
 };
 use vm_control::{DeviceId, PlatformDeviceId};
 use vvv_pvg_proto::{
-    PvgInit, SPI_IOSURFACE, SPI_PVG, create_eventfd, drain_eventfd, mmio_read, mmio_write,
-    send_init,
+    MmioShm, PvgInit, SPI_IOSURFACE, SPI_PVG, is_noop_mmio_write, is_posted_mmio_write, send_init,
 };
 
 pub struct PvgBus {
-    stream: UnixStream,
+    _stream: UnixStream,
+    mmio: Arc<MmioShm>,
+    _irq_iosurface: Event,
+    _irq_gpu: Event,
     exit_tx: mpsc::Sender<Result<ExitCode>>,
     disconnected: bool,
+}
+
+impl Drop for PvgBus {
+    fn drop(&mut self) {
+        self.mmio.close();
+    }
 }
 
 impl PvgBus {
@@ -59,8 +67,12 @@ impl PvgBus {
         let (ram_fd, ram_gpa, ram_size, ram_shm_offset) =
             ram_region.context("missing shared guest RAM region")?;
 
-        let irq_iosurface = create_eventfd().context("creating IOSurface irq eventfd")?;
-        let irq_gpu = create_eventfd().context("creating PVG irq eventfd")?;
+        let irq_iosurface = Event::new().context("creating IOSurface irq eventfd")?;
+        let irq_gpu = Event::new().context("creating PVG irq eventfd")?;
+        vm.register_irqfd(SPI_IOSURFACE, &irq_iosurface, None)
+            .context("registering IOSurface KVM_IRQFD")?;
+        vm.register_irqfd(SPI_PVG, &irq_gpu, None)
+            .context("registering PVG KVM_IRQFD")?;
         let canonical_dir = fs::canonicalize(work_dir)
             .with_context(|| format!("resolving PVG work dir {}", work_dir.display()))?;
 
@@ -92,77 +104,63 @@ impl PvgBus {
             shm,
             work_dir: canonical_dir,
         };
+        let (mmio_shm, mmio_shm_fd) = MmioShm::create().context("creating PVG MMIO shm page")?;
+        let mmio = Arc::new(mmio_shm);
+        // SAFETY: `irq_iosurface` and `irq_gpu` are live `Event` (eventfd) descriptors
+        // kept alive inside `PvgBus` for the lifetime of the VM.
+        let (iosurface_fd, gpu_fd) = unsafe {
+            (
+                BorrowedFd::borrow_raw(irq_iosurface.as_raw_descriptor()),
+                BorrowedFd::borrow_raw(irq_gpu.as_raw_descriptor()),
+            )
+        };
         send_init(
             &stream,
             &init,
             ram_fd.as_fd(),
-            irq_iosurface.as_fd(),
-            irq_gpu.as_fd(),
+            iosurface_fd,
+            gpu_fd,
+            mmio_shm_fd.as_fd(),
         )
         .context("initializing standalone vvv-pvg daemon")?;
 
         let watch_stream = stream.try_clone().context("cloning pvg.sock handle")?;
-        let vm_irq = vm.clone();
-        let irq_exit_tx = exit_tx.clone();
+        let watch_mmio = mmio.clone();
+        let watch_exit_tx = exit_tx.clone();
         thread::Builder::new()
-            .name("pvg-irq".into())
+            .name("pvg-watch".into())
             .spawn(move || {
-                let mut fds = [
-                    libc::pollfd {
-                        fd: irq_iosurface.as_raw_fd(),
-                        events: libc::POLLIN,
-                        revents: 0,
-                    },
-                    libc::pollfd {
-                        fd: irq_gpu.as_raw_fd(),
-                        events: libc::POLLIN,
-                        revents: 0,
-                    },
-                    libc::pollfd {
-                        fd: watch_stream.as_raw_fd(),
-                        events: 0,
-                        revents: 0,
-                    },
-                ];
+                let mut pfd = libc::pollfd {
+                    fd: watch_stream.as_raw_fd(),
+                    events: 0,
+                    revents: 0,
+                };
                 loop {
-                    for pfd in &mut fds {
-                        pfd.revents = 0;
-                    }
-                    // SAFETY: all 3 descriptors are owned by this closure for the loop lifetime.
-                    let rc = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) };
+                    pfd.revents = 0;
+                    // SAFETY: `pfd` points to a single valid `pollfd` owned by this closure.
+                    let rc = unsafe { libc::poll(&raw mut pfd, 1, -1) };
                     if rc < 0 {
                         let err = io::Error::last_os_error();
                         if err.kind() == io::ErrorKind::Interrupted {
                             continue;
                         }
-                        let _ = irq_exit_tx.send(Err(anyhow!("pvg-irq poll failed: {err}")));
+                        watch_mmio.close();
+                        let _ = watch_exit_tx.send(Err(anyhow!("pvg-watch poll failed: {err}")));
                         return;
                     }
-                    if fds[0].revents & libc::POLLIN != 0
-                        && drain_eventfd(irq_iosurface.as_fd()).unwrap_or(false)
-                        && let Err(e) = kvm::spi(&vm_irq, SPI_IOSURFACE, true)
-                            .and_then(|_| kvm::spi(&vm_irq, SPI_IOSURFACE, false))
-                    {
-                        let _ = irq_exit_tx.send(Err(e.context("injecting IOSurface SPI")));
-                        return;
-                    }
-                    if fds[1].revents & libc::POLLIN != 0
-                        && drain_eventfd(irq_gpu.as_fd()).unwrap_or(false)
-                        && let Err(e) = kvm::spi(&vm_irq, SPI_PVG, true)
-                            .and_then(|_| kvm::spi(&vm_irq, SPI_PVG, false))
-                    {
-                        let _ = irq_exit_tx.send(Err(e.context("injecting PVG SPI")));
-                        return;
-                    }
-                    if fds[2].revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
-                        let _ = irq_exit_tx.send(Err(anyhow!("vvv-pvg daemon disconnected")));
+                    if pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
+                        watch_mmio.close();
+                        let _ = watch_exit_tx.send(Err(anyhow!("vvv-pvg daemon disconnected")));
                         return;
                     }
                 }
             })?;
 
         Ok(Self {
-            stream,
+            _stream: stream,
+            mmio,
+            _irq_iosurface: irq_iosurface,
+            _irq_gpu: irq_gpu,
             exit_tx,
             disconnected: false,
         })
@@ -192,7 +190,7 @@ impl BusDevice for PvgBus {
             data.fill(0xff);
             return;
         }
-        if let Err(e) = mmio_read(&self.stream, info.address, data) {
+        if let Err(e) = self.mmio.mmio_read(info.address, data) {
             data.fill(0xff);
             self.report_disconnect(anyhow!("vvv-pvg MMIO read {:#x} failed: {e}", info.address));
         }
@@ -202,7 +200,15 @@ impl BusDevice for PvgBus {
         if self.disconnected || !matches!(data.len(), 4 | 8) {
             return;
         }
-        if let Err(e) = mmio_write(&self.stream, info.address, data) {
+        if is_noop_mmio_write(info.address) {
+            return;
+        }
+        let res = if is_posted_mmio_write(info.address) {
+            self.mmio.write_posted(info.address, data)
+        } else {
+            self.mmio.mmio_write(info.address, data)
+        };
+        if let Err(e) = res {
             self.report_disconnect(anyhow!(
                 "vvv-pvg MMIO write {:#x} failed: {e}",
                 info.address

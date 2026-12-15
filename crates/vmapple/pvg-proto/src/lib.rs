@@ -12,6 +12,7 @@ use std::{
         unix::net::UnixStream,
     },
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU32, AtomicU64, Ordering, fence},
 };
 
 pub const PVG_MMIO_BASE: u64 = 0x3020_0000;
@@ -29,6 +30,26 @@ pub const FLAG_SHM: u8 = 1 << 1;
 
 pub const OP_READ: u8 = 1;
 pub const OP_WRITE: u8 = 2;
+pub const OP_WRITE_POSTED: u8 = 3;
+
+/// Returns true if an MMIO write to `address` is a pure no-op in Reims (`TraceMarker`)
+/// and can be dropped locally in the VMM without touching `pvg.sock`.
+pub const fn is_noop_mmio_write(address: u64) -> bool {
+    address == PVG_MMIO_BASE + 0x1038
+}
+
+/// Returns true if an MMIO write to `address` is an asynchronous doorbell kick that
+/// requires no synchronous reply from `vvv-pvg` (strict FIFO ordering is still preserved
+/// by the stream socket before any subsequent read or synchronous write).
+pub const fn is_posted_mmio_write(address: u64) -> bool {
+    matches!(
+        address,
+        // GPU doorbells: FifoWritten, WakeFifo, ResumeFifo, ResumeChildFifo, DisplayDoorbell
+        0x3020_1008 | 0x3020_1020 | 0x3020_1024 | 0x3020_1028 | 0x3020_1220
+        // IOSurface doorbell: REG_RING_WR_COUNTER
+        | 0x3021_1018
+    )
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PvgInit {
@@ -45,15 +66,19 @@ pub struct PvgInitFds {
     pub ram_fd: OwnedFd,
     pub irq_iosurface_fd: OwnedFd,
     pub irq_gpu_fd: OwnedFd,
+    pub mmio_shm_fd: OwnedFd,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MmioReq {
     Read { address: u64, size: u8 },
     Write { address: u64, size: u8, value: u64 },
+    WritePosted { address: u64, size: u8, value: u64 },
 }
 
 impl MmioReq {
+    pub const WIRE_LEN: usize = 24;
+
     pub fn encode(self) -> [u8; 24] {
         let mut buf = [0u8; 24];
         match self {
@@ -68,6 +93,16 @@ impl MmioReq {
                 value,
             } => {
                 buf[0] = OP_WRITE;
+                buf[1] = size;
+                buf[8..16].copy_from_slice(&address.to_le_bytes());
+                buf[16..24].copy_from_slice(&value.to_le_bytes());
+            }
+            Self::WritePosted {
+                address,
+                size,
+                value,
+            } => {
+                buf[0] = OP_WRITE_POSTED;
                 buf[1] = size;
                 buf[8..16].copy_from_slice(&address.to_le_bytes());
                 buf[16..24].copy_from_slice(&value.to_le_bytes());
@@ -90,6 +125,11 @@ impl MmioReq {
         match op {
             OP_READ => Ok(Self::Read { address, size }),
             OP_WRITE => Ok(Self::Write {
+                address,
+                size,
+                value,
+            }),
+            OP_WRITE_POSTED => Ok(Self::WritePosted {
                 address,
                 size,
                 value,
@@ -143,8 +183,8 @@ pub fn drain_eventfd(fd: BorrowedFd<'_>) -> io::Result<bool> {
 }
 
 #[repr(C)]
-union CmsgSpace3 {
-    buf: [MaybeUninit<u8>; unsafe { libc::CMSG_SPACE((3 * size_of::<RawFd>()) as u32) as usize }],
+union CmsgSpace4 {
+    buf: [MaybeUninit<u8>; unsafe { libc::CMSG_SPACE((4 * size_of::<RawFd>()) as u32) as usize }],
     align: libc::cmsghdr,
 }
 
@@ -154,6 +194,7 @@ pub fn send_init(
     ram_fd: BorrowedFd<'_>,
     irq_iosurface_fd: BorrowedFd<'_>,
     irq_gpu_fd: BorrowedFd<'_>,
+    mmio_shm_fd: BorrowedFd<'_>,
 ) -> io::Result<()> {
     let dir_str = init
         .work_dir
@@ -182,32 +223,33 @@ pub fn send_init(
     header[30] = flags;
     header[32..34].copy_from_slice(&(dir_bytes.len() as u16).to_le_bytes());
 
-    let fds: [RawFd; 3] = [
+    let fds: [RawFd; 4] = [
         ram_fd.as_raw_fd(),
         irq_iosurface_fd.as_raw_fd(),
         irq_gpu_fd.as_raw_fd(),
+        mmio_shm_fd.as_raw_fd(),
     ];
     let mut iov = libc::iovec {
         iov_base: header.as_ptr().cast_mut().cast(),
         iov_len: header.len(),
     };
-    let mut cmsg_space = CmsgSpace3 {
+    let mut cmsg_space = CmsgSpace4 {
         buf: [MaybeUninit::zeroed(); unsafe {
-            libc::CMSG_SPACE((3 * size_of::<RawFd>()) as u32) as usize
+            libc::CMSG_SPACE((4 * size_of::<RawFd>()) as u32) as usize
         }],
     };
-    // SAFETY: `cmsg_space` is suitably aligned and sized via `CMSG_SPACE` for 3 `RawFd`s.
+    // SAFETY: `cmsg_space` is suitably aligned and sized via `CMSG_SPACE` for 4 `RawFd`s.
     unsafe {
         let mut msg: libc::msghdr = std::mem::zeroed();
         msg.msg_iov = &raw mut iov;
         msg.msg_iovlen = 1;
         msg.msg_control = cmsg_space.buf.as_mut_ptr().cast();
-        msg.msg_controllen = size_of::<CmsgSpace3>();
+        msg.msg_controllen = size_of::<CmsgSpace4>();
 
         let cmsg = libc::CMSG_FIRSTHDR(&raw const msg);
         (*cmsg).cmsg_level = libc::SOL_SOCKET;
         (*cmsg).cmsg_type = libc::SCM_RIGHTS;
-        (*cmsg).cmsg_len = libc::CMSG_LEN((3 * size_of::<RawFd>()) as u32) as usize;
+        (*cmsg).cmsg_len = libc::CMSG_LEN((4 * size_of::<RawFd>()) as u32) as usize;
         std::ptr::copy_nonoverlapping(
             fds.as_ptr(),
             libc::CMSG_DATA(cmsg).cast::<RawFd>(),
@@ -250,12 +292,12 @@ pub fn recv_init(mut stream: &UnixStream) -> io::Result<(PvgInit, PvgInitFds)> {
         iov_base: header.as_mut_ptr().cast(),
         iov_len: header.len(),
     };
-    let mut cmsg_space = CmsgSpace3 {
+    let mut cmsg_space = CmsgSpace4 {
         buf: [MaybeUninit::zeroed(); unsafe {
-            libc::CMSG_SPACE((3 * size_of::<RawFd>()) as u32) as usize
+            libc::CMSG_SPACE((4 * size_of::<RawFd>()) as u32) as usize
         }],
     };
-    let mut received_fds: Vec<OwnedFd> = Vec::with_capacity(3);
+    let mut received_fds: Vec<OwnedFd> = Vec::with_capacity(4);
     // SAFETY: `recvmsg` writes into `header` and `cmsg_space` with `MSG_CMSG_CLOEXEC`; any
     // received descriptors are immediately wrapped in `OwnedFd` so none leak on error.
     let first_n = unsafe {
@@ -263,7 +305,7 @@ pub fn recv_init(mut stream: &UnixStream) -> io::Result<(PvgInit, PvgInitFds)> {
         msg.msg_iov = &raw mut iov;
         msg.msg_iovlen = 1;
         msg.msg_control = cmsg_space.buf.as_mut_ptr().cast();
-        msg.msg_controllen = size_of::<CmsgSpace3>();
+        msg.msg_controllen = size_of::<CmsgSpace4>();
 
         let n = loop {
             let rc = libc::recvmsg(stream.as_raw_fd(), &raw mut msg, libc::MSG_CMSG_CLOEXEC);
@@ -312,11 +354,11 @@ pub fn recv_init(mut stream: &UnixStream) -> io::Result<(PvgInit, PvgInitFds)> {
             "bad magic on pvg.sock init",
         ));
     }
-    if received_fds.len() != 3 {
+    if received_fds.len() != 4 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
-                "expected 3 descriptors on pvg.sock init, got {}",
+                "expected 4 descriptors on pvg.sock init, got {}",
                 received_fds.len()
             ),
         ));
@@ -340,6 +382,7 @@ pub fn recv_init(mut stream: &UnixStream) -> io::Result<(PvgInit, PvgInitFds)> {
         ram_fd: it.next().unwrap(),
         irq_iosurface_fd: it.next().unwrap(),
         irq_gpu_fd: it.next().unwrap(),
+        mmio_shm_fd: it.next().unwrap(),
     };
     let flags = header[30];
     let init = PvgInit {
@@ -384,6 +427,66 @@ pub fn mmio_write(mut stream: &UnixStream, address: u64, data: &[u8]) -> io::Res
     Ok(())
 }
 
+pub fn mmio_write_posted(mut stream: &UnixStream, address: u64, data: &[u8]) -> io::Result<()> {
+    let size = u8::try_from(data.len()).unwrap_or(0);
+    let mut raw = [0u8; 8];
+    raw[..data.len()].copy_from_slice(data);
+    let req = MmioReq::WritePosted {
+        address,
+        size,
+        value: u64::from_le_bytes(raw),
+    }
+    .encode();
+    stream.write_all(&req)?;
+    Ok(())
+}
+
+/// Buffered reader that drains multiple queued 24-byte MMIO requests per `read()` syscall.
+pub struct MmioReader {
+    buf: [u8; 24 * 128],
+    pos: usize,
+    len: usize,
+}
+
+impl Default for MmioReader {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl MmioReader {
+    pub const fn new() -> Self {
+        Self {
+            buf: [0u8; 24 * 128],
+            pos: 0,
+            len: 0,
+        }
+    }
+
+    pub fn next(&mut self, mut stream: &UnixStream) -> io::Result<Option<MmioReq>> {
+        while self.len - self.pos < MmioReq::WIRE_LEN {
+            let rem = self.len - self.pos;
+            if rem > 0 && self.pos > 0 {
+                self.buf.copy_within(self.pos..self.len, 0);
+            }
+            self.pos = 0;
+            self.len = rem;
+            match stream.read(&mut self.buf[self.len..]) {
+                Ok(0) if self.len == 0 => return Ok(None),
+                Ok(0) => return Err(io::Error::from(io::ErrorKind::UnexpectedEof)),
+                Ok(n) => self.len += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        let frame: [u8; 24] = self.buf[self.pos..self.pos + MmioReq::WIRE_LEN]
+            .try_into()
+            .unwrap();
+        self.pos += MmioReq::WIRE_LEN;
+        MmioReq::decode(frame).map(Some)
+    }
+}
+
 pub fn recv_mmio_req(mut stream: &UnixStream) -> io::Result<Option<MmioReq>> {
     let mut buf = [0u8; 24];
     let mut off = 0;
@@ -401,6 +504,318 @@ pub fn recv_mmio_req(mut stream: &UnixStream) -> io::Result<Option<MmioReq>> {
 
 pub fn send_mmio_resp(mut stream: &UnixStream, value: u64) -> io::Result<()> {
     stream.write_all(&value.to_le_bytes())
+}
+
+pub const MMIO_SHM_SIZE: usize = 4096;
+const POSTED_RING_CAP: usize = 128;
+const POSTED_RING_MASK: usize = POSTED_RING_CAP - 1;
+const SPIN_ITERS_CLIENT: u32 = 256;
+const SPIN_ITERS_SERVER: u32 = 256;
+
+#[repr(C)]
+struct PostedEntry {
+    addr: AtomicU64,
+    val: AtomicU64,
+    size: AtomicU32,
+    _pad: AtomicU32,
+}
+
+#[repr(C, align(64))]
+struct MmioShmPage {
+    // Cache line 0: wakeup / sequence / shutdown state
+    wake_word: AtomicU32,
+    pvg_sleeping: AtomicU32,
+    req_seq: AtomicU32,
+    resp_seq: AtomicU32,
+    vcpu_sleeping: AtomicU32,
+    closed: AtomicU32,
+    _pad0: [u32; 10],
+    // Cache line 1: synchronous MMIO request / response
+    sync_op: AtomicU32,
+    sync_size: AtomicU32,
+    sync_addr: AtomicU64,
+    sync_val: AtomicU64,
+    resp_val: AtomicU64,
+    _pad1: [u64; 4],
+    // Cache line 2: SPSC posted-write ring indices
+    ring_head: AtomicU32,
+    ring_tail: AtomicU32,
+    _pad2: [u32; 14],
+    // Posted-write ring (128 * 24 = 3072 bytes; total = 3264 <= 4096)
+    ring: [PostedEntry; POSTED_RING_CAP],
+}
+
+const _: () = assert!(size_of::<MmioShmPage>() <= MMIO_SHM_SIZE);
+
+fn futex_wait(word: &AtomicU32, expected: u32) {
+    // SAFETY: `word` points to a valid 4-byte aligned atomic in shared memory.
+    // Use `FUTEX_WAIT` (not `FUTEX_WAIT_PRIVATE`) because the page is shared across processes.
+    unsafe {
+        libc::syscall(
+            libc::SYS_futex,
+            word.as_ptr(),
+            libc::FUTEX_WAIT,
+            expected,
+            std::ptr::null::<libc::timespec>(),
+            std::ptr::null::<u32>(),
+            0u32,
+        );
+    }
+}
+
+fn futex_wake_all(word: &AtomicU32) {
+    // SAFETY: `word` points to a valid 4-byte aligned atomic in shared memory.
+    unsafe {
+        libc::syscall(
+            libc::SYS_futex,
+            word.as_ptr(),
+            libc::FUTEX_WAKE,
+            i32::MAX,
+            std::ptr::null::<libc::timespec>(),
+            std::ptr::null::<u32>(),
+            0u32,
+        );
+    }
+}
+
+/// Cross-process lock-free shared-memory MMIO channel (`memfd` + `FUTEX_WAIT`/`FUTEX_WAKE`).
+pub struct MmioShm {
+    ptr: *mut MmioShmPage,
+}
+
+// SAFETY: `MmioShm` owns a page-aligned `MAP_SHARED` mapping whose fields are exclusively
+// accessed through atomic operations with explicit memory ordering.
+unsafe impl Send for MmioShm {}
+unsafe impl Sync for MmioShm {}
+
+impl Drop for MmioShm {
+    fn drop(&mut self) {
+        if !self.ptr.is_null() {
+            unsafe {
+                libc::munmap(self.ptr.cast(), MMIO_SHM_SIZE);
+            }
+        }
+    }
+}
+
+impl MmioShm {
+    pub fn create() -> io::Result<(Self, OwnedFd)> {
+        // SAFETY: `memfd_create` returns a fresh anonymous fd or -1.
+        let raw = unsafe { libc::memfd_create(c"pvg-mmio".as_ptr(), libc::MFD_CLOEXEC) };
+        if raw < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `raw` is exclusively owned here.
+        let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+        if unsafe { libc::ftruncate(fd.as_raw_fd(), MMIO_SHM_SIZE as libc::off_t) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let shm = Self::map(unsafe { BorrowedFd::borrow_raw(fd.as_raw_fd()) })?;
+        Ok((shm, fd))
+    }
+
+    pub fn map(fd: BorrowedFd<'_>) -> io::Result<Self> {
+        let mapped = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                MMIO_SHM_SIZE,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                fd.as_raw_fd(),
+                0,
+            )
+        };
+        if mapped == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self {
+            ptr: mapped.cast::<MmioShmPage>(),
+        })
+    }
+
+    #[inline]
+    fn page(&self) -> &MmioShmPage {
+        // SAFETY: `self.ptr` is a valid, page-aligned, live `MAP_SHARED` mapping until `Drop`.
+        unsafe { &*self.ptr }
+    }
+
+    /// Signal peer disconnect and wake any thread sleeping on either side.
+    pub fn close(&self) {
+        let p = self.page();
+        p.closed.store(1, Ordering::Release);
+        p.wake_word.fetch_add(1, Ordering::AcqRel);
+        fence(Ordering::SeqCst);
+        futex_wake_all(&p.wake_word);
+        futex_wake_all(&p.resp_seq);
+    }
+
+    #[inline]
+    fn wake_server_if_sleeping(p: &MmioShmPage) {
+        fence(Ordering::SeqCst);
+        if p.pvg_sleeping.load(Ordering::Relaxed) != 0 {
+            p.wake_word.fetch_add(1, Ordering::Release);
+            futex_wake_all(&p.wake_word);
+        }
+    }
+
+    /// Enqueue a posted MMIO write without waiting for a reply.
+    pub fn write_posted(&self, address: u64, data: &[u8]) -> io::Result<()> {
+        let p = self.page();
+        let size = u32::try_from(data.len()).unwrap_or(0);
+        let mut raw = [0u8; 8];
+        raw[..data.len()].copy_from_slice(data);
+        let value = u64::from_le_bytes(raw);
+
+        let head = p.ring_head.load(Ordering::Relaxed);
+        while head.wrapping_sub(p.ring_tail.load(Ordering::Acquire)) >= POSTED_RING_CAP as u32 {
+            if p.closed.load(Ordering::Acquire) != 0 {
+                return Err(io::Error::from(io::ErrorKind::BrokenPipe));
+            }
+            Self::wake_server_if_sleeping(p);
+            std::hint::spin_loop();
+        }
+        let slot = &p.ring[(head as usize) & POSTED_RING_MASK];
+        slot.addr.store(address, Ordering::Relaxed);
+        slot.val.store(value, Ordering::Relaxed);
+        slot.size.store(size, Ordering::Relaxed);
+        p.ring_head.store(head.wrapping_add(1), Ordering::Release);
+        Self::wake_server_if_sleeping(p);
+        Ok(())
+    }
+
+    fn sync_call(&self, op: u8, address: u64, size: u8, value: u64) -> io::Result<u64> {
+        let p = self.page();
+        if p.closed.load(Ordering::Acquire) != 0 {
+            return Err(io::Error::from(io::ErrorKind::BrokenPipe));
+        }
+        p.sync_op.store(u32::from(op), Ordering::Relaxed);
+        p.sync_size.store(u32::from(size), Ordering::Relaxed);
+        p.sync_addr.store(address, Ordering::Relaxed);
+        p.sync_val.store(value, Ordering::Relaxed);
+
+        let prev = p.req_seq.load(Ordering::Relaxed);
+        let target = prev.wrapping_add(1);
+        p.req_seq.store(target, Ordering::Release);
+        Self::wake_server_if_sleeping(p);
+
+        for _ in 0..SPIN_ITERS_CLIENT {
+            if p.resp_seq.load(Ordering::Acquire) == target {
+                return Ok(p.resp_val.load(Ordering::Relaxed));
+            }
+            if p.closed.load(Ordering::Acquire) != 0 {
+                return Err(io::Error::from(io::ErrorKind::BrokenPipe));
+            }
+            std::hint::spin_loop();
+        }
+
+        loop {
+            p.vcpu_sleeping.store(1, Ordering::Release);
+            fence(Ordering::SeqCst);
+            if p.resp_seq.load(Ordering::Acquire) == target {
+                p.vcpu_sleeping.store(0, Ordering::Relaxed);
+                return Ok(p.resp_val.load(Ordering::Relaxed));
+            }
+            if p.closed.load(Ordering::Acquire) != 0 {
+                p.vcpu_sleeping.store(0, Ordering::Relaxed);
+                return Err(io::Error::from(io::ErrorKind::BrokenPipe));
+            }
+            futex_wait(&p.resp_seq, prev);
+        }
+    }
+
+    pub fn mmio_read(&self, address: u64, data: &mut [u8]) -> io::Result<()> {
+        let size = u8::try_from(data.len()).unwrap_or(0);
+        let val = self.sync_call(OP_READ, address, size, 0)?;
+        data.copy_from_slice(&val.to_le_bytes()[..data.len()]);
+        Ok(())
+    }
+
+    pub fn mmio_write(&self, address: u64, data: &[u8]) -> io::Result<()> {
+        let size = u8::try_from(data.len()).unwrap_or(0);
+        let mut raw = [0u8; 8];
+        raw[..data.len()].copy_from_slice(data);
+        let _ = self.sync_call(OP_WRITE, address, size, u64::from_le_bytes(raw))?;
+        Ok(())
+    }
+
+    /// Server-side dispatch loop: drains posted writes strictly before servicing each sync op.
+    pub fn serve<R, W>(&self, mut on_read: R, mut on_write: W)
+    where
+        R: FnMut(u64, u8) -> u64,
+        W: FnMut(u64, u8, u64),
+    {
+        let p = self.page();
+        let mut idle_spins = 0u32;
+        loop {
+            let mut did_work = false;
+            // 1. Drain all posted writes in strict FIFO order.
+            let mut tail = p.ring_tail.load(Ordering::Relaxed);
+            let head = p.ring_head.load(Ordering::Acquire);
+            while tail != head {
+                let slot = &p.ring[(tail as usize) & POSTED_RING_MASK];
+                let addr = slot.addr.load(Ordering::Relaxed);
+                let val = slot.val.load(Ordering::Relaxed);
+                let size = slot.size.load(Ordering::Relaxed) as u8;
+                tail = tail.wrapping_add(1);
+                p.ring_tail.store(tail, Ordering::Release);
+                on_write(addr, size, val);
+                did_work = true;
+            }
+            // 2. Service pending synchronous read/write after all preceding posted writes.
+            let req = p.req_seq.load(Ordering::Acquire);
+            let resp = p.resp_seq.load(Ordering::Relaxed);
+            if req != resp {
+                let op = p.sync_op.load(Ordering::Relaxed) as u8;
+                let size = p.sync_size.load(Ordering::Relaxed) as u8;
+                let addr = p.sync_addr.load(Ordering::Relaxed);
+                let val = p.sync_val.load(Ordering::Relaxed);
+                let out = match op {
+                    OP_READ => on_read(addr, size),
+                    OP_WRITE => {
+                        on_write(addr, size, val);
+                        0
+                    }
+                    _ => u64::MAX,
+                };
+                p.resp_val.store(out, Ordering::Relaxed);
+                p.resp_seq.store(req, Ordering::Release);
+                fence(Ordering::SeqCst);
+                if p.vcpu_sleeping.load(Ordering::Relaxed) != 0 {
+                    futex_wake_all(&p.resp_seq);
+                }
+                did_work = true;
+            }
+
+            if did_work {
+                idle_spins = 0;
+                continue;
+            }
+            if p.closed.load(Ordering::Acquire) != 0 {
+                return;
+            }
+            if idle_spins < SPIN_ITERS_SERVER {
+                idle_spins += 1;
+                std::hint::spin_loop();
+                continue;
+            }
+
+            let w = p.wake_word.load(Ordering::Acquire);
+            p.pvg_sleeping.store(1, Ordering::Release);
+            fence(Ordering::SeqCst);
+            let has_work = p.ring_tail.load(Ordering::Relaxed)
+                != p.ring_head.load(Ordering::Acquire)
+                || p.req_seq.load(Ordering::Acquire) != p.resp_seq.load(Ordering::Relaxed)
+                || p.closed.load(Ordering::Acquire) != 0;
+            if has_work {
+                p.pvg_sleeping.store(0, Ordering::Relaxed);
+                idle_spins = 0;
+                continue;
+            }
+            futex_wait(&p.wake_word, w);
+            p.pvg_sleeping.store(0, Ordering::Relaxed);
+            idle_spins = 0;
+        }
+    }
 }
 
 pub fn bind_unix(path: &Path) -> io::Result<std::os::unix::net::UnixListener> {
@@ -427,6 +842,7 @@ mod tests {
         ram_file.write_all(b"guest-ram")?;
         let irq0 = create_eventfd()?;
         let irq1 = create_eventfd()?;
+        let (mmio_shm, mmio_fd) = MmioShm::create()?;
 
         let expected = PvgInit {
             ram_gpa: 0x1_0000_0000,
@@ -482,7 +898,9 @@ mod tests {
             ram_file.as_fd(),
             irq0.as_fd(),
             irq1.as_fd(),
+            mmio_fd.as_fd(),
         )?;
+        drop(mmio_shm);
         assert!(!drain_eventfd(irq0.as_fd())?);
         assert!(drain_eventfd(irq1.as_fd())?);
 
@@ -492,5 +910,65 @@ mod tests {
         assert_eq!(u64::from_le_bytes(out8), 0x0102_0304_0506_0708);
         drop(client);
         srv.join().unwrap()
+    }
+
+    #[test]
+    fn posted_writes_preserve_fifo_order_before_sync_read() -> io::Result<()> {
+        let (client, server) = UnixStream::pair()?;
+        let srv = thread::spawn(move || -> io::Result<()> {
+            let mut reader = MmioReader::new();
+            let mut sum = 0u64;
+            while let Some(req) = reader.next(&server)? {
+                match req {
+                    MmioReq::WritePosted { value, .. } => sum += value,
+                    MmioReq::Read { .. } => send_mmio_resp(&server, sum)?,
+                    MmioReq::Write { value, .. } => {
+                        sum += value;
+                        send_mmio_resp(&server, 0)?;
+                    }
+                }
+            }
+            Ok(())
+        });
+
+        assert!(is_noop_mmio_write(0x3020_1038));
+        assert!(is_posted_mmio_write(0x3020_1008));
+        assert!(is_posted_mmio_write(0x3021_1018));
+        assert!(!is_posted_mmio_write(0x3020_1000));
+
+        for i in 1u32..=200 {
+            mmio_write_posted(&client, 0x3020_1020, &i.to_le_bytes())?;
+        }
+        let mut out = [0u8; 8];
+        mmio_read(&client, 0x3020_100c, &mut out)?;
+        assert_eq!(u64::from_le_bytes(out), (200 * 201) / 2);
+        drop(client);
+        srv.join().unwrap()
+    }
+
+    #[test]
+    fn mmio_shm_posted_and_sync_roundtrip() -> io::Result<()> {
+        let (client_shm, fd) = MmioShm::create()?;
+        let server_shm = MmioShm::map(fd.as_fd())?;
+        let srv = thread::spawn(move || {
+            let sum = std::cell::Cell::new(0u64);
+            server_shm.serve(
+                |_addr, _size| sum.get(),
+                |_addr, _size, val| {
+                    sum.set(sum.get() + val);
+                },
+            );
+        });
+
+        for i in 1u32..=250 {
+            client_shm.write_posted(0x3020_1020, &i.to_le_bytes())?;
+        }
+        client_shm.mmio_write(0x3020_1000, &10u32.to_le_bytes())?;
+        let mut out = [0u8; 8];
+        client_shm.mmio_read(0x3020_100c, &mut out)?;
+        assert_eq!(u64::from_le_bytes(out), (250 * 251) / 2 + 10);
+        client_shm.close();
+        srv.join().unwrap();
+        Ok(())
     }
 }

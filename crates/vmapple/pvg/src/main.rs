@@ -309,9 +309,7 @@ mod worker_impl {
         time::Duration,
     };
     use vvv_bridge_proto::{Dmabuf, protocol as wire};
-    use vvv_pvg_proto::{
-        MmioReq, recv_init, recv_mmio_req, send_mmio_resp, send_ready_ack, signal_eventfd,
-    };
+    use vvv_pvg_proto::{MmioShm, recv_init, send_ready_ack, signal_eventfd};
 
     struct GuestRamMapping {
         ptr: *mut u8,
@@ -455,7 +453,7 @@ mod worker_impl {
                 visibility.ready.notify_all();
             }));
             let display = gpu.new_display(config)?;
-            let initial_hz = if bridge.is_some() { 30 } else { hz };
+            let initial_hz = hz;
             let export_dmabuf = matches!(bridge, Some((_, false)));
             display.set_modes(&[DisplayMode::new(3840, 2160, initial_hz.into())]);
             let dev = gpu.clone_ref();
@@ -566,6 +564,8 @@ mod worker_impl {
         } else {
             None
         };
+        let mmio =
+            Arc::new(MmioShm::map(fds.mmio_shm_fd.as_fd()).context("mapping PVG MMIO shm page")?);
         let runtime = PvgRuntime::new(
             fds.ram_fd,
             init.ram_gpa,
@@ -579,22 +579,30 @@ mod worker_impl {
         )?;
         send_ready_ack(&stream).context("sending PVG ready ack")?;
 
-        while let Some(req) = recv_mmio_req(&stream).context("reading PVG MMIO request")? {
-            match req {
-                MmioReq::Read { address, size } => {
-                    let val = runtime.mmio_read(address, size);
-                    send_mmio_resp(&stream, val).context("sending PVG MMIO read reply")?;
+        let eof_mmio = mmio.clone();
+        thread::Builder::new()
+            .name("pvg-eof".into())
+            .spawn(move || {
+                let mut pfd = libc::pollfd {
+                    fd: stream.as_raw_fd(),
+                    events: 0,
+                    revents: 0,
+                };
+                loop {
+                    pfd.revents = 0;
+                    let rc = unsafe { libc::poll(&raw mut pfd, 1, -1) };
+                    if rc < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    eof_mmio.close();
+                    return;
                 }
-                MmioReq::Write {
-                    address,
-                    size,
-                    value,
-                } => {
-                    runtime.mmio_write(address, size, value);
-                    send_mmio_resp(&stream, 0).context("sending PVG MMIO write ack")?;
-                }
-            }
-        }
+            })?;
+
+        mmio.serve(
+            |address, size| runtime.mmio_read(address, size),
+            |address, size, value| runtime.mmio_write(address, size, value),
+        );
         // Exit immediately on clean guest disconnect so the kernel reclaims all Reims/Vulkan
         // threads and shared RAM mappings deterministically before the next guest boot.
         std::process::exit(0);
@@ -629,6 +637,7 @@ mod worker_impl {
         version: u64,
         visible: Option<bool>,
         shape: Option<wire::OutMsg>,
+        announced_hz: u16,
     }
 
     fn connect_bridge(path: PathBuf, front: Arc<Screen>, shm: bool, tx: mpsc::Sender<Change>) {
@@ -742,13 +751,14 @@ mod worker_impl {
         let mut imported: Vec<u64> = Vec::new();
         let (mut last, mut cursor) = (0u64, 0u64);
         if bridge.is_some() {
-            let (w, h, hz) = front
-                .latest
-                .lock()
-                .unwrap()
+            let state = front.latest.lock().unwrap();
+            let (w, h, hz) = state
                 .frame
                 .as_ref()
-                .map_or((3840, 2160, 30), |f| (f.width, f.target.height(), f.hz));
+                .map_or((3840, 2160, state.announced_hz), |f| {
+                    (f.width, f.target.height(), f.hz)
+                });
+            drop(state);
             wire::send_msg_blocking(
                 stream.as_fd(),
                 wire::encode_display_config(w, h, 192, hz.into()),
@@ -758,18 +768,28 @@ mod worker_impl {
         }
         loop {
             let mut wait_leases: Vec<PipeReader> = Vec::new();
-            let (frame, writer, shape) = {
+            let (frame, writer, shape, hz_only) = {
                 let mut state = front
                     .ready
                     .wait_while(front.latest.lock().unwrap(), |s| {
                         !closed.load(Ordering::Relaxed)
                             && s.frame.as_ref().is_none_or(|f| f.seq == last)
-                            && (bridge.is_none() || s.version == cursor)
+                            && (bridge.is_none()
+                                || (s.version == cursor
+                                    && (s.announced_hz == 0 || s.announced_hz == out_hz)))
                     })
                     .unwrap();
                 if closed.load(Ordering::Relaxed) {
                     return Ok(());
                 }
+                let hz_only = if bridge.is_some()
+                    && state.announced_hz != 0
+                    && state.announced_hz != out_hz
+                {
+                    Some(state.announced_hz)
+                } else {
+                    None
+                };
                 let shape = if bridge.is_some() && cursor != state.version {
                     cursor = state.version;
                     if state.visible == Some(false) {
@@ -816,10 +836,21 @@ mod worker_impl {
                 if let Some(f) = &candidate {
                     last = f.seq;
                 }
-                (candidate, writer, shape)
+                (candidate, writer, shape, hz_only)
             };
             if let Some(shape) = shape {
                 wire::send_msg_blocking(stream.as_fd(), shape)?;
+            }
+            if let Some(hz) = hz_only
+                && bridge.is_some()
+                && frame.is_none()
+                && out_mode != (0, 0)
+            {
+                wire::send_msg_blocking(
+                    stream.as_fd(),
+                    wire::encode_display_config(out_mode.0, out_mode.1, 192, hz.into()),
+                )?;
+                out_hz = hz;
             }
             if !wait_leases.is_empty() {
                 lease::wait_any(&wait_leases, 20)?;
@@ -863,7 +894,7 @@ mod worker_impl {
                                 stride: target.width() * 4,
                                 offset: 0,
                                 modifier: 0,
-                                opaque_size: None,
+                                opaque_size: target.opaque_size(),
                             };
                             send(wire::encode_import_dmabuf_with_fd(frame.id, &info, fd))?;
                             imported.push(frame.id);
@@ -874,6 +905,9 @@ mod worker_impl {
                     }
                 }
                 None => {
+                    if target.mapped_pixels().is_null() {
+                        continue;
+                    }
                     let data = read_mapped_rows(target, w, h, &mut packed);
                     writeln!(stream, "BGRA {w} {h} {} {}", frame.seq, frame.ns)?;
                     stream.write_all(data)?;
@@ -932,16 +966,36 @@ mod worker_impl {
                         requested.1 = h;
                         remote_hz = hz;
                     }
-                    Change::Local(active) => local = active,
-                    Change::Disconnected => remote_hz = 30,
+                    Change::Local(active) => {
+                        if local != active {
+                            local = active;
+                            if export_dmabuf {
+                                pool.clear();
+                                let mut state = front.latest.lock().unwrap();
+                                state.frame = None;
+                                state.leases = std::array::from_fn(|_| None);
+                            }
+                        }
+                    }
+                    Change::Disconnected => remote_hz = local_hz,
                 }
             }
-            requested.2 = if local { local_hz } else { remote_hz };
+            // Keep macOS on the session's max refresh grid (e.g. 120 Hz) so 4K compositing
+            // avoids the 60 -> 30 Hz single-frame commit-deadline cliff, while announcing the
+            // viewer's requested `remote_hz` to vvv-bridge so streamers still pace at target_fps.
+            requested.2 = local_hz.max(remote_hz);
             if requested != offered {
                 offered = requested;
                 let (w, h, hz) = offered;
                 eprintln!("PVG requested {w}x{h} @ {hz} Hz");
                 display.set_modes(&[DisplayMode::new(w, h, hz.into())]);
+            }
+            {
+                let mut state = front.latest.lock().unwrap();
+                if state.announced_hz != remote_hz {
+                    state.announced_hz = remote_hz;
+                    front.ready.notify_all();
+                }
             }
             if !present || mode.0 == 0 || mode.1 == 0 {
                 pending_present = false;
@@ -963,19 +1017,24 @@ mod worker_impl {
             let slot_idx = match free_slot {
                 Some(i) => i,
                 None if pool.len() < lease::SLOTS => {
-                    let aligned_w = mode.0.next_multiple_of(64);
-                    let target = if export_dmabuf {
-                        let t = dev.new_exported_frame_target(
+                    let target = if export_dmabuf && !local {
+                        let t =
+                            dev.new_exported_frame_target(mode.0, mode.1, PixelFormat::Bgra8Unorm)?;
+                        ensure!(
+                            t.dmabuf().is_some() && t.opaque_size().is_some(),
+                            "missing exported Reims OPAQUE_FD scanout"
+                        );
+                        t
+                    } else {
+                        let aligned_w = mode.0.next_multiple_of(64);
+                        let t = dev.new_mapped_frame_target(
                             aligned_w,
                             mode.1,
                             PixelFormat::Bgra8Unorm,
                         )?;
-                        ensure!(t.dmabuf().is_some(), "missing exported Reims DMA-BUF");
+                        ensure!(!t.mapped_pixels().is_null(), "unmapped BGRA target");
                         t
-                    } else {
-                        dev.new_mapped_frame_target(aligned_w, mode.1, PixelFormat::Bgra8Unorm)?
                     };
-                    ensure!(!target.mapped_pixels().is_null(), "unmapped BGRA target");
                     next_id += 1;
                     pool.push(TargetSlot {
                         id: next_id,
