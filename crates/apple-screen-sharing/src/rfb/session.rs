@@ -378,6 +378,7 @@ struct Session {
     id: SessionId,
     input: Box<dyn InputSink>,
     clipboard: Option<Box<dyn ClipboardSession>>,
+    clipboard_ready: bool,
     shared_clipboard: bool,
     server_clipboard_mimes: Vec<&'static str>,
     /// The display scale reported by the viewer; mouse events already use framebuffer coordinates.
@@ -453,6 +454,7 @@ impl Session {
             id,
             input,
             clipboard: None,
+            clipboard_ready: false,
             shared_clipboard: false,
             server_clipboard_mimes: Vec::new(),
             display_scale: 1.0,
@@ -784,10 +786,8 @@ impl Session {
                 let on = cmd == clip_proto::AUTO_PASTEBOARD_ON;
                 info!(cmd, on, "AutoPasteboard");
                 self.shared_clipboard = on;
-                if on && !self.server_clipboard_mimes.is_empty() {
-                    self.outbound.send(&clip_proto::misc_state_change(
-                        clip_proto::STATE_PASTEBOARD_UPDATED,
-                    ));
+                if on {
+                    self.announce_guest_clipboard();
                 }
             }
             ClientMessage::ClipboardRequest { flags, opaque } => {
@@ -833,27 +833,38 @@ impl Session {
         Ok(())
     }
 
+    // A guest can already own the clipboard at ServerInit. Marionette expects
+    // the encryption update first, so keep only the latest offer until the
+    // first framebuffer update or HP answer has been queued.
+    fn start_clipboard(&mut self) {
+        if !self.clipboard_ready {
+            self.clipboard_ready = true;
+            self.announce_guest_clipboard();
+        }
+    }
+
+    fn announce_guest_clipboard(&mut self) {
+        if !self.clipboard_ready || self.server_clipboard_mimes.is_empty() {
+            return;
+        }
+        if self.shared_clipboard {
+            self.outbound.send(&clip_proto::misc_state_change(
+                clip_proto::STATE_PASTEBOARD_UPDATED,
+            ));
+            debug!(mimes = ?self.server_clipboard_mimes, "sent PasteboardUpdated");
+        } else if self.server_clipboard_mimes.contains(&clip_mime::TEXT)
+            && let Some(clip) = self.clipboard.as_mut()
+        {
+            clip.request_server_data(None, &[clip_mime::TEXT]);
+        }
+    }
+
     fn drain_clipboard_events(&mut self) {
-        loop {
-            let Some(ev) = self.clipboard.as_mut().and_then(|c| c.poll_event()) else {
-                break;
-            };
+        while let Some(ev) = self.clipboard.as_mut().and_then(|c| c.poll_event()) {
             match ev {
                 ServerClipboardEvent::Updated { offered_mimes } => {
                     self.server_clipboard_mimes = offered_mimes;
-                    if self.server_clipboard_mimes.is_empty() {
-                        continue;
-                    }
-                    if self.shared_clipboard {
-                        self.outbound.send(&clip_proto::misc_state_change(
-                            clip_proto::STATE_PASTEBOARD_UPDATED,
-                        ));
-                        debug!(mimes = ?self.server_clipboard_mimes, "sent PasteboardUpdated");
-                    } else if self.server_clipboard_mimes.contains(&clip_mime::TEXT)
-                        && let Some(clip) = self.clipboard.as_mut()
-                    {
-                        clip.request_server_data(None, &[clip_mime::TEXT]);
-                    }
+                    self.announce_guest_clipboard();
                 }
                 ServerClipboardEvent::NeedsViewerData => {
                     if self.shared_clipboard {
@@ -875,7 +886,7 @@ impl Session {
                     opaque: None,
                     content,
                 } => {
-                    if !self.shared_clipboard
+                    if self.clipboard_ready && !self.shared_clipboard
                         && let Some(text) = content.get(clip_mime::TEXT)
                     {
                         self.outbound.send(&clip_proto::server_cut_text(text));
@@ -1118,6 +1129,7 @@ impl Session {
         self.stats.encode += t0.elapsed();
         let mvs_budget = (encoding == ENC_MVS).then(|| self.frame_budget());
         self.outbound.send_frame(&msg, mvs_budget);
+        self.start_clipboard();
         self.last_frame_sent = Some(now);
         self.stats.updates += 1;
         self.stats.bytes += msg.len() as u64;
@@ -1423,6 +1435,7 @@ impl Session {
         };
         self.outbound.send(&reply);
         self.outbound.push_hp_answer_sent();
+        self.start_clipboard();
         Ok(())
     }
 
@@ -3049,6 +3062,106 @@ mod tests {
         );
         s.next_encryption_keys = fixed_keys;
         (s, events)
+    }
+
+    struct GuestClipboard(VecDeque<ServerClipboardEvent>);
+
+    impl ClipboardSession for GuestClipboard {
+        fn poll_event(&mut self) -> Option<ServerClipboardEvent> {
+            self.0.pop_front()
+        }
+
+        fn wait_ready(&mut self) -> std::pin::Pin<Box<dyn Future<Output = bool> + Send + '_>> {
+            unreachable!("sans-IO tests drain events directly")
+        }
+
+        fn set_viewer_promises(&mut self, _: Vec<&'static str>) {}
+        fn set_viewer_data(&mut self, _: ClipContent) {}
+
+        fn request_server_data(&mut self, opaque: Option<u32>, _: &[&'static str]) {
+            self.0.push_back(ServerClipboardEvent::Reply {
+                opaque,
+                content: ClipContent::text("guest"),
+            });
+        }
+    }
+
+    fn offer_guest_text(s: &mut Session) {
+        s.clipboard = Some(Box::new(GuestClipboard(VecDeque::from([
+            ServerClipboardEvent::Updated {
+                offered_mimes: vec![clip_mime::TEXT],
+            },
+        ]))));
+        s.drain_clipboard_events();
+    }
+
+    #[test]
+    fn sans_io_clipboard_waits_for_encrypted_hp_setup() {
+        let mut cfg = test_config();
+        cfg.hp = Some(Arc::new(ActiveHp::new(Arc::new(Log::default()))));
+        let now = Instant::now();
+        let (mut s, _) = make_sans_io_session(cfg, now);
+        // The guest can offer text before the viewer has sent any capabilities.
+        offer_guest_text(&mut s);
+        assert!(s.outbound.is_empty(), "premature plaintext ServerCutText");
+        s.handle_bytes(&[21, 0, 0, 1, 0, 0, 0, 0], true, now)
+            .unwrap();
+        assert!(s.outbound.is_empty(), "premature PasteboardUpdated");
+        s.handle_bytes(&[18, 0, 0, 1, 0, 1, 0, 1, 0, 0, 0, 1], true, now)
+            .unwrap();
+        let (key, iv) = fixed_keys();
+        let OutboundAction::Send { bytes, .. } = s.outbound.pop_front().unwrap() else {
+            panic!("expected encryption update");
+        };
+        assert_eq!(bytes, crypt::encryption_update(&[0x77; 16], &key, &iv));
+        assert!(s.outbound.is_empty());
+
+        let mut writer = RecordWriter::new(&key, &iv);
+        let mut reader = crypt::RecordReader::new(&key, &iv);
+        let mut wire = vec![18, 0, 0, 2, 0, 1, 0, 0];
+        let mut encodings = vec![2, 0, 0, 1];
+        encodings.extend_from_slice(&ENC_MEDIA_STREAM.to_be_bytes());
+        writer.seal(&encodings, &mut wire);
+        writer.seal(&media_config().encode(), &mut wire);
+        s.handle_bytes(&wire, true, now).unwrap();
+        let mut read = |s: &mut Session| {
+            let OutboundAction::Send { bytes, .. } = s.outbound.pop_front().unwrap() else {
+                panic!("expected encrypted message");
+            };
+            reader.open(&bytes[2..]).unwrap()
+        };
+        assert_eq!(read(&mut s), media::ports_update(&MediaPorts::default()));
+        assert_eq!(read(&mut s), media::answer_update(&MediaAnswer::default()));
+        assert_eq!(s.outbound.pop_front(), Some(OutboundAction::HpAnswerSent));
+        assert_eq!(
+            read(&mut s),
+            clip_proto::misc_state_change(clip_proto::STATE_PASTEBOARD_UPDATED)
+        );
+        assert!(s.outbound.is_empty());
+    }
+
+    #[test]
+    fn sans_io_clipboard_delivers_classic_text_after_first_frame() {
+        let now = Instant::now();
+        let (mut s, _) = make_sans_io_session(test_config(), now);
+        s.handle_bytes(&set_zlib_encoding_msg(), true, now).unwrap();
+        offer_guest_text(&mut s);
+        assert!(s.outbound.is_empty());
+        let pull = [3, 0, 0, 0, 0, 0, 0, 16, 0, 16];
+        for first in [true, false] {
+            s.handle_bytes(&pull, true, now).unwrap();
+            s.drain_clipboard_events();
+            assert!(
+                matches!(s.outbound.pop_front(), Some(OutboundAction::Send { bytes, .. }) if bytes[0] == 0)
+            );
+            if first {
+                let OutboundAction::Send { bytes, .. } = s.outbound.pop_front().unwrap() else {
+                    panic!("expected ServerCutText");
+                };
+                assert_eq!(bytes, clip_proto::server_cut_text(b"guest"));
+            }
+            assert!(s.outbound.is_empty());
+        }
     }
 
     #[test]
