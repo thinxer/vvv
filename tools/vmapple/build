@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Isolate our crosvm libraries from local changes to the Linux VMM checkout.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+root=$PWD
+main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+cache="$root/.cache/vmapple"
+rev=f4ef01fabd83f3c7ac8db34cace20d893a059347
+minijail_rev=7845d89927a82dbdcdee6276837cd0978f69ba19
+stamp="$rev-$minijail_rev"
+mkdir -p "$cache"
+if [[ -d "$cache/crosvm" && $(cat "$cache/crosvm/.vvv-revision" 2>/dev/null || true) != "$stamp" ]]; then
+    rm -rf "$cache/crosvm"
+fi
+if [[ ! -d "$cache/crosvm" ]]; then
+    src=${CROSVM_SRC:-"$main/crosvm"}
+    if ! git -C "$src" cat-file -e "$rev^{commit}" 2>/dev/null; then
+        echo "Set CROSVM_SRC to a crosvm checkout containing $rev" >&2
+        exit 1
+    fi
+    if ! git -C "$src/third_party/minijail" cat-file -e "$minijail_rev^{commit}" 2>/dev/null; then
+        echo "Set CROSVM_SRC to a crosvm checkout with third_party/minijail at $minijail_rev" >&2
+        exit 1
+    fi
+    temp=$(mktemp -d "$cache/src.XXXXXXXX")
+    git -C "$src" archive "$rev" | tar -x -C "$temp"
+    mkdir -p "$temp/third_party/minijail"
+    git -C "$src/third_party/minijail" archive "$minijail_rev" | tar -x -C "$temp/third_party/minijail"
+    echo "$stamp" > "$temp/.vvv-revision"
+    mv -T "$temp" "$cache/crosvm"
+fi
+
+export CARGO_HOME="$main/.local/cargo"
+toolchain="$main/.local/rustup/toolchains/stable-$(uname -m)-unknown-linux-gnu/bin"
+if [[ -x "$toolchain/cargo" ]]; then
+    export PATH="$toolchain:$PATH"
+fi
+# crosvm base links libcap. A workspace-local linker name suffices on GB10.
+cap=$(cc -print-file-name=libcap.so.2)
+if [[ -f "$cap" && ! -e "$cache/libcap.so" ]]; then
+    ln -s "$cap" "$cache/libcap.so"
+fi
+export LIBRARY_PATH="$cache${LIBRARY_PATH:+:$LIBRARY_PATH}"
+export CARGO_TARGET_DIR="$cache/target"
+cd crates/vmapple
+if [[ $# == 0 ]]; then
+    set -- build --workspace --release --locked
+fi
+exec cargo "$@"

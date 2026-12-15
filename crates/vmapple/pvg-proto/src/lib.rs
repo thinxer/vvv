@@ -1,0 +1,496 @@
+//! Wire protocol between `crosvm-vmapple` and the standalone `vvv-pvg` daemon over `pvg.sock`.
+//!
+//! Startup performs one `SCM_RIGHTS` handshake carrying the guest RAM `memfd` and two KVM SPI
+//! notification `eventfd`s (`0x10` IOSurface, `0x11` PVG), followed by a `b"OK\0\0"` readiness
+//! reply once Reims initializes. Runtime MMIO traps then exchange fixed-size 24-byte requests
+//! and 8-byte replies in strict vCPU program order.
+use std::{
+    io::{self, Read, Write},
+    mem::{MaybeUninit, size_of},
+    os::{
+        fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd},
+        unix::net::UnixStream,
+    },
+    path::{Path, PathBuf},
+};
+
+pub const PVG_MMIO_BASE: u64 = 0x3020_0000;
+pub const PVG_MMIO_SIZE: u64 = 0x0002_0000;
+pub const SPI_IOSURFACE: u32 = 0x10;
+pub const SPI_PVG: u32 = 0x11;
+
+const INIT_MAGIC: [u8; 4] = *b"PVG1";
+const READY_ACK: [u8; 4] = *b"OK\0\0";
+const INIT_HEADER_LEN: usize = 34;
+const MAX_WORK_DIR_LEN: usize = 4096;
+
+pub const FLAG_BRIDGED: u8 = 1 << 0;
+pub const FLAG_SHM: u8 = 1 << 1;
+
+pub const OP_READ: u8 = 1;
+pub const OP_WRITE: u8 = 2;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PvgInit {
+    pub ram_gpa: u64,
+    pub ram_size: u64,
+    pub ram_shm_offset: u64,
+    pub refresh_hz: u16,
+    pub bridged: bool,
+    pub shm: bool,
+    pub work_dir: PathBuf,
+}
+
+pub struct PvgInitFds {
+    pub ram_fd: OwnedFd,
+    pub irq_iosurface_fd: OwnedFd,
+    pub irq_gpu_fd: OwnedFd,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MmioReq {
+    Read { address: u64, size: u8 },
+    Write { address: u64, size: u8, value: u64 },
+}
+
+impl MmioReq {
+    pub fn encode(self) -> [u8; 24] {
+        let mut buf = [0u8; 24];
+        match self {
+            Self::Read { address, size } => {
+                buf[0] = OP_READ;
+                buf[1] = size;
+                buf[8..16].copy_from_slice(&address.to_le_bytes());
+            }
+            Self::Write {
+                address,
+                size,
+                value,
+            } => {
+                buf[0] = OP_WRITE;
+                buf[1] = size;
+                buf[8..16].copy_from_slice(&address.to_le_bytes());
+                buf[16..24].copy_from_slice(&value.to_le_bytes());
+            }
+        }
+        buf
+    }
+
+    pub fn decode(buf: [u8; 24]) -> io::Result<Self> {
+        let op = buf[0];
+        let size = buf[1];
+        if !matches!(size, 4 | 8) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("invalid PVG MMIO access size {size}"),
+            ));
+        }
+        let address = u64::from_le_bytes(buf[8..16].try_into().unwrap());
+        let value = u64::from_le_bytes(buf[16..24].try_into().unwrap());
+        match op {
+            OP_READ => Ok(Self::Read { address, size }),
+            OP_WRITE => Ok(Self::Write {
+                address,
+                size,
+                value,
+            }),
+            _ => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("unknown PVG MMIO opcode {op}"),
+            )),
+        }
+    }
+}
+
+pub fn create_eventfd() -> io::Result<OwnedFd> {
+    // SAFETY: `eventfd` takes an initial counter and flags and returns a new fd or -1.
+    let raw = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
+    if raw < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: `raw` is a freshly created file descriptor owned exclusively here.
+    Ok(unsafe { OwnedFd::from_raw_fd(raw) })
+}
+
+pub fn signal_eventfd(fd: BorrowedFd<'_>) -> io::Result<()> {
+    let one = 1u64.to_ne_bytes();
+    // SAFETY: `fd` is a valid borrowed descriptor and `one` is an 8-byte buffer.
+    let rc = unsafe { libc::write(fd.as_raw_fd(), one.as_ptr().cast(), one.len()) };
+    if rc < 0 {
+        let err = io::Error::last_os_error();
+        if err.kind() != io::ErrorKind::WouldBlock {
+            return Err(err);
+        }
+    }
+    Ok(())
+}
+
+pub fn drain_eventfd(fd: BorrowedFd<'_>) -> io::Result<bool> {
+    let mut val = [0u8; 8];
+    // SAFETY: `fd` is a valid borrowed descriptor and `val` is an 8-byte buffer.
+    let rc = unsafe { libc::read(fd.as_raw_fd(), val.as_mut_ptr().cast(), val.len()) };
+    if rc == 8 {
+        return Ok(u64::from_ne_bytes(val) > 0);
+    }
+    if rc < 0 {
+        let err = io::Error::last_os_error();
+        if err.kind() == io::ErrorKind::WouldBlock || err.kind() == io::ErrorKind::Interrupted {
+            return Ok(false);
+        }
+        return Err(err);
+    }
+    Ok(false)
+}
+
+#[repr(C)]
+union CmsgSpace3 {
+    buf: [MaybeUninit<u8>; unsafe { libc::CMSG_SPACE((3 * size_of::<RawFd>()) as u32) as usize }],
+    align: libc::cmsghdr,
+}
+
+pub fn send_init(
+    mut stream: &UnixStream,
+    init: &PvgInit,
+    ram_fd: BorrowedFd<'_>,
+    irq_iosurface_fd: BorrowedFd<'_>,
+    irq_gpu_fd: BorrowedFd<'_>,
+) -> io::Result<()> {
+    let dir_str = init
+        .work_dir
+        .to_str()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "PVG work_dir must be UTF-8"))?;
+    let dir_bytes = dir_str.as_bytes();
+    if dir_bytes.is_empty() || dir_bytes.len() > MAX_WORK_DIR_LEN {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "PVG work_dir length out of range",
+        ));
+    }
+    let mut header = [0u8; INIT_HEADER_LEN];
+    header[0..4].copy_from_slice(&INIT_MAGIC);
+    header[4..12].copy_from_slice(&init.ram_gpa.to_le_bytes());
+    header[12..20].copy_from_slice(&init.ram_size.to_le_bytes());
+    header[20..28].copy_from_slice(&init.ram_shm_offset.to_le_bytes());
+    header[28..30].copy_from_slice(&init.refresh_hz.to_le_bytes());
+    let mut flags = 0u8;
+    if init.bridged {
+        flags |= FLAG_BRIDGED;
+    }
+    if init.shm {
+        flags |= FLAG_SHM;
+    }
+    header[30] = flags;
+    header[32..34].copy_from_slice(&(dir_bytes.len() as u16).to_le_bytes());
+
+    let fds: [RawFd; 3] = [
+        ram_fd.as_raw_fd(),
+        irq_iosurface_fd.as_raw_fd(),
+        irq_gpu_fd.as_raw_fd(),
+    ];
+    let mut iov = libc::iovec {
+        iov_base: header.as_ptr().cast_mut().cast(),
+        iov_len: header.len(),
+    };
+    let mut cmsg_space = CmsgSpace3 {
+        buf: [MaybeUninit::zeroed(); unsafe {
+            libc::CMSG_SPACE((3 * size_of::<RawFd>()) as u32) as usize
+        }],
+    };
+    // SAFETY: `cmsg_space` is suitably aligned and sized via `CMSG_SPACE` for 3 `RawFd`s.
+    unsafe {
+        let mut msg: libc::msghdr = std::mem::zeroed();
+        msg.msg_iov = &raw mut iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = cmsg_space.buf.as_mut_ptr().cast();
+        msg.msg_controllen = size_of::<CmsgSpace3>();
+
+        let cmsg = libc::CMSG_FIRSTHDR(&raw const msg);
+        (*cmsg).cmsg_level = libc::SOL_SOCKET;
+        (*cmsg).cmsg_type = libc::SCM_RIGHTS;
+        (*cmsg).cmsg_len = libc::CMSG_LEN((3 * size_of::<RawFd>()) as u32) as usize;
+        std::ptr::copy_nonoverlapping(
+            fds.as_ptr(),
+            libc::CMSG_DATA(cmsg).cast::<RawFd>(),
+            fds.len(),
+        );
+
+        loop {
+            let n = libc::sendmsg(stream.as_raw_fd(), &raw const msg, libc::MSG_NOSIGNAL);
+            if n == header.len() as isize {
+                break;
+            }
+            if n < 0 {
+                let err = io::Error::last_os_error();
+                if err.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(err);
+            }
+            return Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                "short sendmsg on PVG init header",
+            ));
+        }
+    }
+    stream.write_all(dir_bytes)?;
+    let mut ack = [0u8; 4];
+    stream.read_exact(&mut ack)?;
+    if ack != READY_ACK {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unexpected readiness reply from vvv-pvg",
+        ));
+    }
+    Ok(())
+}
+
+pub fn recv_init(mut stream: &UnixStream) -> io::Result<(PvgInit, PvgInitFds)> {
+    let mut header = [0u8; INIT_HEADER_LEN];
+    let mut iov = libc::iovec {
+        iov_base: header.as_mut_ptr().cast(),
+        iov_len: header.len(),
+    };
+    let mut cmsg_space = CmsgSpace3 {
+        buf: [MaybeUninit::zeroed(); unsafe {
+            libc::CMSG_SPACE((3 * size_of::<RawFd>()) as u32) as usize
+        }],
+    };
+    let mut received_fds: Vec<OwnedFd> = Vec::with_capacity(3);
+    // SAFETY: `recvmsg` writes into `header` and `cmsg_space` with `MSG_CMSG_CLOEXEC`; any
+    // received descriptors are immediately wrapped in `OwnedFd` so none leak on error.
+    let first_n = unsafe {
+        let mut msg: libc::msghdr = std::mem::zeroed();
+        msg.msg_iov = &raw mut iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = cmsg_space.buf.as_mut_ptr().cast();
+        msg.msg_controllen = size_of::<CmsgSpace3>();
+
+        let n = loop {
+            let rc = libc::recvmsg(stream.as_raw_fd(), &raw mut msg, libc::MSG_CMSG_CLOEXEC);
+            if rc >= 0 {
+                break rc as usize;
+            }
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err);
+        };
+        let mut cmsg = libc::CMSG_FIRSTHDR(&raw const msg);
+        while !cmsg.is_null() {
+            if (*cmsg).cmsg_level == libc::SOL_SOCKET && (*cmsg).cmsg_type == libc::SCM_RIGHTS {
+                let data_ptr = libc::CMSG_DATA(cmsg).cast::<RawFd>();
+                let base_len = libc::CMSG_LEN(0) as usize;
+                let byte_count = (*cmsg).cmsg_len.saturating_sub(base_len);
+                let fd_count = byte_count / size_of::<RawFd>();
+                for i in 0..fd_count {
+                    let raw = std::ptr::read_unaligned(data_ptr.add(i));
+                    if raw >= 0 {
+                        received_fds.push(OwnedFd::from_raw_fd(raw));
+                    }
+                }
+            }
+            cmsg = libc::CMSG_NXTHDR(&raw const msg, cmsg);
+        }
+        if (msg.msg_flags & libc::MSG_CTRUNC) != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "truncated SCM_RIGHTS control message on pvg.sock",
+            ));
+        }
+        n
+    };
+    if first_n == 0 {
+        return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+    }
+    if first_n < INIT_HEADER_LEN {
+        stream.read_exact(&mut header[first_n..])?;
+    }
+    if header[0..4] != INIT_MAGIC {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "bad magic on pvg.sock init",
+        ));
+    }
+    if received_fds.len() != 3 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!(
+                "expected 3 descriptors on pvg.sock init, got {}",
+                received_fds.len()
+            ),
+        ));
+    }
+    let dir_len = u16::from_le_bytes([header[32], header[33]]) as usize;
+    if dir_len == 0 || dir_len > MAX_WORK_DIR_LEN {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid work_dir length on pvg.sock init",
+        ));
+    }
+    let mut dir_buf = vec![0u8; dir_len];
+    stream.read_exact(&mut dir_buf)?;
+    let work_dir = PathBuf::from(
+        String::from_utf8(dir_buf)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "non-UTF8 work_dir"))?,
+    );
+
+    let mut it = received_fds.into_iter();
+    let fds = PvgInitFds {
+        ram_fd: it.next().unwrap(),
+        irq_iosurface_fd: it.next().unwrap(),
+        irq_gpu_fd: it.next().unwrap(),
+    };
+    let flags = header[30];
+    let init = PvgInit {
+        ram_gpa: u64::from_le_bytes(header[4..12].try_into().unwrap()),
+        ram_size: u64::from_le_bytes(header[12..20].try_into().unwrap()),
+        ram_shm_offset: u64::from_le_bytes(header[20..28].try_into().unwrap()),
+        refresh_hz: u16::from_le_bytes([header[28], header[29]]),
+        bridged: (flags & FLAG_BRIDGED) != 0,
+        shm: (flags & FLAG_SHM) != 0,
+        work_dir,
+    };
+    Ok((init, fds))
+}
+
+pub fn send_ready_ack(mut stream: &UnixStream) -> io::Result<()> {
+    stream.write_all(&READY_ACK)
+}
+
+pub fn mmio_read(mut stream: &UnixStream, address: u64, data: &mut [u8]) -> io::Result<()> {
+    let size = u8::try_from(data.len()).unwrap_or(0);
+    let req = MmioReq::Read { address, size }.encode();
+    stream.write_all(&req)?;
+    let mut resp = [0u8; 8];
+    stream.read_exact(&mut resp)?;
+    data.copy_from_slice(&resp[..data.len()]);
+    Ok(())
+}
+
+pub fn mmio_write(mut stream: &UnixStream, address: u64, data: &[u8]) -> io::Result<()> {
+    let size = u8::try_from(data.len()).unwrap_or(0);
+    let mut raw = [0u8; 8];
+    raw[..data.len()].copy_from_slice(data);
+    let req = MmioReq::Write {
+        address,
+        size,
+        value: u64::from_le_bytes(raw),
+    }
+    .encode();
+    stream.write_all(&req)?;
+    let mut resp = [0u8; 8];
+    stream.read_exact(&mut resp)?;
+    Ok(())
+}
+
+pub fn recv_mmio_req(mut stream: &UnixStream) -> io::Result<Option<MmioReq>> {
+    let mut buf = [0u8; 24];
+    let mut off = 0;
+    while off < buf.len() {
+        match stream.read(&mut buf[off..]) {
+            Ok(0) if off == 0 => return Ok(None),
+            Ok(0) => return Err(io::Error::from(io::ErrorKind::UnexpectedEof)),
+            Ok(n) => off += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    MmioReq::decode(buf).map(Some)
+}
+
+pub fn send_mmio_resp(mut stream: &UnixStream, value: u64) -> io::Result<()> {
+    stream.write_all(&value.to_le_bytes())
+}
+
+pub fn bind_unix(path: &Path) -> io::Result<std::os::unix::net::UnixListener> {
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    std::os::unix::net::UnixListener::bind(path)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs::File, os::fd::AsFd, thread};
+
+    #[test]
+    fn handshake_eventfd_and_mmio_roundtrip() -> io::Result<()> {
+        let (client, server) = UnixStream::pair()?;
+        let memfd_raw =
+            unsafe { libc::memfd_create(c"pvg-proto-test".as_ptr(), libc::MFD_CLOEXEC) };
+        assert!(memfd_raw >= 0);
+        let mut ram_file = unsafe { File::from_raw_fd(memfd_raw) };
+        ram_file.write_all(b"guest-ram")?;
+        let irq0 = create_eventfd()?;
+        let irq1 = create_eventfd()?;
+
+        let expected = PvgInit {
+            ram_gpa: 0x1_0000_0000,
+            ram_size: 8 << 30,
+            ram_shm_offset: 0x4000,
+            refresh_hz: 144,
+            bridged: true,
+            shm: false,
+            work_dir: PathBuf::from("/tmp/boot-test"),
+        };
+        let expected_srv = expected.clone();
+
+        let srv = thread::spawn(move || -> io::Result<()> {
+            use std::io::{Seek, SeekFrom};
+            let (init, fds) = recv_init(&server)?;
+            assert_eq!(init, expected_srv);
+            let mut contents = Vec::new();
+            let mut f = File::from(fds.ram_fd);
+            f.seek(SeekFrom::Start(0))?;
+            f.read_to_end(&mut contents)?;
+            assert_eq!(contents, b"guest-ram");
+            signal_eventfd(fds.irq_gpu_fd.as_fd())?;
+            send_ready_ack(&server)?;
+
+            let req1 = recv_mmio_req(&server)?.unwrap();
+            assert_eq!(
+                req1,
+                MmioReq::Write {
+                    address: 0x3020_1008,
+                    size: 4,
+                    value: 0xdead_beef,
+                }
+            );
+            send_mmio_resp(&server, 0)?;
+
+            let req2 = recv_mmio_req(&server)?.unwrap();
+            assert_eq!(
+                req2,
+                MmioReq::Read {
+                    address: 0x3021_0000,
+                    size: 8,
+                }
+            );
+            send_mmio_resp(&server, 0x0102_0304_0506_0708)?;
+
+            assert!(recv_mmio_req(&server)?.is_none());
+            Ok(())
+        });
+
+        send_init(
+            &client,
+            &expected,
+            ram_file.as_fd(),
+            irq0.as_fd(),
+            irq1.as_fd(),
+        )?;
+        assert!(!drain_eventfd(irq0.as_fd())?);
+        assert!(drain_eventfd(irq1.as_fd())?);
+
+        mmio_write(&client, 0x3020_1008, &0xdead_beefu32.to_le_bytes())?;
+        let mut out8 = [0u8; 8];
+        mmio_read(&client, 0x3021_0000, &mut out8)?;
+        assert_eq!(u64::from_le_bytes(out8), 0x0102_0304_0506_0708);
+        drop(client);
+        srv.join().unwrap()
+    }
+}

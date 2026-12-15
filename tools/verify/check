@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 python3 -B crates/venus-renderer/gen/gen_venus.py --check
+python3 -B -m unittest discover -s tools/vmapple
 ./build.sh
 cargo test --locked --workspace --release
 cargo check --locked -p vvv-vnc --example embed

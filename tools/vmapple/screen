@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+"""Capture the current desktop, or emit a live raw BGRA stream on stdout."""
+
+import argparse
+import os
+from pathlib import Path
+import sys
+
+from display import frames, save
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("session", type=Path)
+parser.add_argument("--png", type=Path, help="Save one frame to a new PNG")
+parser.add_argument("--size", default="3840x2160", help="Expected raw video size in pixels")
+args = parser.parse_args()
+path = args.png.resolve() if args.png else None
+if not path and sys.stdout.isatty():
+    parser.error("use --png or pipe stdout to a raw video consumer")
+os.umask(0o077)
+os.chdir(args.session)
+for w, h, _, _, data in frames():
+    if path:
+        save(path, w, h, data)
+        break
+    if f"{w}x{h}" != args.size:
+        raise SystemExit(f"Raw video is {w}x{h}, expected {args.size}. Check --size and the viewer mode.")
+    try:
+        sys.stdout.buffer.write(data)
+    except BrokenPipeError:
+        break

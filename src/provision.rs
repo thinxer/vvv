@@ -216,28 +216,40 @@ pub fn prepare_session(
     fs::write(&tablet_cfg, VIRTIO_TABLET_JSON)?;
     fs::write(&gamepad_cfg, VIRTIO_GAMEPAD_JSON)?;
 
-    let (kernel, disk, initrd, mut extra_disks) = match spec.profile {
-        Some(ProfileKind::Kde) => prepare_kde(workspace, session_dir, spec)?,
-        Some(ProfileKind::Debian) => prepare_debian(workspace, session_dir, spec)?,
-        None => {
-            let kernel = spec
-                .kernel
-                .as_ref()
-                .context("custom session requires --kernel")?
-                .canonicalize()
-                .context("resolving guest kernel")?;
-            let disk = spec
-                .disk
-                .as_ref()
-                .context("custom session requires --disk")?
-                .canonicalize()
-                .context("resolving guest disk")?;
-            let initrd = spec
-                .initrd
-                .as_ref()
-                .map(|p| p.canonicalize().context("resolving guest initrd"))
-                .transpose()?;
-            (kernel, disk, initrd, Vec::new())
+    let (kernel, disk, initrd, mut extra_disks) = if let Some(guest_dir) = &spec.vmapple {
+        let dir = guest_dir
+            .canonicalize()
+            .with_context(|| format!("resolving VMApple guest directory {}", guest_dir.display()))?;
+        ensure!(
+            dir.join("guest.json").is_file(),
+            "unprepared VMApple guest directory {} (prepare it with tools/vmapple/prepare)",
+            dir.display()
+        );
+        (dir.join("ambrosia.bin"), dir.join("disk"), None, Vec::new())
+    } else {
+        match spec.profile {
+            Some(ProfileKind::Kde) => prepare_kde(workspace, session_dir, spec)?,
+            Some(ProfileKind::Debian) => prepare_debian(workspace, session_dir, spec)?,
+            None => {
+                let kernel = spec
+                    .kernel
+                    .as_ref()
+                    .context("custom session requires --kernel")?
+                    .canonicalize()
+                    .context("resolving guest kernel")?;
+                let disk = spec
+                    .disk
+                    .as_ref()
+                    .context("custom session requires --disk")?
+                    .canonicalize()
+                    .context("resolving guest disk")?;
+                let initrd = spec
+                    .initrd
+                    .as_ref()
+                    .map(|p| p.canonicalize().context("resolving guest initrd"))
+                    .transpose()?;
+                (kernel, disk, initrd, Vec::new())
+            }
         }
     };
     extra_disks.extend(spec.extra_disks.iter().cloned());
@@ -507,6 +519,24 @@ pub fn find_crosvm(workspace: &Path) -> Result<PathBuf> {
         Some("crosvm"),
     )
     .context("missing crosvm binary (set CROSVM_BIN or build crosvm)")
+}
+
+pub fn find_crosvm_vmapple(workspace: &Path) -> Result<PathBuf> {
+    find_binary(
+        "CROSVM_VMAPPLE_BIN",
+        &[workspace.join(".cache/vmapple/crosvm-vmapple")],
+        None,
+    )
+    .context("missing crosvm-vmapple binary; build it with tools/vmapple/build-pvg")
+}
+
+pub fn find_pvg(workspace: &Path) -> Result<PathBuf> {
+    find_binary(
+        "VVV_PVG_BIN",
+        &[workspace.join(".cache/vmapple/vvv-pvg")],
+        None,
+    )
+    .context("missing vvv-pvg binary; build it with tools/vmapple/build-pvg")
 }
 
 pub fn find_bridge(workspace: &Path) -> Result<PathBuf> {

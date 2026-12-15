@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Build an experimental ARM64 Linux vmapple backend in the workspace.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../../.." && pwd)
+cd "$root"
+
+# Linked worktrees may reuse the main checkout's workspace-local image store.
+common=$(git rev-parse --path-format=absolute --git-common-dir)
+store="$root/tools/podman"
+if [[ -d "$(dirname "$common")/.podman" && -x "$(dirname "$common")/tools/podman" ]]; then
+    store="$(dirname "$common")/tools/podman"
+fi
+podman=${VVV_PODMAN:-"$store"}
+out="$root/.cache/pvg"
+mkdir -p "$out"
+reims=f3cbad7fa3203cce9ae4d66a3e9887ad3c52573c
+runtime=fa07d59e81580a8f1378077a1f2e38da0cc90b9a
+ambrosia=1b924d95f077b6e84f300f40fe1dbd1788772f69
+
+# Import only the pinned commit, ignoring local changes in an optional source mirror.
+source_tree() {
+    local name=$1 repo=$2 rev=$3 path tmp sha git_dir
+    path="$out/$name"
+    sha=$(sha256sum < "$here/$name.patch")
+    if [[ -d "$path" ]]; then
+        if [[ $(cat "$path/.vvv-source") != "$rev $sha" ]]; then
+            echo "Move $path aside before changing revisions or patches" >&2
+            exit 1
+        fi
+        return
+    fi
+    git_dir="${VVV_PVG_SOURCE:-$out/sources}/$name"
+    if [[ ! -d "$git_dir" ]]; then
+        git init -q "$git_dir"
+    fi
+    if ! git -C "$git_dir" cat-file -e "$rev^{commit}" 2>/dev/null; then
+        git -C "$git_dir" fetch --depth 1 "https://github.com/steelbrain/$repo.git" "$rev"
+    fi
+    tmp=$(mktemp -d "$out/$name.XXXXXXXX")
+    git -C "$git_dir" archive "$rev" | tar -x -C "$tmp"
+    (cd "$tmp" && patch -s -p1 < "$here/$name.patch")
+    echo "$rev $sha" > "$tmp/.vvv-source"
+    mv -T "$tmp" "$path"
+}
+
+source_tree ambrosia ambrosia "$ambrosia"
+source_tree metal2vulkan metal2vulkan "$runtime"
+source_tree reims reims-vgpu "$reims"
+# Reims published its KVM GIC compatibility patch after the PVG snapshot.
+config_rev=d06718de7bf23fa45668bd84c056a1ec6045c893
+config_sha=4c5878bbf54e40f516d292565252758fd7c937bf4d8264a152c1b620db34858f
+if [[ ! -f "$out/kvm.plist" ]]; then
+    python3 - "$out/kvm.plist" "$config_rev" <<'PYTHON'
+from pathlib import Path
+import sys
+import urllib.request
+
+dest, revision = sys.argv[1:]
+url = f"https://raw.githubusercontent.com/steelbrain/reims-vgpu/{revision}/firmware/ambrosia/kvm.plist"
+with urllib.request.urlopen(url, timeout=30) as response:
+    data = response.read()
+Path(dest).write_bytes(data)
+PYTHON
+fi
+echo "$config_sha  $out/kvm.plist" | sha256sum --check
+"$podman" build --network host -t localhost/vvv-pvg -f "$here/Containerfile" "$here"
+"$podman" run --rm --network host -v "$out:/work" \
+    -v "$out/metal2vulkan:/m2v:ro" -v "$here:/scripts:ro" \
+    -e CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-3}" -e CMAKE_BUILD_PARALLEL_LEVEL=3 localhost/vvv-pvg bash /scripts/compile

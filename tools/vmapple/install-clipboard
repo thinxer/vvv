@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""Install the optional text clipboard LaunchAgent via a private test guest root shell."""
+import argparse
+import base64
+import gzip
+from pathlib import Path
+import plistlib
+import secrets
+import socket
+import time
+
+
+def run(directory, cmd):
+    tag = secrets.token_hex(8)
+    log_path = directory / "logs/vm.log"
+    if not log_path.is_file():
+        log_path = directory / "serial.log"
+    with log_path.open("rb") as log, socket.socket(socket.AF_UNIX) as uart:
+        log.seek(0, 2)
+        uart.connect(str(directory / "uart.sock"))
+        uart.sendall(f"( {cmd} ); echo {tag}''rc$?\n".encode())
+        data = b""
+        until = time.monotonic() + 25
+        while time.monotonic() < until:
+            data += log.read()
+            result = data.partition((tag + "rc").encode())[2]
+            if b"\n" in result:
+                if result.splitlines()[0].strip() == b"0":
+                    return
+                raise SystemExit("Guest command failed. Check the private serial log.")
+            time.sleep(0.1)
+    raise SystemExit("Guest shell timeout. Wait until the user is logged in.")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("session", type=Path)
+    parser.add_argument("--remove", action="store_true")
+    args = parser.parse_args()
+    label = "org.vvv.clipboard"
+    path = f"/Library/LaunchAgents/{label}.plist"
+    agent = "/Library/Application Support/vvv/clipboard.pl"
+    session = 'uid=$(stat -f %u /dev/console); test "$uid" -ge 501 || exit 1; '
+    unload = f'launchctl bootout gui/$uid/{label} 2>/dev/null || true; '
+    if args.remove:
+        run(args.session, session + unload + f'rm -f "{agent}" {path}')
+        return
+    plist = plistlib.dumps(dict(Label=label, ProgramArguments=["/usr/bin/perl", agent],
+                                LimitLoadToSessionType="Aqua", RunAtLoad=True, KeepAlive=True,
+                                ThrottleInterval=15))
+    run(args.session, session + 'test -c /dev/cu.com.redhat.spice.0 && test -x /usr/bin/perl')
+    run(args.session, 'install -d -o root -g wheel -m755 "/Library/Application Support/vvv"')
+    for dest, content in ((agent, Path(__file__).with_name("clipboard.pl").read_bytes()),
+                          (path, plist)):
+        encoded = base64.b64encode(gzip.compress(content)).decode()
+        tmp = f"/var/root/vvv-{secrets.token_hex(8)}"
+        for i in range(0, len(encoded), 512):
+            run(args.session, f"printf %s {encoded[i:i+512]} >>{tmp}.b64")
+        run(args.session, f'base64 -D <{tmp}.b64 | gzip -dc >{tmp} && '
+            f'install -o root -g wheel -m644 {tmp} "{dest}" && rm -f {tmp} {tmp}.b64')
+    run(args.session, session + unload + f'launchctl bootstrap gui/$uid {path}')
+
+
+if __name__ == "__main__":
+    main()

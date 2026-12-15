@@ -234,6 +234,9 @@ pub struct SessionSummary {
 
 fn infer_profile_label(session_dir: &Path, spec: Option<&SessionSpec>) -> String {
     if let Some(s) = spec {
+        if s.vmapple.is_some() {
+            return "vmapple".into();
+        }
         return s
             .profile
             .map_or_else(|| "custom".into(), |p| p.as_str().to_owned());

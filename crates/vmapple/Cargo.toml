@@ -1,0 +1,39 @@
+[package]
+name = "crosvm-vmapple"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+# Keep crosvm and its lockfile independent of the standard vvv build.
+[workspace]
+members = [".", "pvg", "pvg-proto"]
+
+[dependencies]
+anyhow = "1"
+aarch64_sys_reg = { path = "../../.cache/vmapple/crosvm/aarch64_sys_reg" }
+aes = "0.8.4"
+argh = "0.1"
+base = { path = "../../.cache/vmapple/crosvm/base" }
+clap = { version = "4", features = ["derive"] }
+cros_async = { path = "../../.cache/vmapple/crosvm/cros_async" }
+data_model = { path = "../../.cache/vmapple/crosvm/common/data_model" }
+device_virtio_console = { path = "../../.cache/vmapple/crosvm/devices/device_virtio_console" }
+devices = { path = "../../.cache/vmapple/crosvm/devices", default-features = false }
+hypervisor = { path = "../../.cache/vmapple/crosvm/hypervisor" }
+kvm_sys = { path = "../../.cache/vmapple/crosvm/kvm_sys" }
+libc = "0.2"
+resources = { path = "../../.cache/vmapple/crosvm/resources" }
+serde_json = "1"
+sha2 = "0.10"
+sync = { path = "../../.cache/vmapple/crosvm/common/sync" }
+tempfile = "3"
+virtio_sys = { path = "../../.cache/vmapple/crosvm/virtio_sys" }
+vm_control = { path = "../../.cache/vmapple/crosvm/vm_control", default-features = false }
+vm_memory = { path = "../../.cache/vmapple/crosvm/vm_memory" }
+vmm_vhost = { path = "../../.cache/vmapple/crosvm/third_party/vmm_vhost" }
+vvv-pvg-proto = { path = "pvg-proto" }
+
+[patch.crates-io]
+audio_streams = { path = "../../.cache/vmapple/crosvm/common/audio_streams" }
+minijail = { path = "minijail-stub" }

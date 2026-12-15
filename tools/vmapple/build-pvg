@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Build pure-Rust crosvm-vmapple and standalone Reims-linked vvv-pvg.
+set -euo pipefail
+if [[ $# -eq 0 ]]; then
+    "$(dirname "$0")/pvg/bootstrap"
+    set -- "$(dirname "$0")/../../.cache/pvg"
+fi
+pvg=$(realpath "$1")
+cd "$(dirname "$0")/../.."
+release="$pvg/reims/target/release"
+mapfile -t rlibs < <(find "$release" -name 'libreims_vgpu-*.rlib')
+if [[ ${#rlibs[@]} != 1 ]]; then
+    echo "Expected one patched reims-vgpu release rlib under $release" >&2
+    exit 1
+fi
+args=()
+while read -r dir; do
+    args+=("-Ldependency=$dir")
+done < <(find "$release" \( -name '*.rlib' -o -name 'lib*.so' \) -printf '%h\n' | sort -u)
+
+tools/vmapple/build build --locked --release -p crosvm-vmapple --bin crosvm-vmapple
+tmp_vmm=$(mktemp .cache/vmapple/vmm-bin.XXXXXXXX)
+install -m755 .cache/vmapple/target/release/crosvm-vmapple "$tmp_vmm"
+mv -f "$tmp_vmm" .cache/vmapple/crosvm-vmapple
+
+tools/vmapple/build rustc --locked --release -p vvv-pvg --bin vvv-pvg -- \
+    -C target-feature=+rcpc,+lse --cfg vvv_pvg --extern "reims_vgpu=${rlibs[0]}" "${args[@]}"
+tmp_pvg=$(mktemp .cache/vmapple/pvg-bin.XXXXXXXX)
+install -m755 .cache/vmapple/target/release/vvv-pvg "$tmp_pvg"
+mv -f "$tmp_pvg" .cache/vmapple/vvv-pvg

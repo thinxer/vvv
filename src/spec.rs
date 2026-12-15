@@ -199,6 +199,7 @@ pub struct SessionSpec {
     pub direct_block: AutoBool,
     pub homogeneous_cpus: bool,
     pub cpu_affinity: Option<Vec<usize>>,
+    pub vmapple: Option<PathBuf>,
     pub kernel: Option<PathBuf>,
     pub disk: Option<PathBuf>,
     pub initrd: Option<PathBuf>,
@@ -227,6 +228,7 @@ impl SessionSpec {
             direct_block: AutoBool::Auto,
             homogeneous_cpus: false,
             cpu_affinity: None,
+            vmapple: None,
             kernel: None,
             disk: None,
             initrd: None,
@@ -260,6 +262,7 @@ impl SessionSpec {
             direct_block: AutoBool::Auto,
             homogeneous_cpus: false,
             cpu_affinity: None,
+            vmapple: None,
             kernel: Some(kernel),
             disk: Some(disk),
             initrd,
@@ -275,6 +278,41 @@ impl SessionSpec {
             vnc: VncSpec::default(),
             rdp: RdpSpec::default(),
         }
+    }
+
+    pub fn for_vmapple(name: impl Into<String>, guest_dir: PathBuf) -> Self {
+        let mut spec = Self::for_profile(name, ProfileKind::Kde);
+        spec.profile = None;
+        spec.vmapple = Some(guest_dir);
+        spec.cpus = 16;
+        spec.mem_mib = 8192;
+        spec.cmdline.clear();
+        spec.zink_env = false;
+        spec.gamepad = false;
+        spec
+    }
+
+    pub fn validate_guest(&self) -> Result<()> {
+        if self.vmapple.is_some() {
+            ensure!(
+                self.cpus > 0 && self.cpus <= 16,
+                "VMApple supports 1 to 16 CPUs"
+            );
+            ensure!(
+                (3072..=65536).contains(&self.mem_mib) && self.mem_mib.is_multiple_of(1024),
+                "VMApple requires 3 to 64 whole GiB of RAM"
+            );
+            ensure!(
+                self.profile.is_none()
+                    && self.kernel.is_none()
+                    && self.disk.is_none()
+                    && self.initrd.is_none()
+                    && self.extra_disks.is_empty()
+                    && self.cmdline.is_empty(),
+                "VMApple cannot use Linux boot options or extra disks"
+            );
+        }
+        Ok(())
     }
 
     pub fn apply_streamers(&mut self, selection: StreamerSelection) {
@@ -316,6 +354,9 @@ impl SessionSpec {
         if let Some(aff) = &self.cpu_affinity {
             let csv: Vec<String> = aff.iter().map(ToString::to_string).collect();
             write_kv(&mut out, "cpu_affinity", &csv.join(","));
+        }
+        if let Some(p) = &self.vmapple {
+            write_kv(&mut out, "vmapple", &p.to_string_lossy());
         }
         if let Some(p) = &self.kernel {
             write_kv(&mut out, "kernel", &p.to_string_lossy());
@@ -419,6 +460,7 @@ impl SessionSpec {
                         spec.cpu_affinity = Some(parsed.context("invalid cpu_affinity")?);
                     }
                 }
+                "vmapple" => spec.vmapple = Some(val.into()),
                 "kernel" => spec.kernel = Some(PathBuf::from(val)),
                 "disk" => spec.disk = Some(PathBuf::from(val)),
                 "initrd" => spec.initrd = Some(PathBuf::from(val)),
@@ -485,6 +527,7 @@ impl SessionSpec {
             (24..=120).contains(&spec.max_fps),
             "max_fps must be between 24 and 120"
         );
+        spec.validate_guest()?;
         spec.net.validate()?;
         if legacy_passt {
             tracing::warn!(session = %spec.name, "passt support was removed. The next save will migrate this session to vvv-net");
@@ -565,6 +608,20 @@ mod tests {
             }
         }
         assert!(SessionSpec::parse("name = demo\nnet.backend = other").is_err());
+    }
+
+    #[test]
+    fn vmapple_session_roundtrips_and_validates() {
+        let mut spec = SessionSpec::for_vmapple("macos", "/guests/macos".into());
+        assert!(spec.net.enabled && spec.audio);
+        assert_eq!(SessionSpec::parse(&spec.serialize()).unwrap(), spec);
+        spec.net.enabled = false;
+        assert_eq!(SessionSpec::parse(&spec.serialize()).unwrap(), spec);
+        spec.cpus = 17;
+        assert!(spec.validate_guest().is_err());
+        spec.cpus = 16;
+        spec.disk = Some("/linux.img".into());
+        assert!(SessionSpec::parse(&spec.serialize()).is_err());
     }
 
     #[test]

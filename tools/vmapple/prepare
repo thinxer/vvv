@@ -1,0 +1,35 @@
+#!/usr/bin/env python3
+"""Prepare a self-contained VMApple guest directory for `vvv up --vmapple`."""
+
+import argparse
+import os
+from pathlib import Path
+
+from prepare import prepare_guest
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("dest", type=Path, help="Destination guest directory")
+    parser.add_argument("--pvg", required=True, type=Path, help="Patched PVG/Ambrosia build directory")
+    parser.add_argument("--disk", required=True, type=Path, help="Base raw macOS root disk")
+    parser.add_argument("--aux", required=True, type=Path, help="Matching macOS auxiliary storage")
+    parser.add_argument(
+        "--gb10-clock",
+        action="store_true",
+        help="Enable 1 GHz Swift and CoreAudio timing compatibility",
+    )
+    args = parser.parse_args()
+    os.umask(0o077)
+    dest = prepare_guest(
+        args.dest.resolve(),
+        args.pvg.resolve(),
+        args.disk.resolve(),
+        args.aux.resolve(),
+        gb10_clock=args.gb10_clock,
+    )
+    print(dest)
+
+
+if __name__ == "__main__":
+    main()

@@ -21,9 +21,11 @@ use std::{
 /// Environment variables forwarded from the `vvv up -d` caller into `vvv@<session>.service`.
 const FORWARDED_ENV_VARS: &[&str] = &[
     "CROSVM_BIN",
+    "CROSVM_VMAPPLE_BIN",
     "CROSVM_IRQCHIP",
     "VVV_NET_BIN",
     "VVV_GPU_BIN",
+    "VVV_PVG_BIN",
     "VVV_FDK_AAC_LIB",
     "VVV_VENUS_BACKEND",
     "VK_DRIVER_FILES",

@@ -1,0 +1,195 @@
+#!/usr/bin/env python3
+"""Measure a moving AppKit window on a logged-in xnulinux test image."""
+
+import argparse
+import json
+import math
+import os
+from pathlib import Path
+import re
+import socket
+import time
+
+from display import frames
+
+PROBE = (
+    'echo PVG-BEGIN; uptime; '
+    "ps -axo pid,state,comm | grep -E 'WindowServer|loginwindow|Finder|Dock$'; "
+    "ioreg -w0 | grep -Ei 'Paravirt|GFX@|IOGraphics|IOAccel|ApplePV|IOMobileFrame|IOFrameBuffer' | head -45; "
+    'osascript -l JavaScript -e \'ObjC.import("Metal"); '
+    'var d=$.MTLCreateSystemDefaultDevice(); '
+    'console.log("PVG device="+ObjC.unwrap(d.name)); '
+    'var b=d.newBufferWithLengthOptions(4096,0); var q=d.newCommandQueue; '
+    'var c=q.commandBuffer; var e=c.blitCommandEncoder; '
+    'e.fillBufferRangeValue(b,$.NSMakeRange(0,4096),90); e.endEncoding; c.commit; '
+    'c.waitUntilCompleted; console.log("PVG status="+c.status); '
+    'var r=$.NSData.dataWithBytesLength(b.contents,8); '
+    'console.log("PVG bytes="+ObjC.unwrap(r.base64EncodedStringWithOptions(0)))\'; '
+    "echo PVG-''END\n"
+).encode()
+
+
+MOTION = (
+    "date -u; uptime; ps -Acr -o pcpu,comm | head -12; osascript -l JavaScript -e '"
+    'ObjC.import("AppKit"); var app=$.NSApplication.sharedApplication; '
+    'var w=$.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer($.NSMakeRect(90,160,680,490),1,2,false); '
+    'w.title="PVG motion test"; w.backgroundColor=$.NSColor.systemTealColor; '
+    'w.level=3; w.orderFrontRegardless; '
+    'console.log("BEGIN-MOTION"); '
+    'var start=Date.now(), frames=0; '
+    'while(Date.now()-start<20000){var t=(Date.now()-start)/1000; '
+    'w.setFrameOrigin($.NSMakePoint(375+290*Math.sin(t*3),250+120*Math.cos(t*4))); '
+    'frames++; $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.001));} '
+    'console.log("END-MOTION "+frames); w.orderOut(null);'
+    "'\n"
+).encode()
+
+
+def origin(pixels, width=3840, height=2160):
+    """Locate the left and upper edges of the solid teal window interior."""
+    stride = width * 4
+    for y in range(128, height - 128, 128):
+        for x in range(128, width - 384, 128):
+            i = y * stride + 4 * x
+            b, g, r, _ = pixel = pixels[i:i+4]
+            if not (r < 80 and g >= 140 and b >= 150):
+                continue
+            stripe = pixel * 384
+            if not (pixels.startswith(stripe, i) and
+                    pixels.startswith(stripe, i + 128 * stride)):
+                continue
+
+            def edge(start, step, limit):
+                lo, hi = 0, limit
+                while lo + 1 < hi:
+                    mid = (lo + hi) // 2
+                    if pixels.startswith(pixel, start - step * mid):
+                        lo = mid
+                    else:
+                        hi = mid
+                return limit - lo
+
+            return edge(i + 128 * stride, 4, x), edge(i + 192 * 4, stride, y)
+    return None
+
+
+def send(command):
+    with socket.socket(socket.AF_UNIX) as uart:
+        uart.connect("uart.sock")
+        uart.sendall(command)
+
+
+def wait(log, pattern, timeout=20):
+    deadline = time.monotonic() + timeout
+    data = b""
+    while time.monotonic() < deadline:
+        data += log.read()
+        if match := re.search(pattern, data):
+            return match, data
+        time.sleep(0.025)
+    raise SystemExit(f"Serial timeout waiting for {pattern!r}")
+
+
+def serial_log_path():
+    return "logs/vm.log" if Path("logs/vm.log").is_file() else "serial.log"
+
+
+def probe():
+    with open(serial_log_path(), "rb") as log:
+        log.seek(0, os.SEEK_END)
+        send(PROBE)
+        _, data = wait(log, rb"PVG-END[\r\n]")
+        for marker in (b"/WindowServer", b"/Finder", b"/Dock", b"PVG device=Apple Paravirtual",
+                       b"PVG status=4", b"PVG bytes=WlpaWlpaWlo="):
+            if marker not in data:
+                raise SystemExit(f"Missing desktop or Metal result {marker!r}")
+    print("Finder, Dock, WindowServer and Metal blit verified", flush=True)
+
+
+def measure(index, background, size):
+    motion = MOTION.replace(b"-MOTION", b"-MOTION-%d" % index)
+    if not background:
+        motion = motion.replace(b"w.orderFrontRegardless;", b"app.setActivationPolicy(0); "
+                                b"app.activateIgnoringOtherApps(true); w.makeKeyAndOrderFront(null);")
+    changed = []
+    received = 0
+    last_position = last_seq = None
+    positions = set()
+    with open(serial_log_path(), "rb") as serial:
+        serial.seek(0, os.SEEK_END)
+        send(motion)
+        wait(serial, rb"BEGIN-MOTION-%d[\r\n]" % index)
+        start = time.monotonic_ns() + 10**9
+        end = start + 18 * 10**9
+        for width, height, seq, stamp, pixels in frames():
+            now = time.monotonic_ns()
+            if now >= end:
+                break
+            if (width, height) != size or (last_seq is not None and seq <= last_seq):
+                raise SystemExit("Invalid mode or repeated frame number")
+            last_seq = seq
+            position = origin(pixels, width, height)
+            if now >= start and stamp >= start:
+                received += 1
+                if position is not None and position != last_position:
+                    changed.append(now)
+                    positions.add(position)
+            if position is not None:
+                last_position = position
+        match, _ = wait(serial, rb"END-MOTION-%d (\d+)[\r\n]" % index)
+    completed = []
+    for line in Path("frames.log").read_bytes().splitlines():
+        if len(line.split()) != 5:
+            continue
+        stamp, seq, width, height, guest = map(int, line.split())
+        if start <= stamp < end:
+            if (width, height) != size:
+                raise SystemExit("Display mode changed")
+            completed.append(guest)
+    if not completed or not changed:
+        raise SystemExit("No completed moving frames")
+    edges = [start, *changed, end]
+    gaps = sorted((b - a) / 1e6 for a, b in zip(edges, edges[1:]))
+    seconds = [sum((t - start) // 10**9 == i for t in changed) for i in range(18)]
+    return dict(round=index, size=size, start_ns=start, moves_in_20s=int(match[1]),
+                guest_fps=round((completed[-1] - completed[0] + 1) / 18, 2),
+                completed=len(completed), received=received, moved=len(changed),
+                distinct_positions=len(positions), motion_fps=round(len(changed) / 18, 2),
+                slowest_second=min(seconds), p95_ms=round(gaps[math.ceil(.95 * len(gaps))-1], 2),
+                longest_ms=round(gaps[-1], 2))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("session", type=Path)
+    parser.add_argument("--rounds", type=int, default=3)
+    parser.add_argument("--background", action="store_true", help="Leave focus on the previous app")
+    parser.add_argument("--size", default="3840x2160", help="Expected active mode in pixels")
+    args = parser.parse_args()
+    if not re.fullmatch(r"[1-9]\d*x[1-9]\d*", args.size):
+        parser.error("use WIDTHxHEIGHT for --size")
+    size = tuple(map(int, args.size.split("x")))
+    if args.rounds < 1:
+        parser.error("need at least one round")
+    os.umask(0o077)
+    os.chdir(args.session)
+    probe()
+    results = []
+    path = Path(f"motion-{time.time_ns()}.json")
+    print(path.resolve(), flush=True)
+    for i in range(1, args.rounds+1):
+        result = measure(i, args.background, size)
+        results.append(result)
+        path.write_text(json.dumps(dict(background=args.background, rounds=results), indent=2))
+        print(json.dumps(result), flush=True)
+        if i < args.rounds:
+            time.sleep(2)
+    duration = args.rounds * 18
+    for field in ("completed", "received", "moved"):
+        print(f"{field} {sum(r[field] for r in results) / duration:.2f} fps")
+    if any(r["moved"] < 60 * 18 for r in results):
+        raise SystemExit("Below 60 visibly moving frames/s in at least one round")
+
+
+if __name__ == "__main__":
+    main()

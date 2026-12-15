@@ -1,0 +1,688 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 2d6c05e..1f2688f 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -49,9 +49,9 @@ reims-vgpu-video-videotoolbox = { path = "crates/reims-vgpu-video-videotoolbox"
+ reims-vgpu-video-vulkan = { path = "crates/reims-vgpu-video-vulkan" }
+ # The Vulkan platform's proof of concept (architecture D1): a Metal-shaped API on Vulkan, from
+ # metal2vulkan's public repository at the commit both name.
+-metal2vulkan-runtime = { git = "https://github.com/steelbrain/metal2vulkan", rev = "fa07d59e81580a8f1378077a1f2e38da0cc90b9a" }
++metal2vulkan-runtime = { path = "/m2v/crates/metal2vulkan-runtime" }
+ # Its translator, for the Metal enums and descriptor values the runtime's calls take.
+-metal2vulkan = { git = "https://github.com/steelbrain/metal2vulkan", rev = "fa07d59e81580a8f1378077a1f2e38da0cc90b9a" }
++metal2vulkan = { path = "/m2v/crates/metal2vulkan" }
+ # The hashes of the Vulkan platform's metallib sources (reims-vgpu-vulkan/build.rs).
+ sha2 = "0.10.9"
+ # A display window's swapchain on Linux (reims-vgpu-vulkan/src/swapchain.rs), at the runtime's
+diff --git a/crates/reims-vgpu-core/src/display/guest_display/present.rs b/crates/reims-vgpu-core/src/display/guest_display/present.rs
+index d04efe7..442f44e 100644
+--- a/crates/reims-vgpu-core/src/display/guest_display/present.rs
++++ b/crates/reims-vgpu-core/src/display/guest_display/present.rs
+@@ -387,7 +387,7 @@ impl<P: Platform> GuestDisplay<P> {
+                     .device
+                     .upgrade()
+                     .and_then(|d| d.mapper_service())
+-                    .and_then(|m| m.retain_surface_with_mapping_id(surface));
++                    .and_then(|m| m.retain_scanout(surface));
+                 self.present_mapped_retained(hold, l, client, task, io_surface, gamma)
+             })
+         })?;
+@@ -403,10 +403,10 @@ impl<P: Platform> GuestDisplay<P> {
+         l: &mut GuestDisplayLocked<P>,
+         client: Option<&Arc<DisplayCore<P>>>,
+         task: KernelTaskRef<P>,
+-        io_surface: Option<P::Surface>,
++        io_surface: Option<(P::Surface, Arc<std::sync::OnceLock<P::Texture>>)>,
+         gamma: GammaTableArgs,
+     ) -> RaiseResult<()> {
+-        let Some(io) = io_surface else {
++        let Some((io, cache)) = io_surface else {
+             crate::raise!(RaiseKind::MappingId, "no surface under the mapping id");
+         };
+         let mut texture: Option<P::Texture> = None;
+@@ -446,9 +446,18 @@ impl<P: Platform> GuestDisplay<P> {
+             // Metal's own validation aborts inside this call for a surface it refuses
+             // (testing.md 7.4; the metal crate makes the same call).
+             texture = match self.device.upgrade() {
+-                Some(d) => d
+-                    .mtl_device_ref()
+-                    .new_texture_on_surface(&descriptor, Some(&io), 0)?,
++                Some(d) => {
++                    if let Some(view) = cache.get() {
++                        Some(view.clone_ref())
++                    } else {
++                        let view = d.mtl_device_ref()
++                            .new_texture_on_surface(&descriptor, Some(&io), 0)?;
++                        if let Some(ref t) = view {
++                            let _ = cache.set(t.clone_ref());
++                        }
++                        view
++                    }
++                }
+                 None => None,
+             };
+             crate::fatal_unless!(texture.is_some(), DeathKind::MappedTextureRefused);
+diff --git a/crates/reims-vgpu-core/src/display/guest_display/tests.rs b/crates/reims-vgpu-core/src/display/guest_display/tests.rs
+index e602e80..6aefdef 100644
+--- a/crates/reims-vgpu-core/src/display/guest_display/tests.rs
++++ b/crates/reims-vgpu-core/src/display/guest_display/tests.rs
+@@ -166,7 +166,10 @@ fn present_mapped_with_surface(
+ ) -> RaiseResult<()> {
+     crate::rt::pool::around(&*guest_display.platform, || {
+         crate::rt::Held::raising(|_| {
+-            guest_display.present_mapped_retained(hold, l, client, task, io_surface, gamma)
++            guest_display.present_mapped_retained(
++                hold, l, client, task,
++                io_surface.map(|io| (io, std::sync::Arc::default())), gamma,
++            )
+         })
+     })?;
+     guest_display.presented_mapped_surface(l, surface);
+diff --git a/crates/reims-vgpu-core/src/iosurface/descriptor.rs b/crates/reims-vgpu-core/src/iosurface/descriptor.rs
+index 122b9d1..1f38ea6 100644
+--- a/crates/reims-vgpu-core/src/iosurface/descriptor.rs
++++ b/crates/reims-vgpu-core/src/iosurface/descriptor.rs
+@@ -447,7 +447,7 @@ pub(super) fn plane_specs(
+ /// lists each of its pages as a client address range; a host-only one lists none. The
+ /// surface-level compression type goes under the plane key, as the device has always sent it.
+ pub(super) fn surface_spec<P: Platform>(
+-    p: &P,
++    _platform: &P,
+     descriptor: &IoSurfaceDeviceDescriptor2,
+     slot: &mut SurfaceSlot<P>,
+ ) -> Option<SurfaceSpec> {
+@@ -498,7 +498,7 @@ pub(super) fn surface_spec<P: Platform>(
+         log::debug!("the surface is host-only");
+         return Some(spec);
+     }
+-    let page = p.vm().page_size();
++    let page = crate::guest::records::APV_PAGE_SIZE;
+     spec.client_address_ranges = Some(
+         slot.pages
+             .iter()
+diff --git a/crates/reims-vgpu-core/src/iosurface/device.rs b/crates/reims-vgpu-core/src/iosurface/device.rs
+index 889fc3d..142db96 100644
+--- a/crates/reims-vgpu-core/src/iosurface/device.rs
++++ b/crates/reims-vgpu-core/src/iosurface/device.rs
+@@ -273,7 +273,9 @@ impl<P: Platform> IoSurfaceHostDevice<P> {
+         platform: &Arc<P>,
+         descriptor: &IoSurfaceHostDeviceDescriptor,
+     ) -> Result<HostDeviceHandle<P>, IoSurfaceRefusal> {
+-        let page = platform.vm().page_size();
++        // Descriptor pages and page numbers use the guest ABI. Linux may
++        // back each 16 KiB guest page with four 4 KiB host pages.
++        let page = crate::guest::records::APV_PAGE_SIZE;
+         let table_len = page / const { NonZeroU64::new(TABLE_ENTRY_SIZE).unwrap() };
+         let descriptors_per_page = page / Form::First.size();
+         let mmio_length = descriptor.mmio_length;
+@@ -378,12 +380,32 @@ impl<P: Platform> HostDeviceCore<P> {
+ 
+     /// The VM page size.
+     pub(super) fn page_size(&self) -> u64 {
+-        self.platform.vm().page_size()
++        crate::guest::records::APV_PAGE_SIZE
+     }
+ 
+     /// The VM page shift.
+     pub(super) fn page_shift(&self) -> u32 {
+-        self.platform.vm().page_shift()
++        crate::guest::records::APV_PAGE_SHIFT
++    }
++
++    /// The scanout texture is a live view of the mapped pages. The slot
++    /// owns the cache only until the first unmap attempt. A remap always
++    /// gets a new cache, even if it reuses the same ID and addresses.
++    pub(crate) fn retain_scanout(
++        &self,
++        mapping_id: u64,
++    ) -> Option<(P::Surface, Arc<std::sync::OnceLock<P::Texture>>)> {
++        if mapping_id == 0 || mapping_id >= MAPPING_ID_COUNT {
++            return None;
++        }
++        let this = self.block_self()?;
++        self.hw_queue.sync(move || {
++            let mut st = this.state.lock();
++            let slot = st.slots.get_mut(mapping_id.to_usize())?;
++            let surface = slot.surface.as_ref()?.clone_ref();
++            let cache = slot.scanout.get_or_insert_with(Arc::default);
++            Some((surface, Arc::clone(cache)))
++        })
+     }
+ 
+     /// Another reference to the IOSurface mapped at `mapping_id`, made on the device's queue;
+@@ -725,6 +747,26 @@ mod tests {
+         assert_eq!(r.unmap(1), IoReturn::Busy);
+     }
+ 
++    #[test]
++    fn scanout_cache_is_bound_to_a_mapping() {
++        let r = rig();
++        assert!(r.dev.retain_scanout(1).is_none());
++        r.mapped_v2(1, 1);
++        let (s, first) = r.dev.retain_scanout(1).unwrap();
++        let (again, second) = r.dev.retain_scanout(1).unwrap();
++        assert!(Arc::ptr_eq(&first, &second));
++        assert_eq!(r.unmap(1), IoReturn::Busy);
++        drop((s, again));
++        let (s, after_busy) = r.dev.retain_scanout(1).unwrap();
++        assert!(!Arc::ptr_eq(&first, &after_busy));
++        drop(s);
++        assert_eq!(r.unmap(1), IoReturn::Success);
++        assert!(r.dev.retain_scanout(1).is_none());
++        r.mapped_v2(1, 1);
++        let (_, remapped) = r.dev.retain_scanout(1).unwrap();
++        assert!(!Arc::ptr_eq(&after_busy, &remapped));
++    }
++
+     /// A surface retained with its pages comes with the host address of each guest page it was
+     /// made over, in order, as its slot holds them; a host-only one with none
+     #[test]
+diff --git a/crates/reims-vgpu-core/src/iosurface/table.rs b/crates/reims-vgpu-core/src/iosurface/table.rs
+index 49c9aa5..66a676a 100644
+--- a/crates/reims-vgpu-core/src/iosurface/table.rs
++++ b/crates/reims-vgpu-core/src/iosurface/table.rs
+@@ -47,6 +47,8 @@ pub(super) struct SurfaceSlot<P: Platform> {
+     pub(super) base_offset: u64,
+     /// The IOSurface: the device's one reference.
+     pub(super) surface: Option<P::Surface>,
++    // A view of this exact mapping, invalidated before checking for active users.
++    pub(super) scanout: Option<std::sync::Arc<std::sync::OnceLock<P::Texture>>>,
+     /// Made read-only for its clients.
+     pub(super) read_only: bool,
+     /// Allocated by the host, with no guest pages.
+@@ -61,6 +63,7 @@ impl<P: Platform> SurfaceSlot<P> {
+             page_count: 0,
+             base_offset: 0,
+             surface: None,
++            scanout: None,
+             read_only: false,
+             host_only: false,
+         }
+@@ -278,6 +281,9 @@ impl<P: Platform> HostDeviceCore<P> {
+             return IoReturn::BadArgument;
+         }
+         let index = mapping_id.to_usize();
++        if let Some(slot) = st.slots.get_mut(index) {
++            slot.scanout = None;
++        }
+         let Some(retain_count) = st
+             .slots
+             .get(index)
+@@ -370,6 +376,7 @@ impl<P: Platform> HostDeviceCore<P> {
+         let mut count: u32 = 0;
+         let mut host_only = st.host_only_bytes;
+         for (i, slot) in st.slots.iter_mut().enumerate() {
++            slot.scanout = None;
+             let Some(surface) = slot.surface.take() else {
+                 continue;
+             };
+diff --git a/crates/reims-vgpu-core/src/testkit/death.rs b/crates/reims-vgpu-core/src/testkit/death.rs
+index 1f70f17..55980b3 100644
+--- a/crates/reims-vgpu-core/src/testkit/death.rs
++++ b/crates/reims-vgpu-core/src/testkit/death.rs
+@@ -2529,7 +2529,7 @@ mod tests {
+         a_death_line_beside_a_std_abort_is_not_paired,
+         |_| {
+             printed_not_marked("a", "site_a", 0);
+-            named("b", a_panic_in_a_trampoline);
++            named("b", || a_panic_in_a_trampoline());
+             park_forever()
+         },
+         |r| check_a_beside_another_abort(r, "panic. aborting.")
+diff --git a/crates/reims-vgpu-vulkan/src/api.rs b/crates/reims-vgpu-vulkan/src/api.rs
+index afd740b..3bf9e81 100644
+--- a/crates/reims-vgpu-vulkan/src/api.rs
++++ b/crates/reims-vgpu-vulkan/src/api.rs
+@@ -5,7 +5,182 @@ use metal2vulkan_runtime as rt;
+ use reims_vgpu_core::num::ToU64;
+ 
+ use crate::answer::{get, plain};
+-use crate::gpu::resource::VulkanTexture;
++use crate::gpu::device::VulkanDevice;
++use crate::gpu::resource::{VulkanBuffer, VulkanTexture};
++
++#[cfg(unix)]
++struct ExportedAllocation {
++    device: VulkanDevice,
++    buffer: ash::vk::Buffer,
++    memory: ash::vk::DeviceMemory,
++    mapped: bool,
++}
++
++#[cfg(unix)]
++impl Drop for ExportedAllocation {
++    fn drop(&mut self) {
++        use ash::vk;
++        // SAFETY: `FrameTarget` drops its texture and `rt::Buffer` before this guard, and
++        // `self.device` keeps the runtime's `VkDevice` alive past teardown.
++        unsafe {
++            let raw = self.device.raw.raw();
++            if self.mapped {
++                raw.device.unmap_memory(self.memory);
++            }
++            if self.buffer != vk::Buffer::null() {
++                raw.device.destroy_buffer(self.buffer, None);
++            }
++            if self.memory != vk::DeviceMemory::null() {
++                raw.device.free_memory(self.memory, None);
++            }
++        }
++    }
++}
++
++/// Allocates a host-coherent, mapped `VkBuffer` of `length` bytes on `device`'s own `VkDevice`,
++/// exports a Linux `DMA_BUF_EXT` file descriptor for zero-copy consumer import, and wraps it as a
++/// shared `VulkanBuffer`.
++#[cfg(unix)]
++pub fn exported_scanout_buffer(
++    device: &VulkanDevice,
++    length: u64,
++) -> Option<(
++    VulkanBuffer,
++    std::os::fd::OwnedFd,
++    Box<dyn std::any::Any + Send + Sync>,
++)> {
++    use std::ffi::c_void;
++    use std::os::fd::{FromRawFd, OwnedFd};
++    use std::ptr::NonNull;
++
++    use ash::{khr, vk};
++    use reims_vgpu_core::platform::Handle as _;
++
++    if length == 0 || length % 16 != 0 {
++        return None;
++    }
++    let len_usize = usize::try_from(length).ok()?;
++    let rt_dev = &device.raw;
++    rt_dev.device_proc_addr(c"vkGetMemoryFdKHR")?;
++    let fd_fns = khr::external_memory_fd::DeviceFn::load(|name| {
++        rt_dev
++            .device_proc_addr(name)
++            .map_or(std::ptr::null(), |f| f as *const c_void)
++    });
++    // SAFETY: `device` keeps `rt_dev` and its Vulkan handles alive throughout this call
++    // and inside `ExportedAllocation`.
++    unsafe {
++        let raw = rt_dev.raw();
++        let usage: vk::BufferUsageFlags = rt_dev.vk_buffer_usage().into();
++        let handle_type = vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT;
++
++        let ext_query = vk::PhysicalDeviceExternalBufferInfo::default()
++            .usage(usage)
++            .handle_type(handle_type);
++        let mut ext_props = vk::ExternalBufferProperties::default();
++        raw.instance.get_physical_device_external_buffer_properties(
++            raw.physical_device,
++            &ext_query,
++            &mut ext_props,
++        );
++        let ext_features = ext_props
++            .external_memory_properties
++            .external_memory_features;
++        if !ext_features.contains(vk::ExternalMemoryFeatureFlags::EXPORTABLE) {
++            return None;
++        }
++
++        let make_plain_info = || {
++            let info = vk::BufferCreateInfo::default().size(length).usage(usage);
++            if raw.queue_families.len() > 1 {
++                info.sharing_mode(vk::SharingMode::CONCURRENT)
++                    .queue_family_indices(raw.queue_families)
++            } else {
++                info
++            }
++        };
++        let mut ext_buf = vk::ExternalMemoryBufferCreateInfo::default().handle_types(handle_type);
++        let create_info = make_plain_info().push_next(&mut ext_buf);
++        let vk_buffer = raw.device.create_buffer(&create_info, None).ok()?;
++        let mut guard = ExportedAllocation {
++            device: device.clone_ref(),
++            buffer: vk_buffer,
++            memory: vk::DeviceMemory::null(),
++            mapped: false,
++        };
++
++        let req = raw.device.get_buffer_memory_requirements(vk_buffer);
++        let mem_props = raw
++            .instance
++            .get_physical_device_memory_properties(raw.physical_device);
++        let coherent =
++            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
++        let cached = coherent | vk::MemoryPropertyFlags::HOST_CACHED;
++        let pick = |want: vk::MemoryPropertyFlags| {
++            (0..mem_props.memory_type_count).find(|&i| {
++                req.memory_type_bits & (1 << i) != 0
++                    && usize::try_from(i)
++                        .ok()
++                        .and_then(|idx| mem_props.memory_types.get(idx))
++                        .is_some_and(|mt| mt.property_flags.contains(want))
++            })
++        };
++        let type_index = pick(cached).or_else(|| pick(coherent))?;
++
++        let mut export_info = vk::ExportMemoryAllocateInfo::default().handle_types(handle_type);
++        let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().buffer(vk_buffer);
++        let mut addr_flags =
++            vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
++        let mut alloc = vk::MemoryAllocateInfo::default()
++            .allocation_size(req.size)
++            .memory_type_index(type_index)
++            .push_next(&mut export_info);
++        if ext_features.contains(vk::ExternalMemoryFeatureFlags::DEDICATED_ONLY) {
++            alloc = alloc.push_next(&mut dedicated);
++        }
++        if usage.contains(vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS) {
++            alloc = alloc.push_next(&mut addr_flags);
++        }
++        guard.memory = raw.device.allocate_memory(&alloc, None).ok()?;
++        raw.device
++            .bind_buffer_memory(vk_buffer, guard.memory, 0)
++            .ok()?;
++        let ptr = raw
++            .device
++            .map_memory(guard.memory, 0, req.size, vk::MemoryMapFlags::empty())
++            .ok()?;
++        guard.mapped = true;
++        let contents = NonNull::new(ptr.cast::<u8>())?;
++        std::ptr::write_bytes(contents.as_ptr(), 0, len_usize);
++
++        let get_fd = vk::MemoryGetFdInfoKHR::default()
++            .memory(guard.memory)
++            .handle_type(handle_type);
++        let mut raw_fd = -1;
++        (fd_fns.get_memory_fd_khr)(raw.device.handle(), &get_fd, &mut raw_fd)
++            .result()
++            .ok()?;
++        if raw_fd < 0 {
++            return None;
++        }
++        let dmabuf = OwnedFd::from_raw_fd(raw_fd);
++
++        let plain_info = make_plain_info();
++        let vk_mem = rt::VkBufferMemory::new(guard.memory, 0, type_index, Some(contents));
++        let rt_buf = plain(|| {
++            rt_dev.new_buffer_with_vk_buffer(
++                vk_buffer,
++                &plain_info,
++                vk_mem,
++                length,
++                rt::ResourceOptions::shared(),
++            )
++        })
++        .ok()?;
++        let buffer = device.buffer(rt_buf, None);
++        Some((buffer, dmabuf, Box::new(guard)))
++    }
++}
+ 
+ /// Copies the whole of `texture`'s first level and slice into `dst`: `height` rows of `width * 4`
+ /// bytes, each `bytes_per_row` after the last, the bytes between rows left as they are
+diff --git a/crates/reims-vgpu-vulkan/src/os/linux/threads.rs b/crates/reims-vgpu-vulkan/src/os/linux/threads.rs
+index 748a77e..8f5c0ee 100644
+--- a/crates/reims-vgpu-vulkan/src/os/linux/threads.rs
++++ b/crates/reims-vgpu-vulkan/src/os/linux/threads.rs
+@@ -71,6 +71,9 @@ impl Threads for LinuxThreads {
+     /// drops the hints it inherited ([`super::hints::drop_inherited_hints`]).
+     fn spawn(&self, name: &'static str, stack_size: usize, body: Box<dyn FnOnce() + Send>) {
+         let fifo = !self.without_hints;
++        // Linux Vulkan FIFO threads also compile shaders. An unoptimized
++        // ARM64 translation can exhaust the 576 KiB Metal worker stack.
++        let stack_size = if fifo { stack_size.max(8 << 20) } else { stack_size };
+         spawn_thread(
+             name,
+             stack_size,
+@@ -158,7 +161,7 @@ mod tests {
+         );
+         let (name, size) = rx.recv_timeout(WAIT).unwrap();
+         assert_eq!(name, "reims-vgpu.fifo");
+-        assert!(size >= 512 * 1024, "{size}");
++        assert!(size >= 8 << 20, "{size}");
+         assert_eq!(kept_name("reims-vgpu.display-present"), "reims-vgpu.disp");
+         assert_eq!(kept_name("reims-vgpu.é1234"), "reims-vgpu.é12");
+         assert_eq!(kept_name("reims-vgpu.ééé"), "reims-vgpu.éé");
+diff --git a/crates/reims-vgpu/src/device.rs b/crates/reims-vgpu/src/device.rs
+index 004c0cb..6cac99c 100644
+--- a/crates/reims-vgpu/src/device.rs
++++ b/crates/reims-vgpu/src/device.rs
+@@ -514,6 +514,43 @@ impl<P: Platform> Device<P> {
+             width,
+             height,
+             format,
++            false,
++        )
++    }
++
++    /// Make a BGRA8 scanout target whose pixels remain mapped to the host.
++    pub fn new_mapped_frame_target(
++        &self,
++        width: u32,
++        height: u32,
++        format: PixelFormat,
++    ) -> Result<FrameTarget<P>, Error> {
++        FrameTarget::new(
++            self.platform(),
++            self.handle.mtl_device_ref(),
++            width,
++            height,
++            format,
++            true,
++        )
++    }
++}
++
++#[cfg(unix)]
++impl<P: ApiPlatform> Device<P> {
++    /// Make a BGRA8 scanout target backed by a zero-copy `DMA_BUF_EXT` buffer on this device.
++    pub fn new_exported_frame_target(
++        &self,
++        width: u32,
++        height: u32,
++        format: PixelFormat,
++    ) -> Result<FrameTarget<P>, Error> {
++        FrameTarget::new_exported(
++            self.platform(),
++            self.handle.mtl_device_ref(),
++            width,
++            height,
++            format,
+         )
+     }
+ }
+diff --git a/crates/reims-vgpu/src/frame.rs b/crates/reims-vgpu/src/frame.rs
+index 55801c1..1b4b580 100644
+--- a/crates/reims-vgpu/src/frame.rs
++++ b/crates/reims-vgpu/src/frame.rs
+@@ -16,6 +16,7 @@ use reims_vgpu_core::platform::command::CommandBuffer as _;
+ use reims_vgpu_core::platform::descriptor::TextureDescriptor as _;
+ use reims_vgpu_core::platform::device::GpuDevice as _;
+ use reims_vgpu_core::platform::types::CommandBufferStatus;
++use reims_vgpu_core::platform::resource::Buffer as _;
+ use reims_vgpu_core::platform::{Handle as _, Platform};
+ use reims_vgpu_core::raise::{OnFault, RaiseResult};
+ 
+@@ -90,6 +91,10 @@ pub struct Region {
+ /// What a frame target holds.
+ struct Target<P: Platform> {
+     texture: P::Texture,
++    pixels: Option<P::Buffer>,
++    #[cfg(unix)]
++    dmabuf: Option<std::os::fd::OwnedFd>,
++    _exported: Option<Box<dyn std::any::Any + Send + Sync>>,
+     width: u32,
+     height: u32,
+     format: PixelFormat,
+@@ -121,6 +126,7 @@ impl<P: Platform> FrameTarget<P> {
+         width: u32,
+         height: u32,
+         format: PixelFormat,
++        mapped: bool,
+     ) -> Result<FrameTarget<P>, Error> {
+         entry::run(|_| {
+             let size = 1..=MAX_FRAME_TARGET_SIZE;
+@@ -137,11 +143,35 @@ impl<P: Platform> FrameTarget<P> {
+             ));
+             td.set_usage(TARGET_USAGE);
+             td.set_resource_options(TARGET_RESOURCE_OPTIONS);
+-            let texture = no_catch(device.new_texture(OnFault::Die, &td));
++            // Give pixman a GPU-coherent, tightly packed array of BGRA8 pixels.
++            // The host only reads it after the frame's command buffer completes.
++            let row = u64::from(width) * 4;
++            let pixels = if mapped {
++                if format != PixelFormat::Bgra8Unorm || row % 256 != 0 {
++                    return Err(Error::InvalidArgument);
++                }
++                let buffer = no_catch(device.new_buffer_of_length(
++                    OnFault::Die, row * u64::from(height), TARGET_RESOURCE_OPTIONS,
++                )).ok_or(Error::Metal)?;
++                if buffer.contents().is_null() {
++                    return Err(Error::Metal);
++                }
++                Some(buffer)
++            } else {
++                None
++            };
++            let texture = match &pixels {
++                Some(buffer) => no_catch(buffer.new_texture(OnFault::Die, &td, 0, row)),
++                None => no_catch(device.new_texture(OnFault::Die, &td)),
++            };
+             drop(td);
+             let texture = texture.ok_or(Error::Metal)?;
+             let target = Target {
+                 texture,
++                pixels,
++                #[cfg(unix)]
++                dmabuf: None,
++                _exported: None,
+                 width,
+                 height,
+                 format,
+@@ -161,6 +191,19 @@ impl<P: Platform> FrameTarget<P> {
+         }
+     }
+ 
++    /// Borrow the linear BGRA pixels until the target is released.
++    /// Read only after waiting for the frame and before encoding another.
++    pub fn mapped_pixels(&self) -> *mut u8 {
++        self.inner.pixels.as_ref().map_or(std::ptr::null_mut(), |b| b.contents().as_ptr())
++    }
++
++    /// Borrow the exported Linux `DMA_BUF_EXT` descriptor backing this target, if exported.
++    #[cfg(unix)]
++    pub fn dmabuf(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
++        use std::os::fd::AsFd as _;
++        self.inner.dmabuf.as_ref().map(|fd| fd.as_fd())
++    }
++
+     /// Pixels wide.
+     pub fn width(&self) -> u32 {
+         self.inner.width
+@@ -188,6 +231,58 @@ impl<P: Platform> FrameTarget<P> {
+ }
+ 
+ impl<P: ApiPlatform> FrameTarget<P> {
++    /// A zero-copy `DMA_BUF_EXT` BGRA8 target allocated directly on `device`.
++    #[cfg(unix)]
++    pub(crate) fn new_exported(
++        platform: &Arc<P>,
++        device: &P::Device,
++        width: u32,
++        height: u32,
++        format: PixelFormat,
++    ) -> Result<FrameTarget<P>, Error> {
++        entry::run(|_| {
++            let size = 1..=MAX_FRAME_TARGET_SIZE;
++            if !size.contains(&width) || !size.contains(&height) {
++                return Err(Error::InvalidArgument);
++            }
++            let row = u64::from(width) * 4;
++            if format != PixelFormat::Bgra8Unorm || row % 256 != 0 {
++                return Err(Error::InvalidArgument);
++            }
++            let td = no_catch(platform.texture_2d_descriptor(
++                OnFault::Die,
++                u64::from(format.metal()),
++                u64::from(width),
++                u64::from(height),
++                false,
++            ));
++            td.set_usage(TARGET_USAGE);
++            td.set_resource_options(TARGET_RESOURCE_OPTIONS);
++            let (buffer, dmabuf, exported) = platform
++                .exported_scanout_buffer(device, row * u64::from(height))
++                .ok_or(Error::Metal)?;
++            if buffer.contents().is_null() {
++                return Err(Error::Metal);
++            }
++            let texture = no_catch(buffer.new_texture(OnFault::Die, &td, 0, row));
++            drop(td);
++            let texture = texture.ok_or(Error::Metal)?;
++            let target = Target {
++                texture,
++                pixels: Some(buffer),
++                dmabuf: Some(dmabuf),
++                _exported: Some(exported),
++                width,
++                height,
++                format,
++                platform: platform.clone(),
++            };
++            Ok(FrameTarget {
++                inner: Ours::new(Arc::new(target)),
++            })
++        })
++    }
++
+     /// Copies the whole target into `dst`: `height` rows of `width * 4` bytes, each
+     /// `bytes_per_row` after the last, in the target's format. It reads what the GPU has
+     /// written so far: wait for the frames that draw into it first. [`Error::InvalidArgument`]
+diff --git a/crates/reims-vgpu/src/platform.rs b/crates/reims-vgpu/src/platform.rs
+index 77cd3d3..980ef6a 100644
+--- a/crates/reims-vgpu/src/platform.rs
++++ b/crates/reims-vgpu/src/platform.rs
+@@ -55,6 +55,22 @@ pub trait ApiPlatform: Platform {
+     /// `bytes_per_row` after the last. The caller has checked that `dst` holds them.
+     fn read_pixels(&self, texture: &Self::Texture, dst: &mut [u8], bytes_per_row: usize);
+ 
++    /// Allocates an exported host-coherent scanout buffer of `length` bytes on `device`,
++    /// returning `(buffer, dmabuf_fd, keep_alive)` when supported by the platform.
++    #[cfg(unix)]
++    fn exported_scanout_buffer(
++        &self,
++        device: &Self::Device,
++        length: u64,
++    ) -> Option<(
++        Self::Buffer,
++        std::os::fd::OwnedFd,
++        Box<dyn Any + Send + Sync>,
++    )> {
++        let _ = (device, length);
++        None
++    }
++
+     /// What the platform holds of the guest's RAM while a device made over `map` lives: the
+     /// device takes it as it is created and drops it after core's teardown. `dirty` is the
+     /// device's dirty log, for a device with a dirty source: where the platform keeps copies of
+diff --git a/crates/reims-vgpu/src/platform/vulkan.rs b/crates/reims-vgpu/src/platform/vulkan.rs
+index 5c5d0f5..ae2eff8 100644
+--- a/crates/reims-vgpu/src/platform/vulkan.rs
++++ b/crates/reims-vgpu/src/platform/vulkan.rs
+@@ -55,6 +55,19 @@ impl ApiPlatform for VulkanPlatform {
+         reims_vgpu_vulkan::api::read_pixels(texture, dst, bytes_per_row);
+     }
+ 
++    #[cfg(unix)]
++    fn exported_scanout_buffer(
++        &self,
++        device: &<Self as Platform>::Device,
++        length: u64,
++    ) -> Option<(
++        <Self as Platform>::Buffer,
++        std::os::fd::OwnedFd,
++        Box<dyn Any + Send + Sync>,
++    )> {
++        reims_vgpu_vulkan::api::exported_scanout_buffer(device, length)
++    }
++
+     /// The files behind the map's ranges, registered while the device lives
+     /// (`reims_vgpu_vulkan::os::lease_guest_memory`): on Linux the platform makes its views of the
+     /// guest's pages of them. A range without a file is not registered, and a view of its pages

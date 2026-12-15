@@ -4,8 +4,9 @@ Run `./build.sh` to build the supervisor and its network process. The supervisor
 `VVV_NET_BIN`, then `target/release/vvv-net`, `target/debug/vvv-net`, and finally
 `vvv-net` on PATH. Networking is enabled by default. If the binary is missing,
 startup fails with instructions for building it or explicitly booting offline.
-The supervisor creates a private per-session `net.sock` for crosvm and captures
-output in `logs/net.log`.
+The supervisor creates a private per-session `net.sock` and captures
+output in `logs/net.log`. Both Linux (`crosvm`) and VMApple (`crosvm-vmapple`)
+guests attach over `vhost-user-net`.
 
 ## Using the backend
 
@@ -171,6 +172,14 @@ The guest-to-backend frame channel can hold 256 frames of up to 65,589 bytes eac
 Oversized TCP packets waiting in flow mailboxes share a separate 8 MiB budget.
 The reverse channel holds up to 256 frames. Each offloaded TCP connection can
 produce up to eight 16 KiB IP packets per output batch.
+
+For a VMApple session the supervisor starts `vvv-net --socket net.sock`
+before the VM and `crosvm-vmapple` attaches crosvm's `VhostUserFrontend`
+(`DeviceType::Net`) to `net.sock`, sharing the same `vhost-user-net` backend as
+Linux sessions. On guest reboot, the supervisor spawns a fresh `vvv-net`
+listener alongside the respawned `crosvm-vmapple` process. When `--no-net` is
+selected, `crosvm-vmapple` exposes an offline link-down virtio NIC so macOS
+`WindowServer` starts normally without network reachability.
 
 The portable executable accepts ordinary MTU-sized frames. Use
 `--socket LOCAL --peer REMOTE --id 17` for a connected Unix datagram adapter. Bind

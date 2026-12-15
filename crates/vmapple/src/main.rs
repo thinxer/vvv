@@ -1,0 +1,737 @@
+//! `crosvm-vmapple`: Apple VirtualMac2,1 / Ambrosia frontend built on crosvm's `Bus`, `PciRoot`,
+//! `VirtioPciDevice`, `VhostUserFrontend`, and `virtio::input` stack, plus Apple PVG graphics.
+mod apple_aes;
+mod apple_blk;
+mod bdif;
+mod irqchip;
+mod kvm;
+mod pci_bus;
+mod pvg_proxy;
+mod rtc;
+mod swift_clock;
+mod uart;
+mod usb_kbd;
+
+use anyhow::{Context, Result, bail, ensure};
+use base::Tube;
+use bdif::Drive;
+use clap::Parser;
+use devices::{Bus, BusAccessInfo, BusDevice, BusType, IrqChip, Suspendable, virtio::DeviceType};
+use hypervisor::kvm::{KvmVcpu, KvmVm};
+use hypervisor::{IoOperation, IoParams, Vcpu, VcpuAArch64, VcpuExit, VcpuRegAArch64, Vm};
+use irqchip::{GICV2M_BASE, GICV2M_SIZE, GicV2mFrame, GicV2mIrqChip, spawn_control_server};
+use kvm::{BUNDLE, CONFIG, FIRMWARE, RAM};
+use pci_bus::{PciTopologyBuilder, create_system_allocator};
+use std::{
+    fs::File,
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex as StdMutex, mpsc},
+};
+use sync::Mutex as CrosvmMutex;
+use vm_control::{DeviceId, PlatformDeviceId};
+use vm_memory::{GuestAddress, GuestMemory};
+use vvv_pvg_proto::{PVG_MMIO_BASE, PVG_MMIO_SIZE};
+
+#[derive(Parser)]
+#[command(
+    version,
+    about = "Boot Ambrosia on ARM64 KVM with crosvm virtio devices and Apple PVG"
+)]
+struct Args {
+    /// Prepared VMApple guest directory (created by `tools/vmapple/prepare`).
+    #[arg(long, conflicts_with_all = ["firmware", "bundle", "disk", "aux", "ecid"])]
+    guest_dir: Option<PathBuf>,
+    /// Ambrosia flat binary (disposable read-only mode)
+    #[arg(long, required_unless_present = "guest_dir")]
+    firmware: Option<PathBuf>,
+    /// Ambrosia configuration bundle at RAM + 512 MiB
+    #[arg(long)]
+    bundle: Option<PathBuf>,
+    /// Raw macOS disk (disposable read-only mode)
+    #[arg(long, required_unless_present = "guest_dir")]
+    disk: Option<PathBuf>,
+    /// Raw or Virtualization.framework auxiliary storage (disposable read-only mode)
+    #[arg(long, required_unless_present = "guest_dir")]
+    aux: Option<PathBuf>,
+    /// Decimal chip ID matching the installed system (disposable read-only mode)
+    #[arg(long, required_unless_present = "guest_dir")]
+    ecid: Option<u64>,
+    /// Unix socket bound by standalone `vvv-pvg` daemon (`pvg.sock`)
+    #[arg(long)]
+    pvg_socket: Option<PathBuf>,
+    /// Private boot directory for `display.sock` and `frames.log`
+    #[arg(long, default_value = ".")]
+    pvg: PathBuf,
+    #[arg(long)]
+    shm: bool,
+    /// Advertised 4K display refresh rate in Hz
+    #[arg(long, default_value_t = 144, value_parser = clap::value_parser!(u16).range(1..))]
+    refresh: u16,
+    /// Optional Unix socket for sending keystrokes to the guest serial console
+    #[arg(long)]
+    serial_input: Option<PathBuf>,
+    /// Directory containing vvv-bridge virtio-input sockets
+    #[arg(long)]
+    input_dir: Option<PathBuf>,
+    /// vhost-user-net socket provided by vvv-net
+    #[arg(long)]
+    vhost_user_net: Option<PathBuf>,
+    /// vhost-user-snd socket provided by vvv-bridge
+    #[arg(long)]
+    vhost_user_snd: Option<PathBuf>,
+    /// vhost-user-console socket provided by `crosvm device console`
+    #[arg(long)]
+    vhost_user_console: Option<PathBuf>,
+    /// Inherited supervisor pipe. Signal only after disk import and VM setup.
+    #[arg(long, hide = true, value_parser = clap::value_parser!(i32).range(3..))]
+    ready_fd: Option<i32>,
+    /// Apply the tested 1 GHz Swift clock conversion to the recognized runtime
+    #[arg(long)]
+    swift_clock: bool,
+    /// Number of virtual CPUs
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=16))]
+    cpus: u32,
+    /// Guest RAM in GiB
+    #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u64).range(3..=64))]
+    memory_gib: u64,
+    /// Stop on a serial boot milestone (requires serial=3 -v)
+    #[arg(long, value_enum)]
+    until: Option<uart::Milestone>,
+}
+
+fn load(mem: &GuestMemory, path: &Path, addr: u64, max: u64) -> Result<()> {
+    let f = File::open(path).with_context(|| format!("open {}", path.display()))?;
+    let mut buf = Vec::new();
+    f.take(max + 1).read_to_end(&mut buf)?;
+    ensure!(
+        !buf.is_empty() && buf.len() as u64 <= max,
+        "{} must contain 1..={max} bytes",
+        path.display()
+    );
+    mem.write_all_at_addr(&buf, GuestAddress(addr))?;
+    Ok(())
+}
+
+fn config(cpus: u32, ecid: u64, ram: u64, seed: [u8; 4]) -> [u8; 0x5a8] {
+    let mut buf = [0u8; 0x5a8];
+    for (offset, value) in [
+        (0, 2u32),
+        (4, cpus),
+        (8, 1),
+        (12, 1),
+        (16, 32),
+        (0x2c, 1),
+        (0x30, 1),
+        (0x580, 1),
+    ] {
+        buf[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    for i in 0..cpus as usize {
+        let offset = 0x100 + 4 * i;
+        buf[offset..offset + 4].copy_from_slice(&(i as u32).to_le_bytes());
+    }
+    buf[0x18..0x20].copy_from_slice(&ecid.to_le_bytes());
+    buf[0x20..0x28].copy_from_slice(&ram.to_le_bytes());
+    buf[0x38..0x3c].copy_from_slice(&seed);
+    for (offset, text) in [
+        (0x500, "1234"),
+        (0x520, "D/A"),
+        (0x540, "VM0001"),
+        (0x584, "Apple M1 (Virtual)"),
+    ] {
+        buf[offset..offset + text.len()].copy_from_slice(text.as_bytes());
+    }
+    buf
+}
+
+struct ResolvedBoot {
+    firmware: PathBuf,
+    bundle: Option<PathBuf>,
+    ecid: u64,
+    swift_clock: bool,
+    disk: Arc<Drive>,
+    aux: Arc<Drive>,
+}
+
+fn parse_guest_manifest(dir: &Path) -> Result<(u64, bool)> {
+    let manifest_path = dir.join("guest.json");
+    let raw = std::fs::read_to_string(&manifest_path)
+        .with_context(|| format!("reading {}", manifest_path.display()))?;
+    let meta: serde_json::Value = serde_json::from_str(&raw)
+        .with_context(|| format!("parsing {}", manifest_path.display()))?;
+    let ecid = meta
+        .get("ecid")
+        .and_then(serde_json::Value::as_u64)
+        .context("guest.json missing u64 `ecid`")?;
+    let swift_clock = meta
+        .get("swift_clock")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    Ok((ecid, swift_clock))
+}
+
+fn resolve_boot(args: &Args) -> Result<ResolvedBoot> {
+    if let Some(dir) = &args.guest_dir {
+        let (ecid, manifest_clock) = parse_guest_manifest(dir)?;
+        let disk = Arc::new(Drive::root_private(&dir.join("disk"))?);
+        let aux = Arc::new(Drive::aux_private(&dir.join("aux"))?);
+        Ok(ResolvedBoot {
+            firmware: dir.join("ambrosia.bin"),
+            bundle: Some(dir.join("config.cpio")),
+            ecid,
+            swift_clock: args.swift_clock || manifest_clock,
+            disk,
+            aux,
+        })
+    } else {
+        let disk = Arc::new(Drive::root(
+            args.disk.as_deref().context("missing --disk")?,
+        )?);
+        let aux = Arc::new(Drive::aux(args.aux.as_deref().context("missing --aux")?)?);
+        Ok(ResolvedBoot {
+            firmware: args.firmware.clone().context("missing --firmware")?,
+            bundle: args.bundle.clone(),
+            ecid: args.ecid.context("missing --ecid")?,
+            swift_clock: args.swift_clock,
+            disk,
+            aux,
+        })
+    }
+}
+
+fn memory(args: &Args, boot: &ResolvedBoot) -> Result<GuestMemory> {
+    let size = args.memory_gib << 30;
+    let mem = GuestMemory::new(&[
+        (GuestAddress(FIRMWARE), 1 << 20),
+        (GuestAddress(CONFIG), 1 << 16),
+        (GuestAddress(RAM), size),
+    ])?;
+    load(&mem, &boot.firmware, FIRMWARE, 1 << 20)?;
+    if let Some(path) = &boot.bundle {
+        load(&mem, path, BUNDLE, 512 << 20)?;
+    }
+    let mut seed = [0; 4];
+    File::open("/dev/urandom")?.read_exact(&mut seed)?;
+    mem.write_all_at_addr(
+        &config(args.cpus, boot.ecid, size, seed),
+        GuestAddress(CONFIG),
+    )?;
+    Ok(mem)
+}
+
+// --- Platform MMIO BusDevice wrappers (independently lock-sharded on `devices::Bus`) ---
+
+struct UartBus<W> {
+    uart: uart::Uart<W>,
+    vm: Arc<KvmVm>,
+    until: Option<uart::Milestone>,
+    exit_tx: mpsc::Sender<Result<std::process::ExitCode>>,
+    notified_milestone: bool,
+}
+
+impl<W: Send> Suspendable for UartBus<W> {}
+
+impl<W: Write + Send> BusDevice for UartBus<W> {
+    fn debug_label(&self) -> String {
+        "pl011".into()
+    }
+
+    fn device_id(&self) -> DeviceId {
+        PlatformDeviceId::Serial.into()
+    }
+
+    fn read(&mut self, info: BusAccessInfo, data: &mut [u8]) {
+        if let Err(e) = self
+            .uart
+            .access(info.offset, IoOperation::Read(data))
+            .and_then(|()| self.uart.interrupt(&self.vm))
+        {
+            eprintln!("pl011 read error: {e:#}");
+        }
+    }
+
+    fn write(&mut self, info: BusAccessInfo, data: &[u8]) {
+        if let Err(e) = self
+            .uart
+            .access(info.offset, IoOperation::Write(data))
+            .and_then(|()| self.uart.interrupt(&self.vm))
+        {
+            eprintln!("pl011 write error: {e:#}");
+            return;
+        }
+        if !self.notified_milestone && self.until.is_some() && self.until == self.uart.milestone {
+            self.notified_milestone = true;
+            let _ = self.exit_tx.send(Ok(std::process::ExitCode::SUCCESS));
+        }
+    }
+}
+
+struct RtcBus(rtc::Rtc);
+impl Suspendable for RtcBus {}
+impl BusDevice for RtcBus {
+    fn debug_label(&self) -> String {
+        "avp-rtc".into()
+    }
+    fn device_id(&self) -> DeviceId {
+        PlatformDeviceId::Pl030.into()
+    }
+    fn read(&mut self, info: BusAccessInfo, data: &mut [u8]) {
+        if let Err(e) = self.0.access(info.offset, IoOperation::Read(data)) {
+            eprintln!("avp-rtc read error: {e:#}");
+        }
+    }
+    fn write(&mut self, info: BusAccessInfo, data: &[u8]) {
+        if let Err(e) = self.0.access(info.offset, IoOperation::Write(data)) {
+            eprintln!("avp-rtc write error: {e:#}");
+        }
+    }
+}
+
+struct BdifBus {
+    drive: Arc<Drive>,
+    mem: GuestMemory,
+}
+impl Suspendable for BdifBus {}
+impl BusDevice for BdifBus {
+    fn debug_label(&self) -> String {
+        "apple-bdif".into()
+    }
+    fn device_id(&self) -> DeviceId {
+        PlatformDeviceId::Pflash.into()
+    }
+    fn read(&mut self, info: BusAccessInfo, data: &mut [u8]) {
+        if let Err(e) = self
+            .drive
+            .access(&self.mem, info.offset, IoOperation::Read(data))
+        {
+            eprintln!("bdif read error: {e:#}");
+        }
+    }
+    fn write(&mut self, info: BusAccessInfo, data: &[u8]) {
+        if let Err(e) = self
+            .drive
+            .access(&self.mem, info.offset, IoOperation::Write(data))
+        {
+            eprintln!("bdif write error: {e:#}");
+        }
+    }
+}
+
+struct AesBus {
+    engine: apple_aes::Engine,
+    vm: Arc<KvmVm>,
+}
+impl Suspendable for AesBus {}
+impl BusDevice for AesBus {
+    fn debug_label(&self) -> String {
+        "s8000-aes".into()
+    }
+    fn device_id(&self) -> DeviceId {
+        PlatformDeviceId::DirectMmio.into()
+    }
+    fn read(&mut self, info: BusAccessInfo, data: &mut [u8]) {
+        if info.offset == 0x1_0000 {
+            data.fill(0);
+            return;
+        }
+        if let Err(e) = self
+            .engine
+            .access(&self.vm, info.offset, IoOperation::Read(data))
+        {
+            eprintln!("s8000-aes read error: {e:#}");
+        }
+    }
+    fn write(&mut self, info: BusAccessInfo, data: &[u8]) {
+        if info.offset == 0x1_0000 {
+            return;
+        }
+        if let Err(e) = self
+            .engine
+            .access(&self.vm, info.offset, IoOperation::Write(data))
+        {
+            eprintln!("s8000-aes write error: {e:#}");
+        }
+    }
+}
+
+#[derive(Default)]
+struct Pl061Gpio([u8; 9]);
+impl Suspendable for Pl061Gpio {}
+impl BusDevice for Pl061Gpio {
+    fn debug_label(&self) -> String {
+        "pl061-gpio".into()
+    }
+    fn device_id(&self) -> DeviceId {
+        PlatformDeviceId::DirectMmio.into()
+    }
+    fn read(&mut self, info: BusAccessInfo, data: &mut [u8]) {
+        data.fill(0);
+        if (0x400..=0x420).contains(&info.offset)
+            && info.offset.is_multiple_of(4)
+            && !data.is_empty()
+        {
+            data[0] = self.0[((info.offset - 0x400) / 4) as usize];
+        }
+    }
+    fn write(&mut self, info: BusAccessInfo, data: &[u8]) {
+        if (0x400..=0x420).contains(&info.offset)
+            && info.offset.is_multiple_of(4)
+            && !matches!(info.offset, 0x414..=0x41c)
+            && !data.is_empty()
+        {
+            self.0[((info.offset - 0x400) / 4) as usize] = data[0];
+        }
+    }
+}
+
+struct ConfigQueryStub;
+impl Suspendable for ConfigQueryStub {}
+impl BusDevice for ConfigQueryStub {
+    fn debug_label(&self) -> String {
+        "ambrosia-cfg-query".into()
+    }
+    fn device_id(&self) -> DeviceId {
+        PlatformDeviceId::FwCfg.into()
+    }
+}
+
+fn main() -> Result<std::process::ExitCode> {
+    let raw_args: Vec<String> = std::env::args().collect();
+    if raw_args.get(1).map(String::as_str) == Some("device")
+        && raw_args.get(2).map(String::as_str) == Some("console")
+    {
+        use argh::FromArgs;
+        let tail: Vec<&str> = raw_args[3..].iter().map(String::as_str).collect();
+        let opts = device_virtio_console::vhost_user::Options::from_args(
+            &["crosvm-vmapple", "device", "console"],
+            &tail,
+        )
+        .map_err(|early| anyhow::anyhow!("{}", early.output))?;
+        device_virtio_console::vhost_user::run_console_device(opts)?;
+        return Ok(std::process::ExitCode::SUCCESS);
+    }
+
+    let args = Args::parse();
+    let ready = args
+        .ready_fd
+        .map(|fd| {
+            use std::os::fd::FromRawFd;
+            // SAFETY: the supervisor transfers a dedicated, open pipe descriptor.
+            ensure!(
+                unsafe { libc::fcntl(fd, libc::F_GETFD) } >= 0,
+                "invalid ready fd"
+            );
+            Ok::<_, anyhow::Error>(unsafe { File::from_raw_fd(fd) })
+        })
+        .transpose()?;
+
+    let resolved = resolve_boot(&args)?;
+    let aux = resolved.aux.clone();
+    let disk = resolved.disk.clone();
+
+    let vm = Arc::new(kvm::create_vm(memory(&args, &resolved)?)?);
+    vm.enable_hypercalls(kvm::CPU_ON, 1)?;
+    vm.enable_hypercalls(kvm::CPU_ON64, 1)?;
+    let mut cpus = (0..args.cpus)
+        .map(|id| kvm::create_cpu(&vm, id as usize).map(|c| Some(Arc::new(c))))
+        .collect::<Result<Vec<_>>>()?;
+
+    let irq_chip = Arc::new(GicV2mIrqChip::new(vm.clone(), args.cpus as usize)?);
+    for (id, vcpu) in cpus.iter().enumerate() {
+        irq_chip.add_vcpu(id, vcpu.as_ref().unwrap().clone())?;
+    }
+
+    let (tx, rx) = mpsc::channel();
+    let (vm_evt_wrtube, vm_evt_rdtube) =
+        Tube::directional_pair().context("create vm event tube")?;
+
+    let mmio_bus = Arc::new(Bus::new(BusType::Mmio));
+    let io_bus = Arc::new(Bus::new(BusType::Io));
+
+    if let Some(pvg_sock) = args.pvg_socket.as_ref() {
+        let proxy = pvg_proxy::PvgBus::connect(
+            &vm,
+            pvg_sock,
+            &args.pvg,
+            args.refresh,
+            args.input_dir.is_some(),
+            args.shm,
+            tx.clone(),
+        )?;
+        mmio_bus.insert(
+            Arc::new(CrosvmMutex::new(proxy)),
+            PVG_MMIO_BASE,
+            PVG_MMIO_SIZE,
+        )?;
+        vm.get_memory()
+            .write_all_at_addr(b"PVG1", GuestAddress(CONFIG + 0x5a4))?;
+    }
+
+    let uart_dev = Arc::new(CrosvmMutex::new(UartBus {
+        uart: uart::Uart::new(io::stdout()),
+        vm: vm.clone(),
+        until: args.until,
+        exit_tx: tx.clone(),
+        notified_milestone: false,
+    }));
+    mmio_bus.insert(Arc::new(CrosvmMutex::new(ConfigQueryStub)), 0x004f_fff8, 8)?;
+    mmio_bus.insert(
+        Arc::new(CrosvmMutex::new(GicV2mFrame::new(vm.clone()))),
+        GICV2M_BASE,
+        GICV2M_SIZE,
+    )?;
+    mmio_bus.insert(uart_dev.clone(), uart::BASE, uart::SIZE)?;
+    mmio_bus.insert(
+        Arc::new(CrosvmMutex::new(Pl061Gpio::default())),
+        0x2006_0000,
+        0x1000,
+    )?;
+    mmio_bus.insert(
+        Arc::new(CrosvmMutex::new(BdifBus {
+            drive: disk.clone(),
+            mem: vm.get_memory().clone(),
+        })),
+        0x3000_0000,
+        0x1_0000,
+    )?;
+    mmio_bus.insert(
+        Arc::new(CrosvmMutex::new(BdifBus {
+            drive: aux.clone(),
+            mem: vm.get_memory().clone(),
+        })),
+        0x3001_0000,
+        0x1_0000,
+    )?;
+    mmio_bus.insert(
+        Arc::new(CrosvmMutex::new(AesBus {
+            engine: apple_aes::Engine::default(),
+            vm: vm.clone(),
+        })),
+        0x3022_0000,
+        0x1_0004,
+    )?;
+    mmio_bus.insert(
+        Arc::new(CrosvmMutex::new(RtcBus(rtc::Rtc::default()))),
+        0x3024_0000,
+        0x1000,
+    )?;
+
+    let mut sys_allocator = create_system_allocator()?;
+    let mut pci_builder = PciTopologyBuilder::new(vm.get_memory().clone(), vm_evt_wrtube);
+    // Keep BDF 00:02.0 (aux) and 00:03.0 (root) stable across reboots.
+    pci_builder.add_apple_block(aux.clone(), 2, 2)?;
+    pci_builder.add_apple_block(disk.clone(), 1, 3)?;
+
+    if let Some(net_sock) = &args.vhost_user_net {
+        pci_builder.add_vhost_user(DeviceType::Net, net_sock, Some(1024))?;
+    } else {
+        pci_builder.add_offline_net()?;
+    }
+    if let Some(snd_sock) = &args.vhost_user_snd {
+        pci_builder.add_vhost_user(DeviceType::Sound, snd_sock, Some(256))?;
+    }
+    if let Some(console_sock) = &args.vhost_user_console {
+        pci_builder.add_vhost_user(DeviceType::Console, console_sock, Some(256))?;
+    }
+    if let Some(input_dir) = &args.input_dir {
+        pci_builder.add_inputs(input_dir)?;
+    }
+
+    let (irq_tubes, memory_tubes, device_tubes) =
+        pci_builder.install(&vm, &irq_chip, &mmio_bus, &io_bus, &mut sys_allocator)?;
+
+    let _control = spawn_control_server(
+        vm.clone(),
+        irq_chip.clone(),
+        Arc::new(StdMutex::new(sys_allocator)),
+        vm_evt_rdtube,
+        irq_tubes,
+        memory_tubes,
+        device_tubes,
+        tx.clone(),
+    )?;
+
+    let boot = cpus[0].take().unwrap();
+    kvm::set_entry(&boot, FIRMWARE)?;
+    let machine = Arc::new(Machine {
+        mmio_bus,
+        cpus: StdMutex::new(cpus),
+        until: args.until,
+        tx,
+    });
+
+    if let Some(socket) = args.serial_input {
+        let listener = vvv_pvg_proto::bind_unix(&socket)?;
+        let uart_in = uart_dev;
+        let vm_in = vm.clone();
+        let err_tx = machine.tx.clone();
+        std::thread::Builder::new()
+            .name("uart-in".into())
+            .spawn(move || {
+                for mut stream in listener.incoming().flatten() {
+                    let mut data = [0u8; 16];
+                    while let Ok(n) = stream.read(&mut data) {
+                        if n == 0 {
+                            break;
+                        }
+                        if let Err(e) = uart_in.lock().uart.receive(&vm_in, &data[..n]) {
+                            let _ = err_tx.send(Err(e));
+                            return;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(2));
+                    }
+                }
+            })?;
+    }
+
+    if resolved.swift_clock {
+        swift_clock::start(vm.get_memory().clone())?;
+    }
+
+    machine.spawn(0, boot)?;
+    if let Some(mut pipe) = ready {
+        pipe.write_all(b"1").context("notifying supervisor")?;
+    }
+    let exit = rx.recv()??;
+    aux.flush()?;
+    disk.flush()?;
+    Ok(exit)
+}
+
+struct Machine {
+    mmio_bus: Arc<Bus>,
+    cpus: StdMutex<Vec<Option<Arc<KvmVcpu>>>>,
+    until: Option<uart::Milestone>,
+    tx: mpsc::Sender<Result<std::process::ExitCode>>,
+}
+
+impl Machine {
+    fn spawn(self: &Arc<Self>, id: usize, cpu: Arc<KvmVcpu>) -> Result<()> {
+        let m = self.clone();
+        std::thread::Builder::new()
+            .name(format!("vcpu{id}"))
+            .stack_size(16 << 20)
+            .spawn(move || {
+                let result =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.run(id, &cpu)))
+                        .unwrap_or_else(|_| Err(anyhow::anyhow!("vCPU panic")));
+                let _ = m.tx.send(result.with_context(|| format!("vCPU{id}")));
+            })?;
+        Ok(())
+    }
+
+    fn hypercall(self: &Arc<Self>, cpu: &KvmVcpu) -> Result<()> {
+        use VcpuRegAArch64::X;
+        let function = cpu.get_one_reg(X(0))? & 0xffff_ffff;
+        let mut code = -1i64;
+        if matches!(function, kvm::CPU_ON | kvm::CPU_ON64) {
+            let mask = if function == kvm::CPU_ON {
+                0xffff_ffff
+            } else {
+                u64::MAX
+            };
+            let target = (cpu.get_one_reg(X(1))? & mask) as usize;
+            let entry = cpu.get_one_reg(X(2))? & mask;
+            let context = cpu.get_one_reg(X(3))? & mask;
+            let mut cpus = self.cpus.lock().unwrap();
+            code = match cpus.get_mut(target) {
+                None => -2,
+                Some(None) => -4,
+                Some(slot) => {
+                    let secondary = slot.take().unwrap();
+                    kvm::start_secondary(cpu, &secondary, entry, context)?;
+                    self.spawn(target, secondary)?;
+                    eprintln!("CPU_ON vCPU{target}");
+                    0
+                }
+            };
+        }
+        cpu.set_one_reg(X(0), code as u64)?;
+        Ok(())
+    }
+
+    fn run(self: &Arc<Self>, id: usize, cpu: &KvmVcpu) -> Result<std::process::ExitCode> {
+        loop {
+            match cpu.run() {
+                Err(e) if e.errno() == libc::EINTR => continue,
+                Err(e) => return Err(e).context("KVM_RUN"),
+                Ok(VcpuExit::Mmio) => {
+                    let mut result = Ok(());
+                    cpu.handle_mmio(&mut |IoParams { address, operation }| {
+                        match operation {
+                            IoOperation::Read(data) => {
+                                if !self.mmio_bus.read(address, data) {
+                                    result = Err(anyhow::anyhow!(
+                                        "unimplemented MMIO read {address:#x}"
+                                    ));
+                                }
+                            }
+                            IoOperation::Write(data) => {
+                                if !self.mmio_bus.write(address, data) {
+                                    result = Err(anyhow::anyhow!(
+                                        "unimplemented MMIO write {address:#x}"
+                                    ));
+                                }
+                            }
+                        }
+                        Ok(())
+                    })?;
+                    result.with_context(|| {
+                        format!(
+                            "vCPU{id} PC {:#x}",
+                            cpu.get_one_reg(VcpuRegAArch64::Pc).unwrap_or_default()
+                        )
+                    })?;
+                }
+                Ok(VcpuExit::Hypercall) => self.hypercall(cpu)?,
+                // Same reset status as crosvm. The supervisor keeps streamers alive.
+                Ok(VcpuExit::SystemEventReset) => return Ok(std::process::ExitCode::from(32)),
+                Ok(VcpuExit::SystemEventShutdown | VcpuExit::Shutdown(Ok(()))) => {
+                    ensure!(
+                        self.until.is_none(),
+                        "guest shut down before the requested milestone"
+                    );
+                    return Ok(std::process::ExitCode::SUCCESS);
+                }
+                Ok(exit) => bail!("unexpected exit {exit:?}"),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn firmware_exposes_all_cpu_ids() {
+        let buf = config(16, 42, 8 << 30, [0; 4]);
+        assert_eq!(buf[4], 16);
+        for (index, entry) in buf[0x100..0x140].as_chunks::<4>().0.iter().enumerate() {
+            assert_eq!(*entry, (index as u32).to_le_bytes());
+        }
+    }
+
+    #[test]
+    fn firmware_config_is_single_cpu_without_pvg() {
+        let ecid = 0x1200_3456_7890_1234;
+        let buf = config(1, ecid, 8 << 30, [1, 2, 3, 4]);
+        assert_eq!(&buf[4..8], &1u32.to_le_bytes());
+        assert_eq!(&buf[0x18..0x20], &ecid.to_le_bytes());
+        assert_eq!(&buf[0x20..0x28], &(8u64 << 30).to_le_bytes());
+        assert_eq!(&buf[0x38..0x3c], &[1, 2, 3, 4]);
+        assert_eq!(&buf[0x540..0x547], b"VM0001\0");
+        assert_eq!(&buf[0x5a4..], &[0; 4]);
+    }
+
+    #[test]
+    fn guest_manifest_parses_ecid_and_swift_clock() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(
+            dir.path().join("guest.json"),
+            r#"{"ecid": 9876543210, "swift_clock": true}"#,
+        )?;
+        assert_eq!(parse_guest_manifest(dir.path())?, (9876543210, true));
+        Ok(())
+    }
+}

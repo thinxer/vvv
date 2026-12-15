@@ -147,6 +147,9 @@ struct UpArgs {
     /// Custom writable guest root disk path (when not using `--profile`).
     #[arg(long)]
     disk: Option<PathBuf>,
+    /// Prepared VMApple guest directory (created with `tools/vmapple/prepare`).
+    #[arg(long, conflicts_with_all = ["profile", "kernel", "disk", "initrd", "extra_disks", "cmdline"])]
+    vmapple: Option<PathBuf>,
     /// Optional custom initramfs path.
     #[arg(long)]
     initrd: Option<PathBuf>,
@@ -395,7 +398,9 @@ fn build_session_spec(session_dir: &Path, args: &UpArgs) -> Result<SessionSpec> 
     );
 
     let conf_path = session_dir.join("session.conf");
-    let mut spec = if let Some(profile) = args.profile {
+    let mut spec = if let Some(guest_dir) = &args.vmapple {
+        SessionSpec::for_vmapple(&args.session, path::absolute(guest_dir)?)
+    } else if let Some(profile) = args.profile {
         SessionSpec::for_profile(&args.session, profile)
     } else if args.kernel.is_some() || args.disk.is_some() {
         let kernel = path::absolute(
@@ -505,6 +510,7 @@ fn build_session_spec(session_dir: &Path, args: &UpArgs) -> Result<SessionSpec> 
     if let Some(cmd) = &args.cmdline {
         spec.cmdline = cmd.clone();
     }
+    spec.validate_guest()?;
     Ok(spec)
 }
 
@@ -849,6 +855,38 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vmapple_up_conflicts_with_linux_flags_and_saves_ports() -> Result<()> {
+        assert!(
+            Cli::try_parse_from(["vvv", "up", "macos", "--vmapple", "/guests/macos", "--disk", "/x.img"])
+                .is_err()
+        );
+        let cli = Cli::try_parse_from([
+            "vvv",
+            "up",
+            "macos",
+            "--vmapple",
+            "/guests/macos",
+            "--vnc-listen",
+            "127.0.0.1:6090",
+            "--media-port",
+            "6092",
+            "--rdp-listen",
+            "127.0.0.1:3399",
+            "-d",
+        ])?;
+        let Commands::Up(args) = cli.command else {
+            unreachable!()
+        };
+        let spec = build_session_spec(Path::new("macos"), &args)?;
+        assert_eq!(spec.vmapple.as_deref(), Some(Path::new("/guests/macos")));
+        assert_eq!(spec.vnc.listen.port(), 6090);
+        assert_eq!(spec.vnc.media_port, 6092);
+        assert_eq!(spec.rdp.listen.port(), 3399);
+        assert_eq!(SessionSpec::parse(&spec.serialize())?, spec);
+        Ok(())
+    }
 
     #[test]
     fn network_enablement_and_proxy_selection() -> Result<()> {
