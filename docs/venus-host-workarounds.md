@@ -2,7 +2,7 @@
 
 ## Context and Tested Stack
 
-`vvv-bridge` embeds the `vhost-user-gpu` device ([`crates/vhost-gpu`](../crates/vhost-gpu)) backed by the pure-Rust Venus renderer ([`crates/venus-renderer`](../crates/venus-renderer)), which loads host `libvulkan.so.1` directly with zero `libGL`/`libEGL`/`libgbm`/`libepoxy`/`libvirglrenderer` dependencies on the VM GPU path while keeping the guest root filesystem untouched. `VVV_VENUS_BACKEND=virgl` remains available as an optional fallback against `virglrenderer` built without `vrend`, with all NVIDIA workarounds isolated in [`crates/venus-renderer/src/nvidia_quirks.rs`](../crates/venus-renderer/src/nvidia_quirks.rs).
+`vvv-gpu` ([`crates/gpu`](../crates/gpu)) hosts the `vhost-user-gpu` device ([`crates/vhost-gpu`](../crates/vhost-gpu)) backed by the pure-Rust Venus renderer ([`crates/venus-renderer`](../crates/venus-renderer)), which loads host `libvulkan.so.1` directly with zero `libGL`/`libEGL`/`libgbm`/`libepoxy`/`libvirglrenderer` dependencies on the VM GPU path and forwards guest DMA-BUF scanouts over `scanout.sock` to pure-Rust `vvv-bridge`, keeping the guest root filesystem untouched. `VVV_VENUS_BACKEND=virgl` remains available as an optional fallback against `virglrenderer` built without `vrend`, with all NVIDIA workarounds isolated in [`crates/venus-renderer/src/nvidia_quirks.rs`](../crates/venus-renderer/src/nvidia_quirks.rs).
 
 The pipeline spans six boundaries:
 

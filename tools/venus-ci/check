@@ -36,13 +36,13 @@ checkout "$crosvm_source" https://github.com/google/crosvm.git f4ef01fabd83f3c7a
 git -C "$crosvm_source" submodule update --init --depth 1 third_party/minijail
 cargo build --locked --manifest-path "$crosvm_source/Cargo.toml" --bin crosvm \
     --no-default-features
-cargo build --locked -p vvv-bridge
+cargo build --locked -p vvv-gpu
 
 shopt -s nullglob
 lavapipe=(/usr/share/vulkan/icd.d/lvp_icd*.json)
 [[ ${#lavapipe[@]} == 1 ]] || { echo "Expected one Lavapipe ICD manifest" >&2; exit 1; }
 initrd=$cache/$mode.img
-boot=(tools/venus-ci/boot --bridge "$CARGO_TARGET_DIR/debug/vvv-bridge"
+boot=(tools/venus-ci/boot --gpu "$CARGO_TARGET_DIR/debug/vvv-gpu"
       --crosvm "$CARGO_TARGET_DIR/debug/crosvm" --kernel /vmlinuz
       --initrd "$initrd" --lavapipe "${lavapipe[0]}")
 

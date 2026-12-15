@@ -219,6 +219,7 @@ enum LogComponent {
     Session,
     Vm,
     Bridge,
+    Gpu,
     Vnc,
     Rdp,
     Net,
@@ -230,6 +231,7 @@ impl LogComponent {
             Self::Session => "session.log",
             Self::Vm => "vm.log",
             Self::Bridge => "bridge.log",
+            Self::Gpu => "gpu.log",
             Self::Vnc => "vnc.log",
             Self::Rdp => "rdp.log",
             Self::Net => "net.log",
@@ -241,7 +243,7 @@ impl LogComponent {
 struct LogsArgs {
     /// Session name.
     session: String,
-    /// Optional component (`session`, `vm`, `bridge`, `vnc`, `rdp`, or `net`).
+    /// Optional component (`session`, `vm`, `bridge`, `gpu`, `vnc`, `rdp`, or `net`).
     #[arg(value_enum)]
     component: Option<LogComponent>,
     /// Explicit component flag (alias for the positional `[COMPONENT]`).

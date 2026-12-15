@@ -6,7 +6,7 @@ On a Linux checkout with rootless Podman, run:
 tools/verify/run
 ```
 
-The initial run downloads a Rust toolchain image, libclang and the locked Cargo dependencies. Container storage, the Cargo cache and build output stay inside the checkout. The check builds `vvv`, `vvv-bridge`, `vvv-vnc`, and `vvv-rdp`, runs the hardware-independent workspace tests, checks the `vvv-vnc` embed example, verifies that `vvv-vnc` pulls zero RDP crates and `vvv-rdp` pulls zero Apple/VNC crates, and builds an external `apple-screen-sharing` consumer. GitHub Actions runs this command on pushes and pull requests. Building via `./build.sh` is pure Cargo/Rust (zero C compiler needed), while `libclang-dev` in `tools/verify/Containerfile` is only used by the `cargo test` ABI parity checks (`vvv-nvenc-driver` and `venus-renderer`).
+The initial run downloads a Rust toolchain image, libclang and the locked Cargo dependencies. Container storage, the Cargo cache and build output stay inside the checkout. The check builds `vvv`, `vvv-bridge`, `vvv-gpu`, `vvv-vnc`, and `vvv-rdp`, runs the hardware-independent workspace tests, checks the `vvv-vnc` embed example, verifies that `vvv-bridge` pulls zero Venus/vhost-gpu crates, `vvv-vnc` pulls zero RDP crates, and `vvv-rdp` pulls zero Apple/VNC crates, and builds an external `apple-screen-sharing` consumer. GitHub Actions runs this command on pushes and pull requests. Building via `./build.sh` is pure Cargo/Rust (zero C compiler needed), while `libclang-dev` in `tools/verify/Containerfile` is only used by the `cargo test` ABI parity checks (`vvv-nvenc-driver` and `venus-renderer`).
 
 `./build.sh` also works natively with only a Rust toolchain (zero C compiler and zero build-time `libclang`). It selects the existing workspace toolchain when available. The host GPU checks below require native binaries compatible with the host system libraries.
 
@@ -25,13 +25,13 @@ The smoke job runs on every PR. It boots a small initramfs in crosvm over the sa
 
 ## Host prerequisites for zero-copy DMA-BUF capture
 
-`vvv-bridge` runs the embedded `vhost-user-gpu` device ([`crates/vhost-gpu`](../crates/vhost-gpu)) and pure-Rust Venus renderer ([`crates/venus-renderer`](../crates/venus-renderer)), delivering guest DMA-BUF scanouts directly over `streamer.sock` to both `vvv-vnc` and `vvv-rdp`. On NVIDIA Linux hosts (including DGX Spark / GB10), host DMA-BUF import requires:
+`vvv-gpu` runs the standalone `vhost-user-gpu` device ([`crates/vhost-gpu`](../crates/vhost-gpu)) and pure-Rust Venus renderer ([`crates/venus-renderer`](../crates/venus-renderer)), exporting guest DMA-BUF scanouts over `scanout.sock` to pure-Rust `vvv-bridge`, which fans them out over `streamer.sock` to both `vvv-vnc` and `vvv-rdp`. On NVIDIA Linux hosts (including DGX Spark / GB10), host DMA-BUF import requires:
 
 - `nvidia-drm.modeset=1` (`/sys/module/nvidia_drm/parameters/modeset` must be `Y`).
 - Read/write access to `/dev/dri/renderD128` (`render` group) and `/dev/kvm` (`kvm` group).
 - Host Vulkan restricted to the NVIDIA ICD when multiple ICDs are installed (`VK_DRIVER_FILES=/usr/share/vulkan/icd.d/nvidia_icd.json`).
 
-Both `vvv-bridge` and the streamers require GPU DMA-BUF capture by default and fail fast instead of silently falling back to CPU copies. Pass `--shm` on `vvv up` to explicitly select CPU SHM scanout capture via `vvv-bridge`.
+Both `vvv-gpu` and the streamers require GPU DMA-BUF capture by default and fail fast instead of silently falling back to CPU copies. Pass `--shm` on `vvv up` to explicitly select CPU SHM scanout capture via `vvv-gpu` and `vvv-bridge`.
 
 ## Dedicated NVIDIA guest smoke test
 

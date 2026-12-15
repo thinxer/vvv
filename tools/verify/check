@@ -12,6 +12,10 @@ if cargo tree --offline -p vvv-rdp --prefix none | grep -Eq '^(apple-screen-shar
     echo "vvv-rdp pulled in an Apple/VNC dependency" >&2
     exit 1
 fi
+if cargo tree --offline -p vvv-bridge --prefix none | grep -Eq '^(venus-renderer|venus-backend|vhost-gpu) v'; then
+    echo "vvv-bridge pulled in a Venus or vhost-gpu dependency" >&2
+    exit 1
+fi
 # Resolve the consumer as a separate workspace using the versions tested above.
 mkdir -p .cache/verify
 consumer=$(mktemp -d .cache/verify/sdk-XXXXXX)

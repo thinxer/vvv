@@ -1,4 +1,5 @@
-//! Single-threaded poll daemon bridging crosvm vhost-user + virtio-input sockets to concurrent `vvv-vnc` and `vvv-rdp` streamers.
+//! Single-threaded poll daemon bridging `scanout.sock`, `vhost-user-snd`, `vhost-user-rtc`,
+//! and `virtio-input` sockets to concurrent `vvv-vnc` and `vvv-rdp` streamers.
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use std::{
     cell::RefCell,
@@ -16,7 +17,6 @@ use std::{
     },
     time::Instant,
 };
-use vhost_gpu::{DisplaySink, DmabufInfo, VenusBackend, VhostGpuServer};
 use vhost_rtc::VhostRtcServer;
 use vhost_snd::VhostSndServer;
 use vvv_bridge_proto::{
@@ -27,19 +27,8 @@ use vvv_bridge_proto::{
 
 use crate::audio::{AudioChannel, MAX_AUDIO_QUEUE, ThreadedAudioSink};
 use crate::core::{BridgeCore, VirtioWrite};
+use crate::scanout::ScanoutServer;
 use crate::virtio::{VirtioStream, accept_latest, build_power_button_packet, write_virtio};
-
-fn dmabuf_from_info(info: &DmabufInfo) -> Dmabuf {
-    Dmabuf {
-        width: info.width,
-        height: info.height,
-        fourcc: info.fourcc,
-        stride: info.stride,
-        offset: info.offset,
-        modifier: info.modifier,
-        opaque_size: info.opaque_size,
-    }
-}
 
 fn monotonic_ns() -> u64 {
     let mut ts = libc::timespec {
@@ -63,7 +52,7 @@ fn stall_threshold_ms() -> u64 {
 }
 
 #[derive(Clone)]
-struct SharedFd(Arc<OwnedFd>);
+pub(crate) struct SharedFd(pub(crate) Arc<OwnedFd>);
 
 impl AsFd for SharedFd {
     fn as_fd(&self) -> BorrowedFd<'_> {
@@ -72,8 +61,8 @@ impl AsFd for SharedFd {
 }
 
 
-struct BridgeState {
-    core: BridgeCore<SharedFd>,
+pub(crate) struct BridgeState {
+    pub(crate) core: BridgeCore<SharedFd>,
     mouse_stream: Option<VirtioStream>,
     mouse_rel_stream: Option<VirtioStream>,
     gamepad_stream: Option<VirtioStream>,
@@ -84,7 +73,7 @@ struct BridgeState {
 }
 
 impl BridgeState {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             core: BridgeCore::new(),
             mouse_stream: None,
@@ -210,7 +199,7 @@ impl BridgeState {
         }
     }
 
-    fn connect_streamer(&mut self, stream: UnixStream) -> io::Result<u64> {
+    pub(crate) fn connect_streamer(&mut self, stream: UnixStream) -> io::Result<u64> {
         stream.set_nonblocking(true)?;
         let conn_id = self.core.connect_streamer();
         self.streamer_streams.insert(conn_id, stream);
@@ -271,14 +260,20 @@ impl BridgeState {
         }
     }
 
-    fn flush_all_streamers(&mut self) {
+    pub(crate) fn flush_all_streamers(&mut self) {
         let ids: Vec<u64> = self.streamer_streams.keys().copied().collect();
         for conn_id in ids {
             self.flush_streamer(conn_id);
         }
     }
 
-    fn set_display_config(&mut self, width: u32, height: u32, dpi: u32, refresh_hz: u32) {
+    pub(crate) fn set_display_config(
+        &mut self,
+        width: u32,
+        height: u32,
+        dpi: u32,
+        refresh_hz: u32,
+    ) {
         self.enqueue_control_flush(|core| core.set_display_config(width, height, dpi, refresh_hz));
     }
 
@@ -347,21 +342,38 @@ impl BridgeState {
         }
     }
 
-    fn import_dmabuf(&mut self, id: u64, dmabuf: &Dmabuf, fd: BorrowedFd<'_>) -> io::Result<()> {
+    pub(crate) fn import_dmabuf(
+        &mut self,
+        id: u64,
+        dmabuf: &Dmabuf,
+        fd: BorrowedFd<'_>,
+    ) -> io::Result<()> {
         let shared = SharedFd(Arc::new(fd.try_clone_to_owned()?));
         self.enqueue_control_flush(|core| core.import_dmabuf(id, dmabuf, shared));
         Ok(())
     }
 
+    #[cfg(test)]
     fn frame_dmabuf(&mut self, display: u32, id: u64) -> io::Result<()> {
-        let writes = self.core.frame_dmabuf(display, id, monotonic_ns())?;
+        self.present_with_lease(display, id, None)
+    }
+
+    pub(crate) fn present_with_lease(
+        &mut self,
+        display: u32,
+        id: u64,
+        lease: Option<SharedFd>,
+    ) -> io::Result<()> {
+        let writes = self
+            .core
+            .present_with_lease(display, id, monotonic_ns(), lease)?;
         self.sync_closed_streams();
         self.apply_writes(writes);
         self.flush_all_streamers();
         Ok(())
     }
 
-    fn frame_shm(&mut self, display: u32, width: u32, height: u32, pixels: Vec<u8>) {
+    pub(crate) fn frame_shm(&mut self, display: u32, width: u32, height: u32, pixels: Vec<u8>) {
         let writes = self
             .core
             .frame_shm(display, width, height, pixels, monotonic_ns());
@@ -374,11 +386,18 @@ impl BridgeState {
         self.core.audio_pcm(sample_rate, channels, pcm);
     }
 
-    fn cursor_dmabuf(&mut self, id: u64, x: i32, y: i32, hot_x: u32, hot_y: u32) -> io::Result<()> {
+    pub(crate) fn cursor_dmabuf(
+        &mut self,
+        id: u64,
+        x: i32,
+        y: i32,
+        hot_x: u32,
+        hot_y: u32,
+    ) -> io::Result<()> {
         self.core.cursor_dmabuf(id, x, y, hot_x, hot_y)
     }
 
-    fn cursor_shm(
+    pub(crate) fn cursor_shm(
         &mut self,
         width: u32,
         height: u32,
@@ -392,67 +411,16 @@ impl BridgeState {
             .cursor_shm(width, height, pixels, x, y, hot_x, hot_y);
     }
 
-    fn destroy_dmabuf(&mut self, id: u64) {
+    pub(crate) fn destroy_dmabuf(&mut self, id: u64) {
         if let Some(msg) = self.core.begin_destroy_dmabuf(id) {
             self.enqueue_control_flush(|core| core.enqueue_control_all(msg));
         }
     }
 
-    fn scanout_removed(&mut self, display: u32) {
+    pub(crate) fn scanout_removed(&mut self, display: u32) {
         if let Some(msg) = self.core.begin_scanout_removed(display) {
             self.enqueue_control_flush(|core| core.enqueue_control_all(msg));
         }
-    }
-}
-
-
-struct BridgeSink {
-    state: Rc<RefCell<BridgeState>>,
-}
-
-impl DisplaySink for BridgeSink {
-    fn frame_shm(&mut self, display: u32, width: u32, height: u32, pixels: Vec<u8>) {
-        self.state
-            .borrow_mut()
-            .frame_shm(display, width, height, pixels);
-    }
-
-    fn cursor_shm(
-        &mut self,
-        width: u32,
-        height: u32,
-        pixels: &[u8],
-        x: i32,
-        y: i32,
-        hot_x: u32,
-        hot_y: u32,
-    ) {
-        self.state
-            .borrow_mut()
-            .cursor_shm(width, height, pixels, x, y, hot_x, hot_y);
-    }
-
-    fn import_dmabuf(&mut self, id: u64, dmabuf: &DmabufInfo, fd: BorrowedFd<'_>) -> io::Result<()> {
-        let dmabuf = dmabuf_from_info(dmabuf);
-        self.state.borrow_mut().import_dmabuf(id, &dmabuf, fd)
-    }
-
-    fn frame_dmabuf(&mut self, display: u32, id: u64) -> io::Result<()> {
-        self.state.borrow_mut().frame_dmabuf(display, id)
-    }
-
-    fn cursor_dmabuf(&mut self, id: u64, x: i32, y: i32, hot_x: u32, hot_y: u32) -> io::Result<()> {
-        self.state
-            .borrow_mut()
-            .cursor_dmabuf(id, x, y, hot_x, hot_y)
-    }
-
-    fn destroy_dmabuf(&mut self, id: u64) {
-        self.state.borrow_mut().destroy_dmabuf(id);
-    }
-
-    fn scanout_removed(&mut self, display: u32) {
-        self.state.borrow_mut().scanout_removed(display);
     }
 }
 
@@ -495,53 +463,30 @@ impl Drop for WorkerThreadGuard {
     }
 }
 
-fn bind_unix(path: &Path) -> io::Result<UnixListener> {
+pub(crate) fn bind_unix(path: &Path) -> io::Result<UnixListener> {
     let _ = fs::remove_file(path);
     let listener = UnixListener::bind(path)?;
     listener.set_nonblocking(true)?;
     Ok(listener)
 }
 
-
-fn open_venus_backend(vram_limit_bytes: Option<u64>) -> Result<Box<dyn VenusBackend + Send>, Box<dyn Error>> {
-    match std::env::var("VVV_VENUS_BACKEND") {
-        Ok(val) if val == "virgl" => Ok(Box::new(vhost_gpu::VirglVenusBackend::new()?)),
-        Ok(val) if val == "rust-inproc" => Ok(Box::new(
-            venus_renderer::RustVenusBackend::with_vram_limit(vram_limit_bytes)
-                .map_err(|rc| format!("RustVenusBackend init failed: {rc}"))?,
-        )),
-        Ok(val) if val == "rust" || val == "rust-mp" => Ok(Box::new(
-            venus_renderer::ProcessVenusBackend::with_vram_limit(vram_limit_bytes)
-                .map_err(|rc| format!("ProcessVenusBackend init failed: {rc}"))?,
-        )),
-        Ok(val) => Err(format!(
-            "unsupported VVV_VENUS_BACKEND={val:?} (expected \"rust\", \"rust-mp\", \"rust-inproc\", or \"virgl\")"
-        )
-        .into()),
-        Err(std::env::VarError::NotPresent) => Ok(Box::new(
-            venus_renderer::ProcessVenusBackend::with_vram_limit(vram_limit_bytes)
-                .map_err(|rc| format!("ProcessVenusBackend init failed: {rc}"))?,
-        )),
-        Err(err) => Err(format!("invalid VVV_VENUS_BACKEND: {err}").into()),
-    }
-}
-
 pub fn run_with_options(
     session_dir: &Path,
-    shm: bool,
     persistent: bool,
-    vram_mib: Option<u32>,
     ready_fd: Option<OwnedFd>,
     stop: &AtomicBool,
     power_button: &AtomicBool,
 ) -> Result<(), Box<dyn Error>> {
-    let dir = std::path::absolute(session_dir)?;
-    let gpu_path = dir.join("gpu.sock");
+    let abs = std::path::absolute(session_dir)?;
+    let dir = if abs.as_os_str().len() > 70 {
+        session_dir.to_path_buf()
+    } else {
+        abs
+    };
+    let scanout_path = dir.join("scanout.sock");
     let rtc_path = dir.join("rtc.sock");
     let snd_path = dir.join("snd.sock");
-    let vram_limit_bytes = vram_mib.map(|m| u64::from(m) * 1024 * 1024);
-    let backend = open_venus_backend(vram_limit_bytes)?;
-    let mut vhost_gpu = VhostGpuServer::bind_with_backend(gpu_path.clone(), backend, shm)?;
+    let mut scanout = ScanoutServer::bind(&scanout_path)?;
     let mut vhost_rtc = VhostRtcServer::bind(rtc_path.clone())?;
     let mut vhost_snd = VhostSndServer::bind(snd_path.clone())?;
 
@@ -549,10 +494,7 @@ pub fn run_with_options(
     state
         .borrow_mut()
         .core
-        .set_initial_display_config(vhost_gpu.display_config());
-    let mut sink = BridgeSink {
-        state: state.clone(),
-    };
+        .set_initial_display_config((1920, 1080, 96, 60));
 
     let mouse_path = dir.join("mouse.sock");
     let mouse_rel_path = dir.join("mouse-rel.sock");
@@ -562,7 +504,7 @@ pub fn run_with_options(
     let vdagent_path = dir.join("vdagent.sock");
     let streamer_path = dir.join("streamer.sock");
     let _cleanup = SocketCleanup(vec![
-        gpu_path,
+        scanout_path,
         rtc_path,
         snd_path,
         mouse_path.clone(),
@@ -618,7 +560,7 @@ pub fn run_with_options(
         );
     }
 
-    while !stop.load(Ordering::Acquire) && (persistent || !vhost_gpu.guest_exited()) {
+    while !stop.load(Ordering::Acquire) && (persistent || !scanout.producer_exited()) {
         if power_button.swap(false, Ordering::AcqRel) {
             let mut st = state.borrow_mut();
             accept_latest(&keyboard_listener, &mut st.keyboard_stream)?;
@@ -634,7 +576,7 @@ pub fn run_with_options(
         let (readable_streamers, writable_streamers, vdagent_readable) = {
             let st = state.borrow();
             let mut fds = Vec::with_capacity(22 + st.streamer_streams.len());
-            vhost_gpu.push_poll_fds(&mut fds);
+            scanout.push_poll_fds(&mut fds);
             fds.push(PollFd::new(audio_channel.wake_fd(), PollFlags::IN));
             fds.push(PollFd::new(&mouse_listener, PollFlags::IN));
             fds.push(PollFd::new(&mouse_rel_listener, PollFlags::IN));
@@ -737,27 +679,16 @@ pub fn run_with_options(
         };
 
         for (w, h, dpi, refresh_hz) in resizes {
-            if let Err(err) = vhost_gpu.resize(w, h, dpi, refresh_hz) {
-                eprintln!(
-                    "vvv-bridge: display resize to {w}x{h}@{dpi}/{refresh_hz}Hz failed: {err}"
-                );
-            } else {
-                state
-                    .borrow_mut()
-                    .set_display_config(w, h, dpi, refresh_hz);
-            }
+            scanout.request_resize(w, h, dpi, refresh_hz);
         }
 
         let gpu_t0 = (stall_thresh > 0).then(Instant::now);
-        vhost_gpu.poll_once(&mut sink)?;
-        if vhost_gpu.take_guest_disconnected() {
-            state.borrow_mut().core.clear_held_inputs();
-        }
+        scanout.poll_once(&mut state.borrow_mut())?;
         if let Some(t0) = gpu_t0 {
             let ms = t0.elapsed().as_secs_f64() * 1e3;
             if ms >= stall_thresh as f64 {
                 eprintln!(
-                    "vvv-stall: [{:.3}s] bridge vhost_gpu.poll_once elapsed={:.1}ms",
+                    "vvv-stall: [{:.3}s] bridge scanout.poll_once elapsed={:.1}ms",
                     monotonic_ns() as f64 / 1e9,
                     ms,
                 );

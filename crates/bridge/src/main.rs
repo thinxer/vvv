@@ -1,13 +1,18 @@
 mod audio;
 mod core;
 mod daemon;
+mod scanout;
 mod virtio;
 
 use std::{
     env,
     error::Error,
-    os::fd::{FromRawFd, OwnedFd, RawFd},
+    os::{
+        fd::{FromRawFd, OwnedFd, RawFd},
+        unix::process::CommandExt,
+    },
     path::PathBuf,
+    process::Command,
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -22,16 +27,12 @@ extern "C" fn handle_power_button(_sig: libc::c_int) {
     POWER_BUTTON.store(true, Ordering::Release);
 }
 
-const USAGE: &str = "usage: vvv-bridge SESSION_DIR [--shm] [--persistent] [--vram-mib N] [--ready-fd FD]";
+const USAGE: &str = "usage: vvv-bridge SESSION_DIR [--persistent] [--ready-fd FD]";
 
 fn main() -> Result<(), Box<dyn Error>> {
     if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--venus-worker")) {
-        unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
-        venus_renderer::run_worker_from_inherited_fds(
-            venus_renderer::WORKER_CTRL_FD,
-            venus_renderer::WORKER_FENCE_FD,
-        )?;
-        return Ok(());
+        let gpu_exe = env::current_exe()?.with_file_name("vvv-gpu");
+        return Err(Command::new(gpu_exe).arg("--venus-worker").exec().into());
     }
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
@@ -39,28 +40,31 @@ fn main() -> Result<(), Box<dyn Error>> {
         if prev_int == libc::SIG_IGN {
             libc::signal(libc::SIGINT, libc::SIG_IGN);
         }
-        libc::signal(libc::SIGTERM, handle_signal as *const () as libc::sighandler_t);
-        libc::signal(libc::SIGUSR1, handle_power_button as *const () as libc::sighandler_t);
+        libc::signal(
+            libc::SIGTERM,
+            handle_signal as *const () as libc::sighandler_t,
+        );
+        libc::signal(
+            libc::SIGUSR1,
+            handle_power_button as *const () as libc::sighandler_t,
+        );
     }
     let mut session_dir: Option<PathBuf> = None;
-    let mut shm = false;
     let mut persistent = false;
-    let mut vram_mib: Option<u32> = None;
     let mut ready_fd: Option<OwnedFd> = None;
     let mut args = env::args_os().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--shm" {
-            shm = true;
+            // Accepted for CLI compatibility; SHM vs DMA-BUF selection now lives in `vvv-gpu`.
         } else if arg == "--persistent" {
             persistent = true;
         } else if arg == "--vram-mib" {
             let val_str = args.next().ok_or(USAGE)?;
-            let mib: u32 = val_str
+            let _: u32 = val_str
                 .to_str()
                 .ok_or(USAGE)?
                 .parse()
                 .map_err(|_| USAGE)?;
-            vram_mib = (mib > 0).then_some(mib);
         } else if arg == "--ready-fd" {
             let raw_str = args.next().ok_or(USAGE)?;
             let raw: RawFd = raw_str
@@ -82,13 +86,5 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     let session_dir = session_dir.ok_or(USAGE)?;
-    daemon::run_with_options(
-        &session_dir,
-        shm,
-        persistent,
-        vram_mib,
-        ready_fd,
-        &STOP,
-        &POWER_BUTTON,
-    )
+    daemon::run_with_options(&session_dir, persistent, ready_fd, &STOP, &POWER_BUTTON)
 }

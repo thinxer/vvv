@@ -1,0 +1,596 @@
+//! Session-lifetime `scanout.sock` listener ingesting DMA-BUF / SHM scanouts and cursor updates
+//! from external GPU producers (`vvv-gpu` on Linux, `crosvm-vmapple` on macOS).
+use crate::daemon::{BridgeState, SharedFd, bind_unix};
+use rustix::{
+    event::{PollFd, PollFlags, Timespec, poll},
+    net::{SendFlags, send},
+};
+use std::{
+    collections::BTreeSet,
+    io,
+    os::fd::{AsFd, OwnedFd},
+    os::unix::net::{UnixListener, UnixStream},
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
+use vvv_bridge_proto::{
+    Dmabuf,
+    protocol::{
+        self as wire, CURSOR_FLAG_HOTSPOT, IMPORT_FLAG_OPAQUE_OPTIMAL, OutMsg, TAG_CURSOR_DMABUF,
+        TAG_CURSOR_HIDE, TAG_CURSOR_SHM, TAG_DESTROY_DMABUF, TAG_DISPLAY_CONFIG, TAG_IMPORT_DMABUF,
+        TAG_PRESENT, TAG_SCANOUT_REMOVED, TAG_SHM_FRAME, decode_i32, decode_u32, decode_u64,
+    },
+};
+
+const MAX_EVENTS_PER_POLL: usize = 64;
+
+enum ScanoutEvent {
+    DisplayConfig {
+        width: u32,
+        height: u32,
+        dpi: u32,
+        refresh_hz: u32,
+    },
+    ImportDmabuf {
+        buf_id: u64,
+        dmabuf: Dmabuf,
+        fd: OwnedFd,
+    },
+    DestroyDmabuf {
+        buf_id: u64,
+    },
+    Present {
+        lease: Option<OwnedFd>,
+        scanout_id: u32,
+        buf_id: u64,
+    },
+    ScanoutRemoved {
+        scanout_id: u32,
+    },
+    CursorDmabuf {
+        buf_id: u64,
+        x: i32,
+        y: i32,
+        hotspot: Option<(u32, u32)>,
+    },
+    CursorShm {
+        width: u32,
+        height: u32,
+        x: i32,
+        y: i32,
+        hotspot: Option<(u32, u32)>,
+        pixels: Vec<u8>,
+    },
+    CursorHide,
+    ShmFrame {
+        scanout_id: u32,
+        width: u32,
+        height: u32,
+        pixels: Vec<u8>,
+    },
+}
+
+fn decode_scanout_event(
+    tag: u8,
+    flags: u8,
+    payload: Vec<u8>,
+    fd: Option<OwnedFd>,
+) -> io::Result<ScanoutEvent> {
+    let invalid = |msg: &str| io::Error::new(io::ErrorKind::InvalidData, msg);
+    match tag {
+        TAG_DISPLAY_CONFIG => match payload.len() {
+            12 => Ok(ScanoutEvent::DisplayConfig {
+                width: decode_u32(&payload[0..4]),
+                height: decode_u32(&payload[4..8]),
+                dpi: decode_u32(&payload[8..12]),
+                refresh_hz: 60,
+            }),
+            16 => Ok(ScanoutEvent::DisplayConfig {
+                width: decode_u32(&payload[0..4]),
+                height: decode_u32(&payload[4..8]),
+                dpi: decode_u32(&payload[8..12]),
+                refresh_hz: decode_u32(&payload[12..16]),
+            }),
+            _ => Err(invalid("bad DisplayConfig payload size")),
+        },
+        TAG_IMPORT_DMABUF => {
+            let opaque_size = match (flags, payload.len()) {
+                (0, 36) => None,
+                (IMPORT_FLAG_OPAQUE_OPTIMAL, 44) => {
+                    let sz = decode_u64(&payload[36..44]);
+                    if sz == 0 {
+                        return Err(invalid("ImportDmabuf opaque allocation size must be > 0"));
+                    }
+                    Some(sz)
+                }
+                _ => return Err(invalid("bad ImportDmabuf flags or payload size")),
+            };
+            let fd = fd.ok_or_else(|| invalid("ImportDmabuf missing FD"))?;
+            Ok(ScanoutEvent::ImportDmabuf {
+                buf_id: decode_u64(&payload[0..8]),
+                dmabuf: Dmabuf {
+                    width: decode_u32(&payload[8..12]),
+                    height: decode_u32(&payload[12..16]),
+                    fourcc: decode_u32(&payload[16..20]),
+                    stride: decode_u32(&payload[20..24]),
+                    offset: decode_u32(&payload[24..28]),
+                    modifier: decode_u64(&payload[28..36]),
+                    opaque_size,
+                },
+                fd,
+            })
+        }
+        TAG_DESTROY_DMABUF => {
+            if payload.len() != 8 {
+                return Err(invalid("bad DestroyDmabuf payload size"));
+            }
+            Ok(ScanoutEvent::DestroyDmabuf {
+                buf_id: decode_u64(&payload[0..8]),
+            })
+        }
+        TAG_PRESENT => {
+            if payload.len() != 20 {
+                return Err(invalid("bad Present payload size"));
+            }
+            Ok(ScanoutEvent::Present {
+                lease: fd,
+                scanout_id: decode_u32(&payload[0..4]),
+                buf_id: decode_u64(&payload[4..12]),
+            })
+        }
+        TAG_SCANOUT_REMOVED => {
+            if payload.len() != 4 {
+                return Err(invalid("bad ScanoutRemoved payload size"));
+            }
+            Ok(ScanoutEvent::ScanoutRemoved {
+                scanout_id: decode_u32(&payload[0..4]),
+            })
+        }
+        TAG_CURSOR_DMABUF => {
+            if flags != CURSOR_FLAG_HOTSPOT || payload.len() != 24 {
+                return Err(invalid("bad CursorDmabuf flags or payload size"));
+            }
+            Ok(ScanoutEvent::CursorDmabuf {
+                buf_id: decode_u64(&payload[0..8]),
+                x: decode_i32(&payload[8..12]),
+                y: decode_i32(&payload[12..16]),
+                hotspot: Some((decode_u32(&payload[16..20]), decode_u32(&payload[20..24]))),
+            })
+        }
+        TAG_CURSOR_SHM => {
+            if flags != CURSOR_FLAG_HOTSPOT || payload.len() < 24 {
+                return Err(invalid("bad CursorShm flags or payload size"));
+            }
+            let width = decode_u32(&payload[0..4]);
+            let height = decode_u32(&payload[4..8]);
+            let expected = (width as usize)
+                .checked_mul(height as usize)
+                .and_then(|px| px.checked_mul(4))
+                .ok_or_else(|| invalid("CursorShm pixel overflow"))?;
+            if payload.len() != 24 + expected {
+                return Err(invalid("CursorShm byte count mismatch"));
+            }
+            Ok(ScanoutEvent::CursorShm {
+                width,
+                height,
+                x: decode_i32(&payload[8..12]),
+                y: decode_i32(&payload[12..16]),
+                hotspot: Some((decode_u32(&payload[16..20]), decode_u32(&payload[20..24]))),
+                pixels: payload[24..].to_vec(),
+            })
+        }
+        TAG_CURSOR_HIDE => {
+            if !payload.is_empty() {
+                return Err(invalid("bad CursorHide payload size"));
+            }
+            Ok(ScanoutEvent::CursorHide)
+        }
+        TAG_SHM_FRAME => {
+            if payload.len() < 20 {
+                return Err(invalid("bad ShmFrame payload size"));
+            }
+            let scanout_id = decode_u32(&payload[0..4]);
+            let width = decode_u32(&payload[4..8]);
+            let height = decode_u32(&payload[8..12]);
+            let expected = (width as usize)
+                .checked_mul(height as usize)
+                .and_then(|px| px.checked_mul(4))
+                .ok_or_else(|| invalid("ShmFrame pixel overflow"))?;
+            if payload.len() != 20 + expected {
+                return Err(invalid("ShmFrame byte count mismatch"));
+            }
+            Ok(ScanoutEvent::ShmFrame {
+                scanout_id,
+                width,
+                height,
+                pixels: payload[20..].to_vec(),
+            })
+        }
+        _ => Err(invalid("unexpected tag from scanout producer")),
+    }
+}
+
+fn recv_scanout_nonblocking(stream: &UnixStream) -> io::Result<Option<ScanoutEvent>> {
+    let ts = Timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    let mut fds = [PollFd::new(stream, PollFlags::IN)];
+    match poll(&mut fds, Some(&ts)) {
+        Ok(0) => return Ok(None),
+        Ok(_) => {}
+        Err(rustix::io::Errno::INTR) => return Ok(None),
+        Err(err) => return Err(err.into()),
+    }
+    let Some((tag, flags, payload, fd)) = wire::read_frame(stream.as_fd())? else {
+        return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
+    };
+    decode_scanout_event(tag, flags, payload, fd).map(Some)
+}
+
+struct ProducerConn {
+    stream: UnixStream,
+    pending_out: Option<OutMsg>,
+    buffers: BTreeSet<u64>,
+    scanouts: BTreeSet<u32>,
+}
+
+pub(crate) struct ScanoutServer {
+    listener: UnixListener,
+    conn: Option<ProducerConn>,
+    requested_mode: Option<(u32, u32, u32, u32)>,
+    producer_exited: bool,
+}
+
+impl ScanoutServer {
+    pub(crate) fn bind(path: &Path) -> io::Result<Self> {
+        Ok(Self {
+            listener: bind_unix(path)?,
+            conn: None,
+            requested_mode: None,
+            producer_exited: false,
+        })
+    }
+
+    pub(crate) fn producer_exited(&self) -> bool {
+        self.producer_exited
+    }
+
+    pub(crate) fn push_poll_fds<'a>(&'a self, out: &mut Vec<PollFd<'a>>) {
+        out.push(PollFd::new(&self.listener, PollFlags::IN));
+        if let Some(conn) = &self.conn {
+            let mut flags = PollFlags::IN;
+            if conn.pending_out.is_some() {
+                flags |= PollFlags::OUT;
+            }
+            out.push(PollFd::new(&conn.stream, flags));
+        }
+    }
+
+    pub(crate) fn request_resize(&mut self, width: u32, height: u32, dpi: u32, refresh_hz: u32) {
+        let mode = (width, height, dpi, refresh_hz);
+        self.requested_mode = Some(mode);
+        if let Some(conn) = &mut self.conn {
+            if conn.pending_out.as_ref().is_none_or(|m| m.offset == 0) {
+                conn.pending_out = Some(wire::encode_resize(width, height, dpi, refresh_hz));
+            }
+            let _ = Self::flush_pending_out(conn, self.requested_mode);
+        }
+    }
+
+    fn flush_pending_out(
+        conn: &mut ProducerConn,
+        requested_mode: Option<(u32, u32, u32, u32)>,
+    ) -> io::Result<()> {
+        if let Some(msg) = &mut conn.pending_out {
+            match send(
+                &conn.stream,
+                &msg.bytes[msg.offset..],
+                SendFlags::DONTWAIT | SendFlags::NOSIGNAL,
+            ) {
+                Ok(n) => msg.offset += n,
+                Err(rustix::io::Errno::AGAIN | rustix::io::Errno::INTR) => {}
+                Err(e) => return Err(e.into()),
+            }
+            if msg.offset == msg.bytes.len() {
+                conn.pending_out = requested_mode.and_then(|(w, h, dpi, hz)| {
+                    let latest = wire::encode_resize(w, h, dpi, hz);
+                    (msg.bytes != latest.bytes).then_some(latest)
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn detach_producer(&mut self, st: &mut BridgeState) {
+        if let Some(old) = self.conn.take() {
+            for scanout_id in old.scanouts {
+                st.scanout_removed(scanout_id);
+            }
+            for buf_id in old.buffers {
+                st.destroy_dmabuf(buf_id);
+            }
+            st.core.clear_held_inputs();
+            st.flush_all_streamers();
+        }
+    }
+
+    fn accept_latest(&mut self, st: &mut BridgeState) -> io::Result<()> {
+        let mut accepted: Option<UnixStream> = None;
+        loop {
+            match self.listener.accept() {
+                Ok((stream, _)) => accepted = Some(stream),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        if let Some(stream) = accepted {
+            self.detach_producer(st);
+            stream.set_nonblocking(false)?;
+            stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+            let pending_out = self
+                .requested_mode
+                .map(|(w, h, dpi, hz)| wire::encode_resize(w, h, dpi, hz));
+            let mut conn = ProducerConn {
+                stream,
+                pending_out,
+                buffers: BTreeSet::new(),
+                scanouts: BTreeSet::new(),
+            };
+            let _ = Self::flush_pending_out(&mut conn, self.requested_mode);
+            self.conn = Some(conn);
+            self.producer_exited = false;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn poll_once(&mut self, st: &mut BridgeState) -> io::Result<()> {
+        self.accept_latest(st)?;
+        let Some(conn) = &mut self.conn else {
+            return Ok(());
+        };
+        if let Err(err) = Self::flush_pending_out(conn, self.requested_mode) {
+            eprintln!("vvv-bridge: scanout producer disconnected on write: {err}");
+            self.detach_producer(st);
+            self.producer_exited = true;
+            return Ok(());
+        }
+
+        for _ in 0..MAX_EVENTS_PER_POLL {
+            let Some(conn) = &self.conn else {
+                break;
+            };
+            let event = match recv_scanout_nonblocking(&conn.stream) {
+                Ok(Some(ev)) => ev,
+                Ok(None) => break,
+                Err(err) => {
+                    if err.kind() != io::ErrorKind::UnexpectedEof {
+                        eprintln!("vvv-bridge: scanout producer disconnected: {err}");
+                    }
+                    self.detach_producer(st);
+                    self.producer_exited = true;
+                    break;
+                }
+            };
+            match event {
+                ScanoutEvent::DisplayConfig {
+                    width,
+                    height,
+                    dpi,
+                    refresh_hz,
+                } => st.set_display_config(width, height, dpi, refresh_hz),
+                ScanoutEvent::ImportDmabuf { buf_id, dmabuf, fd } => {
+                    if let Some(c) = &mut self.conn {
+                        c.buffers.insert(buf_id);
+                    }
+                    st.import_dmabuf(buf_id, &dmabuf, fd.as_fd())?;
+                }
+                ScanoutEvent::DestroyDmabuf { buf_id } => {
+                    if let Some(c) = &mut self.conn {
+                        c.buffers.remove(&buf_id);
+                    }
+                    st.destroy_dmabuf(buf_id);
+                }
+                ScanoutEvent::Present {
+                    lease,
+                    scanout_id,
+                    buf_id,
+                } => {
+                    if let Some(c) = &mut self.conn {
+                        c.scanouts.insert(scanout_id);
+                    }
+                    let shared_lease = lease.map(|fd| SharedFd(Arc::new(fd)));
+                    st.present_with_lease(scanout_id, buf_id, shared_lease)?;
+                }
+                ScanoutEvent::ShmFrame {
+                    scanout_id,
+                    width,
+                    height,
+                    pixels,
+                } => {
+                    if let Some(c) = &mut self.conn {
+                        c.scanouts.insert(scanout_id);
+                    }
+                    st.frame_shm(scanout_id, width, height, pixels);
+                }
+                ScanoutEvent::ScanoutRemoved { scanout_id } => {
+                    if let Some(c) = &mut self.conn {
+                        c.scanouts.remove(&scanout_id);
+                    }
+                    st.scanout_removed(scanout_id);
+                }
+                ScanoutEvent::CursorDmabuf {
+                    buf_id,
+                    x,
+                    y,
+                    hotspot,
+                } => {
+                    let (hx, hy) = hotspot.unwrap_or_default();
+                    st.cursor_dmabuf(buf_id, x, y, hx, hy)?;
+                }
+                ScanoutEvent::CursorShm {
+                    width,
+                    height,
+                    x,
+                    y,
+                    hotspot,
+                    pixels,
+                } => {
+                    let (hx, hy) = hotspot.unwrap_or_default();
+                    st.cursor_shm(width, height, &pixels, x, y, hx, hy);
+                }
+                ScanoutEvent::CursorHide => st.cursor_shm(0, 0, &[], 0, 0, 0, 0),
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        env, fs,
+        io::{Read, Write},
+        os::fd::FromRawFd,
+    };
+
+    fn temp_fd(contents: &[u8]) -> io::Result<OwnedFd> {
+        let raw = unsafe { libc::memfd_create(c"vvv-scanout-test".as_ptr(), libc::MFD_CLOEXEC) };
+        if raw < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut file = unsafe { fs::File::from_raw_fd(raw) };
+        file.write_all(contents)?;
+        Ok(file.into())
+    }
+
+    type DecodedFrame = (u8, u8, Vec<u8>, Option<OwnedFd>);
+
+    fn drain_available(rx: &UnixStream) -> io::Result<Vec<DecodedFrame>> {
+        let mut out = Vec::new();
+        loop {
+            let mut fds = [PollFd::new(rx, PollFlags::IN)];
+            let n = poll(
+                &mut fds,
+                Some(&Timespec {
+                    tv_sec: 0,
+                    tv_nsec: 0,
+                }),
+            )?;
+            if n == 0 {
+                break;
+            }
+            match wire::read_frame(rx.as_fd())? {
+                Some(item) => out.push(item),
+                None => break,
+            }
+        }
+        Ok(out)
+    }
+
+    #[test]
+    fn relays_leased_presents_replays_resize_on_reconnect_and_cleans_up_on_disconnect()
+    -> io::Result<()> {
+        let dir = env::temp_dir().join(format!("vvv-scanout-srv-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir)?;
+        let sock_path = dir.join("scanout.sock");
+
+        let mut server = ScanoutServer::bind(&sock_path)?;
+        let mut st = BridgeState::new();
+        let (streamer_tx, streamer_rx) = UnixStream::pair()?;
+        st.connect_streamer(streamer_tx)?;
+        let _ = drain_available(&streamer_rx)?;
+
+        // Viewer requests a mode before any producer attaches.
+        server.request_resize(2560, 1440, 144, 120);
+
+        // Producer 1 connects, receives replayed Resize, imports DMA-BUF, and presents with lease.
+        let mut prod1 = UnixStream::connect(&sock_path)?;
+        server.poll_once(&mut st)?;
+        assert!(!server.producer_exited());
+
+        let mut resize_raw = [0u8; wire::HEADER_LEN + 16];
+        prod1.read_exact(&mut resize_raw)?;
+        assert_eq!(
+            wire::decode_streamer_command(&resize_raw),
+            wire::DecodeFrame::Complete {
+                value: wire::StreamerCommand::Resize {
+                    width: 2560,
+                    height: 1440,
+                    dpi: 144,
+                    refresh_hz: 120,
+                },
+                consumed: wire::HEADER_LEN + 16,
+            }
+        );
+
+        let info = Dmabuf {
+            width: 2560,
+            height: 1440,
+            fourcc: u32::from_le_bytes(*b"XR24"),
+            stride: 2560 * 4,
+            offset: 0,
+            modifier: 0,
+            opaque_size: None,
+        };
+        wire::send_msg_blocking(
+            prod1.as_fd(),
+            wire::encode_import_dmabuf_with_fd(7, &info, temp_fd(b"buf7")?),
+        )?;
+        let (lease_rd, lease_wr) = io::pipe()?;
+        let mut present = wire::encode_present(0, 7, 42);
+        present.fd = Some(lease_wr.into());
+        wire::send_msg_blocking(prod1.as_fd(), present)?;
+
+        server.poll_once(&mut st)?;
+        let frames = drain_available(&streamer_rx)?;
+        let tags: Vec<u8> = frames.iter().map(|m| m.0).collect();
+        assert_eq!(tags, vec![wire::TAG_IMPORT_DMABUF, wire::TAG_PRESENT]);
+        assert!(
+            frames[1].3.is_some(),
+            "streamer must receive cloned lease FD"
+        );
+        drop(frames);
+
+        // Producer 1 disconnects: bridge emits ScanoutRemoved + DestroyDmabuf and releases cached lease.
+        drop(prod1);
+        server.poll_once(&mut st)?;
+        assert!(server.producer_exited());
+        let teardown = drain_available(&streamer_rx)?;
+        let teardown_tags: Vec<u8> = teardown.iter().map(|m| m.0).collect();
+        assert_eq!(
+            teardown_tags,
+            vec![wire::TAG_SCANOUT_REMOVED, wire::TAG_DESTROY_DMABUF]
+        );
+        let mut buf = [0u8; 1];
+        assert_eq!(
+            (&lease_rd).read(&mut buf)?,
+            0,
+            "lease must reach EOF once streamer and bridge drop it"
+        );
+
+        // Producer 2 reconnects (e.g. respawned vvv-gpu) and immediately gets the active viewer mode.
+        let mut prod2 = UnixStream::connect(&sock_path)?;
+        server.poll_once(&mut st)?;
+        assert!(!server.producer_exited());
+        prod2.read_exact(&mut resize_raw)?;
+        assert!(matches!(
+            wire::decode_streamer_command(&resize_raw),
+            wire::DecodeFrame::Complete {
+                value: wire::StreamerCommand::Resize {
+                    width: 2560,
+                    height: 1440,
+                    ..
+                },
+                ..
+            }
+        ));
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+}

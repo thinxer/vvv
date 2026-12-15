@@ -11,7 +11,7 @@ import time
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--bridge", type=Path, required=True)
+    parser.add_argument("--gpu", "--bridge", dest="gpu", type=Path, required=True)
     parser.add_argument("--crosvm", type=Path, required=True)
     parser.add_argument("--kernel", type=Path, required=True)
     parser.add_argument("--initrd", type=Path, required=True)
@@ -38,7 +38,7 @@ def main():
         state = Path(tmp)
         with bridge_log.open("w") as bridge_output, guest_log.open("w") as guest_output:
             bridge = subprocess.Popen(
-                [args.bridge.resolve(strict=True), state, "--shm"], env=env,
+                [args.gpu.resolve(strict=True), state, "--shm", "--no-scanout"], env=env,
                 stdin=subprocess.DEVNULL, stdout=bridge_output, stderr=subprocess.STDOUT,
             )
             try:

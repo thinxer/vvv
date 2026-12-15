@@ -61,8 +61,9 @@ struct LiveDmabuf<F> {
 }
 
 #[derive(Clone)]
-enum LiveScanout {
+enum LiveScanout<F> {
     Dmabuf {
+        lease: Option<F>,
         buf_id: u64,
         timestamp_ns: u64,
     },
@@ -136,7 +137,7 @@ pub(crate) struct StreamerFeedResult {
 pub(crate) struct StreamerCore<F> {
     read_buf: Vec<u8>,
     out_queue: VecDeque<OutMsg<F>>,
-    pending_presents: BTreeMap<u32, (u64, u64)>,
+    pending_presents: BTreeMap<u32, (u64, u64, Option<F>)>,
     pending_shm: BTreeMap<u32, (u32, u32, u64, Vec<u8>)>,
     pending_audio: VecDeque<(u32, u16, Vec<u8>)>,
     pending_cursor: Option<LiveCursor>,
@@ -237,7 +238,7 @@ pub(crate) struct BridgeCore<F> {
     next_conn_id: u64,
     next_seat_id: u64,
     live_dmabufs: BTreeMap<u64, LiveDmabuf<F>>,
-    live_scanouts: BTreeMap<u32, LiveScanout>,
+    live_scanouts: BTreeMap<u32, LiveScanout<F>>,
     live_cursor: Option<LiveCursor>,
     display_config: (u32, u32, u32, u32),
     seat_members: Vec<SeatMemberWire>,
@@ -414,11 +415,12 @@ impl<F: Clone> BridgeCore<F> {
         for (&scanout_id, scanout) in &self.live_scanouts {
             match scanout {
                 LiveScanout::Dmabuf {
+                    lease,
                     buf_id,
                     timestamp_ns,
                 } => {
                     conn.pending_presents
-                        .insert(scanout_id, (*buf_id, *timestamp_ns));
+                        .insert(scanout_id, (*buf_id, *timestamp_ns, lease.clone()));
                 }
                 LiveScanout::Shm {
                     width,
@@ -493,8 +495,10 @@ impl<F: Clone> BridgeCore<F> {
             return Some(front);
         }
         if let Some(&scanout_id) = conn.pending_presents.keys().next() {
-            let (buf_id, timestamp_ns) = conn.pending_presents.remove(&scanout_id).unwrap();
-            return Some(protocol::encode_present(scanout_id, buf_id, timestamp_ns).cast_no_fd());
+            let (buf_id, timestamp_ns, lease) = conn.pending_presents.remove(&scanout_id).unwrap();
+            let mut msg = protocol::encode_present(scanout_id, buf_id, timestamp_ns).cast_no_fd();
+            msg.fd = lease;
+            return Some(msg);
         }
         if let Some(&scanout_id) = conn.pending_shm.keys().next() {
             let (width, height, timestamp_ns, pixels) =
@@ -543,11 +547,22 @@ impl<F: Clone> BridgeCore<F> {
         writes
     }
 
+    #[cfg(test)]
     pub(crate) fn frame_dmabuf(
         &mut self,
         display: u32,
         id: u64,
         timestamp_ns: u64,
+    ) -> io::Result<Vec<VirtioWrite>> {
+        self.present_with_lease(display, id, timestamp_ns, None)
+    }
+
+    pub(crate) fn present_with_lease(
+        &mut self,
+        display: u32,
+        id: u64,
+        timestamp_ns: u64,
+        lease: Option<F>,
     ) -> io::Result<Vec<VirtioWrite>> {
         self.last_now_ns = timestamp_ns;
         let Some(live) = self.live_dmabufs.get(&id) else {
@@ -560,13 +575,15 @@ impl<F: Clone> BridgeCore<F> {
         self.live_scanouts.insert(
             display,
             LiveScanout::Dmabuf {
+                lease: lease.clone(),
                 buf_id: id,
                 timestamp_ns,
             },
         );
         for conn in self.streamers.values_mut() {
             conn.pending_shm.remove(&display);
-            conn.pending_presents.insert(display, (id, timestamp_ns));
+            conn.pending_presents
+                .insert(display, (id, timestamp_ns, lease.clone()));
         }
         Ok(self.check_promotion_on_present(w, h))
     }
@@ -674,7 +691,8 @@ impl<F: Clone> BridgeCore<F> {
             return None;
         }
         for conn in self.streamers.values_mut() {
-            conn.pending_presents.retain(|_, (buf_id, _)| *buf_id != id);
+            conn.pending_presents
+                .retain(|_, (buf_id, ..)| *buf_id != id);
             if matches!(
                 conn.pending_cursor,
                 Some(LiveCursor::Dmabuf { buf_id, .. }) if buf_id == id

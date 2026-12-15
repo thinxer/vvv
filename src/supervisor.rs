@@ -1,9 +1,9 @@
-//! Per-session rootless supervisor managing `vvv-net`, `vvv-bridge`, `crosvm`, `vvv-vnc`, and `vvv-rdp`.
+//! Per-session rootless supervisor managing `vvv-net`, `vvv-bridge`, `vvv-gpu`, `crosvm`, `vvv-vnc`, and `vvv-rdp`.
 use crate::{
     control::{ControlCommand, ControlReply, StreamerAction, StreamerName},
     provision::{
         PreparedBoot, apply_cpu_affinity_current, ensure_private_dir, find_bridge, find_crosvm,
-        find_rdp, find_vnc, prepare_session, resolve_balloon_enabled,
+        find_gpu, find_rdp, find_vnc, prepare_session, resolve_balloon_enabled,
         resolve_direct_block_enabled, resolve_net, resolve_rtc_enabled,
     },
     spec::SessionSpec,
@@ -357,6 +357,7 @@ struct SupervisorOptions {
     check_kvm: bool,
     crosvm_bin: Option<PathBuf>,
     bridge_bin: Option<PathBuf>,
+    gpu_bin: Option<PathBuf>,
 }
 
 impl SupervisorOptions {
@@ -365,12 +366,14 @@ impl SupervisorOptions {
             check_kvm: true,
             crosvm_bin: None,
             bridge_bin: None,
+            gpu_bin: None,
         }
     }
 }
 
 struct GuestSpawnCtx<'a> {
     crosvm_bin: &'a Path,
+    gpu_bin: &'a Path,
     net_bin: Option<&'a Path>,
     session_dir: &'a Path,
     crosvm_sock: &'a Path,
@@ -607,11 +610,81 @@ fn spawn_crosvm_process(ctx: &GuestSpawnCtx<'_>, has_net: bool) -> Result<Child>
         .with_context(|| format!("spawning {}", ctx.crosvm_bin.display()))
 }
 
+async fn spawn_gpu_process(
+    gpu_bin: &Path,
+    session_dir: &Path,
+    spec: &SessionSpec,
+    logs_dir: &Path,
+    sink: &LogSink,
+) -> Result<Child> {
+    let mut gpu_std = std::process::Command::new(gpu_bin);
+    gpu_std.arg(session_dir).arg("--persistent");
+    if spec.shm {
+        gpu_std.arg("--shm");
+    }
+    if let Some(vram_mib) = spec.vram_mib {
+        gpu_std.arg("--vram-mib").arg(vram_mib.to_string());
+    }
+    gpu_std
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if env::var_os("VK_DRIVER_FILES").is_none()
+        && Path::new("/usr/share/vulkan/icd.d/nvidia_icd.json").is_file()
+    {
+        gpu_std.env("VK_DRIVER_FILES", "/usr/share/vulkan/icd.d/nvidia_icd.json");
+    }
+    if env::var_os("NODEVICE_SELECT").is_none()
+        && env::var_os("VK_LOADER_LAYERS_DISABLE").is_none()
+    {
+        gpu_std.env("NODEVICE_SELECT", "1");
+    }
+    configure_isolated_child(&mut gpu_std, None);
+    let (mut gpu_child, gpu_ready_rx) = spawn_with_ready_pipe(gpu_std)
+        .with_context(|| format!("spawning {}", gpu_bin.display()))?;
+    pipe_child_output(
+        &mut gpu_child,
+        "gpu",
+        logs_dir.join("gpu.log"),
+        sink.clone(),
+        true,
+    )?;
+
+    let mut ready_async = tokio::fs::File::from_std(File::from(gpu_ready_rx));
+    let mut ready_buf = [0u8; 8];
+    let ready_n = tokio::time::timeout(Duration::from_secs(10), ready_async.read(&mut ready_buf))
+        .await
+        .context("timed out waiting for vvv-gpu readiness")??;
+    drop(ready_async);
+    if ready_n == 0 {
+        let status = gpu_child.wait().await.ok();
+        let detail = fs::read_to_string(logs_dir.join("gpu.log")).unwrap_or_default();
+        bail!(
+            "vvv-gpu exited before becoming ready (status={status:?}): {}",
+            detail.trim()
+        );
+    }
+    Ok(gpu_child)
+}
+
 async fn respawn_guest_stack(
     ctx: &GuestSpawnCtx<'_>,
+    gpu_slot: &mut Option<Child>,
     net_slot: &mut Option<Child>,
     console_vu_slot: &mut Option<Child>,
 ) -> Result<Child> {
+    if gpu_slot.is_none() {
+        *gpu_slot = Some(
+            spawn_gpu_process(
+                ctx.gpu_bin,
+                ctx.session_dir,
+                ctx.spec,
+                ctx.logs_dir,
+                ctx.sink,
+            )
+            .await?,
+        );
+    }
     terminate_child(console_vu_slot, Duration::from_secs(2)).await;
     if let Some(net_bin) = ctx.net_bin {
         terminate_child(net_slot, Duration::from_secs(2)).await;
@@ -705,6 +778,10 @@ async fn run_supervisor_inner(
         Some(bin) => bin,
         None => find_bridge(workspace)?,
     };
+    let gpu_bin = match opts.gpu_bin {
+        Some(bin) => bin,
+        None => find_gpu(workspace)?,
+    };
     let vnc_bin = if spec.vnc.enabled {
         Some(find_vnc(workspace)?)
     } else {
@@ -726,7 +803,15 @@ async fn run_supervisor_inner(
 
     let logs_dir = session_dir.join("logs");
     ensure_private_dir(&logs_dir)?;
-    for f in ["vm.log", "bridge.log", "net.log", "vnc.log", "rdp.log", "session.log"] {
+    for f in [
+        "vm.log",
+        "bridge.log",
+        "gpu.log",
+        "net.log",
+        "vnc.log",
+        "rdp.log",
+        "session.log",
+    ] {
         let _ = OpenOptions::new()
             .create(true)
             .write(true)
@@ -767,27 +852,12 @@ async fn run_supervisor_inner(
 
     // 2. `vvv-bridge --persistent` with event-driven `--ready-fd`
     let mut bridge_std = std::process::Command::new(&bridge_bin);
-    bridge_std.arg(session_dir).arg("--persistent");
-    if spec.shm {
-        bridge_std.arg("--shm");
-    }
-    if let Some(vram_mib) = spec.vram_mib {
-        bridge_std.arg("--vram-mib").arg(vram_mib.to_string());
-    }
     bridge_std
+        .arg(session_dir)
+        .arg("--persistent")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if env::var_os("VK_DRIVER_FILES").is_none()
-        && Path::new("/usr/share/vulkan/icd.d/nvidia_icd.json").is_file()
-    {
-        bridge_std.env("VK_DRIVER_FILES", "/usr/share/vulkan/icd.d/nvidia_icd.json");
-    }
-    if env::var_os("NODEVICE_SELECT").is_none()
-        && env::var_os("VK_LOADER_LAYERS_DISABLE").is_none()
-    {
-        bridge_std.env("NODEVICE_SELECT", "1");
-    }
     configure_isolated_child(&mut bridge_std, None);
     let (mut bridge_child, bridge_ready_rx) = spawn_with_ready_pipe(bridge_std)
         .with_context(|| format!("spawning {}", bridge_bin.display()))?;
@@ -814,6 +884,11 @@ async fn run_supervisor_inner(
         );
     }
 
+    // 2a. `vvv-gpu --persistent` bound to `gpu.sock` and connected to `scanout.sock`
+    let mut gpu_slot = Some(
+        spawn_gpu_process(&gpu_bin, session_dir, &spec, &logs_dir, &sink).await?,
+    );
+
     // 2b. `crosvm device console` multiport vhost-user backend for `com.redhat.spice.0`
     // (`--serial hardware=virtio-console` in crosvm only creates an unnamed single-port `/dev/hvc0`
     // console, which triggers guest `serial-getty@hvc0`; multiport vhost-user console exposes
@@ -835,6 +910,7 @@ async fn run_supervisor_inner(
     };
     let guest_ctx = GuestSpawnCtx {
         crosvm_bin: &crosvm_bin,
+        gpu_bin: &gpu_bin,
         net_bin: net_bin.as_deref(),
         session_dir,
         crosvm_sock: &crosvm_sock,
@@ -952,7 +1028,7 @@ async fn run_supervisor_inner(
                             &format!("guest stopped for reboot ({status}); respawning VM"),
                             true,
                         );
-                        match respawn_guest_stack(&guest_ctx, &mut net_slot, &mut console_vu_slot).await {
+                        match respawn_guest_stack(&guest_ctx, &mut gpu_slot, &mut net_slot, &mut console_vu_slot).await {
                             Ok(child) => {
                                 let new_pid = child.id();
                                 crosvm_slot = Some(child);
@@ -987,7 +1063,7 @@ async fn run_supervisor_inner(
                                     &format!("guest requested reset ({status}); respawning VM"),
                                     true,
                                 );
-                                match respawn_guest_stack(&guest_ctx, &mut net_slot, &mut console_vu_slot).await {
+                                match respawn_guest_stack(&guest_ctx, &mut gpu_slot, &mut net_slot, &mut console_vu_slot).await {
                                     Ok(child) => {
                                         let new_pid = child.id();
                                         crosvm_slot = Some(child);
@@ -1023,6 +1099,34 @@ async fn run_supervisor_inner(
                             sink.emit("vvv", &format!("crosvm exited ({status})"), true);
                             break;
                         }
+                    }
+                }
+            }
+            status = async {
+                match &mut gpu_slot {
+                    Some(g) => g.wait().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                gpu_slot = None;
+                if !lifecycle.is_stopping() {
+                    sink.emit(
+                        "vvv",
+                        &format!("vvv-gpu exited unexpectedly ({status:?}); respawning vvv-gpu and guest VM"),
+                        true,
+                    );
+                    if crosvm_slot.is_some() {
+                        let _ = Command::new(&crosvm_bin).arg("stop").arg(&crosvm_sock).status().await;
+                        terminate_child(&mut crosvm_slot, Duration::from_secs(2)).await;
+                    }
+                    if matches!(lifecycle, LifecycleAction::Rebooting { .. }) {
+                        lifecycle = LifecycleAction::Running;
+                        stage_deadline = None;
+                    }
+                    let delay = compute_vm_restart_delay(vm_booted_at.elapsed(), &mut vm_restarts);
+                    vm_restart_at = Some(tokio::time::Instant::now() + delay);
+                    if let Some(sd) = &sd_notify {
+                        sd.notify_status("recovering vvv-gpu...");
                     }
                 }
             }
@@ -1105,7 +1209,7 @@ async fn run_supervisor_inner(
                 if vm_restart_at.is_some_and(|t| now >= t) {
                     vm_restart_at = None;
                     if !lifecycle.is_stopping() && crosvm_slot.is_none() {
-                        match respawn_guest_stack(&guest_ctx, &mut net_slot, &mut console_vu_slot).await {
+                        match respawn_guest_stack(&guest_ctx, &mut gpu_slot, &mut net_slot, &mut console_vu_slot).await {
                             Ok(child) => {
                                 let new_pid = child.id();
                                 crosvm_slot = Some(child);
@@ -1226,6 +1330,7 @@ async fn run_supervisor_inner(
                                     &spec,
                                     crosvm_slot.as_ref().and_then(Child::id),
                                     bridge_slot.as_ref().and_then(Child::id),
+                                    gpu_slot.as_ref().and_then(Child::id),
                                     &vnc_mgr,
                                     &rdp_mgr,
                                     lifecycle,
@@ -1304,7 +1409,7 @@ async fn run_supervisor_inner(
                                 } else if crosvm_slot.is_none() {
                                     vm_restart_at = None;
                                     vm_restarts = 0;
-                                    match respawn_guest_stack(&guest_ctx, &mut net_slot, &mut console_vu_slot).await {
+                                    match respawn_guest_stack(&guest_ctx, &mut gpu_slot, &mut net_slot, &mut console_vu_slot).await {
                                         Ok(child) => {
                                             let new_pid = child.id();
                                             crosvm_slot = Some(child);
@@ -1396,6 +1501,7 @@ async fn run_supervisor_inner(
     terminate_child(&mut crosvm_slot, Duration::from_secs(2)).await;
     terminate_child(&mut vnc_mgr.child, Duration::from_secs(2)).await;
     terminate_child(&mut rdp_mgr.child, Duration::from_secs(2)).await;
+    terminate_child(&mut gpu_slot, Duration::from_secs(2)).await;
     terminate_child(&mut bridge_slot, Duration::from_secs(2)).await;
     terminate_child(&mut console_vu_slot, Duration::from_secs(2)).await;
     terminate_child(&mut net_slot, Duration::from_secs(2)).await;
@@ -1499,6 +1605,7 @@ fn format_status_lines(
     spec: &SessionSpec,
     vm_pid: Option<u32>,
     bridge_pid: Option<u32>,
+    gpu_pid: Option<u32>,
     vnc: &ManagedStreamer,
     rdp: &ManagedStreamer,
     lifecycle: LifecycleAction,
@@ -1521,9 +1628,10 @@ fn format_status_lines(
             spec.name, spec.cpus, spec.mem_mib, spec.shm
         ),
         format!(
-            "vm_pid={} bridge_pid={}",
+            "vm_pid={} bridge_pid={} gpu_pid={}",
             vm_pid.map_or_else(|| "-".into(), |p| p.to_string()),
             bridge_pid.map_or_else(|| "-".into(), |p| p.to_string()),
+            gpu_pid.map_or_else(|| "-".into(), |p| p.to_string()),
         ),
         format!(
             "vnc={} pid={} listen={} media_port={}",
@@ -1752,6 +1860,34 @@ while running:
         )?;
         fs::set_permissions(&mock_bridge, fs::Permissions::from_mode(0o755))?;
 
+        let mock_gpu = tmp.join("mock-gpu.py");
+        fs::write(
+            &mock_gpu,
+            r#"#!/usr/bin/env python3
+import os, signal, sys, time
+
+session_dir = sys.argv[1]
+assert "--persistent" in sys.argv, f"expected --persistent in {sys.argv}"
+with open(os.path.join(session_dir, "mock_gpu_pids"), "a") as f:
+    f.write(f"{os.getpid()}\n")
+ready_fd = int(sys.argv[sys.argv.index("--ready-fd") + 1])
+os.write(ready_fd, b"1\n")
+os.close(ready_fd)
+
+running = True
+def on_stop(_sig, _frame):
+    global running
+    running = False
+
+signal.signal(signal.SIGTERM, on_stop)
+signal.signal(signal.SIGINT, on_stop)
+
+while running:
+    time.sleep(0.02)
+"#,
+        )?;
+        fs::set_permissions(&mock_gpu, fs::Permissions::from_mode(0o755))?;
+
         let mock_crosvm = tmp.join("mock-crosvm.py");
         fs::write(
             &mock_crosvm,
@@ -1835,6 +1971,7 @@ sys.exit(1)
             check_kvm: false,
             crosvm_bin: Some(mock_crosvm),
             bridge_bin: Some(mock_bridge),
+            gpu_bin: Some(mock_gpu),
         };
         let ws_clone = tmp.clone();
         let sdir_clone = session_dir.clone();
@@ -1926,7 +2063,47 @@ sys.exit(1)
         let console_pids_after = fs::read_to_string(session_dir.join("mock_console_pids"))?;
         assert_eq!(console_pids_after.lines().count(), 3);
 
-        // 3. Cleanly stop session via ControlCommand::Stop.
+        // 3. vvv-gpu crash recovery: killing gpu_pid respawns vvv-gpu and crosvm while bridge_pid stays alive.
+        let old_gpu_pid: u32 = parse_kv(&status_after.lines, "gpu_pid")
+            .expect("gpu_pid in status")
+            .parse()
+            .expect("numeric gpu_pid");
+        // SAFETY: Sending SIGKILL to our own mock_gpu test subprocess.
+        assert_eq!(unsafe { libc::kill(old_gpu_pid as libc::pid_t, libc::SIGKILL) }, 0);
+        let recovery_deadline = Instant::now() + Duration::from_secs(5);
+        let (new_gpu_pid, boot4_pid) = loop {
+            if Instant::now() >= recovery_deadline {
+                panic!("timed out waiting for vvv-gpu crash recovery into boot 4");
+            }
+            let content = fs::read_to_string(session_dir.join("mock_boots.log")).unwrap_or_default();
+            if content.lines().count() >= 4 {
+                let sdir = session_dir.clone();
+                if let Ok(rep) = tokio::task::spawn_blocking(move || {
+                    send_control(&sdir, &ControlCommand::Status, Duration::from_secs(2))
+                })
+                .await?
+                    && rep.ok
+                    && parse_kv(&rep.lines, "state").as_deref() == Some("running")
+                    && let (Some(gp), Some(vp), Some(bp)) = (
+                        parse_kv(&rep.lines, "gpu_pid"),
+                        parse_kv(&rep.lines, "vm_pid"),
+                        parse_kv(&rep.lines, "bridge_pid"),
+                    )
+                    && gp != "-"
+                    && gp != old_gpu_pid.to_string()
+                    && vp != "-"
+                    && vp != boot3_pid
+                {
+                    assert_eq!(bp, bridge_pid, "vvv-bridge must stay alive across vvv-gpu crash");
+                    break (gp, vp);
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        };
+        assert_ne!(new_gpu_pid, old_gpu_pid.to_string());
+        assert_ne!(boot4_pid, boot3_pid);
+
+        // 4. Cleanly stop session via ControlCommand::Stop.
         let sdir = session_dir.clone();
         let stop_rep = tokio::task::spawn_blocking(move || {
             send_control(

@@ -52,7 +52,17 @@ pub fn find_workspace() -> Result<PathBuf> {
 }
 
 pub fn sessions_root(workspace: &Path) -> PathBuf {
-    workspace.join(".local/sessions")
+    let abs = workspace.join(".local/sessions");
+    if abs.as_os_str().len() > 60
+        && env::current_dir()
+            .ok()
+            .and_then(|cwd| fs::canonicalize(cwd).ok())
+            .zip(fs::canonicalize(workspace).ok())
+            .is_some_and(|(cwd, ws)| cwd == ws)
+    {
+        return PathBuf::from(".local/sessions");
+    }
+    abs
 }
 
 pub fn session_dir_for(workspace: &Path, name: &str) -> Result<PathBuf> {
@@ -509,6 +519,18 @@ pub fn find_bridge(workspace: &Path) -> Result<PathBuf> {
         None,
     )
     .context("missing vvv-bridge binary; run ./build.sh")
+}
+
+pub fn find_gpu(workspace: &Path) -> Result<PathBuf> {
+    find_binary(
+        "VVV_GPU_BIN",
+        &[
+            workspace.join("target/release/vvv-gpu"),
+            workspace.join("target/debug/vvv-gpu"),
+        ],
+        None,
+    )
+    .context("missing vvv-gpu binary; run ./build.sh")
 }
 
 pub fn find_vnc(workspace: &Path) -> Result<PathBuf> {

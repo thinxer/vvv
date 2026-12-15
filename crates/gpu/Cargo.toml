@@ -1,0 +1,17 @@
+[package]
+name = "vvv-gpu"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "vvv-gpu"
+path = "src/main.rs"
+
+[dependencies]
+venus-renderer = { path = "../venus-renderer" }
+vhost-gpu = { path = "../vhost-gpu", features = ["virgl"] }
+vvv-bridge-proto = { path = "../bridge-proto" }
+libc = { workspace = true }
+rustix = { workspace = true, features = ["event", "net"] }

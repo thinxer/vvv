@@ -2398,8 +2398,6 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "rustix",
- "venus-renderer",
- "vhost-gpu",
  "vhost-rtc",
  "vhost-snd",
  "vvv-bridge-proto",
@@ -2431,6 +2429,17 @@ name = "vvv-desktop"
 version = "0.1.0"
 dependencies = [
  "libc",
+]
+
+[[package]]
+name = "vvv-gpu"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "rustix",
+ "venus-renderer",
+ "vhost-gpu",
+ "vvv-bridge-proto",
 ]
 
 [[package]]

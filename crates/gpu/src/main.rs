@@ -1,0 +1,816 @@
+//! Standalone `vhost-user-gpu` + Venus daemon exporting scanouts to `vvv-bridge` over `scanout.sock`.
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    env,
+    error::Error,
+    fs,
+    io::{self, Read, Write},
+    os::fd::{AsFd, BorrowedFd, FromRawFd, OwnedFd, RawFd},
+    os::unix::net::UnixStream,
+    path::{Path, PathBuf},
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+use vhost_gpu::{DisplaySink, DmabufInfo, VenusBackend, VhostGpuServer};
+use vvv_bridge_proto::{
+    Dmabuf,
+    protocol::{self, DecodeFrame, OutMsg, StreamerCommand},
+};
+
+static STOP: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn handle_signal(_sig: libc::c_int) {
+    STOP.store(true, Ordering::Release);
+}
+
+const USAGE: &str = "usage: vvv-gpu SESSION_DIR [--shm] [--persistent] [--vram-mib N] [--ready-fd FD] [--no-scanout]";
+const MAX_CONTROL_QUEUE: usize = 4096;
+const MAX_READ_BUF: usize = 64 * 1024;
+
+fn monotonic_ns() -> u64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    (ts.tv_sec as u64)
+        .saturating_mul(1_000_000_000)
+        .saturating_add(ts.tv_nsec as u64)
+}
+
+fn stall_threshold_ms() -> u64 {
+    static THRESHOLD: OnceLock<u64> = OnceLock::new();
+    *THRESHOLD.get_or_init(|| {
+        env::var("VVV_TRACE_STALL_MS")
+            .ok()
+            .and_then(|s| s.parse::<u64>().ok())
+            .unwrap_or(0)
+    })
+}
+
+fn dmabuf_from_info(info: &DmabufInfo) -> Dmabuf {
+    Dmabuf {
+        width: info.width,
+        height: info.height,
+        fourcc: info.fourcc,
+        stride: info.stride,
+        offset: info.offset,
+        modifier: info.modifier,
+        opaque_size: info.opaque_size,
+    }
+}
+
+enum PendingCursor {
+    Dmabuf {
+        id: u64,
+        x: i32,
+        y: i32,
+        hot_x: u32,
+        hot_y: u32,
+    },
+    Shm {
+        width: u32,
+        height: u32,
+        x: i32,
+        y: i32,
+        hot_x: u32,
+        hot_y: u32,
+        pixels: Vec<u8>,
+    },
+    Hide,
+}
+
+struct ScanoutConn {
+    stream: UnixStream,
+    read_buf: Vec<u8>,
+    out_queue: VecDeque<OutMsg>,
+    pending_presents: BTreeMap<u32, (u64, u64)>,
+    pending_shm: BTreeMap<u32, (u32, u32, u64, Vec<u8>)>,
+    pending_cursor: Option<PendingCursor>,
+}
+
+impl ScanoutConn {
+    fn new(stream: UnixStream, display_config: (u32, u32, u32, u32)) -> io::Result<Self> {
+        stream.set_nonblocking(true)?;
+        let mut conn = Self {
+            stream,
+            read_buf: Vec::with_capacity(256),
+            out_queue: VecDeque::new(),
+            pending_presents: BTreeMap::new(),
+            pending_shm: BTreeMap::new(),
+            pending_cursor: None,
+        };
+        let (w, h, dpi, hz) = display_config;
+        conn.out_queue
+            .push_back(protocol::encode_display_config(w, h, dpi, hz));
+        let _ = conn.flush();
+        Ok(conn)
+    }
+
+    fn has_pending_output(&self) -> bool {
+        !self.out_queue.is_empty()
+            || !self.pending_presents.is_empty()
+            || !self.pending_shm.is_empty()
+            || self.pending_cursor.is_some()
+    }
+
+    fn pop_next_msg(&mut self) -> Option<OutMsg> {
+        if let Some(front) = self.out_queue.pop_front() {
+            return Some(front);
+        }
+        if let Some(&scanout_id) = self.pending_presents.keys().next() {
+            let (buf_id, ts) = self.pending_presents.remove(&scanout_id).unwrap();
+            return Some(protocol::encode_present(scanout_id, buf_id, ts));
+        }
+        if let Some(&scanout_id) = self.pending_shm.keys().next() {
+            let (w, h, ts, pixels) = self.pending_shm.remove(&scanout_id).unwrap();
+            return Some(protocol::encode_shm_frame(scanout_id, w, h, ts, &pixels));
+        }
+        match self.pending_cursor.take()? {
+            PendingCursor::Dmabuf {
+                id,
+                x,
+                y,
+                hot_x,
+                hot_y,
+            } => Some(protocol::encode_cursor_dmabuf(id, x, y, hot_x, hot_y)),
+            PendingCursor::Shm {
+                width,
+                height,
+                x,
+                y,
+                hot_x,
+                hot_y,
+                pixels,
+            } => Some(protocol::encode_cursor_shm(
+                width, height, x, y, hot_x, hot_y, &pixels,
+            )),
+            PendingCursor::Hide => Some(protocol::encode_cursor_hide()),
+        }
+    }
+
+    fn flush(&mut self) -> bool {
+        while let Some(mut msg) = self.pop_next_msg() {
+            match protocol::send_msg_nonblocking(self.stream.as_fd(), &mut msg) {
+                Ok(true) => {}
+                Ok(false) => {
+                    self.out_queue.push_front(msg);
+                    return true;
+                }
+                Err(_) => return false,
+            }
+        }
+        true
+    }
+
+    fn enqueue_control(&mut self, msg: OutMsg) -> bool {
+        if self.out_queue.len() >= MAX_CONTROL_QUEUE {
+            return false;
+        }
+        self.out_queue.push_back(msg);
+        self.flush()
+    }
+
+    fn read_commands(&mut self) -> Result<Vec<(u32, u32, u32, u32)>, ()> {
+        let mut scratch = [0u8; 4096];
+        loop {
+            match self.stream.read(&mut scratch) {
+                Ok(0) => return Err(()),
+                Ok(n) => {
+                    if self.read_buf.len() + n > MAX_READ_BUF {
+                        return Err(());
+                    }
+                    self.read_buf.extend_from_slice(&scratch[..n]);
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => return Err(()),
+            }
+        }
+        let mut resizes = Vec::new();
+        let mut consumed_total = 0usize;
+        loop {
+            match protocol::decode_streamer_command(&self.read_buf[consumed_total..]) {
+                DecodeFrame::Incomplete => break,
+                DecodeFrame::Complete { value, consumed } => {
+                    consumed_total += consumed;
+                    if let StreamerCommand::Resize {
+                        width,
+                        height,
+                        dpi,
+                        refresh_hz,
+                    } = value
+                    {
+                        resizes.push((width, height, dpi, refresh_hz));
+                    }
+                }
+                DecodeFrame::Invalid(_) => return Err(()),
+            }
+        }
+        if consumed_total > 0 {
+            self.read_buf.drain(..consumed_total);
+        }
+        Ok(resizes)
+    }
+}
+
+struct ScanoutSink {
+    path: Option<PathBuf>,
+    conn: Option<ScanoutConn>,
+    live_dmabufs: BTreeMap<u64, (Dmabuf, OwnedFd)>,
+}
+
+impl ScanoutSink {
+    fn new(path: Option<PathBuf>, initial_config: (u32, u32, u32, u32)) -> io::Result<Self> {
+        let mut sink = Self {
+            path,
+            conn: None,
+            live_dmabufs: BTreeMap::new(),
+        };
+        if let Some(scanout_path) = sink.path.clone() {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                match UnixStream::connect(&scanout_path) {
+                    Ok(stream) => {
+                        sink.conn = Some(ScanoutConn::new(stream, initial_config)?);
+                        break;
+                    }
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
+                        ) && Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(e) => {
+                        return Err(io::Error::new(
+                            e.kind(),
+                            format!("connecting to {}: {e}", scanout_path.display()),
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(sink)
+    }
+
+    fn ensure_connected(&mut self, display_config: (u32, u32, u32, u32)) {
+        if self.conn.is_some() {
+            return;
+        }
+        let Some(path) = &self.path else {
+            return;
+        };
+        let Ok(stream) = UnixStream::connect(path) else {
+            return;
+        };
+        let Ok(mut conn) = ScanoutConn::new(stream, display_config) else {
+            return;
+        };
+        // Replay active DMA-BUF imports if `vvv-bridge` restarted while the guest kept running.
+        for (&id, (dmabuf, fd)) in &self.live_dmabufs {
+            let Ok(dup) = fd.try_clone() else {
+                return;
+            };
+            if !conn.enqueue_control(protocol::encode_import_dmabuf_with_fd(id, dmabuf, dup)) {
+                return;
+            }
+        }
+        self.conn = Some(conn);
+    }
+
+    fn cycle_on_guest_disconnect(&mut self, display_config: (u32, u32, u32, u32)) {
+        self.live_dmabufs.clear();
+        if let Some(mut old) = self.conn.take() {
+            let _ = old.flush();
+            drop(old);
+        }
+        self.ensure_connected(display_config);
+    }
+
+    fn set_display_config(&mut self, w: u32, h: u32, dpi: u32, hz: u32) {
+        if let Some(conn) = &mut self.conn
+            && !conn.enqueue_control(protocol::encode_display_config(w, h, dpi, hz))
+        {
+            self.conn = None;
+        }
+    }
+
+    fn poll_fd<'a>(&'a self, fds: &mut Vec<PollFd<'a>>) -> Option<usize> {
+        let conn = self.conn.as_ref()?;
+        let idx = fds.len();
+        let mut flags = PollFlags::IN;
+        if conn.has_pending_output() {
+            flags |= PollFlags::OUT;
+        }
+        fds.push(PollFd::new(&conn.stream, flags));
+        Some(idx)
+    }
+
+    fn handle_io(&mut self, readable: bool, writable: bool) -> Vec<(u32, u32, u32, u32)> {
+        let mut resizes = Vec::new();
+        let mut drop_conn = false;
+        if let Some(conn) = &mut self.conn {
+            if readable {
+                match conn.read_commands() {
+                    Ok(cmds) => resizes = cmds,
+                    Err(()) => drop_conn = true,
+                }
+            }
+            if !drop_conn && (writable || conn.has_pending_output()) && !conn.flush() {
+                drop_conn = true;
+            }
+        }
+        if drop_conn {
+            self.conn = None;
+        }
+        resizes
+    }
+}
+
+impl DisplaySink for ScanoutSink {
+    fn frame_shm(&mut self, display: u32, width: u32, height: u32, pixels: Vec<u8>) {
+        let mut drop_conn = false;
+        if let Some(conn) = &mut self.conn {
+            conn.pending_presents.remove(&display);
+            conn.pending_shm
+                .insert(display, (width, height, monotonic_ns(), pixels));
+            if !conn.flush() {
+                drop_conn = true;
+            }
+        }
+        if drop_conn {
+            self.conn = None;
+        }
+    }
+
+    fn cursor_shm(
+        &mut self,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+        x: i32,
+        y: i32,
+        hot_x: u32,
+        hot_y: u32,
+    ) {
+        let mut drop_conn = false;
+        if let Some(conn) = &mut self.conn {
+            conn.pending_cursor = Some(if width == 0 || height == 0 || pixels.is_empty() {
+                PendingCursor::Hide
+            } else {
+                PendingCursor::Shm {
+                    width,
+                    height,
+                    x,
+                    y,
+                    hot_x,
+                    hot_y,
+                    pixels: pixels.to_vec(),
+                }
+            });
+            if !conn.flush() {
+                drop_conn = true;
+            }
+        }
+        if drop_conn {
+            self.conn = None;
+        }
+    }
+
+    fn import_dmabuf(
+        &mut self,
+        id: u64,
+        dmabuf: &DmabufInfo,
+        fd: BorrowedFd<'_>,
+    ) -> io::Result<()> {
+        let info = dmabuf_from_info(dmabuf);
+        let owned = fd.try_clone_to_owned()?;
+        let copy_for_wire = owned.try_clone()?;
+        self.live_dmabufs.insert(id, (info, owned));
+        let mut drop_conn = false;
+        if let Some(conn) = &mut self.conn
+            && !conn.enqueue_control(protocol::encode_import_dmabuf_with_fd(
+                id,
+                &info,
+                copy_for_wire,
+            ))
+        {
+            drop_conn = true;
+        }
+        if drop_conn {
+            self.conn = None;
+        }
+        Ok(())
+    }
+
+    fn frame_dmabuf(&mut self, display: u32, id: u64) -> io::Result<()> {
+        if !self.live_dmabufs.contains_key(&id) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unknown dmabuf id {id}"),
+            ));
+        }
+        let mut drop_conn = false;
+        if let Some(conn) = &mut self.conn {
+            conn.pending_shm.remove(&display);
+            conn.pending_presents.insert(display, (id, monotonic_ns()));
+            if !conn.flush() {
+                drop_conn = true;
+            }
+        }
+        if drop_conn {
+            self.conn = None;
+        }
+        Ok(())
+    }
+
+    fn cursor_dmabuf(&mut self, id: u64, x: i32, y: i32, hot_x: u32, hot_y: u32) -> io::Result<()> {
+        if !self.live_dmabufs.contains_key(&id) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("unknown cursor dmabuf id {id}"),
+            ));
+        }
+        let mut drop_conn = false;
+        if let Some(conn) = &mut self.conn {
+            conn.pending_cursor = Some(PendingCursor::Dmabuf {
+                id,
+                x,
+                y,
+                hot_x,
+                hot_y,
+            });
+            if !conn.flush() {
+                drop_conn = true;
+            }
+        }
+        if drop_conn {
+            self.conn = None;
+        }
+        Ok(())
+    }
+
+    fn destroy_dmabuf(&mut self, id: u64) {
+        if self.live_dmabufs.remove(&id).is_none() {
+            return;
+        }
+        let mut drop_conn = false;
+        if let Some(conn) = &mut self.conn {
+            conn.pending_presents.retain(|_, (buf_id, _)| *buf_id != id);
+            if matches!(conn.pending_cursor, Some(PendingCursor::Dmabuf { id: cid, .. }) if cid == id)
+            {
+                conn.pending_cursor = None;
+            }
+            if !conn.enqueue_control(protocol::encode_destroy_dmabuf(id)) {
+                drop_conn = true;
+            }
+        }
+        if drop_conn {
+            self.conn = None;
+        }
+    }
+
+    fn scanout_removed(&mut self, display: u32) {
+        let mut drop_conn = false;
+        if let Some(conn) = &mut self.conn {
+            conn.pending_presents.remove(&display);
+            conn.pending_shm.remove(&display);
+            if !conn.enqueue_control(protocol::encode_scanout_removed(display)) {
+                drop_conn = true;
+            }
+        }
+        if drop_conn {
+            self.conn = None;
+        }
+    }
+}
+
+struct SocketCleanup(PathBuf);
+
+impl Drop for SocketCleanup {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn open_venus_backend(
+    vram_limit_bytes: Option<u64>,
+) -> Result<Box<dyn VenusBackend + Send>, Box<dyn Error>> {
+    match env::var("VVV_VENUS_BACKEND") {
+        Ok(val) if val == "virgl" => Ok(Box::new(vhost_gpu::VirglVenusBackend::new()?)),
+        Ok(val) if val == "rust-inproc" => Ok(Box::new(
+            venus_renderer::RustVenusBackend::with_vram_limit(vram_limit_bytes)
+                .map_err(|rc| format!("RustVenusBackend init failed: {rc}"))?,
+        )),
+        Ok(val) if val == "rust" || val == "rust-mp" => Ok(Box::new(
+            venus_renderer::ProcessVenusBackend::with_vram_limit(vram_limit_bytes)
+                .map_err(|rc| format!("ProcessVenusBackend init failed: {rc}"))?,
+        )),
+        Ok(val) => Err(format!(
+            "unsupported VVV_VENUS_BACKEND={val:?} (expected \"rust\", \"rust-mp\", \"rust-inproc\", or \"virgl\")"
+        )
+        .into()),
+        Err(env::VarError::NotPresent) => Ok(Box::new(
+            venus_renderer::ProcessVenusBackend::with_vram_limit(vram_limit_bytes)
+                .map_err(|rc| format!("ProcessVenusBackend init failed: {rc}"))?,
+        )),
+        Err(err) => Err(format!("invalid VVV_VENUS_BACKEND: {err}").into()),
+    }
+}
+
+fn run_daemon(
+    session_dir: &Path,
+    shm: bool,
+    persistent: bool,
+    vram_mib: Option<u32>,
+    mut ready_fd: Option<OwnedFd>,
+    no_scanout: bool,
+    stop: &AtomicBool,
+) -> Result<(), Box<dyn Error>> {
+    let abs = std::path::absolute(session_dir)?;
+    let dir = if abs.as_os_str().len() > 70 {
+        session_dir.to_path_buf()
+    } else {
+        abs
+    };
+    let gpu_path = dir.join("gpu.sock");
+    let scanout_path = (!no_scanout).then(|| dir.join("scanout.sock"));
+    let vram_limit_bytes = vram_mib.map(|m| u64::from(m) * 1024 * 1024);
+    let backend = open_venus_backend(vram_limit_bytes)?;
+    let mut vhost_gpu = VhostGpuServer::bind_with_backend(gpu_path.clone(), backend, shm)?;
+    let _cleanup = SocketCleanup(gpu_path);
+
+    let mut sink = ScanoutSink::new(scanout_path, vhost_gpu.display_config())?;
+
+    if let Some(fd) = ready_fd.take() {
+        let mut file = fs::File::from(fd);
+        let _ = file.write_all(b"1\n");
+    }
+
+    let timeout = Timespec {
+        tv_sec: 0,
+        tv_nsec: 250_000_000,
+    };
+    let stall_thresh = stall_threshold_ms();
+
+    while !stop.load(Ordering::Acquire) && (persistent || !vhost_gpu.guest_exited()) {
+        sink.ensure_connected(vhost_gpu.display_config());
+
+        let (scanout_readable, scanout_writable) = {
+            let mut fds = Vec::with_capacity(8);
+            vhost_gpu.push_poll_fds(&mut fds);
+            let scanout_idx = sink.poll_fd(&mut fds);
+            if let Err(err) = poll(&mut fds, Some(&timeout)) {
+                if err == rustix::io::Errno::INTR {
+                    continue;
+                }
+                return Err(err.into());
+            }
+            match scanout_idx.and_then(|idx| fds.get(idx)) {
+                Some(pfd) => {
+                    let rev = pfd.revents();
+                    (
+                        rev.intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR),
+                        rev.contains(PollFlags::OUT),
+                    )
+                }
+                None => (false, false),
+            }
+        };
+
+        for (w, h, dpi, refresh_hz) in sink.handle_io(scanout_readable, scanout_writable) {
+            if let Err(err) = vhost_gpu.resize(w, h, dpi, refresh_hz) {
+                eprintln!("vvv-gpu: display resize to {w}x{h}@{dpi}/{refresh_hz}Hz failed: {err}");
+            } else {
+                sink.set_display_config(w, h, dpi, refresh_hz);
+            }
+        }
+
+        let gpu_t0 = (stall_thresh > 0).then(Instant::now);
+        vhost_gpu.poll_once(&mut sink)?;
+        if vhost_gpu.take_guest_disconnected() && (persistent || !vhost_gpu.guest_exited()) {
+            sink.cycle_on_guest_disconnect(vhost_gpu.display_config());
+        }
+        if let Some(t0) = gpu_t0 {
+            let ms = t0.elapsed().as_secs_f64() * 1e3;
+            if ms >= stall_thresh as f64 {
+                eprintln!(
+                    "vvv-stall: [{:.3}s] vvv-gpu vhost_gpu.poll_once elapsed={:.1}ms",
+                    monotonic_ns() as f64 / 1e9,
+                    ms,
+                );
+            }
+        }
+    }
+
+    if let Some(mut conn) = sink.conn.take() {
+        let _ = conn.flush();
+    }
+    Ok(())
+}
+
+fn main() -> Result<(), Box<dyn Error>> {
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--venus-worker")) {
+        unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
+        venus_renderer::run_worker_from_inherited_fds(
+            venus_renderer::WORKER_CTRL_FD,
+            venus_renderer::WORKER_FENCE_FD,
+        )?;
+        return Ok(());
+    }
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+        let prev_int = libc::signal(
+            libc::SIGINT,
+            handle_signal as *const () as libc::sighandler_t,
+        );
+        if prev_int == libc::SIG_IGN {
+            libc::signal(libc::SIGINT, libc::SIG_IGN);
+        }
+        libc::signal(
+            libc::SIGTERM,
+            handle_signal as *const () as libc::sighandler_t,
+        );
+    }
+    let mut session_dir: Option<PathBuf> = None;
+    let mut shm = false;
+    let mut persistent = false;
+    let mut no_scanout = false;
+    let mut vram_mib: Option<u32> = None;
+    let mut ready_fd: Option<OwnedFd> = None;
+    let mut args = env::args_os().skip(1);
+    while let Some(arg) = args.next() {
+        if arg == "--shm" {
+            shm = true;
+        } else if arg == "--persistent" {
+            persistent = true;
+        } else if arg == "--no-scanout" {
+            no_scanout = true;
+        } else if arg == "--vram-mib" {
+            let val_str = args.next().ok_or(USAGE)?;
+            let mib: u32 = val_str.to_str().ok_or(USAGE)?.parse().map_err(|_| USAGE)?;
+            vram_mib = (mib > 0).then_some(mib);
+        } else if arg == "--ready-fd" {
+            let raw_str = args.next().ok_or(USAGE)?;
+            let raw: RawFd = raw_str.to_str().ok_or(USAGE)?.parse().map_err(|_| USAGE)?;
+            if raw < 3 || unsafe { libc::fcntl(raw, libc::F_GETFD) } < 0 {
+                return Err(format!("invalid --ready-fd {raw}").into());
+            }
+            unsafe {
+                libc::fcntl(raw, libc::F_SETFD, libc::FD_CLOEXEC);
+            }
+            ready_fd = Some(unsafe { OwnedFd::from_raw_fd(raw) });
+        } else if session_dir.is_none() {
+            session_dir = Some(PathBuf::from(arg));
+        } else {
+            return Err(USAGE.into());
+        }
+    }
+    let session_dir = session_dir.ok_or(USAGE)?;
+    run_daemon(
+        &session_dir,
+        shm,
+        persistent,
+        vram_mib,
+        ready_fd,
+        no_scanout,
+        &STOP,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::fd::AsRawFd;
+
+    fn temp_fd(contents: &[u8]) -> io::Result<OwnedFd> {
+        let raw = unsafe { libc::memfd_create(c"vvv-gpu-test".as_ptr(), libc::MFD_CLOEXEC) };
+        if raw < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut file = unsafe { fs::File::from_raw_fd(raw) };
+        file.write_all(contents)?;
+        Ok(file.into())
+    }
+
+    type DecodedFrame = (u8, u8, Vec<u8>, Option<OwnedFd>);
+
+    fn drain_frames(rx: &UnixStream) -> io::Result<Vec<DecodedFrame>> {
+        let mut out = Vec::new();
+        loop {
+            let mut fds = [PollFd::new(rx, PollFlags::IN)];
+            let n = poll(
+                &mut fds,
+                Some(&Timespec {
+                    tv_sec: 0,
+                    tv_nsec: 0,
+                }),
+            )?;
+            if n == 0 {
+                break;
+            }
+            match protocol::read_frame(rx.as_fd())? {
+                Some(item) => out.push(item),
+                None => break,
+            }
+        }
+        Ok(out)
+    }
+
+    #[test]
+    fn scanout_sink_flushes_immediately_coalesces_under_backpressure_and_reads_resize()
+    -> io::Result<()> {
+        let (tx, rx) = UnixStream::pair()?;
+        let sndbuf: libc::c_int = 4096;
+        let rc = unsafe {
+            libc::setsockopt(
+                tx.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_SNDBUF,
+                (&sndbuf as *const libc::c_int).cast(),
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        assert_eq!(rc, 0);
+
+        let mut sink = ScanoutSink {
+            path: None,
+            conn: Some(ScanoutConn::new(tx, (1920, 1080, 96, 60))?),
+            live_dmabufs: BTreeMap::new(),
+        };
+
+        let initial = drain_frames(&rx)?;
+        assert_eq!(initial.len(), 1);
+        assert_eq!(initial[0].0, protocol::TAG_DISPLAY_CONFIG);
+
+        let info = DmabufInfo {
+            width: 640,
+            height: 480,
+            fourcc: u32::from_le_bytes(*b"AB24"),
+            stride: 2560,
+            offset: 0,
+            modifier: 0,
+            opaque_size: None,
+        };
+        let fd1 = temp_fd(b"one")?;
+        let fd2 = temp_fd(b"two")?;
+        sink.import_dmabuf(1, &info, fd1.as_fd())?;
+        sink.import_dmabuf(2, &info, fd2.as_fd())?;
+        sink.frame_dmabuf(0, 1)?;
+
+        let immediate = drain_frames(&rx)?;
+        let tags: Vec<u8> = immediate.iter().map(|m| m.0).collect();
+        assert_eq!(
+            tags,
+            vec![
+                protocol::TAG_IMPORT_DMABUF,
+                protocol::TAG_IMPORT_DMABUF,
+                protocol::TAG_PRESENT,
+            ]
+        );
+
+        // Saturate socket buffer with 1 KiB frames (smaller than 4 KiB SO_SNDBUF so read_frame
+        // never blocks mid-frame on single-threaded drain) so subsequent frames coalesce.
+        for _ in 0..64 {
+            sink.frame_shm(0, 16, 16, vec![0x33; 16 * 16 * 4]);
+            if !sink.conn.as_ref().unwrap().out_queue.is_empty() {
+                break;
+            }
+        }
+        sink.frame_dmabuf(0, 1)?;
+        sink.frame_dmabuf(0, 2)?;
+        sink.frame_dmabuf(0, 1)?;
+        sink.destroy_dmabuf(1);
+
+        let mut all = Vec::new();
+        for _ in 0..32 {
+            let _ = sink.handle_io(false, true);
+            all.extend(drain_frames(&rx)?);
+            if !sink.conn.as_ref().unwrap().has_pending_output() {
+                break;
+            }
+        }
+        // Buffer 1 was destroyed while queued, so no TAG_PRESENT for buf 1 may appear afterTAG_DESTROY_DMABUF.
+        let destroy_pos = all
+            .iter()
+            .position(|m| m.0 == protocol::TAG_DESTROY_DMABUF)
+            .unwrap();
+        for msg in &all[destroy_pos + 1..] {
+            if msg.0 == protocol::TAG_PRESENT {
+                assert_ne!(protocol::decode_u64(&msg.2[4..12]), 1);
+            }
+        }
+
+        // Send reverse Resize from bridge -> gpu.
+        protocol::send_msg_blocking(rx.as_fd(), protocol::encode_resize(2560, 1440, 144, 120))?;
+        let resizes = sink.handle_io(true, false);
+        assert_eq!(resizes, vec![(2560, 1440, 144, 120)]);
+        Ok(())
+    }
+}
