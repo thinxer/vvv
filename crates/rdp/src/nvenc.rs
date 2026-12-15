@@ -63,9 +63,14 @@ impl Nvenc {
         avg_bitrate: u32,
         fps: u32,
     ) -> Result<(NV_ENC_INITIALIZE_PARAMS, NV_ENC_CONFIG, BitstreamBuffer)> {
+        let preset = if u64::from(w) * u64::from(h) * u64::from(fps) > 3840 * 2160 * 60 {
+            guid::PRESET_P1
+        } else {
+            guid::PRESET_P4
+        };
         let mut cfg = driver.preset_config(
             guid::CODEC_H264,
-            guid::PRESET_P4,
+            preset,
             NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY,
         )?;
         cfg.profileGUID = guid::PROFILE_H264_HIGH;
@@ -85,7 +90,7 @@ impl Nvenc {
         let params = NV_ENC_INITIALIZE_PARAMS {
             version: RUST_NV_ENC_INITIALIZE_PARAMS_VER,
             encodeGUID: guid::CODEC_H264,
-            presetGUID: guid::PRESET_P4,
+            presetGUID: preset,
             tuningInfo: NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY,
             encodeWidth: w,
             encodeHeight: h,

@@ -8,8 +8,18 @@ use vvv_nvenc_driver::{
 
 const HEVC_PRESET: GUID = guid::PRESET_P4;
 const HEVC_TUNING: NV_ENC_TUNING_INFO = NV_ENC_TUNING_INFO_LOW_LATENCY;
+const HIGH_RATE_PIXELS_PER_SEC: u64 = 3840 * 2160 * 60;
 const MIN_QP_INTRA: u32 = 18;
 const MIN_QP_INTER: u32 = 20;
+
+fn select_preset(width: u32, height: u32, fps: u32) -> (GUID, NV_ENC_TUNING_INFO, &'static str) {
+    let pps = u64::from(width) * u64::from(height) * u64::from(fps);
+    if pps > HIGH_RATE_PIXELS_PER_SEC {
+        (guid::PRESET_P1, NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY, "P1")
+    } else {
+        (HEVC_PRESET, HEVC_TUNING, "P4")
+    }
+}
 
 /// At very low rates NVENC can spend several hundred milliseconds of
 /// video on a single inter picture even with a one-frame VBV. Limit peak
@@ -111,9 +121,14 @@ impl Nvidia {
                 .get_encode_caps(guid::CODEC_HEVC, NV_ENC_CAPS_NUM_MAX_LTR_FRAMES)
                 .unwrap_or(0)
                 >= 2;
+        let (preset, tuning, preset_name) = select_preset(layout.width, layout.height, fps);
         tracing::info!(
-            preset = "P4",
-            tuning = "LOW_LATENCY",
+            preset = preset_name,
+            tuning = if tuning == NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY {
+                "ULTRA_LOW_LATENCY"
+            } else {
+                "LOW_LATENCY"
+            },
             multipass = "DISABLED",
             chroma = if full_chroma { "444" } else { "420" },
             min_qp_i = MIN_QP_INTRA,
@@ -125,7 +140,7 @@ impl Nvidia {
             ltr = ltr_enabled,
             "Apple HEVC encoder configuration"
         );
-        let mut c = driver.preset_config(guid::CODEC_HEVC, HEVC_PRESET, HEVC_TUNING)?;
+        let mut c = driver.preset_config(guid::CODEC_HEVC, preset, tuning)?;
         c.profileGUID = if full_chroma {
             guid::PROFILE_HEVC_FREXT
         } else if cfg.color.transfer == super::Transfer::Pq {
@@ -137,7 +152,10 @@ impl Nvidia {
         c.frameIntervalP = 1;
         c.rcParams.set_enableLookahead(0);
         c.rcParams.set_zeroReorderDelay(1);
-        c.rcParams.set_enableAQ(1);
+        c.rcParams.set_enableAQ(u32::from(
+            u64::from(layout.width) * u64::from(layout.height) * u64::from(fps)
+                <= HIGH_RATE_PIXELS_PER_SEC,
+        ));
         c.rcParams.multiPass = NV_ENC_MULTI_PASS_DISABLED;
         c.rcParams.set_enableMinQP(1);
         c.rcParams.minQP = NV_ENC_QP {
@@ -181,8 +199,8 @@ impl Nvidia {
         let params = NV_ENC_INITIALIZE_PARAMS {
             version: RUST_NV_ENC_INITIALIZE_PARAMS_VER,
             encodeGUID: guid::CODEC_HEVC,
-            presetGUID: HEVC_PRESET,
-            tuningInfo: HEVC_TUNING,
+            presetGUID: preset,
+            tuningInfo: tuning,
             encodeWidth: layout.width,
             encodeHeight: layout.tile_height,
             darWidth: layout.width,
@@ -599,6 +617,56 @@ mod tests {
         assert_eq!(vbv_buffer_bits(400_000, 15, 4), 40_000);
         assert_eq!(vbv_buffer_bits(20_000_000, 0, 1), 2_000_000);
         assert_eq!(vbv_buffer_bits(u32::MAX, 1, 4), u32::MAX.div_ceil(10));
+    }
+
+    #[test]
+    fn selects_p1_above_4k60_and_p4_at_or_below() {
+        assert_eq!(super::select_preset(1920, 1080, 120).2, "P4");
+        assert_eq!(super::select_preset(3840, 2160, 60).2, "P4");
+        assert_eq!(super::select_preset(3840, 2160, 120).2, "P1");
+    }
+
+    #[test]
+    #[ignore = "requires an NVIDIA GPU"]
+    fn bench_4k_nvenc_p4_vs_p1() {
+        const W: usize = 3840;
+        const H: usize = 2160;
+        let y = vec![100u8; W * H];
+        let uv = vec![128u8; W * H];
+        for (label, chroma, fps) in [
+            ("4K YUV444 P4 (60Hz)", super::super::Chroma::Yuv444, 60),
+            ("4K YUV444 P1 (120Hz)", super::super::Chroma::Yuv444, 120),
+            ("4K NV12   P4 (60Hz)", super::super::Chroma::Yuv420, 60),
+            ("4K NV12   P1 (120Hz)", super::super::Chroma::Yuv420, 120),
+        ] {
+            let cfg = EncoderConfig {
+                chroma,
+                fps,
+                bitrate_bps: Some(30_000_000),
+                ..EncoderConfig::default()
+            };
+            let mut nv = Nvidia::open(TileLayout::single(W as u32, H as u32), &cfg).unwrap();
+            let mut times = Vec::new();
+            for frame in 0..=40 {
+                let pic = TilePic {
+                    tile: 0,
+                    kind: if frame == 0 { PicKind::Idr } else { PicKind::Inter },
+                    ltr_mark_slot: None,
+                    ltr_use_slot: None,
+                };
+                let t0 = std::time::Instant::now();
+                let data = nv.encode(&y, &uv, &uv, H, &pic).unwrap();
+                let ms = t0.elapsed().as_secs_f64() * 1e3;
+                assert!(!data.is_empty());
+                if frame >= 5 {
+                    times.push(ms);
+                }
+            }
+            times.sort_by(|a, b| a.total_cmp(b));
+            let p50 = times[times.len() / 2];
+            let p90 = times[times.len() * 9 / 10];
+            eprintln!("{label}: p50={p50:.2}ms p90={p90:.2}ms ({:.1} max FPS)", 1000.0 / p50);
+        }
     }
 
     #[test]
