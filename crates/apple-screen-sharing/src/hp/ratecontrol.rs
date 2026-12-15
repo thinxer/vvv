@@ -2,56 +2,28 @@
 //!
 //! Use the viewer's RCTL bandwidth estimate and one-way relative delay for
 //! the normal encoder ramp. A busy sender with timely frame ACKs can probe
-//! above a low estimate. Loss or sustained queueing can limit both the encoder
-//! and the wire pacer below the quality floor. Only successful delivery earns
-//! recovery from that limit, even if the estimate disappears.
+//! above a low estimate. Delay alone can reduce the rate to the quality floor.
+//! Packet loss, delayed ACKs with a low estimate or recurring deep
+//! bandwidth troughs under load can take production below that floor.
+//! Loss, ACK delay and receiver queueing share one decrease timer.
+//! SLI requests refresh the decoder and pause probing.
 //!
 //! Viewers that never send RCTL use the ACK-delay and loss fallback.
 
 use std::collections::VecDeque;
 use std::time::Duration;
 
-use super::rtcp::RtcpEvent;
+use super::rtcp::{ReportBlock, RtcpEvent};
+use super::stream::MAX_FRAME_GRACE;
 
-/// One decoded `RCTL` payload (`VCMediaControlInfo` version 2, 20 bytes).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct RateFeedback {
-    /// Second header byte. Loss-related (receiver stat * 1000 / 20); always 0 in our runs.
-    pub loss_raw: u8,
-    /// Our RTP timestamp echoed back, low precision (>> 8).
-    pub echo_ts: u16,
-    pub ms_since_last_rx: u16,
-    /// Receiver clock in 1/1024 s, wrapping.
-    pub rx_time_1024: u16,
-    /// One-way relative delay in seconds (13 fractional bits on the wire, saturates at 8 s).
-    pub owrd: f64,
-    pub bursty_loss: u8,
-    /// Received video packets, 12-bit wrapping counter.
-    pub rx_packets: u16,
-    /// Receiver bandwidth estimate. 0 for the first ~2.5 s (no estimate yet).
-    pub bwe_bps: u32,
-}
+mod bandwidth;
+mod delay;
+mod feedback;
 
-impl RateFeedback {
-    /// Parses the APP data after the `RCTL` name.
-    pub fn parse(data: &[u8]) -> Option<Self> {
-        let d: &[u8; 20] = data.get(..20)?.try_into().ok()?;
-        if d[0] & 0xc0 != 0x80 || u16::from_be_bytes([d[2], d[3]]) != 4 {
-            return None;
-        }
-        let w = |i: usize| u16::from_be_bytes([d[2 * i], d[2 * i + 1]]);
-        Some(RateFeedback {
-            loss_raw: d[1],
-            echo_ts: w(2),
-            ms_since_last_rx: w(5),
-            rx_time_1024: w(6),
-            owrd: f64::from(w(7)) / 8192.0,
-            bursty_loss: (w(8) >> 12) as u8,
-            rx_packets: w(8) & 0x0fff,
-            bwe_bps: u32::from(w(9)) * 1000,
-        })
-    }
-}
+use bandwidth::SustainableRate;
+use delay::DelayHistory;
+pub use feedback::RateFeedback;
+use feedback::{FeedbackHistory, StaleFeedback};
 
 #[derive(Debug, Clone, Copy)]
 pub struct RateConfig {
@@ -114,23 +86,27 @@ pub const IDLE_RAMP_CAP_BPS: u32 = 8_000_000;
 /// Minimum resumed target across in-session renegotiations unless `cfg.max_bps` is lower.
 pub const RESUME_FLOOR_BPS: u32 = 2_500_000;
 const MIN_DECREASE_GAP: Duration = Duration::from_millis(300);
+// Bound delay-only backoff suppression if the viewer stops acknowledging.
+const MAX_QUEUE_HOLD: Duration = Duration::from_secs(10);
 const FIR_WINDOW: Duration = Duration::from_secs(2);
 const FIR_BURST: usize = 3;
 const FIR_FACTOR: f64 = 0.7;
 /// Coalesce per-tile FIRs and in-flight repeats for the same unrecovered frame (scaled by RTT).
 const FIR_SAME_EVENT: Duration = Duration::from_millis(180);
-const SLI_BURST_WINDOW: Duration = Duration::from_secs(4);
-const SLI_BURST: usize = 2;
-const SLI_BURST_SAME_EVENT: Duration = Duration::from_millis(200);
-const MAX_RTT_DECREASE_GAP: f64 = 0.800;
-const MAX_RTT_SLI_SAME_EVENT: f64 = 1.000;
+const REFRESH_HOLD: Duration = Duration::from_secs(1);
+const MAX_FIR_GAP: f64 = 1.000;
 const OWRD_FLOOR_WINDOW: Duration = Duration::from_secs(10);
 const RR_LOSS_HIGH: u8 = 5;
+// Continue sending about one full datagram per 30 Hz frame during a stall.
+const STALL_BWE_BPS: u32 = 384_000;
+const STALL_MIN: Duration = Duration::from_millis(150);
 const ACK_SAMPLE_GAP: Duration = Duration::from_millis(50);
 const ACK_MIN_SAMPLES: usize = 4;
 const FEEDBACK_TTL: Duration = Duration::from_secs(1);
-// A probe needs renewed load and a timely ACK within four sample intervals.
+// These are lower bounds. Slower paths must have time to return feedback.
 const PROBE_INTERVAL: Duration = Duration::from_millis(250);
+const RR_RECOVERY_INTERVAL: Duration = Duration::from_secs(1);
+const RR_MAX_GAP: Duration = Duration::from_secs(3);
 const PROBE_TTL: Duration = Duration::from_secs(1);
 // After a 12.5% probe, the same traffic can fill only 71% of the new
 // target. Give active traffic room to sustain the probe without raising it.
@@ -143,55 +119,25 @@ const PROBE_QUEUE: f64 = 0.015;
 const SEVERE_QUEUE: f64 = 0.040;
 const BUDGET_DECREASE: f64 = 0.75;
 const SEVERE_BUDGET_DECREASE: f64 = 0.5;
-// Bound a single loss report's effect while waiting for the next sample.
+// An isolated report can cover a short outage. Only a second lossy
+// interval can reduce the budget in proportion to severe loss.
+const RR_RETAIN: f64 = 0.70;
+const RR_RESUME_GAIN: f64 = 1.25;
 const MIN_DELIVERED_FRACTION: f64 = 0.1;
 const MIN_BUDGET_BPS: f64 = 128_000.0;
 // The wire pacer keeps 5% headroom. Leave 20% of the remainder for
 // packet headers and variation in encoded frame sizes.
-const ENCODER_SHARE: f64 = 0.95 * 0.8;
+pub(crate) const PACER_SHARE: f64 = 0.95;
+const ENCODER_SHARE: f64 = PACER_SHARE * 0.8;
 const JITTER_WINDOW: usize = 16;
 const JITTER_MULTIPLIER: f64 = 4.0;
 const FALLBACK_RAMP_HOLD: Duration = Duration::from_secs(1);
-/// Hold upward probing longer after actual packet loss (SLI/RR) so policed relays settle cleanly.
+/// Hold upward probing longer after reported packet loss.
 const LOSS_RAMP_HOLD: Duration = Duration::from_millis(2500);
 /// Suppress aggressive 35%/s fast-ramp after packet loss proves RCTL BWE overestimates a policer.
 const LOSS_FAST_RAMP_COOLDOWN: Duration = Duration::from_secs(15);
 /// Smaller target changes are not reported, so the encoder is not reconfigured constantly.
 const REPORT_STEP: f64 = 0.05;
-
-/// Sliding-window minimum tracker used to isolate queueing delay from base path propagation
-/// delay on both `RCTL` one-way delay (`owrd`) and fallback `DON_ACK` round-trip samples.
-#[derive(Default)]
-struct DelayWindow {
-    samples: VecDeque<(Duration, f64)>,
-}
-
-impl DelayWindow {
-    fn push_and_floor(&mut self, now: Duration, value: f64) -> f64 {
-        while self
-            .samples
-            .front()
-            .is_some_and(|&(t, _)| now.saturating_sub(t) > OWRD_FLOOR_WINDOW)
-        {
-            self.samples.pop_front();
-        }
-        self.samples.push_back((now, value));
-        self.floor().unwrap_or(value)
-    }
-
-    fn len(&self) -> usize {
-        self.samples.len()
-    }
-
-    fn floor(&self) -> Option<f64> {
-        (!self.samples.is_empty()).then(|| {
-            self.samples
-                .iter()
-                .map(|&(_, d)| d)
-                .fold(f64::INFINITY, f64::min)
-        })
-    }
-}
 
 /// Coalesces per-tile / in-flight duplicate feedback packets within `same_event` and counts
 /// distinct loss/refresh events inside a sliding `window`.
@@ -211,12 +157,6 @@ impl BurstWindow {
         }
     }
 
-    fn has_recent(&self, now: Duration, window: Duration) -> bool {
-        self.events
-            .back()
-            .is_some_and(|&t| now.saturating_sub(t) <= window)
-    }
-
     /// Records an event if at least `same_event` has elapsed since the previous one,
     /// returning the updated event count in `window` (or `0` when coalesced as a duplicate).
     fn record(&mut self, now: Duration, same_event: Duration, window: Duration) -> usize {
@@ -232,12 +172,6 @@ impl BurstWindow {
         self.events.len()
     }
 
-    fn retain_newest(&mut self, max_len: usize) {
-        while self.events.len() > max_len {
-            self.events.pop_front();
-        }
-    }
-
     fn clear(&mut self) {
         self.events.clear();
     }
@@ -246,36 +180,90 @@ impl BurstWindow {
 /// Time constant for decaying measured wire transmit bitrate during idle pauses.
 const TX_RATE_DECAY_TAU_SECS: f64 = 2.0;
 
+#[derive(Clone, Copy)]
+enum Backoff {
+    ReceiverQueue,
+    ProbeDelay,
+    LowEstimate {
+        severe: bool,
+    },
+    Loss {
+        delivered: f64,
+        repeated: bool,
+        interval_bps: Option<f64>,
+    },
+    FallbackDelay,
+    FirBurst,
+}
+
+/// One consistent snapshot for the encoder, frame scheduler and packet sender.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RateDecision {
+    /// Last target that crossed the encoder's reconfiguration threshold.
+    pub encoder_bps: u32,
+    /// Base rate for sizing frame bursts, before encoder hysteresis.
+    pub pacing_base_bps: u32,
+    /// Video bandwidth ceiling before the pacer's headroom reservation.
+    pub bandwidth_bps: Option<u32>,
+    pub allow_burst: bool,
+}
+
+impl RateDecision {
+    #[cfg(test)]
+    pub(crate) fn initial(encoder_bps: u32) -> Self {
+        Self {
+            encoder_bps,
+            pacing_base_bps: encoder_bps,
+            bandwidth_bps: None,
+            allow_burst: true,
+        }
+    }
+}
+
+/// Ordinary ramping is time-based. Only evidence of delivery can release
+/// backoff or authorize a temporary probe above the receiver estimate.
+enum Growth {
+    Ramp { ceiling: f64, fast: bool, dt: f64 },
+    FrameAck { expires: Duration },
+    PacketProgress,
+}
+
 pub struct RateController {
     cfg: RateConfig,
+    // One learned rate in encoder bps, including recovery below the quality
+    // floor. The last applied value is only for hysteresis and load checks.
     target: f64,
     reported: f64,
-    seen_rctl: bool,
+    recovering: bool,
+    feedback: FeedbackHistory,
     last_bwe_bps: u32,
-    // In receiver BWE units. The wire pacer applies its own 95% headroom.
-    adaptive_bwe: Option<f64>,
-    receiver_constrained: bool,
     // Encoder ceiling earned by busy, timely delivery above the receiver estimate.
     probe_target: f64,
     probe_expires: Duration,
     submitted_bps: f64,
+    rx_packets: Option<u16>,
+    packet_progress: Option<Duration>,
+    stalled: bool,
+    expected_finish: Duration,
+    sustainable: SustainableRate,
+    fresh_load: bool,
     next_probe: Duration,
-    next_cut: Duration,
+    last_step: Option<Duration>,
     fallback_max: f64,
     tx_bps: Option<f64>,
     socket_failed: bool,
     last_feedback: Option<Duration>,
+    // Wait for evidence that the peer has seen the reduced send rate.
+    queue_hold_until: Option<Duration>,
+    // A short-lived ceiling for recovery after isolated loss or delay.
+    rr_resume: Option<(Duration, f64)>,
+    rr_recoveries: u64,
     last_decrease: Option<Duration>,
     last_loss_cut: Option<Duration>,
     last_fallback_ramp: Option<Duration>,
     firs: BurstWindow,
-    slis: BurstWindow,
-    owrd_window: DelayWindow,
-    ack_ewma: Option<f64>,
-    ack_jitter: f64,
-    last_ack_sample: Option<Duration>,
-    ack_window: DelayWindow,
-    rtt_ewma: Option<f64>,
+    delay: DelayHistory,
+    last_refresh: Option<Duration>,
 }
 
 impl RateController {
@@ -289,9 +277,24 @@ impl RateController {
     /// renegotiated streams within the same session resume at their last converged target
     /// (floored at [`RESUME_FLOOR_BPS`]).
     pub fn new_session(cfg: RateConfig, remembered_bps: Option<u32>) -> Self {
+        Self::new_session_for_mode(cfg, remembered_bps, false)
+    }
+
+    pub(crate) fn new_session_for_mode(
+        cfg: RateConfig,
+        remembered_bps: Option<u32>,
+        low_bandwidth: bool,
+    ) -> Self {
+        // A viewer switching to low-bandwidth mode after loss should not
+        // undo the last decrease just because the media SSRC changed.
+        let resume_floor = if low_bandwidth {
+            cfg.min_bps
+        } else {
+            RESUME_FLOOR_BPS
+        };
         let fallback_max = f64::from(cfg.start_bps.clamp(cfg.min_bps, cfg.max_bps));
         let initial = match remembered_bps {
-            Some(prev) => prev.max(RESUME_FLOOR_BPS).clamp(cfg.min_bps, cfg.max_bps),
+            Some(prev) => prev.max(resume_floor).clamp(cfg.min_bps, cfg.max_bps),
             None => cfg
                 .start_bps
                 .min(COLD_START_BPS)
@@ -305,30 +308,33 @@ impl RateController {
             cfg,
             target: start,
             reported: start,
-            seen_rctl: false,
+            feedback: FeedbackHistory::default(),
             last_bwe_bps: 0,
-            adaptive_bwe: None,
-            receiver_constrained: false,
+            recovering: false,
             probe_target: 0.0,
             probe_expires: Duration::ZERO,
             submitted_bps: 0.0,
+            rx_packets: None,
+            packet_progress: None,
+            stalled: false,
+            expected_finish: Duration::ZERO,
+            sustainable: SustainableRate::default(),
+            fresh_load: false,
             next_probe: Duration::ZERO,
-            next_cut: Duration::ZERO,
+            last_step: None,
             fallback_max,
             tx_bps: None,
             socket_failed: false,
             last_feedback: None,
+            queue_hold_until: None,
+            rr_resume: None,
+            rr_recoveries: 0,
             last_decrease: None,
             last_loss_cut: None,
             last_fallback_ramp: None,
             firs: BurstWindow::default(),
-            slis: BurstWindow::default(),
-            owrd_window: DelayWindow::default(),
-            ack_ewma: None,
-            ack_jitter: 0.0,
-            last_ack_sample: None,
-            ack_window: DelayWindow::default(),
-            rtt_ewma: None,
+            delay: DelayHistory::default(),
+            last_refresh: None,
         }
     }
 
@@ -336,7 +342,12 @@ impl RateController {
         self.reported as u32
     }
 
-    /// Last receiver estimate, suppressed after loss. Use `pacing_feedback`
+    /// Number of small recovery steps taken without a frame ACK.
+    pub(crate) fn rr_recoveries(&self) -> u64 {
+        self.rr_recoveries
+    }
+
+    /// Last receiver estimate, suppressed after loss. Use [Self::decision]
     /// for the live wire ceiling, which also accounts for backoff and probes.
     pub fn effective_bwe_bps(&self, now: Duration) -> u32 {
         if self.loss_limited(now, LOSS_FAST_RAMP_COOLDOWN) {
@@ -347,7 +358,8 @@ impl RateController {
     }
 
     fn loss_limited(&self, now: Duration, hold: Duration) -> bool {
-        self.slis.has_recent(now, SLI_BURST_WINDOW)
+        self.last_refresh
+            .is_some_and(|t| now.saturating_sub(t) < REFRESH_HOLD)
             || self
                 .last_loss_cut
                 .is_some_and(|t| now.saturating_sub(t) < hold)
@@ -367,34 +379,85 @@ impl RateController {
         self.last_bwe_bps != 0 && self.fresh_feedback(now)
     }
 
-    fn pacing_bwe(&self, now: Duration) -> f64 {
+    fn sustainable_budget(&self, now: Duration) -> Option<f64> {
+        self.sustainable
+            .limit(now)
+            .map(|rate| f64::from(rate).max(MIN_BUDGET_BPS))
+    }
+
+    fn recovery_budget(&self) -> Option<f64> {
+        self.recovering
+            .then(|| (self.target / ENCODER_SHARE).ceil())
+    }
+
+    fn pacing_bwe(&self, now: Duration) -> Option<f64> {
         // A missing receiver estimate invalidates its hint, but provides
         // no evidence that a local loss or delay limit can be lifted.
         if !self.has_estimate(now) {
-            return self.adaptive_bwe.unwrap_or(0.0);
+            return self.recovery_budget();
         }
         let ceiling = f64::from(self.last_bwe_bps)
             .max(self.floor_bwe())
             .max(self.probe_target / ENCODER_SHARE);
-        self.adaptive_bwe.map_or(ceiling, |b| b.min(ceiling))
+        Some(self.recovery_budget().map_or(ceiling, |b| b.min(ceiling)))
     }
 
-    /// Unquantized transport target, pacing ceiling and loss/stale suppression.
-    /// Unlike `target_bps()`, this is not delayed by the 5% encoder report hysteresis.
+    /// Time can expire a pacing restriction without changing encoder state.
+    pub fn decision(&self, now: Duration) -> RateDecision {
+        let stalled = self.delivery_stalled(now);
+        let allow_burst = !stalled
+            && !self.loss_limited(now, LOSS_FAST_RAMP_COOLDOWN)
+            && (self.last_feedback.is_none() || self.fresh_feedback(now));
+        let mut bandwidth_bps = self.pacing_bwe(now).map(|b| b as u32);
+        let mut pacing_base_bps = (self.target as u32).max(self.cfg.min_bps);
+        if stalled {
+            // A temporary brake on queued packets must not lower the learned rate.
+            bandwidth_bps = Some(bandwidth_bps.unwrap_or(STALL_BWE_BPS).min(STALL_BWE_BPS));
+        } else if let Some(rate) = self.sustainable_budget(now) {
+            // Produce for the trough, but drain large frames during peaks.
+            pacing_base_bps = self.target_bps();
+            if allow_burst
+                && self.has_estimate(now)
+                && self.recovery_budget().is_none_or(|b| b >= rate)
+            {
+                bandwidth_bps = bandwidth_bps.max(Some(self.last_bwe_bps));
+            }
+        }
+        RateDecision {
+            encoder_bps: self.target_bps(),
+            pacing_base_bps,
+            bandwidth_bps,
+            allow_burst,
+        }
+    }
+
+    /// Compatibility view of the transport settings. Prefer [Self::decision].
     pub fn pacing_feedback(&self, now: Duration) -> (u32, u32, bool) {
+        let d = self.decision(now);
         (
-            self.target as u32,
-            self.pacing_bwe(now) as u32,
-            self.loss_limited(now, LOSS_FAST_RAMP_COOLDOWN)
-                || (self.seen_rctl && !self.fresh_feedback(now)),
+            d.pacing_base_bps,
+            d.bandwidth_bps.unwrap_or_default(),
+            !d.allow_burst,
         )
+    }
+
+    // Compare primary traffic with the rate the encoder was actually
+    // asked to produce. Reserved wire headroom is not video demand.
+    fn has_video_load(&self) -> bool {
+        !self.socket_failed && self.submitted_bps >= SUSTAIN_LOAD * self.reported
     }
 
     /// Feeds a primary-only socket submission sample and whether any send failed in the window.
     /// A window with local socket failures inhibits upward ramp until a clean sample arrives.
     pub fn on_socket_sample(&mut self, primary_bps: u32, failed: bool, dt: Duration) {
         self.submitted_bps = f64::from(primary_bps);
+        self.feedback.record_traffic(self.submitted_bps, dt);
+        if primary_bps == 0 || failed {
+            self.packet_progress = None;
+            self.stalled = false;
+        }
         self.socket_failed = failed;
+        self.fresh_load = self.has_video_load() && !self.stalled;
         self.on_tx_sample(primary_bps, dt);
     }
 
@@ -419,165 +482,356 @@ impl RateController {
         self.on_tx_sample(sent_bps, Duration::from_millis(250));
     }
 
-    /// Feeds an RTCP SR/RR round-trip time sample in milliseconds so loss backoff and SLI
-    /// burst deduplication scale with actual path RTT on high-latency WAN/cellular links.
+    /// Collect the lowest measured RTT across tiles of the next SR/RR.
     pub fn on_rtt(&mut self, rtt_ms: f64) {
-        if !rtt_ms.is_finite() || rtt_ms <= 0.0 {
-            return;
-        }
-        let rtt = (rtt_ms / 1000.0).min(2.0);
-        self.rtt_ewma = Some(match self.rtt_ewma {
-            Some(prev) => prev * 0.75 + rtt * 0.25,
-            None => rtt,
-        });
+        self.feedback.record_rtt(rtt_ms);
     }
 
     fn min_decrease_gap(&self) -> Duration {
-        let rtt_scale = if self.seen_rctl { 1.0 } else { 1.75 };
+        let rtt_scale = if self.last_feedback.is_some() {
+            1.0
+        } else {
+            1.75
+        };
         MIN_DECREASE_GAP.max(Duration::from_secs_f64(
-            (self.rtt_ewma.unwrap_or(0.0) * rtt_scale).min(MAX_RTT_DECREASE_GAP),
+            self.delay.rtt_ewma.unwrap_or(0.0) * rtt_scale,
         ))
     }
 
     fn fir_same_event_gap(&self) -> Duration {
         FIR_SAME_EVENT.max(Duration::from_secs_f64(
-            (self.rtt_ewma.unwrap_or(0.0) * 2.0).min(MAX_RTT_SLI_SAME_EVENT),
-        ))
-    }
-
-    fn sli_same_event_gap(&self) -> Duration {
-        SLI_BURST_SAME_EVENT.max(Duration::from_secs_f64(
-            (self.rtt_ewma.unwrap_or(0.0) * 1.25).min(MAX_RTT_SLI_SAME_EVENT),
+            (self.delay.rtt_ewma.unwrap_or(0.0) * 2.0).min(MAX_FIR_GAP),
         ))
     }
 
     /// Feeds one RTCP event received at `now` (any monotonic clock). Returns the new encoder
     /// bitrate when it changed enough to be worth applying.
     pub fn on_event(&mut self, ev: &RtcpEvent, now: Duration) -> Option<u32> {
-        match ev {
+        let before = self.target_bps();
+        self.on_event_checked(ev, now).ok()?;
+        (self.target_bps() != before).then(|| self.target_bps())
+    }
+
+    /// Return the validated RCTL sample for diagnostics and reject stale refresh timing.
+    pub(crate) fn on_event_checked(
+        &mut self,
+        ev: &RtcpEvent,
+        now: Duration,
+    ) -> Result<Option<RateFeedback>, StaleFeedback> {
+        let mut sample = None;
+        let reason = match ev {
             RtcpEvent::RateControl { data, .. } => {
-                let fb = RateFeedback::parse(data)?;
-                self.on_feedback(&fb, now);
+                let Some(fb) = RateFeedback::parse(data) else {
+                    return Ok(None);
+                };
+                self.feedback
+                    .validate_clock(fb.rx_time_1024, self.last_feedback, now)?;
+                sample = Some(fb);
+                self.on_feedback(&fb, now)
             }
             RtcpEvent::KeyframeRequest { .. } => {
-                // Under RCTL, congestion is measured directly via BWE/OWRD/RR/SLI; FIR is purely
+                // Under RCTL, congestion is measured directly via BWE/OWRD/RR; FIR is purely
                 // decoder reference recovery and must not falsely slash bitrate on clean links.
-                if !self.seen_rctl {
+                if self.last_feedback.is_none() {
                     self.on_keyframe_request(now);
                 }
+                "fir_burst"
             }
             RtcpEvent::SliceLoss { .. } => {
-                if self.seen_rctl {
-                    self.on_sli_rctl(now);
-                } else {
-                    self.fallback_backoff(now);
-                }
+                // The media loop handles decoder repair. An SLI alone says
+                // nothing about the sustainable send rate.
+                self.last_refresh = Some(now);
+                self.rr_resume = None;
+                return Ok(None);
             }
             RtcpEvent::ReceiverReport { blocks, .. } | RtcpEvent::SenderReport { blocks, .. } => {
                 if !blocks.is_empty() {
-                    // Average fraction_lost across reported tile SSRCs so a single lost packet on
-                    // an idle strip of a 4-tile stream does not masquerade as 25% link-wide loss.
-                    let sum_loss: u32 = blocks.iter().map(|b| u32::from(b.fraction_lost)).sum();
-                    let n = blocks.len() as u32;
-                    let avg_loss = ((sum_loss + n / 2) / n) as u8;
-                    if avg_loss >= RR_LOSS_HIGH {
-                        // When entire frames are lost there may be no frame ACKs.
-                        let delivered = 1.0 - f64::from(avg_loss) / 256.0;
-                        let factor = delivered.clamp(MIN_DELIVERED_FRACTION, BUDGET_DECREASE);
-                        self.cut_budget(now, factor);
-                        self.loss_backoff(delivered.clamp(FIR_FACTOR, DECREASE_FACTOR), now);
-                    } else if !self.seen_rctl && self.ack_queueing().is_none_or(|q| q < QUEUE_LOW) {
-                        self.fallback_ramp(now);
-                    }
+                    self.on_reports(blocks, now)?;
                 }
+                "receiver_report"
             }
-            _ => return None,
-        }
-        self.report()
+            _ => return Ok(None),
+        };
+        self.finish_update(now, reason);
+        Ok(sample)
     }
 
-    // Back off from actual load, including below the encoder quality floor.
-    // Multiple ACKs and reports can describe the same queue.
-    fn cut_budget(&mut self, now: Duration, factor: f64) {
-        let budget = self.pacing_bwe(now);
-        if budget == 0.0 || self.submitted_bps == 0.0 || now < self.next_cut {
+    fn on_reports(&mut self, blocks: &[ReportBlock], now: Duration) -> Result<(), StaleFeedback> {
+        let report = self
+            .feedback
+            .accept(blocks, self.last_feedback.is_some(), now)?;
+        if !report.continuous {
+            self.rr_resume = None;
+        } else if self.last_feedback.is_some() && self.packet_progress.is_some() {
+            // An advancing RR confirms delivery even when RCTL counts
+            // packets only at frame boundaries.
+            self.packet_progress = Some(now);
+            self.stalled = false;
+        }
+        if self.delay.observe_rtt(&report, now) {
+            self.sustainable = SustainableRate::default();
+        }
+
+        if report.loss >= RR_LOSS_HIGH {
+            self.backoff(
+                now,
+                Backoff::Loss {
+                    delivered: 1.0 - f64::from(report.loss) / 256.0,
+                    repeated: report.repeated,
+                    interval_bps: report.interval_bps,
+                },
+            );
+        } else if self.last_feedback.is_none() {
+            if self.delay.ack_queueing().is_none_or(|q| q < QUEUE_LOW) {
+                self.fallback_ramp(now);
+            }
+        } else if report.clean && blocks.len() == 1 {
+            self.grow(now, Growth::PacketProgress);
+        }
+        Ok(())
+    }
+
+    // Charge one reduction per feedback interval against the last reported
+    // encoder target. A short socket sample is not a capacity estimate.
+    fn backoff(&mut self, now: Duration, signal: Backoff) {
+        let loss = matches!(signal, Backoff::Loss { .. });
+        if loss {
+            self.last_loss_cut = Some(now);
+            self.rr_resume = None;
+        }
+        let queue = matches!(
+            signal,
+            Backoff::ProbeDelay
+                | Backoff::LowEstimate { .. }
+                | Backoff::ReceiverQueue
+                | Backoff::FallbackDelay
+        );
+        if !self.can_decrease(now) || (queue && self.waiting_for_delivery(now)) {
             return;
         }
-        let load = self.submitted_bps.max(f64::from(self.cfg.min_bps));
-        self.probe_target = 0.0;
-        let reduced = (budget.min(load) * factor).max(MIN_BUDGET_BPS);
-        self.adaptive_bwe = Some(reduced.min(budget));
-        self.next_cut = now + self.min_decrease_gap();
-        self.next_probe = now + PROBE_INTERVAL * 2;
-    }
-
-    // Allow four times the smoothed ACK variation, keeping the delay
-    // threshold between 20 and 40 ms. Discard stale jitter after a pause.
-    fn jitter_margin(&self, now: Duration) -> f64 {
-        if self
-            .last_ack_sample
-            .is_none_or(|at| now.saturating_sub(at) > PROBE_INTERVAL)
-        {
-            return 0.0;
-        }
-        (JITTER_MULTIPLIER * self.ack_jitter - QUEUE_LOW).clamp(0.0, QUEUE_LOW)
-    }
-
-    // Successive differences distinguish variable ACK timing from a steady
-    // queue. Clip outliers and warm up the average over the first few frames.
-    fn update_jitter(&mut self, delay: f64, prior: Option<f64>) {
-        if let Some(d) = prior {
-            let variation = (delay - d).abs().min(QUEUE_HIGH);
-            let window = self.ack_window.len().clamp(ACK_MIN_SAMPLES, JITTER_WINDOW) as f64;
-            self.ack_jitter += (variation - self.ack_jitter) / window;
+        let floor = f64::from(self.cfg.min_bps);
+        let mut base = self.reported;
+        let (factor, allow_below_floor, reason) = match signal {
+            Backoff::ReceiverQueue => (DECREASE_FACTOR, false, "rctl_queue"),
+            Backoff::FallbackDelay => (DECREASE_FACTOR, false, "ack_fallback"),
+            Backoff::FirBurst => (FIR_FACTOR, false, "fir_burst"),
+            Backoff::ProbeDelay => (BUDGET_DECREASE, false, "probe_delay"),
+            Backoff::LowEstimate { severe } => {
+                let factor = if severe {
+                    SEVERE_BUDGET_DECREASE
+                } else {
+                    BUDGET_DECREASE
+                };
+                (factor, true, "low_estimate")
+            }
+            Backoff::Loss {
+                delivered,
+                repeated,
+                interval_bps,
+            } => {
+                // Repeated loss already applies a proportional cut.
+                if !repeated && let Some(rate) = interval_bps {
+                    base = base.min(rate.max(floor));
+                }
+                let retain = if repeated {
+                    MIN_DELIVERED_FRACTION
+                } else {
+                    RR_RETAIN
+                };
+                let reason = if repeated {
+                    "rr_loss_repeated"
+                } else {
+                    "rr_loss"
+                };
+                (delivered.clamp(retain, DECREASE_FACTOR), true, reason)
+            }
+        };
+        let budget = self
+            .pacing_bwe(now)
+            .filter(|_| allow_below_floor && self.submitted_bps > 0.0);
+        let limit_wire = budget.is_some();
+        let minimum = if limit_wire {
+            MIN_BUDGET_BPS * ENCODER_SHARE
         } else {
-            self.ack_jitter = 0.0;
-        }
-    }
-
-    fn try_probe(&mut self, now: Duration) {
-        if self.socket_failed {
+            floor
+        };
+        let next = (base * factor).ceil().max(minimum);
+        if next >= self.reported {
+            // At the floor we can still withdraw an unspent probe.
+            if queue && self.probe_target > self.reported {
+                self.probe_target = 0.0;
+                self.defer_probe(now, PROBE_INTERVAL);
+            }
             return;
         }
-        let estimated = self.has_estimate(now);
-        // Renew against the earned ceiling, since RCTL may have raised the
-        // encoder target since the last probe. Renewal does not delay growth.
-        if estimated
+        // A small RTCP RTT can coexist with seconds of outstanding video.
+        // Bound the wait if frame ACKs stop. A post-cut ACK releases it early.
+        let wait = self
+            .delay
+            .recent_ack(now, FEEDBACK_TTL)
+            .map_or(Duration::ZERO, Self::queue_wait);
+        self.queue_hold_until = Some(now + wait);
+        let isolated_delay =
+            queue && wait > MIN_DECREASE_GAP && !self.loss_limited(now, LOSS_RAMP_HOLD);
+        let resume = (isolated_delay
+            || matches!(
+                signal,
+                Backoff::Loss {
+                    repeated: false,
+                    ..
+                }
+            ))
+            && !self.recovering
+            && self.has_estimate(now)
+            && !self.socket_failed
+            && self
+                .delay
+                .last_ack_sample
+                .is_some_and(|t| now.saturating_sub(t) <= FEEDBACK_TTL)
+            && self
+                .tx_bps
+                .is_some_and(|tx| tx >= self.reported * SUSTAIN_LOAD);
+        self.rr_resume = resume.then(|| (now, self.reported.min(self.tx_bps.unwrap_or_default())));
+        // Keep the reduced probe ceiling until its normal expiry. Clearing
+        // it immediately could apply another cut on the very next RCTL.
+        let next = budget.map_or(next, |b| next.min(b * ENCODER_SHARE));
+        self.limit_rate(next, limit_wire);
+        self.last_decrease = Some(now);
+        self.defer_probe(now, (PROBE_INTERVAL * 2).max(self.min_decrease_gap()));
+        tracing::debug!(
+            target: "hp_video", reason, factor, base_bps = base as u32, old_bps = self.reported as u32,
+            new_bps = next as u32, wire_bps = ?self.pacing_bwe(now).map(|b| b as u32),
+            submitted_bps = self.submitted_bps as u32, queue_hold_ms = wait.as_millis() as u64, "congestion backoff"
+        );
+    }
+
+    // Reclaim a recently busy rate only when a timely frame ACK and clean
+    // reports confirm delivery and the queue has drained.
+    fn resume_rate(&self, now: Duration) -> Option<f64> {
+        let (at, prior) = self.rr_resume?;
+        // Two clean intervals distinguish recovery from a gap between loss bursts.
+        let needed = if self.last_loss_cut == Some(at) { 2 } else { 1 };
+        let report = self.feedback.last.as_ref()?;
+        if now.saturating_sub(at) > RR_MAX_GAP
+            || self.last_feedback? <= at
+            || report.at <= at
+            || report.clean_streak < needed
+            || self.delay.receiver_queue()? >= QUEUE_HIGH
+        {
+            return None;
+        }
+        let next = (self.reported * RR_RESUME_GAIN)
+            .min(prior)
+            .min(f64::from(self.last_bwe_bps) * BWE_HEADROOM);
+        (next > self.reported).then_some(next)
+    }
+
+    fn defer_probe(&mut self, now: Duration, minimum: Duration) {
+        self.last_step = Some(now);
+        self.next_probe = now + minimum.max(self.path_rtt(now));
+    }
+
+    // Keep a probe alive only while the sender is filling it. An ACK for
+    // a frame predating the last step cannot confirm the new rate.
+    fn confirm_probe(&mut self, now: Duration, delay: f64) -> Option<Duration> {
+        if self.socket_failed
+            || self
+                .last_step
+                .is_some_and(|at| now.saturating_sub(at).as_secs_f64() < delay)
+        {
+            return None;
+        }
+        let expires = now
+            + PROBE_TTL
+                .max(self.path_rtt(now) * 2)
+                .max(Duration::from_secs_f64(delay.min(2.0)) * 2);
+        if self.has_estimate(now)
             && self.probe_target > 0.0
             && self.submitted_bps >= SUSTAIN_LOAD * self.probe_target
         {
-            self.probe_expires = now + PROBE_TTL;
+            self.probe_expires = expires;
         }
-        if now < self.next_probe {
-            return;
-        }
-        if let Some(budget) = self.adaptive_bwe {
-            let recent_loss = self.loss_limited(now, LOSS_RAMP_HOLD);
-            // Without an estimate, wait out the loss hold and recover only
-            // in small steps on ACKs from a sender filling the budget.
-            if self.submitted_bps < SUSTAIN_LOAD * budget || (!estimated && recent_loss) {
+        Some(expires)
+    }
+
+    fn grow(&mut self, now: Duration, evidence: Growth) {
+        let floor = f64::from(self.cfg.min_bps);
+        let estimated = self.has_estimate(now);
+        // Continuous growth and delivery-based steps are mutually exclusive
+        // during backoff. ACKs may still renew an existing probe on cooldown.
+        if let Growth::Ramp { ceiling, fast, dt } = evidence {
+            if self.recovering || !self.can_ramp(now) {
                 return;
             }
-            let fast = budget < self.floor_bwe() * 0.5
-                && estimated
-                && f64::from(self.last_bwe_bps) >= self.floor_bwe()
-                && !recent_loss;
-            let probe = budget * if fast { FAST_RECOVERY_GAIN } else { PROBE_GAIN };
-            if probe < self.floor_bwe() {
-                self.adaptive_bwe = Some(probe);
+            let cap = self.tx_bps.map_or(ceiling, |tx| {
+                (tx * 2.0).max(f64::from(IDLE_RAMP_CAP_BPS)).min(ceiling)
+            });
+            let fast = fast
+                && self.target < ceiling * 0.5
+                && !self.loss_limited(now, LOSS_FAST_RAMP_COOLDOWN);
+            let gain = if fast {
+                FAST_RAMP_PER_SEC
             } else {
-                // Resume the normal ramp at the rate just probed.
-                self.adaptive_bwe = None;
-                self.target = self.target.min(probe * ENCODER_SHARE);
+                RAMP_PER_SEC
+            };
+            if self.target < cap {
+                self.target = (self.target * (1.0 + gain * dt)).min(cap);
             }
+            return;
+        }
+
+        if now < self.next_probe || !self.has_video_load() {
+            return;
+        }
+        let Growth::FrameAck { expires } = evidence else {
+            // Progress without a frame ACK earns slow steps up to the floor.
+            if !self.recovering
+                || self.target >= floor
+                || !self.can_ramp(now)
+                || !estimated
+                || self
+                    .delay
+                    .last_ack_sample
+                    .is_none_or(|at| now.saturating_sub(at) < RR_RECOVERY_INTERVAL)
+                || f64::from(self.last_bwe_bps) * ENCODER_SHARE < SUSTAIN_LOAD * self.target
+                || self.delay.receiver_queue().is_none_or(|q| q >= QUEUE_HIGH)
+            {
+                return;
+            }
+            self.target = (self.target * PROBE_GAIN).min(floor);
+            self.rr_recoveries += 1;
+            self.defer_probe(now, RR_RECOVERY_INTERVAL);
+            return;
+        };
+
+        if estimated && let Some(next) = self.resume_rate(now) {
+            self.target = next;
+            self.recovering = next < floor;
+            if self.rr_resume.is_some_and(|(_, prior)| next >= prior) {
+                self.rr_resume = None;
+            }
+        } else if self.recovering {
+            let recent_loss = self.loss_limited(now, LOSS_RAMP_HOLD);
+            if !estimated && recent_loss {
+                return;
+            }
+            if self.target < floor {
+                let fast = self.target < floor * 0.5
+                    && estimated
+                    && f64::from(self.last_bwe_bps) >= self.floor_bwe()
+                    && !recent_loss;
+                let gain = if fast { FAST_RECOVERY_GAIN } else { PROBE_GAIN };
+                self.target = (self.target * gain).min(floor);
+            }
+            self.recovering = self.target < floor;
         } else if estimated && self.can_ramp(now) && self.submitted_bps >= PROBE_LOAD * self.target
         {
             self.probe_target = (self.target * PROBE_GAIN).min(self.fallback_max);
-            self.probe_expires = now + PROBE_TTL;
+            self.probe_expires = expires;
         } else {
             return;
         }
-        self.next_probe = now + PROBE_INTERVAL;
+        self.defer_probe(now, PROBE_INTERVAL);
     }
 
     /// Feeds one matched `DON_ACK` send-to-ack delay in milliseconds.
@@ -585,66 +839,136 @@ impl RateController {
         if !delay_ms.is_finite() || delay_ms < 0.0 {
             return None;
         }
-        if self
-            .last_ack_sample
-            .is_some_and(|t| now.saturating_sub(t) < ACK_SAMPLE_GAP)
-        {
-            return None;
-        }
-        self.last_ack_sample = Some(now);
         let delay = delay_ms / 1000.0;
-        let prior = self
-            .ack_window
-            .samples
-            .back()
-            .filter(|(at, _)| now.saturating_sub(*at) <= PROBE_INTERVAL)
-            .map(|&(_, d)| d);
-        let floor = self.ack_window.push_and_floor(now, delay);
-        if self.seen_rctl {
-            self.update_jitter(delay, prior);
-            let baseline = floor + self.jitter_margin(now);
-            let queue = delay - baseline;
-            let sustained = queue >= QUEUE_LOW && prior.is_some_and(|d| d - baseline >= QUEUE_LOW);
-            let probing = self.probe_target > f64::from(self.last_bwe_bps) * BWE_HEADROOM;
-            if self.has_estimate(now) && sustained && (self.receiver_constrained || probing) {
-                let factor = if queue >= SEVERE_QUEUE {
-                    SEVERE_BUDGET_DECREASE
-                } else {
-                    BUDGET_DECREASE
-                };
-                self.cut_budget(now, factor);
-            } else if queue < PROBE_QUEUE {
-                self.try_probe(now);
+        if let Some(cut) = self.last_decrease {
+            if now.saturating_sub(cut).as_secs_f64() < delay {
+                // A path switch may first become visible after the cut.
+                // Never restart a hold that fresh delivery already cleared.
+                if let Some(end) = &mut self.queue_hold_until {
+                    *end = (*end).max(cut + Self::queue_wait(delay));
+                }
+                return None;
             }
-            return self.report();
+            self.queue_hold_until = None;
         }
-        self.ack_ewma = Some(match self.ack_ewma {
-            Some(prev) => prev * 0.75 + delay * 0.25,
-            None => delay,
-        });
-        let queueing = self.ack_queueing()?;
+        self.stalled = false;
+        let delay::AckSample {
+            margin,
+            baseline,
+            sustained,
+        } = self
+            .delay
+            .observe_ack(now, delay, self.last_feedback.is_some())?;
+        if self.last_feedback.is_some() {
+            let queue = delay - baseline;
+            if self.has_estimate(now)
+                && sustained
+                && !self
+                    .delay
+                    .possible_path_change(now, self.feedback.last.as_ref())
+            {
+                let estimate = f64::from(self.last_bwe_bps);
+                let probing = self.probe_target > estimate * BWE_HEADROOM;
+                let receiver_queue = self.delay.receiver_queue().unwrap_or(0.0);
+                // ACK jitter and receiver delay can rise together on a healthy
+                // path. Require an estimate more than one step below both the
+                // quality floor and the current rate before cutting below them.
+                let low_estimate =
+                    estimate < self.reported.min(f64::from(self.cfg.min_bps)) * BUDGET_DECREASE;
+                let signal = if low_estimate {
+                    Backoff::LowEstimate {
+                        severe: queue >= SEVERE_QUEUE && receiver_queue >= QUEUE_HIGH,
+                    }
+                } else if probing && queue >= SEVERE_QUEUE {
+                    Backoff::ProbeDelay
+                } else if receiver_queue >= QUEUE_HIGH + margin {
+                    Backoff::ReceiverQueue
+                } else {
+                    return None;
+                };
+                if self.can_decrease(now) && !self.waiting_for_delivery(now) {
+                    tracing::debug!(
+                        target: "hp_video", delay_ms, baseline_ms = baseline * 1e3,
+                        queue_ms = queue * 1e3, receiver_queue_ms = receiver_queue * 1e3,
+                        bwe_bps = self.last_bwe_bps, probing, low_estimate, "sustained ACK delay"
+                    );
+                }
+                self.backoff(now, signal);
+            } else if queue < PROBE_QUEUE
+                && let Some(expires) = self.confirm_probe(now, delay)
+            {
+                self.grow(now, Growth::FrameAck { expires });
+            }
+            return self.finish_update(now, if sustained { "ack_queue" } else { "ack_probe" });
+        }
+        let queueing = self.delay.ack_queueing()?;
         if queueing > QUEUE_HIGH {
-            self.fallback_backoff(now);
+            self.backoff(now, Backoff::FallbackDelay);
         } else if queueing < QUEUE_LOW {
             self.fallback_ramp(now);
         }
-        self.report()
+        self.finish_update(now, "ack_fallback")
     }
 
-    fn on_feedback(&mut self, fb: &RateFeedback, now: Duration) {
-        self.seen_rctl = true;
+    pub(crate) fn expect_frame_until(&mut self, finish: Duration) {
+        self.expected_finish = finish;
+    }
+
+    fn delivery_stalled(&self, now: Duration) -> bool {
+        self.stalled
+            && self
+                .last_feedback
+                .is_some_and(|t| now.saturating_sub(t) <= PROBE_INTERVAL)
+    }
+
+    // RCTL continues during some forward-path outages. Look for an actual
+    // counter change before relying on it, then require both clocks to
+    // confirm the gap. Counter wrap counts as progress.
+    fn observe_delivery(&mut self, fb: &RateFeedback, now: Duration) {
+        let old = self.rx_packets.replace(fb.rx_packets);
+        if !self.fresh_feedback(now) || self.submitted_bps == 0.0 || self.socket_failed {
+            self.packet_progress = None;
+        } else if old.is_some_and(|count| count != fb.rx_packets) {
+            self.packet_progress = Some(now);
+        }
+        let wait = self.path_rtt(now).max(STALL_MIN);
+        // A frame-granular viewer cannot acknowledge the last packet
+        // before we send it. Bound the extension from the last *receiver*
+        // progress so consecutive large frames cannot hide a real outage.
+        let stalled = self.packet_progress.is_some_and(|at| {
+            let grace = self.expected_finish.saturating_sub(at).min(MAX_FRAME_GRACE);
+            let elapsed = now.saturating_sub(at);
+            elapsed >= wait && (self.stalled || elapsed >= wait + grace)
+        }) && Duration::from_millis(u64::from(fb.ms_since_last_rx)) >= wait
+            && self
+                .delay
+                .last_ack_sample
+                .is_none_or(|at| now.saturating_sub(at) >= wait);
+        if stalled != self.stalled {
+            tracing::debug!(target: "hp_video", stalled, rx_packets = fb.rx_packets,
+                idle_ms = fb.ms_since_last_rx, submitted_bps = self.submitted_bps as u32,
+                "receiver packet progress");
+        }
+        self.stalled = stalled;
+    }
+
+    fn on_feedback(&mut self, fb: &RateFeedback, now: Duration) -> &'static str {
+        self.observe_delivery(fb, now);
+        // One independent load observation per socket interval. Avoid
+        // learning a low ceiling from idle desktops or our own stall cap.
+        let loaded = std::mem::take(&mut self.fresh_load) && !self.stalled && fb.bwe_bps > 0;
+        if loaded {
+            self.sustainable.observe(now, fb.bwe_bps);
+        }
         self.last_bwe_bps = fb.bwe_bps;
         let dt = self
             .last_feedback
             .map_or(0.0, |t| now.saturating_sub(t).as_secs_f64().min(1.0));
         self.last_feedback = Some(now);
 
-        let floor = self.owrd_window.push_and_floor(now, fb.owrd);
-        let queueing = (fb.owrd - floor - self.jitter_margin(now)).max(0.0);
-        // A frame ACK can be sparse because we are already pacing slowly.
-        // Only a rise in measured ACK delay can corroborate receiver queueing.
-        self.receiver_constrained =
-            queueing >= QUEUE_LOW || (fb.bwe_bps != 0 && f64::from(fb.bwe_bps) < self.floor_bwe());
+        let floor = self.delay.observe_owrd(now, fb.owrd);
+        let queueing = (fb.owrd - floor - self.delay.jitter_margin(now)).max(0.0);
+        let previous_probe = self.probe_target;
         if fb.bwe_bps == 0 || self.socket_failed || now >= self.probe_expires {
             self.probe_target = 0.0;
         }
@@ -657,7 +981,24 @@ impl RateController {
                 .clamp(f64::from(self.cfg.min_bps), f64::from(self.cfg.max_bps))
         };
         let before = self.target;
-        self.adjust(ceiling, fb.bwe_bps > 0, queueing, dt, now);
+        if queueing > QUEUE_HIGH
+            && !self
+                .delay
+                .possible_path_change(now, self.feedback.last.as_ref())
+        {
+            self.backoff(now, Backoff::ReceiverQueue);
+        } else if queueing < QUEUE_LOW {
+            self.grow(
+                now,
+                Growth::Ramp {
+                    ceiling,
+                    fast: fb.bwe_bps > 0,
+                    dt,
+                },
+            );
+        }
+        // A lower receiver ceiling applies even during a backoff cooldown.
+        self.target = self.target.min(ceiling);
         tracing::debug!(
             bwe_kbps = fb.bwe_bps / 1000,
             owrd_ms = (fb.owrd * 1e3).round(),
@@ -667,144 +1008,113 @@ impl RateController {
             target_kbps = (self.target / 1e3).round(),
             "RCTL"
         );
+        if self.target >= before {
+            "rctl_ramp"
+        } else if self.target < ceiling {
+            "rctl_queue"
+        } else if previous_probe > ceiling {
+            "rctl_probe_ended"
+        } else {
+            "rctl_ceiling"
+        }
+    }
+
+    fn path_rtt(&self, now: Duration) -> Duration {
+        let latest = self
+            .feedback
+            .last
+            .as_ref()
+            .filter(|r| now.saturating_sub(r.at) <= RR_MAX_GAP)
+            .and_then(|r| r.rtt)
+            .unwrap_or_default();
+        Duration::from_secs_f64(
+            latest.max(
+                self.delay
+                    .rtt_ewma
+                    .or(self.feedback.pending_rtt)
+                    .unwrap_or(0.0),
+            ),
+        )
+    }
+
+    fn queue_wait(delay: f64) -> Duration {
+        // Allow one sampling interval for the first new frame.
+        Duration::from_secs_f64(
+            (delay + ACK_SAMPLE_GAP.as_secs_f64()).min(MAX_QUEUE_HOLD.as_secs_f64()),
+        )
+    }
+
+    fn waiting_for_delivery(&self, now: Duration) -> bool {
+        self.queue_hold_until.is_some_and(|end| now < end)
     }
 
     fn can_decrease(&self, now: Duration) -> bool {
-        let gap = self.min_decrease_gap();
+        let gap = self.min_decrease_gap().max(self.path_rtt(now));
         self.last_decrease
             .is_none_or(|t| now.saturating_sub(t) >= gap)
     }
 
     fn can_ramp(&self, now: Duration) -> bool {
         !self.socket_failed
+            && !self.delivery_stalled(now)
+            && !self.waiting_for_delivery(now)
             && !self.loss_limited(now, LOSS_RAMP_HOLD)
             && self
                 .last_decrease
                 .is_none_or(|t| now.saturating_sub(t) >= FALLBACK_RAMP_HOLD)
     }
 
-    fn ramp_toward(&mut self, ceiling: f64, allow_fast: bool, dt: f64, now: Duration) {
-        let ramp_cap = self.tx_bps.map_or(ceiling, |tx| {
-            (tx * 2.0).max(f64::from(IDLE_RAMP_CAP_BPS)).min(ceiling)
-        });
-        if self.target < ramp_cap {
-            let recent_loss = self
-                .last_loss_cut
-                .is_some_and(|t| now.saturating_sub(t) < LOSS_FAST_RAMP_COOLDOWN);
-            let ramp = if allow_fast && !recent_loss && self.target < ceiling * 0.5 {
-                FAST_RAMP_PER_SEC
-            } else {
-                RAMP_PER_SEC
-            };
-            self.target = (self.target * (1.0 + ramp * dt)).min(ramp_cap);
-        }
-    }
-
-    fn adjust(&mut self, ceiling: f64, has_bwe: bool, queueing: f64, dt: f64, now: Duration) {
-        self.slis.prune(now, SLI_BURST_WINDOW);
-        if queueing > QUEUE_HIGH {
-            if self.can_decrease(now) {
-                self.decrease_to((self.target * DECREASE_FACTOR).min(ceiling), now);
-            } else {
-                // Cooldown throttles multiplicative cuts, not a newly advertised hard ceiling.
-                self.target = self.target.min(ceiling);
-            }
-        } else {
-            // Follow receiver BWE drops immediately without an extra -15% penalty or 1s ramp
-            // freeze when queueing is low, avoiding sawtooth cuts on normal Wi-Fi BWE jitter.
-            if ceiling < self.target {
-                self.target = ceiling;
-            }
-            if queueing < QUEUE_LOW && self.can_ramp(now) {
-                self.ramp_toward(ceiling, has_bwe, dt, now);
-            }
-        }
-        self.clamp();
-    }
-
     fn on_keyframe_request(&mut self, now: Duration) {
         // The receiver sends one FIR per tile and repeats every ~250 ms while waiting for an IDR.
         if self.firs.record(now, self.fir_same_event_gap(), FIR_WINDOW) >= FIR_BURST {
             self.firs.clear();
-            if self.can_decrease(now) {
-                self.decrease_to(self.target * FIR_FACTOR, now);
-                self.clamp();
-                tracing::debug!(target_kbps = (self.target / 1e3).round(), "FIR burst cut");
-            }
-        }
-    }
-
-    fn on_sli_rctl(&mut self, now: Duration) {
-        if self
-            .slis
-            .record(now, self.sli_same_event_gap(), SLI_BURST_WINDOW)
-            >= SLI_BURST
-        {
-            // Retain the newest SLI so ongoing 1/sec loss continues stepping down monotonically.
-            self.slis.retain_newest(SLI_BURST - 1);
-            self.cut_budget(now, BUDGET_DECREASE);
-            if self.can_decrease(now) {
-                self.decrease_to(self.target * FIR_FACTOR, now);
-                self.last_loss_cut = Some(now);
-                self.clamp();
-                tracing::debug!(target_kbps = (self.target / 1e3).round(), "SLI burst cut");
-            }
-        }
-    }
-
-    fn ack_queueing(&self) -> Option<f64> {
-        if self.ack_window.len() < ACK_MIN_SAMPLES {
-            return None;
-        }
-        Some(self.ack_ewma? - self.ack_window.floor()?)
-    }
-
-    fn fallback_backoff(&mut self, now: Duration) {
-        self.loss_backoff(DECREASE_FACTOR, now);
-    }
-
-    fn loss_backoff(&mut self, factor: f64, now: Duration) {
-        if self.can_decrease(now) {
-            self.decrease_to(self.target * factor, now);
-            self.last_loss_cut = Some(now);
-            self.clamp();
+            self.backoff(now, Backoff::FirBurst);
         }
     }
 
     fn fallback_ramp(&mut self, now: Duration) {
-        self.slis.prune(now, SLI_BURST_WINDOW);
-        if !self.can_ramp(now) {
-            self.last_fallback_ramp = Some(now);
-            return;
-        }
         let dt = self
             .last_fallback_ramp
             .map_or(0.0, |t| now.saturating_sub(t).as_secs_f64().min(1.0));
         self.last_fallback_ramp = Some(now);
-        let ceiling = self.fallback_max.min(f64::from(self.cfg.max_bps));
-        let allow_fast = self.ack_queueing().is_some_and(|q| q < QUEUE_LOW);
-        self.ramp_toward(ceiling, allow_fast, dt, now);
-        self.clamp();
+        self.grow(
+            now,
+            Growth::Ramp {
+                ceiling: self.fallback_max,
+                fast: self.delay.ack_queueing().is_some_and(|q| q < QUEUE_LOW),
+                dt,
+            },
+        );
     }
 
-    fn decrease_to(&mut self, bps: f64, now: Duration) {
-        if bps < self.target {
-            self.target = bps;
-            self.last_decrease = Some(now);
+    fn limit_rate(&mut self, encoder_bps: f64, restrict_wire: bool) {
+        self.target = self.target.min(encoder_bps);
+        self.probe_target = self.probe_target.min(encoder_bps);
+        self.recovering |= restrict_wire;
+    }
+
+    fn finish_update(&mut self, now: Duration, reason: &'static str) -> Option<u32> {
+        let sustainable = self.sustainable_budget(now);
+        if let Some(budget) = sustainable {
+            // Expiry permits growth from here, never a jump to a previous peak.
+            self.limit_rate(budget * ENCODER_SHARE, budget < self.floor_bwe());
         }
-    }
-
-    fn clamp(&mut self) {
-        self.target = self
-            .target
-            .clamp(f64::from(self.cfg.min_bps), f64::from(self.cfg.max_bps));
+        let old_bps = self.target_bps();
+        let new_bps = self.report()?;
+        tracing::debug!(
+            target: "hp_video", reason, old_bps, new_bps,
+            base_bps = self.target as u32,
+            sustainable_bps = ?sustainable.map(|b| b as u32),
+            budget_bps = ?self.recovery_budget().map(|b| b as u32),
+            bwe_bps = self.last_bwe_bps, submitted_bps = self.submitted_bps as u32,
+            owrd_queue_ms = ?self.delay.receiver_queue().map(|q| (q * 1e3).round()),
+            "encoder target"
+        );
+        Some(new_bps)
     }
 
     fn report(&mut self) -> Option<u32> {
-        // Reserve 20% of the paced wire budget for headers and frame-size variation.
-        let target = self
-            .adaptive_bwe
-            .map_or(self.target, |b| self.target.min(b * ENCODER_SHARE));
+        let target = self.target;
         let at_bound = (target == f64::from(self.cfg.min_bps)
             || target == f64::from(self.cfg.max_bps))
             && (target as u32) != (self.reported as u32);
@@ -904,10 +1214,17 @@ mod tests {
     fn run(seq: &[(u64, &str)], rc: &mut RateController) -> Vec<u32> {
         let mut changes = Vec::new();
         for &(ms, pkt) in seq {
-            for ev in parse(&hex(pkt)).unwrap() {
-                // Recorded every ~2 s; replay each sample 40 times at 50 ms like the receiver.
+            for mut ev in parse(&hex(pkt)).unwrap() {
+                // Recorded every ~2 s. Advance the wrapping receiver clock
+                // while replaying each sample at the normal 50 ms cadence.
                 for k in 0..40 {
                     let now = Duration::from_millis(ms + k * 50);
+                    if let RtcpEvent::RateControl { data, .. } = &mut ev
+                        && k > 0
+                    {
+                        let clock = u16::from_be_bytes([data[12], data[13]]);
+                        data[12..14].copy_from_slice(&clock.wrapping_add(51).to_be_bytes());
+                    }
                     changes.extend(rc.on_event(&ev, now));
                 }
             }
@@ -1020,7 +1337,10 @@ mod tests {
     #[test]
     fn rate_config_low_bandwidth_and_with_cap() {
         let low = RateConfig::low_bandwidth();
-        assert_eq!((low.min_bps, low.start_bps, low.max_bps), (1_000_000, 6_000_000, 20_000_000));
+        assert_eq!(
+            (low.min_bps, low.start_bps, low.max_bps),
+            (1_000_000, 6_000_000, 20_000_000)
+        );
 
         let uncapped = RateConfig::default().with_cap(None);
         assert_eq!(
@@ -1029,16 +1349,32 @@ mod tests {
         );
 
         let below_min = RateConfig::default().with_cap(Some(500_000));
-        assert_eq!((below_min.min_bps, below_min.start_bps, below_min.max_bps), (500_000, 500_000, 500_000));
+        assert_eq!(
+            (below_min.min_bps, below_min.start_bps, below_min.max_bps),
+            (500_000, 500_000, 500_000)
+        );
 
         let below_start = RateConfig::default().with_cap(Some(8_000_000));
-        assert_eq!((below_start.min_bps, below_start.start_bps, below_start.max_bps), (1_000_000, 8_000_000, 8_000_000));
+        assert_eq!(
+            (
+                below_start.min_bps,
+                below_start.start_bps,
+                below_start.max_bps
+            ),
+            (1_000_000, 8_000_000, 8_000_000)
+        );
 
         let mid = RateConfig::default().with_cap(Some(35_000_000));
-        assert_eq!((mid.min_bps, mid.start_bps, mid.max_bps), (1_000_000, 20_000_000, 35_000_000));
+        assert_eq!(
+            (mid.min_bps, mid.start_bps, mid.max_bps),
+            (1_000_000, 20_000_000, 35_000_000)
+        );
 
         let above_max = RateConfig::default().with_cap(Some(100_000_000));
-        assert_eq!((above_max.min_bps, above_max.start_bps, above_max.max_bps), (1_000_000, 20_000_000, 60_000_000));
+        assert_eq!(
+            (above_max.min_bps, above_max.start_bps, above_max.max_bps),
+            (1_000_000, 20_000_000, 60_000_000)
+        );
     }
 
     #[test]
@@ -1068,18 +1404,17 @@ mod tests {
     }
 
     #[test]
-    fn non_rctl_sli_and_rr_loss_back_off_and_recover_to_start() {
+    fn non_rctl_sli_holds_growth_and_rr_loss_backs_off_then_recovers() {
         let mut rc = RateController::new(RateConfig::default());
         let sli = RtcpEvent::SliceLoss {
             ssrc: 1,
             media_ssrc: 2,
         };
-        assert_eq!(
-            rc.on_event(&sli, Duration::from_millis(100)),
-            Some(17_000_000)
-        );
-        // Backoff is rate-limited to MIN_DECREASE_GAP (300 ms).
-        assert_eq!(rc.on_event(&sli, Duration::from_millis(200)), None);
+        for ms in [100, 200] {
+            assert_eq!(rc.on_event(&sli, Duration::from_millis(ms)), None);
+            assert!(!rc.can_ramp(Duration::from_millis(ms)));
+        }
+        assert_eq!(rc.target_bps(), 20_000_000);
 
         let lossy_rr = RtcpEvent::ReceiverReport {
             ssrc: 1,
@@ -1091,7 +1426,7 @@ mod tests {
         };
         assert_eq!(
             rc.on_event(&lossy_rr, Duration::from_millis(500)),
-            Some(14_450_000)
+            Some(17_000_000)
         );
 
         let clean_rr = RtcpEvent::ReceiverReport {
@@ -1107,7 +1442,7 @@ mod tests {
         let mut ramped = false;
         while t <= 8_000 {
             if let Some(new_bps) = rc.on_event(&clean_rr, Duration::from_millis(t)) {
-                assert!(new_bps > 14_450_000);
+                assert!(new_bps > 17_000_000);
                 ramped = true;
             }
             t += 1_000;
@@ -1160,11 +1495,9 @@ mod tests {
         assert_eq!(rc.on_ack_delay(200.0, Duration::from_millis(600)), None);
         assert_eq!(rc.target_bps(), 20_000_000);
 
-        // Sustained SLI bursts still back off even when RCTL reports high BWE / low OWRD.
-        assert_eq!(
-            rc.on_event(&sli, Duration::from_millis(1600)),
-            Some(14_000_000)
-        );
+        // Even repeated refresh requests are not independent loss evidence.
+        assert_eq!(rc.on_event(&sli, Duration::from_millis(1600)), None);
+        assert_eq!(rc.target_bps(), 20_000_000);
 
         // High ReceiverReport packet loss also backs off under RCTL, scaled by loss severity.
         let heavy_loss_rr = RtcpEvent::ReceiverReport {
@@ -1177,38 +1510,24 @@ mod tests {
         };
         assert_eq!(
             rc.on_event(&heavy_loss_rr, Duration::from_millis(2200)),
-            Some(10_500_000)
+            Some(15_000_000)
         );
     }
 
     #[test]
-    fn high_rtt_coalesces_single_drop_trailing_slis_and_paces_decreases() {
-        let mut rc = RateController::new(RateConfig::default());
-        rc.on_rtt(280.0); // 1.25 * 280 ms = 350 ms same-event SLI window
-        let rctl = RateFeedback {
-            loss_raw: 0,
-            echo_ts: 0,
-            ms_since_last_rx: 0,
-            rx_time_1024: 0,
-            owrd: 0.010,
-            bursty_loss: 0,
-            rx_packets: 0,
-            bwe_bps: 30_000_000,
-        };
-        rc.on_feedback(&rctl, Duration::from_millis(100));
-
-        let sli = RtcpEvent::SliceLoss {
-            ssrc: 1,
-            media_ssrc: 2,
-        };
-        assert_eq!(rc.on_event(&sli, Duration::from_millis(200)), None);
-        // Trailing SLI 260 ms later (< 350 ms recovery RTT) is the same in-flight drop.
-        assert_eq!(rc.on_event(&sli, Duration::from_millis(460)), None);
-        // Genuine second drop after recovery (> 350 ms later) triggers SLI burst cut.
-        assert_eq!(
-            rc.on_event(&sli, Duration::from_millis(600)),
-            Some(14_000_000)
-        );
+    fn high_rtt_prevents_multiple_loss_cuts_in_one_round_trip() {
+        let mut rc = RateController::new_session(RateConfig::default(), None);
+        let ms = Duration::from_millis;
+        rc.on_rtt(950.0);
+        rc.on_event(&rctl(30_000, 0), ms(0));
+        rc.on_socket_sample(8_000_000, false, PROBE_INTERVAL);
+        rc.on_event(&rr(10, 64), ms(100));
+        let cut = rc.target_bps();
+        assert_eq!(cut, 6_000_000);
+        rc.on_event(&rr(30, 128), ms(940));
+        assert_eq!(rc.target_bps(), cut);
+        rc.on_event(&rr(50, 128), ms(1060));
+        assert_eq!(rc.target_bps(), cut / 2);
     }
 
     #[test]
@@ -1297,7 +1616,10 @@ mod tests {
                 },
             ],
         };
-        assert_eq!(rc.on_event(&one_tile_blip, Duration::from_millis(100)), None);
+        assert_eq!(
+            rc.on_event(&one_tile_blip, Duration::from_millis(100)),
+            None
+        );
 
         // Compound [heavy RR, FIR] in the same packet (and 250 ms waiting repeats) cuts only once.
         let heavy_rr = RtcpEvent::ReceiverReport {
@@ -1356,32 +1678,19 @@ mod tests {
         }
         assert_eq!(rc.target_bps(), parked);
 
-        // Ongoing 1/sec SLI loss under optimistic 60 Mbps RCTL steps bitrate DOWN monotonically
-        // instead of ramping upward between SLI cuts.
+        // Refreshes pause new probes without compounding the bitrate cut.
         rc.on_tx_rate(15_000_000);
-        let sli = RtcpEvent::SliceLoss {
-            ssrc: 1,
-            media_ssrc: 2,
-        };
-        let mut t_ms = 5500;
-        rc.on_event(&sli, Duration::from_millis(t_ms));
-        for _ in 0..20 {
-            t_ms += 50;
-            rc.on_feedback(&rctl, Duration::from_millis(t_ms));
+        for t in (5500..=8500).step_by(50) {
+            let now = Duration::from_millis(t);
+            if t % 500 == 0 {
+                assert_eq!(rc.on_event(&refresh_request(), now), None);
+            }
+            rc.on_feedback(&rctl, now);
+            rc.report();
+            assert_eq!(rc.target_bps(), parked);
         }
-        assert_eq!(
-            rc.target_bps(),
-            parked,
-            "pending SLI must pause upward ramping"
-        );
-        let cut1 = rc.on_event(&sli, Duration::from_millis(t_ms)).unwrap();
-        assert_eq!(cut1, 5_600_000);
-        for _ in 0..22 {
-            t_ms += 50;
-            rc.on_feedback(&rctl, Duration::from_millis(t_ms));
-        }
-        let cut2 = rc.on_event(&sli, Duration::from_millis(t_ms)).unwrap();
-        assert!((3_919_999..=3_920_000).contains(&cut2), "{cut2}");
+        rc.on_feedback(&rctl, Duration::from_millis(9600));
+        assert!(rc.report().unwrap() > parked);
 
         // Pure OWRD congestion cut (no packet loss) still recovers past 18 Mbps in ~6.5 s.
         let mut rc_owrd = RateController::new_session(retina_cfg, Some(12_000_000));
@@ -1408,7 +1717,11 @@ mod tests {
             );
             rc_owrd.report();
         }
-        assert!(rc_owrd.target_bps() > 18_000_000, "{}", rc_owrd.target_bps());
+        assert!(
+            rc_owrd.target_bps() > 18_000_000,
+            "{}",
+            rc_owrd.target_bps()
+        );
     }
 
     #[test]
@@ -1497,13 +1810,15 @@ mod tests {
             "pending SLI suppresses unvalidated RCTL BWE"
         );
         rc.on_event(&sli, Duration::from_millis(1500));
+        assert_eq!(rc.effective_bwe_bps(Duration::from_millis(2600)), 5_000_000);
+        rc.on_event(&rr(40, 64), Duration::from_millis(2700));
         assert_eq!(
             rc.effective_bwe_bps(Duration::from_millis(10_000)),
             0,
             "recent loss cut keeps effective BWE suppressed during cooldown"
         );
         assert_eq!(
-            rc.effective_bwe_bps(Duration::from_millis(17_000)),
+            rc.effective_bwe_bps(Duration::from_millis(18_000)),
             5_000_000
         );
 
@@ -1607,18 +1922,128 @@ mod tests {
             let delta = if i < 20 { 1.0 } else { 45.0 };
             rc.on_ack_delay(if i % 2 == 0 { 70.0 } else { 70.0 + delta }, now);
             if i < 20 {
-                assert_eq!(rc.jitter_margin(now), 0.0);
+                assert_eq!(rc.delay.jitter_margin(now), 0.0);
             }
         }
-        assert_eq!(rc.jitter_margin(ms(1950)), QUEUE_LOW);
-        assert_eq!(rc.jitter_margin(ms(2250)), 0.0);
+        assert_eq!(rc.delay.jitter_margin(ms(1950)), QUEUE_LOW);
+        assert_eq!(rc.delay.jitter_margin(ms(2250)), 0.0);
         rc.on_event(&report, ms(2250));
         rc.on_ack_delay(70.0, ms(2250));
-        assert_eq!(rc.jitter_margin(ms(2250)), 0.0);
+        assert_eq!(rc.delay.jitter_margin(ms(2250)), 0.0);
         rc.on_socket_sample(1_000_000, false, PROBE_INTERVAL);
+        let before = rc.target_bps();
+        rc.on_event(&rctl(1200, 40), ms(2290));
         rc.on_ack_delay(95.0, ms(2300));
         rc.on_ack_delay(95.0, ms(2350));
+        assert_eq!(
+            rc.target_bps(),
+            before,
+            "moderate jitter with adequate capacity"
+        );
+        rc.on_event(&rctl(712, 40), ms(2400));
+        rc.on_ack_delay(95.0, ms(2400));
         assert!(rc.target_bps() < 1_000_000);
+    }
+
+    #[test]
+    fn loss_free_ack_jitter_preserves_encoder_and_wire_floors() {
+        let ms = Duration::from_millis;
+        let cfg = RateConfig::low_bandwidth();
+        let mut rc = RateController::new_session(cfg, None);
+        rc.on_event(&rctl(3352, 0), ms(0));
+        rc.on_ack_delay(88.0, ms(0));
+        let initial = rc.target_bps();
+        // 14:32:04–17. Reconstruct pairs of late ACKs around each logged
+        // sample. Every receiver report advanced with zero packet loss.
+        for (t, delay, queue, bwe) in [
+            (510, 186.0, 46, 8336),
+            (984, 152.0, 47, 3352),
+            (1349, 137.0, 47, 3352),
+            (2134, 215.0, 47, 3352),
+            (6478, 132.0, 41, 3352),
+            (7050, 160.0, 41, 3352),
+            (7447, 160.0, 44, 3352),
+            (8115, 159.0, 60, 3352),
+            (8745, 180.0, 94, 3352),
+            (9336, 190.0, 106, 3352),
+            (10673, 112.0, 136, 3352),
+            (11050, 159.0, 125, 31808),
+            (11607, 131.0, 138, 31808),
+            (11913, 118.0, 144, 31808),
+            (13631, 171.0, 213, 31808),
+        ] {
+            rc.on_socket_sample(rc.target_bps(), false, PROBE_INTERVAL);
+            rc.on_rtt(100.0);
+            rc.on_event(&rr(t as u32, 0), ms(t - 150));
+            rc.on_event(&rctl(bwe, queue), ms(t - 110));
+            rc.on_ack_delay(delay, ms(t - 60));
+            rc.on_ack_delay(delay, ms(t));
+            assert!(rc.target_bps() >= cfg.min_bps, "encoder at {t}");
+            assert!(
+                rc.pacing_feedback(ms(t)).1 >= rc.floor_bwe() as u32,
+                "wire at {t}"
+            );
+        }
+        assert!(
+            rc.target_bps() < initial,
+            "sustained queues still reduce rate"
+        );
+    }
+
+    #[test]
+    fn delay_can_cancel_an_unspent_probe_at_the_floor() {
+        let ms = Duration::from_millis;
+        let mut rc = RateController::new_session(RateConfig::low_bandwidth(), None);
+        rc.on_socket_sample(1_000_000, false, PROBE_INTERVAL);
+        rc.on_event(&rctl(900, 0), ms(0));
+        rc.on_ack_delay(90.0, ms(0));
+        assert!(rc.probe_target > rc.reported);
+        rc.on_ack_delay(180.0, ms(100));
+        rc.on_ack_delay(180.0, ms(160));
+        assert_eq!(rc.probe_target, 0.0);
+        assert_eq!(rc.target_bps(), 1_000_000);
+        assert!(!rc.recovering);
+    }
+
+    #[test]
+    fn a_low_estimate_cannot_compound_cuts_below_its_own_rate() {
+        let ms = Duration::from_millis;
+        let mut rc = RateController::new_session(RateConfig::low_bandwidth(), None);
+        rc.on_socket_sample(1_000_000, false, PROBE_INTERVAL);
+        rc.on_event(&rctl(712, 0), ms(0));
+        rc.on_ack_delay(90.0, ms(0));
+        for t in [500, 1000, 1500] {
+            rc.on_event(&rctl(712, 35), ms(t));
+            rc.on_ack_delay(180.0, ms(t));
+            rc.on_ack_delay(180.0, ms(t + 60));
+            assert_eq!(rc.target_bps(), 750_000);
+        }
+    }
+
+    #[test]
+    fn delayed_acks_need_a_low_estimate_or_loss_to_cross_the_floor() {
+        let ms = Duration::from_millis;
+        for cfg in [
+            RateConfig::low_bandwidth(),
+            RateConfig::default().with_pixels(2752 * 2064),
+        ] {
+            let mut rc = RateController::new_session(cfg, None);
+            rc.on_event(&rctl(1000, 0), ms(0));
+            rc.on_ack_delay(90.0, ms(0));
+            rc.on_socket_sample(cfg.min_bps, false, PROBE_INTERVAL);
+            rc.on_event(&rctl(3352, 140), ms(100));
+            rc.on_ack_delay(165.0, ms(150));
+            rc.on_ack_delay(170.0, ms(210));
+            assert_eq!(rc.target_bps(), cfg.min_bps);
+            assert!(!rc.recovering);
+            rc.on_event(&rr(1000, 128), ms(750));
+            assert!(rc.target_bps() < cfg.min_bps);
+            let after_loss = rc.target_bps();
+            rc.on_event(&rctl(3352, 200), ms(1150));
+            rc.on_ack_delay(170.0, ms(1200));
+            rc.on_ack_delay(170.0, ms(1260));
+            assert_eq!(rc.target_bps(), after_loss);
+        }
     }
 
     #[test]
@@ -1727,33 +2152,30 @@ mod tests {
         rc.on_ack_delay(60.0, ms(20_050));
         assert_eq!(rc.target_bps(), cfg.max_bps);
         rc.on_ack_delay(60.0, ms(20_100));
-        assert!(rc.target_bps() < cfg.max_bps / 2);
+        let reduced = cfg.max_bps * 3 / 4;
+        assert_eq!(rc.target_bps(), reduced);
         assert!(rc.pacing_feedback(ms(20_100)).1 < cfg.max_bps);
+        rc.on_event(&low, ms(20_150));
+        assert_eq!(rc.target_bps(), reduced);
     }
 
     #[test]
     fn missing_estimate_preserves_loss_limits_until_delivery_recovers() {
         let ms = Duration::from_millis;
-        let loss = RtcpEvent::ReceiverReport {
-            ssrc: 1,
-            blocks: vec![crate::hp::rtcp::ReportBlock {
-                fraction_lost: 224,
-                ..Default::default()
-            }],
-        };
         for zero_report in [false, true] {
             let mut rc = RateController::new_session(RateConfig::default(), None);
             rc.on_socket_sample(8_000_000, false, PROBE_INTERVAL);
             rc.on_event(&rctl(20_000, 0), ms(0));
             rc.on_ack_delay(10.0, ms(0));
-            rc.on_event(&loss, ms(100));
+            rc.on_event(&rr(100, 224), ms(100));
+            rc.on_event(&rr(200, 224), ms(400));
             let cut = rc.target_bps();
-            let budget = rc.pacing_feedback(ms(100)).1;
-            assert_eq!((cut, budget), (760_000, 1_000_000));
+            let budget = rc.pacing_feedback(ms(400)).1;
+            assert_eq!((cut, budget), (700_000, 921_053));
             if zero_report {
-                rc.on_event(&rctl(0, 0), ms(150));
+                rc.on_event(&rctl(0, 0), ms(450));
                 assert_eq!(rc.target_bps(), cut);
-                assert_eq!(rc.pacing_feedback(ms(150)).1, budget);
+                assert_eq!(rc.pacing_feedback(ms(450)).1, budget);
             }
             // Check the pacer even before the next ACK reaches the encoder.
             assert_eq!(rc.pacing_feedback(ms(1001)).1, budget);
@@ -1818,6 +2240,735 @@ mod tests {
         }
         assert_eq!(rc.target_bps(), initial);
         assert_eq!(rc.pacing_feedback(ms(8500)).1, 2_745_000);
+    }
+
+    fn rr(seq: u32, loss: u8) -> RtcpEvent {
+        RtcpEvent::ReceiverReport {
+            ssrc: 1,
+            blocks: vec![crate::hp::rtcp::ReportBlock {
+                ssrc: 2,
+                highest_seq: seq,
+                fraction_lost: loss,
+                ..Default::default()
+            }],
+        }
+    }
+
+    fn refresh_request() -> RtcpEvent {
+        RtcpEvent::SliceLoss {
+            ssrc: 1,
+            media_ssrc: 2,
+        }
+    }
+
+    #[test]
+    fn mixed_signals_share_one_cut_per_rtt() {
+        let ms = Duration::from_millis;
+        let mut rc = RateController::new_session(RateConfig::low_bandwidth(), None);
+        rc.on_rtt(550.0);
+        rc.on_event(&rctl(6392, 0), ms(0));
+        rc.on_ack_delay(45.0, ms(0));
+        // Reproduce the 13:30:22 short sample during a probe.
+        rc.on_socket_sample(6_000_000, false, PROBE_INTERVAL);
+        rc.on_ack_delay(45.0, ms(250));
+        rc.on_socket_sample(1_912_003, false, PROBE_INTERVAL);
+        rc.on_event(&rctl(6392, 13), ms(300));
+        rc.on_ack_delay(141.0, ms(310));
+        let before = rc.target_bps();
+        rc.on_ack_delay(142.0, ms(370));
+        let cut = rc.target_bps();
+        assert_eq!((before, cut), (6_000_000, 4_500_000));
+        let budget = rc.pacing_feedback(ms(370)).1;
+        for (t, ev) in [
+            (390, refresh_request()),
+            (450, rr(150, 83)),
+            (680, rctl(6392, 180)),
+            (850, refresh_request()),
+        ] {
+            rc.on_event(&ev, ms(t));
+            assert_eq!(rc.target_bps(), cut);
+            assert_eq!(rc.pacing_feedback(ms(t)).1, budget);
+        }
+        rc.on_event(&rr(200, 180), ms(950));
+        assert!(rc.target_bps() < cut);
+    }
+
+    #[test]
+    fn receiver_queue_and_loss_cannot_stack_in_one_interval() {
+        let ms = Duration::from_millis;
+        let mut rc = RateController::new_session(RateConfig::default(), None);
+        rc.on_socket_sample(8_000_000, false, PROBE_INTERVAL);
+        rc.on_event(&rctl(30_000, 0), ms(0));
+        rc.on_ack_delay(18.0, ms(0));
+        rc.on_event(&rctl(30_000, 100), ms(500));
+        let cut = rc.target_bps();
+        assert_eq!(cut, 6_800_000);
+        rc.on_event(&rr(100, 220), ms(510));
+        rc.on_ack_delay(130.0, ms(550));
+        rc.on_ack_delay(135.0, ms(620));
+        assert_eq!(rc.target_bps(), cut);
+        assert!(
+            rc.pacing_feedback(ms(620)).2,
+            "still suppress bursts after loss"
+        );
+        rc.on_event(&rr(200, 220), ms(900));
+        assert!(rc.target_bps() < cut / 3);
+    }
+
+    #[test]
+    fn probes_wait_for_delivery_on_a_long_path() {
+        let ms = Duration::from_millis;
+        for rtt in [350, 800, 1500] {
+            let mut rc = RateController::new_session(RateConfig::default(), None);
+            let report = rctl(3000, 0);
+            rc.on_rtt(rtt as f64);
+            rc.on_socket_sample(3_500_000, false, PROBE_INTERVAL);
+            rc.on_event(&report, ms(2000));
+            rc.on_ack_delay(rtt as f64 + 10.0, ms(2000));
+            let first = rc.probe_target;
+            assert!(first > rc.target);
+            // ACKs for packets sent before the probe cannot justify another.
+            for t in (50..=rtt).step_by(50) {
+                rc.on_event(&report, ms(2000 + t));
+                rc.on_ack_delay(rtt as f64 + 10.0, ms(2000 + t));
+                assert_eq!(rc.probe_target, first, "RTT={rtt}, elapsed={t}");
+            }
+            rc.on_ack_delay(rtt as f64 + 10.0, ms(2050 + rtt));
+            assert!(rc.probe_target > first);
+            rc.on_socket_sample(0, false, PROBE_INTERVAL);
+            rc.on_event(&report, ms(7050 + rtt));
+            assert_eq!(rc.probe_target, 0.0, "idle probes must expire");
+        }
+    }
+
+    #[test]
+    fn direct_to_relay_and_back_tracks_new_ack_baseline() {
+        let ms = Duration::from_millis;
+        let mut rc = RateController::new_session(RateConfig::default(), None);
+        rc.on_socket_sample(4_000_000, false, PROBE_INTERVAL);
+        rc.on_event(&rctl(4000, 0), ms(0));
+        rc.on_rtt(20.0);
+        rc.on_event(&rr(10, 0), ms(0));
+        rc.on_ack_delay(28.0, ms(50));
+
+        // RTT and decode delay vary more than 20 ms on this path. A queued
+        // last frame must not hide the earlier prompt ACK in the same interval.
+        for t in (1000..=3000).step_by(50) {
+            rc.on_event(&rctl(4000, 200), ms(t));
+            rc.on_ack_delay(if t == 2000 { 590.0 } else { 465.0 }, ms(t));
+            if t == 1000 || t == 2000 {
+                rc.on_rtt(if t == 1000 { 430.0 } else { 460.0 });
+                rc.on_event(&rr(t as u32, 0), ms(t));
+            }
+        }
+        assert_eq!(rc.delay.ack_floor(), Some(0.465));
+        assert!(rc.target_bps() >= 2_700_000, "{}", rc.target_bps());
+        rc.on_ack_delay(29.0, ms(3100));
+        assert_eq!(rc.delay.ack_floor(), Some(0.029));
+    }
+
+    #[test]
+    fn sustained_queue_during_path_change_still_backs_off() {
+        let ms = Duration::from_millis;
+        let mut rc = RateController::new_session(RateConfig::default(), None);
+        rc.on_socket_sample(4_000_000, false, PROBE_INTERVAL);
+        rc.on_event(&rctl(4000, 0), ms(0));
+        rc.on_rtt(20.0);
+        rc.on_event(&rr(10, 0), ms(0));
+        rc.on_ack_delay(28.0, ms(50));
+
+        rc.on_rtt(430.0);
+        rc.on_event(&rr(20, 0), ms(1000));
+        rc.on_ack_delay(465.0, ms(1000));
+        let before = rc.target_bps();
+        rc.on_event(&rctl(4000, 200), ms(1010));
+        rc.on_ack_delay(590.0, ms(1050));
+        assert_eq!(rc.target_bps(), before);
+        rc.on_ack_delay(590.0, ms(1100));
+        assert!(rc.target_bps() < before);
+    }
+
+    #[test]
+    fn high_latency_alone_does_not_lower_rate_or_mask_real_loss() {
+        for rtt in [140, 450, 900, 1500] {
+            let mut rc = RateController::new_session(RateConfig::default(), None);
+            let ms = Duration::from_millis;
+            let initial = rc.target_bps();
+            for t in (0..=5000).step_by(50) {
+                rc.on_event(&rctl(30_000, 0), ms(t));
+                if t % 1000 == 0 {
+                    rc.on_rtt(rtt as f64);
+                    rc.on_event(&rr(100 + t as u32, 0), ms(t));
+                }
+                rc.on_socket_sample(8_000_000, false, PROBE_INTERVAL);
+                rc.on_ack_delay((rtt + 8 + (t / 50) % 9) as f64, ms(t));
+                assert!(rc.target_bps() >= initial, "RTT={rtt}, t={t}");
+            }
+            let before = rc.target_bps();
+            rc.on_event(&rr(6100, 180), ms(6000));
+            let cut = rc.target_bps();
+            assert!(cut < before);
+            rc.on_event(&rr(6200, 180), ms(6000 + rtt / 2));
+            assert_eq!(rc.target_bps(), cut);
+            rc.on_event(&rr(8300, 180), ms(8200));
+            assert!(rc.target_bps() < cut / 2);
+        }
+    }
+
+    #[test]
+    fn stable_new_rtt_replaces_obsolete_delay_floor() {
+        let ms = Duration::from_millis;
+        let cfg = RateConfig::default().with_pixels(2752 * 2064);
+        let mut rc = RateController::new_session(cfg, Some(2_500_000));
+        rc.on_socket_sample(2_486_238, false, PROBE_INTERVAL);
+        rc.on_event(&rctl(1760, 0), ms(0));
+        rc.on_rtt(18.0);
+        rc.on_event(&rr(100, 0), ms(100));
+        rc.on_ack_delay(24.0, ms(200));
+        for (t, ack) in [(300, 77.0), (400, 77.2), (600, 270.8), (700, 142.1)] {
+            rc.on_event(&rctl(1760, if t < 600 { 7 } else { 62 }), ms(t));
+            rc.on_ack_delay(ack, ms(t));
+        }
+        rc.on_rtt(134.0);
+        rc.on_event(&rr(200, 0), ms(800));
+        assert!(
+            rc.delay.ack_floor().unwrap() < 0.030,
+            "one spike is insufficient"
+        );
+        for t in (900..=4000).step_by(100) {
+            rc.on_event(&rctl(1760, 170), ms(t));
+            rc.on_ack_delay(142.0, ms(t));
+            if t % 1000 == 800 {
+                rc.on_rtt(136.0);
+                rc.on_event(&rr(t as u32, 0), ms(t));
+            }
+        }
+        assert!(rc.delay.ack_floor().unwrap() >= 0.125);
+        assert!(
+            rc.target_bps() >= cfg.min_bps * 7 / 10,
+            "{}",
+            rc.target_bps()
+        );
+    }
+
+    #[test]
+    fn delay_spikes_and_lost_reports_do_not_raise_the_baseline() {
+        let ms = Duration::from_millis;
+        let mut rc = RateController::new_session(RateConfig::low_bandwidth(), None);
+        rc.on_event(&rctl(2000, 0), ms(0));
+        rc.on_ack_delay(24.0, ms(0));
+        for (i, (rtt, loss, ack)) in [
+            (18.0, 0, 24.0),
+            (140.0, 0, 146.0),
+            (18.0, 0, 24.0),
+            (140.0, 40, 146.0),
+            (142.0, 40, 146.0),
+            (142.0, 0, 275.0),
+            (142.0, 0, 275.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let t = (i as u64 + 1) * 600;
+            rc.on_ack_delay(ack, ms(t - 50));
+            rc.on_rtt(rtt);
+            rc.on_event(&rr(t as u32, loss), ms(t));
+            assert_eq!(rc.delay.ack_floor(), Some(0.024));
+        }
+    }
+
+    #[test]
+    fn low_bandwidth_switch_preserves_backoff() {
+        let cfg = RateConfig::low_bandwidth();
+        for (previous, expected) in [
+            (None, 6_000_000),
+            (Some(2_243_419), 2_243_419),
+            (Some(850_000), cfg.min_bps),
+        ] {
+            let rc = RateController::new_session_for_mode(cfg, previous, true);
+            assert_eq!(rc.target_bps(), expected);
+        }
+        let normal =
+            RateController::new_session_for_mode(RateConfig::default(), Some(2_243_419), false);
+        assert_eq!(normal.target_bps(), RESUME_FLOOR_BPS);
+    }
+
+    fn packet_feedback(t: u16, packets: u16, idle_ms: u16) -> RtcpEvent {
+        let mut event = rctl(60_000, 0);
+        let RtcpEvent::RateControl { data, .. } = &mut event else {
+            unreachable!()
+        };
+        data[10..12].copy_from_slice(&idle_ms.to_be_bytes());
+        data[12..14].copy_from_slice(&t.to_be_bytes());
+        data[16..18].copy_from_slice(&packets.to_be_bytes());
+        event
+    }
+
+    #[test]
+    fn stalled_delivery_slows_wire_before_rr_and_releases_on_progress() {
+        let ms = Duration::from_millis;
+        let mut rc = RateController::new_session(RateConfig::default(), None);
+        rc.on_socket_sample(2_000_000, false, PROBE_INTERVAL);
+        rc.on_rtt(130.0);
+        rc.on_event(&rr(30299, 0), ms(1000));
+        rc.on_event(&packet_feedback(1000, 4076, 0), ms(1000));
+        rc.on_event(&packet_feedback(1050, 4095, 0), ms(1050));
+        rc.on_ack_delay(140.0, ms(1050));
+        for dt in (50..=450).step_by(50) {
+            rc.on_event(
+                &packet_feedback(1050 + dt, 4095, dt),
+                ms(1050 + u64::from(dt)),
+            );
+        }
+        let (target, wire, limited) = rc.pacing_feedback(ms(1500));
+        assert!(limited && wire > 0 && wire <= 500_000, "wire={wire}");
+        assert!(target >= 8_000_000, "stall must not charge a loss cut");
+        assert!(rc.last_loss_cut.is_none());
+        // A delayed report cannot release the brake. A real counter wrap can.
+        rc.on_event(&packet_feedback(1200, 4020, 0), ms(1510));
+        assert_eq!(rc.pacing_feedback(ms(1510)).1, wire);
+        rc.on_event(&packet_feedback(1550, 0, 0), ms(1550));
+        assert!(rc.pacing_feedback(ms(1550)).1 >= 8_000_000);
+    }
+
+    #[test]
+    fn packet_progress_and_high_rtt_are_independent_of_frame_ack_frequency() {
+        let ms = Duration::from_millis;
+        for rtt in [130, 850] {
+            let mut rc = RateController::new_session(RateConfig::default(), None);
+            rc.on_rtt(rtt as f64);
+            rc.on_socket_sample(2_000_000, false, PROBE_INTERVAL);
+            for t in (50..=1000).step_by(50) {
+                rc.on_event(&packet_feedback(t, t, 0), ms(u64::from(t)));
+                assert!(!rc.pacing_feedback(ms(u64::from(t))).2);
+            }
+            // During a path change the feedback can be delayed by a full RTT.
+            if rtt == 850 {
+                for t in (1050..=1650).step_by(50) {
+                    rc.on_event(&packet_feedback(t, 1000, t - 1000), ms(u64::from(t)));
+                    assert!(!rc.pacing_feedback(ms(u64::from(t))).2);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn idle_stale_and_unsupported_packet_feedback_cannot_pin_the_pacer() {
+        let ms = Duration::from_millis;
+        let mut rc = RateController::new_session(RateConfig::default(), None);
+        rc.on_socket_sample(2_000_000, false, PROBE_INTERVAL);
+        // No functioning counter yet.
+        for t in (50..=500).step_by(50) {
+            rc.on_event(&packet_feedback(t, 0, t), ms(u64::from(t)));
+            assert!(!rc.pacing_feedback(ms(u64::from(t))).2);
+        }
+        rc.on_event(&packet_feedback(550, 10, 0), ms(550));
+        rc.on_socket_sample(0, false, PROBE_INTERVAL);
+        rc.on_event(&packet_feedback(800, 10, 250), ms(800));
+        assert!(!rc.pacing_feedback(ms(800)).2);
+        rc.on_socket_sample(2_000_000, false, PROBE_INTERVAL);
+        rc.on_event(&packet_feedback(850, 20, 0), ms(850));
+        rc.on_event(&packet_feedback(1050, 20, 200), ms(1050));
+        assert!(rc.pacing_feedback(ms(1050)).2);
+        assert!(!rc.pacing_feedback(ms(1400)).2, "no new stall evidence");
+        rc.on_event(&packet_feedback(1450, 20, 600), ms(1450));
+        rc.on_ack_delay(100.0, ms(1460));
+        assert!(!rc.pacing_feedback(ms(1460)).2);
+    }
+
+    #[test]
+    fn major_loss_limits_the_rate_actually_sent() {
+        let ms = Duration::from_millis;
+        let mut rc =
+            RateController::new_session(RateConfig::default().with_pixels(2752 * 2064), None);
+        rc.on_event(&rctl(60_000, 0), ms(0));
+        rc.on_event(&rr(30445, 0), ms(1000));
+        // 18:46:17. A 30% cut from the nominal target still allowed
+        // several times the amount of video actually on the wire.
+        for rate in [2_000_000, 2_100_000, 1_900_000, 1_976_000] {
+            rc.on_socket_sample(rate, false, PROBE_INTERVAL);
+        }
+        rc.on_event(&rctl(60_000, 0), ms(1950));
+        rc.on_event(&rr(30768, 200), ms(2000));
+        assert!(rc.pacing_feedback(ms(2000)).1 <= 2_100_000);
+        assert!(rc.target_bps() >= 1_000_000);
+    }
+
+    #[test]
+    fn one_clean_interval_between_large_losses_does_not_restore_the_old_rate() {
+        let ms = Duration::from_millis;
+        let mut rc = RateController::new_session(RateConfig::low_bandwidth(), Some(3_000_000));
+        rc.on_event(&rctl(3944, 0), ms(0));
+        rc.on_event(&rr(36194, 0), ms(1000));
+        rc.on_socket_sample(3_050_000, false, PROBE_INTERVAL);
+        rc.on_ack_delay(138.0, ms(1900));
+        rc.on_event(&rctl(3944, 0), ms(1950));
+        rc.on_event(&rr(36561, 215), ms(2000));
+        let cut = rc.target_bps();
+        rc.on_event(&rctl(3944, 0), ms(2950));
+        rc.on_event(&rr(36817, 0), ms(3000));
+        rc.on_ack_delay(138.0, ms(3080));
+        rc.on_event(&refresh_request(), ms(3350));
+        rc.on_ack_delay(138.0, ms(3570));
+        assert_eq!(rc.target_bps(), cut);
+        rc.on_event(&rr(37018, 1), ms(4000));
+        rc.on_event(&rr(37390, 198), ms(5000));
+        assert!(rc.target_bps() < cut);
+    }
+
+    fn drag_loss() -> RateController {
+        // 12:34:13 trace: the preceding second ran at ~2.4 Mbps on the wire,
+        // but the final socket sample before the RR was only 967 kbps.
+        let ms = Duration::from_millis;
+        let mut rc = RateController::new_session(RateConfig::low_bandwidth(), Some(2_500_000));
+        rc.on_rtt(123.0);
+        rc.on_event(&rr(52_725, 0), ms(0));
+        rc.on_event(&rctl(1744, 0), ms(0));
+        rc.on_socket_sample(2_400_000, false, PROBE_INTERVAL);
+        rc.on_event(
+            &RtcpEvent::SliceLoss {
+                ssrc: 1,
+                media_ssrc: 2,
+            },
+            ms(623),
+        );
+        rc.on_event(&rctl(1376, 22), ms(650));
+        rc.on_ack_delay(131.0, ms(853));
+        rc.on_socket_sample(967_141, false, PROBE_INTERVAL);
+        assert_eq!(rc.target_bps(), 1_238_400);
+        rc.on_event(&rr(52_975, 220), ms(1000)); // 215 of 250 packets
+        rc
+    }
+
+    #[test]
+    fn isolated_drag_loss_limits_cut_then_recovers_on_clean_delivery() {
+        let ms = Duration::from_millis;
+        let mut rc = drag_loss();
+        let cut = rc.target_bps();
+        assert!((866_880..=928_800).contains(&cut), "target {cut}");
+        assert!(rc.pacing_feedback(ms(1000)).1 >= 1_376_000 * 7 / 10);
+        rc.on_socket_sample(1_050_000, false, PROBE_INTERVAL);
+        rc.on_event(&rctl(1376, 10), ms(1950));
+        rc.on_event(&rr(53_100, 0), ms(2000));
+        assert_eq!(rc.target_bps(), cut, "report alone cannot restore the rate");
+        rc.on_ack_delay(132.0, ms(2010));
+        assert!(rc.target_bps() > cut && rc.target_bps() <= cut * 5 / 4 + 1);
+        rc.on_socket_sample(1_200_000, false, PROBE_INTERVAL);
+        rc.on_ack_delay(132.0, ms(2260));
+        assert!(
+            rc.target_bps() <= 1_000_000,
+            "one clean interval only restores the floor"
+        );
+        rc.on_event(&rctl(1376, 10), ms(2950));
+        rc.on_event(&rr(53_225, 0), ms(3000));
+        rc.on_ack_delay(132.0, ms(3010));
+        assert_eq!(rc.target_bps(), 1_238_400);
+    }
+
+    #[test]
+    fn faster_resume_needs_fresh_feedback_busy_sender_and_timely_acks() {
+        let ms = Duration::from_millis;
+        for (estimate, delay, load, failed, ack_ms) in [
+            (0, 0, 1_050_000, false, 132.0),      // no estimate
+            (1376, 100, 1_050_000, false, 132.0), // queued
+            (1376, 0, 100_000, false, 132.0),     // idle
+            (1376, 0, 1_050_000, true, 132.0),    // failed socket
+            (1376, 0, 1_050_000, false, 200.0),   // late ACK
+        ] {
+            let mut rc = drag_loss();
+            let cut = rc.target_bps();
+            rc.on_socket_sample(load, failed, PROBE_INTERVAL);
+            rc.on_event(&rr(53_100, 0), ms(2000));
+            rc.on_event(&rctl(estimate, delay), ms(2950));
+            rc.on_event(&rr(53_225, 0), ms(3000));
+            rc.on_ack_delay(ack_ms, ms(3010));
+            // Ordinary probing is still allowed on a timely ACK.
+            assert!(rc.target_bps() <= cut * 9 / 8 + 1);
+        }
+    }
+
+    #[test]
+    fn old_video_acks_and_receiver_queue_share_the_same_backoff() {
+        let ms = Duration::from_millis;
+        let mut rc = RateController::new_session(RateConfig::low_bandwidth(), Some(2_500_000));
+        rc.on_socket_sample(3_000_000, false, PROBE_INTERVAL);
+        rc.on_event(&rctl(2960, 0), ms(0));
+        rc.on_event(&rctl(2960, 0), ms(3000));
+        rc.on_ack_delay(2510.0, ms(3000));
+        for t in [3700, 5000, 5900] {
+            rc.on_event(&rctl(2960, 19), ms(t));
+        }
+        let before = rc.target_bps();
+        assert_eq!(before, 2_997_000);
+        rc.on_ack_delay(5379.0, ms(5900));
+        rc.on_ack_delay(5479.0, ms(6000));
+        let cut = rc.target_bps();
+        assert_eq!(cut, (before * 3).div_ceil(4));
+
+        // Five high queue reports followed the ACK cut within two seconds.
+        // A short RTCP round trip does not prove the video backlog drained.
+        rc.on_rtt(148.0);
+        rc.on_event(&rr(25652, 0), ms(6527));
+        for (t, queue) in [
+            (6527, 665),
+            (6861, 981),
+            (7278, 1299),
+            (7612, 1299),
+            (7939, 1299),
+        ] {
+            rc.on_event(&rctl(3168, queue), ms(t));
+            assert_eq!(rc.target_bps(), cut);
+        }
+        // A delayed ACK cannot cause a second cut even after the hold expires.
+        rc.on_event(&rctl(3168, 0), ms(11450));
+        rc.on_event(&rctl(3168, 35), ms(11500));
+        rc.on_ack_delay(10500.0, ms(11500));
+        rc.on_ack_delay(10510.0, ms(11560));
+        assert_eq!(rc.target_bps(), cut);
+    }
+
+    #[test]
+    fn delayed_frames_cannot_trigger_a_train_of_queue_cuts() {
+        let ms = Duration::from_millis;
+        let mut rc = RateController::new_session(RateConfig::low_bandwidth(), Some(3_000_000));
+        rc.on_socket_sample(3_000_000, false, PROBE_INTERVAL);
+        rc.on_event(&rctl(4000, 0), ms(0));
+        rc.on_ack_delay(2510.0, ms(3000));
+        rc.on_rtt(148.0);
+        rc.on_event(&rr(24998, 0), ms(5500));
+        rc.on_event(&rctl(4000, 0), ms(5900));
+        rc.on_ack_delay(5479.0, ms(6000));
+        // The 14:07:30 burst. Feedback is arriving, but it still describes
+        // frames sent many seconds before the encoder's first reduction.
+        rc.on_event(&rctl(4000, 665), ms(6527));
+        let cut = rc.target_bps();
+        assert!(cut < 3_000_000);
+        for (t, queue) in [(6861, 981), (7278, 1299), (7612, 1299), (7939, 1299)] {
+            rc.on_event(&rctl(4000, queue), ms(t));
+            rc.on_ack_delay(t as f64 * 0.9, ms(t));
+            rc.on_ack_delay(t as f64 * 0.9 + 40.0, ms(t + 60));
+            assert_eq!(rc.target_bps(), cut, "repeated cut at {t} ms");
+        }
+
+        // Fresh delivery on the faster path releases the hold early.
+        rc.on_event(&rctl(4000, 0), ms(8000));
+        rc.on_rtt(150.0);
+        rc.on_event(&rr(25652, 0), ms(8100));
+        let before = rc.target_bps();
+        rc.on_ack_delay(165.0, ms(8110));
+        assert!(rc.target_bps() > before);
+        assert!(rc.target_bps() <= 3_000_000);
+        rc.on_ack_delay(7800.0, ms(8300)); // reordered after fresh delivery
+        rc.on_event(&rctl(4000, 250), ms(8500));
+        assert!(rc.target_bps() < before);
+    }
+
+    #[test]
+    fn queue_hold_expires_without_acks_and_does_not_mask_loss() {
+        let ms = Duration::from_millis;
+        for loss in [false, true] {
+            let mut rc = RateController::new_session(RateConfig::default(), None);
+            rc.on_event(&rctl(20_000, 0), ms(0));
+            rc.on_ack_delay(6500.0, ms(7000));
+            rc.on_event(&rctl(20_000, 600), ms(7000));
+            let cut = rc.target_bps();
+            rc.on_event(&rctl(20_000, 700), ms(7500));
+            assert_eq!(rc.target_bps(), cut);
+            if loss {
+                rc.on_event(&rr(200, 100), ms(7600));
+            } else {
+                rc.on_event(&rctl(20_000, 800), ms(8800));
+                rc.on_event(&rctl(20_000, 900), ms(9100));
+                rc.on_event(&rctl(20_000, 1200), ms(14000));
+            }
+            assert!(rc.target_bps() < cut);
+        }
+    }
+
+    #[test]
+    fn reordered_reports_cannot_pollute_rtt_even_after_a_gap() {
+        let ms = Duration::from_millis;
+        let mut rc = RateController::new_session(RateConfig::default(), None);
+        rc.on_event(&rctl(20_000, 0), ms(0));
+        rc.on_rtt(150.0);
+        rc.on_event(&rr(28090, 0), ms(100));
+        let before = rc.target_bps();
+        for (t, seq) in [(500, 28090), (4200, 25652)] {
+            rc.on_rtt(11502.0);
+            rc.on_event(&rr(seq, 245), ms(t));
+            assert_eq!(rc.path_rtt(ms(t)), ms(150));
+            assert_eq!(rc.target_bps(), before);
+            assert!(rc.last_loss_cut.is_none());
+        }
+        rc.on_rtt(160.0);
+        rc.on_event(&rr(28214, 128), ms(4300));
+        assert!(rc.target_bps() < before);
+    }
+
+    #[test]
+    fn receiver_clock_wrap_and_reordering_do_not_reapply_old_estimates() {
+        let ms = Duration::from_millis;
+        let mut rc = RateController::new_session(RateConfig::default(), None);
+        let timed = |clock: u16, bwe, queue| {
+            let mut event = rctl(bwe, queue);
+            let RtcpEvent::RateControl { data, .. } = &mut event else {
+                unreachable!()
+            };
+            data[12..14].copy_from_slice(&clock.to_be_bytes());
+            event
+        };
+        rc.on_event(&timed(65500, 5000, 0), ms(0));
+        rc.on_event(&timed(20, 4000, 0), ms(55));
+        let before = rc.target_bps();
+        assert_eq!(before, 3_600_000);
+        rc.on_event(&timed(20, 4000, 0), ms(600));
+        rc.on_event(&timed(65520, 800, 1200), ms(800));
+        assert_eq!(rc.target_bps(), before);
+        assert_eq!(rc.pacing_feedback(ms(800)).1, 4_000_000);
+        assert!(!rc.fresh_feedback(ms(1100)));
+        // After half the clock period the ordering is ambiguous.
+        rc.on_event(&timed(45000, 2000, 0), ms(44000));
+        assert_eq!(rc.target_bps(), 1_800_000);
+    }
+
+    #[test]
+    fn duplicate_and_reordered_reports_do_not_confirm_loss() {
+        let ms = Duration::from_millis;
+        let mut rc = drag_loss();
+        let cut = rc.target_bps();
+        rc.on_event(&rr(52_975, 220), ms(1500));
+        rc.on_event(&rr(52_930, 220), ms(1800));
+        assert_eq!(rc.target_bps(), cut);
+        rc.on_event(&rr(53_100, 220), ms(2000));
+        assert!(
+            rc.target_bps() < cut / 3,
+            "sustained severe loss still cuts"
+        );
+    }
+
+    #[test]
+    fn reordered_tile_list_and_sequence_wrap_still_confirm_new_loss() {
+        let ms = Duration::from_millis;
+        let mut rc = RateController::new_session(RateConfig::default(), None);
+        rc.on_socket_sample(8_000_000, false, PROBE_INTERVAL);
+        rc.on_event(&rctl(20_000, 0), ms(0));
+        let tile = |ssrc, highest_seq| ReportBlock {
+            ssrc,
+            highest_seq,
+            fraction_lost: 220,
+            ..Default::default()
+        };
+        let reports = |blocks| RtcpEvent::ReceiverReport { ssrc: 1, blocks };
+        rc.on_event(&reports(vec![tile(2, 10), tile(3, u32::MAX)]), ms(100));
+        let cut = rc.target_bps();
+        assert!(cut >= 5_600_000);
+        rc.on_event(&reports(vec![tile(3, u32::MAX), tile(2, 10)]), ms(500));
+        assert_eq!(rc.target_bps(), cut);
+        rc.on_event(&reports(vec![tile(3, 5), tile(2, 20)]), ms(900));
+        assert!(rc.target_bps() < cut / 3);
+    }
+
+    #[test]
+    fn clean_report_or_gap_breaks_the_loss_streak() {
+        let ms = Duration::from_millis;
+        for gap in [false, true] {
+            let mut rc = drag_loss();
+            let cut = rc.target_bps();
+            if !gap {
+                rc.on_event(&rr(53_000, 0), ms(1600));
+            }
+            rc.on_event(&rr(53_100, 220), ms(if gap { 4100 } else { 2100 }));
+            assert!(rc.target_bps() >= cut * 7 / 10);
+            assert!(rc.target_bps() < cut);
+        }
+    }
+
+    #[test]
+    fn advancing_reports_can_slowly_recover_a_stalled_stream() {
+        let ms = Duration::from_millis;
+        let cfg = RateConfig::default().with_pixels(2752 * 2064);
+        let mut rc = RateController::new_session(cfg, None);
+        rc.on_rtt(125.0);
+        rc.on_socket_sample(3_000_000, false, PROBE_INTERVAL);
+        rc.on_event(&rctl(3048, 30), ms(0));
+        rc.on_ack_delay(125.0, ms(0));
+        rc.on_event(&rr(9, 224), ms(100));
+        rc.on_event(&rr(10, 224), ms(400));
+        let cut = rc.target_bps();
+        assert!(cut < 300_000);
+        // No more frame ACKs. Video packets still reach the receiver.
+        for i in 1..=24 {
+            let now = ms(1000 * i);
+            let budget = rc.pacing_feedback(now).1;
+            rc.on_socket_sample(budget * 9 / 10, false, PROBE_INTERVAL);
+            rc.on_event(&rctl(3048, 30), now);
+            let before = rc.target_bps();
+            rc.on_event(&rr(10 + i as u32 * 30, 0), now);
+            if i <= 2 {
+                assert_eq!(rc.target_bps(), cut);
+            } else if before < cfg.min_bps {
+                assert!(rc.target_bps() > before, "report {i}");
+                assert!(rc.target_bps() <= before * 9 / 8 + 1);
+            }
+            assert!(rc.target_bps() <= cfg.min_bps);
+        }
+        assert_eq!(rc.target_bps(), cfg.min_bps);
+        // A high estimate cannot build up a hidden ramp behind the cut.
+        for t in (24_050..24_500).step_by(50) {
+            rc.on_event(&rctl(60_000, 30), ms(t));
+            let d = rc.decision(ms(t));
+            assert_eq!(d.encoder_bps, cfg.min_bps);
+            assert_eq!(d.pacing_base_bps, cfg.min_bps);
+        }
+        // Only a matched frame ACK can return to ordinary ramping.
+        rc.on_ack_delay(125.0, ms(24_500));
+        assert_eq!(rc.target_bps(), cfg.min_bps);
+        rc.on_event(&rctl(6000, 30), ms(25_000));
+        assert!(rc.target_bps() > cfg.min_bps);
+    }
+
+    #[test]
+    fn stalled_stream_requires_fresh_clean_delivery() {
+        let ms = Duration::from_millis;
+        let mut rc = RateController::new_session(RateConfig::default(), None);
+        rc.on_event(&rctl(2000, 30), ms(0));
+        rc.on_ack_delay(125.0, ms(0));
+        rc.on_socket_sample(2_000_000, false, PROBE_INTERVAL);
+        rc.on_event(&rr(99, 224), ms(100));
+        rc.on_event(&rr(100, 224), ms(400));
+        let cut = rc.target_bps();
+        for (i, (seq, loss, delay, load, failed)) in [
+            (110, 0, 30, 220_000, false),  // baseline after a long gap
+            (110, 0, 30, 220_000, false),  // duplicate
+            (109, 0, 30, 220_000, false),  // reordered
+            (110, 0, 30, 220_000, false),  // still a duplicate
+            (120, 1, 30, 220_000, false),  // even minor loss blocks recovery
+            (130, 0, 200, 220_000, false), // queue building
+            (140, 0, 30, 20_000, false),   // idle
+            (150, 0, 30, 220_000, true),   // local failure
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let now = ms(5000 + 500 * i as u64);
+            rc.on_socket_sample(load, failed, PROBE_INTERVAL);
+            rc.on_event(&rctl(329, delay), now);
+            rc.on_event(&rr(seq, loss), now);
+            assert_eq!(rc.target_bps(), cut, "seq={seq}");
+        }
+        rc.on_socket_sample(220_000, false, PROBE_INTERVAL);
+        rc.on_event(&rr(160, 0), ms(10_000)); // stale estimate
+        assert_eq!(rc.target_bps(), cut);
+        rc.on_event(&rctl(329, 30), ms(10_500));
+        rc.on_event(&rr(170, 0), ms(10_500));
+        assert!(rc.target_bps() > cut);
+        rc.on_socket_sample(260_000, false, PROBE_INTERVAL);
+        rc.on_event(&rr(180, 0), ms(10_700));
+        assert_eq!(rc.rr_recoveries(), 1);
+        rc.on_ack_delay(125.0, ms(11_400));
+        rc.on_event(&rctl(329, 30), ms(11_500));
+        rc.on_event(&rr(190, 0), ms(11_500));
+        assert_eq!(rc.rr_recoveries(), 1);
     }
 
     #[test]
@@ -1916,7 +3067,191 @@ mod tests {
         rc.on_socket_sample(0, false, Duration::from_secs(2));
         assert!(rc.can_ramp(Duration::from_secs(3)));
         assert!((rc.tx_bps.unwrap() - 8_000_000.0 / std::f64::consts::E).abs() < 1.0);
-        rc.ramp_toward(60_000_000.0, true, 1.0, Duration::from_secs(3));
+        rc.grow(
+            Duration::from_secs(3),
+            Growth::Ramp {
+                ceiling: 60_000_000.0,
+                fast: true,
+                dt: 1.0,
+            },
+        );
         assert_eq!(rc.target as u32, 8_000_000);
+    }
+
+    #[test]
+    fn local_frames_cannot_lift_an_existing_stall() {
+        let ms = Duration::from_millis;
+        let mut rc = RateController::new_session(RateConfig::default(), None);
+        rc.on_socket_sample(2_000_000, false, PROBE_INTERVAL);
+        rc.on_event(&packet_feedback(100, 100, 0), ms(100));
+        rc.on_event(&packet_feedback(150, 115, 0), ms(150));
+        rc.on_event(&packet_feedback(350, 115, 200), ms(350));
+        assert!(rc.delivery_stalled(ms(350)));
+        rc.expect_frame_until(ms(850));
+        rc.on_event(&packet_feedback(400, 115, 250), ms(400));
+        assert!(rc.delivery_stalled(ms(400)));
+        rc.on_event(&packet_feedback(450, 118, 0), ms(450));
+        assert!(!rc.delivery_stalled(ms(450)));
+    }
+
+    #[test]
+    fn slow_frame_grace_matches_marionette_and_cannot_mask_an_outage() {
+        use crate::hp::stream::FramePolicy;
+        let ms = Duration::from_millis;
+        let mut rc = RateController::new_session(RateConfig::default(), None);
+        let mut frames = FramePolicy::default();
+        rc.on_socket_sample(550_000, false, PROBE_INTERVAL);
+        rc.on_rtt(125.0);
+        rc.on_event(&rr(29111, 0), ms(3260));
+        rc.on_event(&packet_feedback(3900, 2385, 0), ms(3900));
+        rc.on_event(&packet_feedback(3950, 2396, 0), ms(3950));
+        // 19:14:44. An RR advanced midway through frame 1731 while
+        // RCTL reported progress in whole-frame increments of 11,16,26.
+        for (start, bytes, packets, t, idle) in [
+            (3979, 18_925, 2396, 4110, 182),
+            (4271, 29_999, 2407, 4310, 187),
+            (4271, 29_999, 2423, 4419, 0),
+            (4271, 29_999, 2423, 4663, 244),
+            (4823, 27_808, 2449, 5219, 233),
+        ] {
+            if t != 4419 && t != 4663 {
+                frames.begin(ms(start), bytes, 560_803, 30, false);
+                rc.expect_frame_until(frames.expected_finish);
+            }
+            rc.on_event(&packet_feedback(t, packets, idle), ms(t.into()));
+            assert!(!rc.delivery_stalled(ms(t.into())));
+            if t == 4110 {
+                rc.on_event(&rr(29172, 0), ms(4261));
+                assert_eq!(rc.packet_progress, Some(ms(4261)));
+            }
+        }
+        // No further delivery despite new local work.
+        for t in (5269..=5969).step_by(50) {
+            rc.expect_frame_until(ms(u64::from(t) + 500));
+            rc.on_event(&packet_feedback(t, 2449, t - 5219), ms(t.into()));
+        }
+        assert_eq!(rc.pacing_feedback(ms(5969)).1, STALL_BWE_BPS);
+        rc.on_event(&rr(29220, 0), ms(6000));
+        assert!(!rc.delivery_stalled(ms(6000)));
+    }
+
+    #[test]
+    fn variable_link_holds_the_trough_and_recovers_via_probes() {
+        let mut rc =
+            RateController::new_session(RateConfig::default().with_pixels(2752 * 2064), None);
+        for i in 0..120 {
+            let now = PROBE_INTERVAL * i;
+            let rate = if i >= 48 {
+                10_000
+            } else if i % 8 < 4 {
+                500
+            } else {
+                2000
+            };
+            let before = rc.target_bps();
+            rc.on_socket_sample(before, false, PROBE_INTERVAL);
+            rc.on_event(&rctl(rate, 0), now);
+            rc.on_ack_delay(200.0, now);
+            if (12..48).contains(&i) {
+                let (target, wire, _) = rc.pacing_feedback(now);
+                assert_eq!(target, 380_000, "sample {i}");
+                assert_eq!(wire, u32::from(rate) * 1000);
+            }
+            if i >= 48 {
+                assert!(rc.target_bps() <= before * 3 / 2 + 1, "step at {i}");
+            }
+        }
+        assert!(rc.target_bps() > 3_000_000);
+    }
+
+    #[test]
+    fn transient_hint_does_not_starve_the_pacer_but_loss_still_cuts() {
+        let mut rc = RateController::new_session(RateConfig::default(), None);
+        for i in 0..16 {
+            rc.on_socket_sample(rc.target_bps(), false, PROBE_INTERVAL);
+            rc.on_event(
+                &rctl(if i % 8 < 4 { 500 } else { 2000 }, 0),
+                PROBE_INTERVAL * i,
+            );
+        }
+        let now = Duration::from_secs(4);
+        rc.on_event(&rctl(41, 0), now);
+        assert_eq!(rc.pacing_feedback(now), (380_000, 500_000, false));
+        rc.on_event(&rr(1200, 128), now);
+        let (target, wire, limited) = rc.pacing_feedback(now);
+        assert!(limited && wire < 500_000 && target < 380_000);
+        assert!(f64::from(target) <= f64::from(wire) * ENCODER_SHARE + 1.0);
+    }
+
+    #[test]
+    fn idle_desktops_and_socket_failures_do_not_teach_a_low_capacity() {
+        let mut rc = RateController::new_session(RateConfig::default(), None);
+        for i in 0..40 {
+            rc.on_socket_sample(
+                if i % 2 == 0 { 10_000 } else { 8_000_000 },
+                i % 2 == 1,
+                PROBE_INTERVAL,
+            );
+            rc.on_event(
+                &rctl(if i % 8 < 4 { 500 } else { 2000 }, 0),
+                PROBE_INTERVAL * i,
+            );
+            assert_eq!(rc.sustainable.limit(PROBE_INTERVAL * i), None);
+        }
+    }
+
+    fn after_variable_link(feedback: bool, load_percent: u32) -> RateController {
+        let mut rc =
+            RateController::new_session(RateConfig::default().with_pixels(2752 * 2064), None);
+        for i in 0..=288 {
+            let now = PROBE_INTERVAL * i;
+            let before = rc.target_bps();
+            let load = if i < 48 {
+                before
+            } else {
+                before * load_percent / 100
+            };
+            rc.on_socket_sample(load, false, PROBE_INTERVAL);
+            if i < 48 {
+                rc.on_event(&rctl(if i % 8 < 4 { 500 } else { 2000 }, 0), now);
+            } else if feedback {
+                rc.on_event(&rctl(10_000, 0), now);
+            }
+            if i % 4 == 0 {
+                rc.on_rtt(25.0);
+                rc.on_event(&rr(i * 10, 0), now);
+            }
+            rc.on_ack_delay(25.0, now);
+            if i == 47 {
+                assert_eq!(rc.target_bps(), 380_000);
+            } else if i >= 48 {
+                assert!(
+                    rc.target_bps() <= before * 3 / 2 + 1,
+                    "unbounded step at {i}"
+                );
+            }
+        }
+        rc
+    }
+
+    #[test]
+    fn recovery_after_troughs_without_more_rctl() {
+        let rc = after_variable_link(false, 100);
+        assert!(
+            rc.target_bps() >= rc.cfg.min_bps,
+            "stuck at {}",
+            rc.target_bps()
+        );
+    }
+
+    #[test]
+    fn recovery_after_troughs_uses_video_load_and_ignores_idle() {
+        let rc = after_variable_link(true, 85);
+        assert!(
+            rc.target_bps() >= rc.cfg.min_bps,
+            "stuck at {}",
+            rc.target_bps()
+        );
+        assert_eq!(after_variable_link(true, 10).target_bps(), 380_000);
     }
 }

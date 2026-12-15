@@ -9,4 +9,14 @@ This directory contains the parts of WayShare used by vvv for Apple Screen Shari
 
 All module paths above are relative to `src/`. Run `cargo test --locked -p apple-screen-sharing` from the workspace. Protocol fixtures are under `tests/fixtures`.
 
-WayShare-derived code retains the upstream Apache-2.0 license. The import incorporates vvv changes to external capture, Retina display and refresh-rate negotiation, cursor and input handling, viewer admission, media feedback, NVENC strip streaming, event-driven RFB delivery, adaptive framerate/refresh pacing, packet sizing, and dual-stack media. The vvv NVENC backend and WayShare-derived HEVC planning helpers live in the sibling `vvv-nvenc` crate. The upstream license and third-party notices are included alongside this file. See the repository’s [third-party notes](../../docs/third-party.md) for the silence reference asset.
+WayShare-derived code retains the upstream Apache-2.0 license. The import incorporates vvv changes to external capture, Retina display and refresh-rate negotiation, cursor and input handling, viewer admission, media feedback, NVENC strip streaming, event-driven RFB delivery, adaptive framerate/refresh pacing, packet sizing, and dual-stack media. The upstream license and third-party notices are included alongside this file. See the repository’s [third-party notes](../../docs/third-party.md) for the silence reference asset.
+
+## Video pacing
+
+[RateController](src/hp/ratecontrol.rs) accepts timestamped receiver reports, frame acknowledgements and socket samples. The media loop publishes a single `RateDecision` for each feedback batch. Loss and queueing share a cooldown so reports about the same congestion event cannot repeatedly cut the rate within one round trip.
+
+When bandwidth repeatedly drops under load, the [estimator](src/hp/ratecontrol/bandwidth.rs) uses the 20th percentile of estimates from the last 10 seconds to limit video production. For example, a recurring 500 kbps trough gives the encoder 380 kbps after reserving 5% for pacing headroom and 20% of the remainder for overhead and frame size variation. The [packet sender](src/server/media.rs) can use brief peaks to finish a large frame. Original packets and repairs share one token bucket.
+
+[FramePolicy](src/hp/stream.rs) allows another encode when the current frame has at most 20 ms of estimated transmission time left. Repeated slow inter frames temporarily lower the frame rate. The [NVENC backend](../vnc/src/nvenc/encoder/nvidia.rs) also limits inter-frame quality at low bitrates on single-picture streams to reduce bursts.
+
+Run `cargo test --locked --release -p apple-screen-sharing --lib -- hp::ratecontrol hp::stream` for the deterministic controller and scheduling tests. On an NVIDIA host, `cargo test --locked --release -p vvv-vnc low_rate_window_motion -- --ignored --nocapture` reports encoded frame sizes at 30, 20 and 15 fps.

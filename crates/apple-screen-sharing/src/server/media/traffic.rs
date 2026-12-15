@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Per-session video RTP accounting and a shared original/repair pacing budget.
 
+use crate::hp::ratecontrol::RateDecision;
+use crate::hp::stream::FramePolicy;
 use std::collections::VecDeque;
 use std::io;
 use std::sync::Mutex;
@@ -59,20 +61,21 @@ pub(super) struct Repair {
 }
 
 pub(super) struct Traffic {
+    pub frames: Mutex<FramePolicy>,
     pub started: Instant,
     counts: Mutex<Counts>,
     repairs: Mutex<VecDeque<Repair>>,
-    // Publish target, fresh BWE, and loss state together, independent of encoder report hysteresis.
-    limits: Mutex<Option<(u32, u32, bool)>>,
+    decision: Mutex<RateDecision>,
 }
 
 impl Traffic {
-    pub fn new() -> Self {
+    pub fn new(initial: RateDecision) -> Self {
         Self {
             started: Instant::now(),
+            frames: Mutex::default(),
             counts: Mutex::new(Counts::default()),
             repairs: Mutex::new(VecDeque::new()),
-            limits: Mutex::new(None),
+            decision: Mutex::new(initial),
         }
     }
 
@@ -80,12 +83,16 @@ impl Traffic {
         *self.counts.lock().unwrap()
     }
 
-    pub fn set_limits(&self, limits: (u32, u32, bool)) {
-        *self.limits.lock().unwrap() = Some(limits);
+    /// Publish even pacing-only changes. Only encoder changes need a wakeup.
+    pub fn publish(&self, next: RateDecision) -> bool {
+        let mut decision = self.decision.lock().unwrap();
+        let changed = decision.encoder_bps != next.encoder_bps;
+        *decision = next;
+        changed
     }
 
-    pub fn limits(&self) -> Option<(u32, u32, bool)> {
-        *self.limits.lock().unwrap()
+    pub fn decision(&self) -> RateDecision {
+        *self.decision.lock().unwrap()
     }
 
     pub fn offer_coded(&self, bytes: usize) {
@@ -186,6 +193,10 @@ impl Pacer {
         }
     }
 
+    pub fn last_bps(&self) -> u32 {
+        self.last_bps
+    }
+
     // A wait does not reserve bytes: re-poll at the current rate, then debit exactly once.
     // While actively waiting for a packet, allow modest oversleep credit (up to PACER_BURST_BYTES
     // above the packet size) so Linux timer slack does not silently erode high-bitrate pacing,
@@ -253,8 +264,25 @@ mod tests {
     }
 
     #[test]
+    fn pacing_changes_publish_without_reconfiguring_the_encoder() {
+        let initial = RateDecision::initial(8_000_000);
+        let traffic = Traffic::new(initial);
+        let stalled = RateDecision {
+            bandwidth_bps: Some(384_000),
+            allow_burst: false,
+            ..initial
+        };
+        assert!(!traffic.publish(stalled));
+        assert_eq!(traffic.decision(), stalled);
+        let recovered = RateDecision::initial(2_000_000);
+        assert!(traffic.publish(recovered));
+        assert_eq!(traffic.decision(), recovered);
+        assert!(!traffic.publish(recovered));
+    }
+
+    #[test]
     fn long_refresh_samples_are_per_datagram_and_idle_is_zero() {
-        let t = Traffic::new();
+        let t = Traffic::new(RateDecision::initial(20_000_000));
         let mut previous = Counts::default();
         t.offer_coded(1_000_000);
         for _ in 0..4 {
@@ -275,7 +303,7 @@ mod tests {
 
     #[test]
     fn failures_and_short_sends_are_not_submissions() {
-        let t = Traffic::new();
+        let t = Traffic::new(RateDecision::initial(20_000_000));
         t.offer_primary(3000);
         t.submit(972, 28, false, || Ok(972)).unwrap();
         assert!(
@@ -292,7 +320,7 @@ mod tests {
 
     #[test]
     fn nack_burst_bounded_deduplicated_and_expired() {
-        let t = Traffic::new();
+        let t = Traffic::new(RateDecision::initial(20_000_000));
         let now = t.started;
         for i in 0..200u16 {
             t.enqueue(i.to_be_bytes().to_vec(), 28, now, None);

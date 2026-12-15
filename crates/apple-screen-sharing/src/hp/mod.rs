@@ -6,4 +6,5 @@ mod proto;
 pub mod ratecontrol;
 pub mod rtcp;
 pub mod srtp;
+pub(crate) mod stream;
 pub mod udp_mux;

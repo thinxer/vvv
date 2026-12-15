@@ -14,17 +14,18 @@ use crate::capture::FrameBuffer;
 use crate::capture::monotonic_now;
 use crate::encode::{Encoder, EncoderFactory, TileLayout};
 use crate::hp::packetizer::{Packetizer, PacketizerConfig, rtp_timestamp};
-use crate::hp::ratecontrol::{RateConfig, RateController, RateFeedback};
+use crate::hp::ratecontrol::{PACER_SHARE, RateConfig, RateController, RateDecision, RateFeedback};
 use crate::hp::rtcp::{self, RtcpEvent};
 use crate::hp::srtp::{self, SrtpContext};
+use crate::hp::stream::{LONG_FRAME, adaptive_fps};
 use crate::hp::udp_mux::{InboundRtcp, MuxRx, MuxTx};
 use crate::rfb::media::KEY_LEN;
 
 mod ack_timing;
 use ack_timing::SentTiles;
 mod traffic;
-use traffic::{Counts, PACER_BURST_BYTES, Pacer, Traffic, bps};
 use std::time::SystemTime;
+use traffic::{Counts, PACER_BURST_BYTES, Pacer, Traffic, bps};
 
 const FIRST_RTCP_TIMEOUT: Duration = Duration::from_secs(15);
 const RTCP_SILENCE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -77,6 +78,9 @@ struct Stats {
     acks: u64,
     ack_ms: Vec<f64>,
     report_rtt_ms: Vec<f64>,
+    rr_highest_seq: Option<u32>,
+    rr_max_fraction_lost: Option<u8>,
+    stale_feedback: u64,
     last_ack_arrival: Option<SystemTime>,
     ack_bursts: usize,
     burst_gaps_ms: Vec<f64>,
@@ -91,6 +95,7 @@ struct Stats {
     last_refresh: Option<Instant>,
     rtt_ewma_ms: Option<f64>,
     unacked_refreshes: u32,
+    retried_refresh: bool,
     /// Compositor presentation to the captured frame reaching us.
     present_to_ready_ms: Vec<f64>,
     /// Captured frames replaced by a newer one while the encoder was busy.
@@ -115,8 +120,8 @@ impl Stats {
         } else {
             (FIR_DEDUPE, FIR_DEDUPE_MAX)
         };
-        let base_ms = (floor.as_secs_f64() * 1000.0)
-            .max(self.rtt_ewma_ms.map_or(0.0, |rtt| rtt * 1.75));
+        let base_ms =
+            (floor.as_secs_f64() * 1000.0).max(self.rtt_ewma_ms.map_or(0.0, |rtt| rtt * 1.75));
         let scale = match self.unacked_refreshes {
             0 | 1 => 1.0,
             2 => 1.35,
@@ -124,6 +129,22 @@ impl Stats {
         };
         let cap_ms = (ceiling.as_secs_f64() * 1000.0).max(base_ms);
         Duration::from_secs_f64((base_ms * scale).min(cap_ms) / 1000.0)
+    }
+
+    // Retry an unanswered viewer request once when packet delivery recovers.
+    // A full IDR can occupy a slow link for seconds, so never loop on silence.
+    fn retry_refresh(&mut self, now: Instant) -> bool {
+        if self.retried_refresh
+            || self.unacked_refreshes == 0
+            || self
+                .last_refresh
+                .is_none_or(|t| now.duration_since(t) < FIR_BACKOFF_RESET)
+            || !self.allow_refresh(now, true)
+        {
+            return false;
+        }
+        self.retried_refresh = true;
+        true
     }
 
     fn allow_refresh(&mut self, now: Instant, single_tile_sli: bool) -> bool {
@@ -311,12 +332,6 @@ fn pct(v: &mut [f64], q: f64) -> Option<f64> {
 }
 
 const TX_SAMPLE_INTERVAL: Duration = Duration::from_millis(250);
-const MAX_IN_FLIGHT_FRAMES: u64 = 2;
-/// Desktop HEVC P-frames are dominated by skip CTUs, so step down capture FPS only under severe
-/// bitrate starvation (~1.5 Mbps @ 1600x3474x60, ~4.5 Mbps @ 4Kx120) and floor at 30 Hz.
-const FPS_STEP_DOWN_BPP: f64 = 0.0045;
-const FPS_STEP_UP_BPP: f64 = 0.0065;
-const MIN_ADAPTIVE_FPS: u32 = 30;
 const FPS_UPGRADE_HOLD: Duration = Duration::from_secs(1);
 /// Drain pace bounds and assembly window for multi-tile IDR refreshes when receiver BWE is absent
 /// (`bwe_bps == 0`), pacing all 4 tiles evenly across `MAX_REFRESH_PACE` (~60 ms) so 4-tile
@@ -324,37 +339,6 @@ const FPS_UPGRADE_HOLD: Duration = Duration::from_secs(1);
 const MAX_REFRESH_PACE: Duration = Duration::from_millis(60);
 const NON_RCTL_MIN_REFRESH_DRAIN_BPS: f64 = 8_000_000.0;
 const NON_RCTL_MAX_REFRESH_DRAIN_BPS: f64 = 16_000_000.0;
-
-/// Selects an effective capture/encode frame rate in `[min(display_fps, 30), display_fps]`
-/// so severely bitrate-starved high-DPI streams step down cleanly (e.g. 120 -> 60 -> 30 Hz)
-/// with hysteresis while keeping interactive 60 Hz desktop responsiveness at normal bitrates.
-fn adaptive_fps(display_fps: u32, current_fps: u32, pixels: u64, target_bps: u32) -> u32 {
-    let cap = display_fps.clamp(1, 240);
-    if cap <= MIN_ADAPTIVE_FPS || pixels == 0 {
-        return cap;
-    }
-    let mut tiers = [MIN_ADAPTIVE_FPS, 60, cap];
-    tiers.sort_unstable();
-    let bpp_at = |fps: u32| f64::from(target_bps) / (pixels as f64 * f64::from(fps.max(1)));
-
-    let mut chosen = current_fps.clamp(MIN_ADAPTIVE_FPS, cap);
-    if bpp_at(chosen) < FPS_STEP_DOWN_BPP {
-        chosen = MIN_ADAPTIVE_FPS;
-        for &tier in tiers.iter().rev() {
-            if tier <= cap && bpp_at(tier) >= FPS_STEP_DOWN_BPP {
-                chosen = tier;
-                break;
-            }
-        }
-        return chosen;
-    }
-    for &tier in &tiers {
-        if tier > chosen && tier <= cap && bpp_at(tier) >= FPS_STEP_UP_BPP {
-            chosen = tier;
-        }
-    }
-    chosen
-}
 
 fn max_frame_pace_duration(fps: u32) -> Duration {
     Duration::from_secs_f64((1.5 / f64::from(fps.max(1))).clamp(0.010, 0.035))
@@ -376,7 +360,7 @@ fn frame_pace_bps(
 ) -> u32 {
     let t = f64::from(target_bps);
     let single = tiles <= 1;
-    let bwe_headroom = f64::from(bwe_bps) * 0.95;
+    let bwe_headroom = f64::from(bwe_bps) * PACER_SHARE;
     let (default_mult, bwe_cap_mult) = if single { (1.20, 1.35) } else { (1.25, 2.00) };
     let base = if bwe_bps > 0 {
         bwe_headroom.clamp(t * 1.10, t * bwe_cap_mult)
@@ -397,7 +381,10 @@ fn frame_pace_bps(
         bwe_headroom.clamp(base, (t * burst).max(base))
     } else if multi_no_bwe_refresh {
         (t * 2.5)
-            .clamp(NON_RCTL_MIN_REFRESH_DRAIN_BPS, NON_RCTL_MAX_REFRESH_DRAIN_BPS)
+            .clamp(
+                NON_RCTL_MIN_REFRESH_DRAIN_BPS,
+                NON_RCTL_MAX_REFRESH_DRAIN_BPS,
+            )
             .max(base)
     } else {
         let burst = if is_refresh { 1.75 } else { 1.60 };
@@ -424,22 +411,22 @@ fn ip_udp_overhead(peer: SocketAddr) -> usize {
 }
 
 /// Computes the live wire pacing rate from the latest rate-control limits:
-/// - Under `loss_limited` (recent loss or stale RCTL), disables optimistic refresh/BWE burst
+/// - When bursts are suppressed (recent loss or stale RCTL), disables optimistic refresh/BWE burst
 ///   acceleration while retaining base wire-overhead headroom (`1.20x` single-tile / `1.25x`
 ///   multi-tile) so the pacer does not permanently starve behind the encoder.
 /// - The controller supplies a pacing ceiling that accounts for the receiver estimate,
 ///   probes and backoff. Reserve 5% headroom even when backoff takes it below the
 ///   encoder's quality floor or the receiver estimate expires.
 fn live_frame_pace(
-    target: u32,
-    bwe: u32,
-    loss_limited: bool,
+    decision: RateDecision,
     fps: u32,
     tiles: usize,
     refresh: bool,
     coded_bytes: usize,
 ) -> u32 {
-    let nominal = if loss_limited {
+    let target = decision.pacing_base_bps;
+    let bwe = decision.bandwidth_bps.unwrap_or_default();
+    let nominal = if !decision.allow_burst {
         frame_pace_bps(target, 0, fps, tiles, false, 0)
     } else {
         frame_pace_bps(target, bwe, fps, tiles, refresh, coded_bytes)
@@ -447,7 +434,7 @@ fn live_frame_pace(
     if bwe == 0 {
         nominal
     } else {
-        nominal.min((u64::from(bwe) * 95 / 100).max(1) as u32)
+        nominal.min(((f64::from(bwe) * PACER_SHARE) as u32).max(1))
     }
 }
 
@@ -497,7 +484,6 @@ struct Sender {
     sent_frames: Arc<AtomicU64>,
     encode_wake: Option<Arc<dyn Wake>>,
     tx_mux: MuxTx,
-    pacing_bps: Arc<AtomicU32>,
     pacing_fps: Arc<AtomicU32>,
     traffic: Arc<Traffic>,
     ip_udp_overhead: usize,
@@ -530,14 +516,8 @@ impl Sender {
             // Idle repair traffic uses the same pacer bucket. Poll for a new frame after
             // each repair rather than draining an entire repair burst ahead of new video.
             let rate = || {
-                let (target, bwe, loss) = self
-                    .traffic
-                    .limits()
-                    .unwrap_or_else(|| (self.pacing_bps.load(Ordering::Relaxed), 0, false));
                 live_frame_pace(
-                    target,
-                    bwe,
-                    loss,
+                    self.traffic.decision(),
                     self.pacing_fps.load(Ordering::Relaxed),
                     self.tiles,
                     false,
@@ -630,20 +610,22 @@ impl Sender {
         let coded_bytes: usize = out.tiles.iter().map(|t| t.data.len()).sum();
         self.traffic.offer_coded(coded_bytes);
         let rate = || {
-            let (target, bwe, loss) = self
-                .traffic
-                .limits()
-                .unwrap_or_else(|| (self.pacing_bps.load(Ordering::Relaxed), 0, false));
             live_frame_pace(
-                target,
-                bwe,
-                loss,
+                self.traffic.decision(),
                 self.pacing_fps.load(Ordering::Relaxed),
                 self.tiles,
                 is_refresh,
                 coded_bytes,
             )
         };
+        let initial_pace = rate();
+        self.traffic.frames.lock().unwrap().begin(
+            self.start.elapsed(),
+            coded_bytes,
+            initial_pace,
+            self.pacing_fps.load(Ordering::Relaxed),
+            is_refresh,
+        );
         let emit = |mut pkt: Vec<u8>| {
             if self.stop.load(Ordering::Relaxed) {
                 return;
@@ -683,14 +665,15 @@ impl Sender {
             });
             let sent_ok = result.is_ok();
             if sent_ok {
+                self.traffic
+                    .frames
+                    .lock()
+                    .unwrap()
+                    .sent(wire_len, self.pacer.last_bps());
                 self.packets = self.packets.wrapping_add(1);
                 self.octets = self.octets.wrapping_add(len as u32);
                 tile_submitted += wire_len as u64;
-            }
-            if first_sent.is_none() && sent_ok {
-                first_sent = Some(monotonic_now());
-            }
-            if sent_ok {
+                first_sent.get_or_insert_with(monotonic_now);
                 let mut tracker = self.sent.lock().unwrap();
                 if let Some(at) = sent_at {
                     // RootShell echoes the full RTP timestamp for a single-picture stream.
@@ -717,21 +700,25 @@ impl Sender {
                 errors += 1;
                 if errors == 1 && self.send_errors_logged < 10 {
                     self.send_errors_logged += 1;
-                    warn!(
-                        len,
-                        frame_bytes = coded_bytes,
-                        "HP video send failed: {e}"
-                    );
+                    warn!(len, frame_bytes = coded_bytes, "HP video send failed: {e}");
                 }
             }
         };
         self.pk.packetize_tiles(&out.tiles, frame_ts, emit);
         let send_elapsed = t0.elapsed();
+        self.traffic.frames.lock().unwrap().finish();
         self.sent_frames.fetch_add(1, Ordering::Release);
         if let Some(wake) = &self.encode_wake {
             wake.wake();
         }
         let now = monotonic_now();
+        if send_elapsed >= LONG_FRAME {
+            debug!(
+                target: "hp_video", ssrc = self.ssrc, seq = out.seq, is_refresh,
+                coded_bytes, send_ms = send_elapsed.as_millis() as u64,
+                initial_pace, end_pace = self.pacer.last_bps(), "slow frame send"
+            );
+        }
         let mut st = self.stats.lock().unwrap();
         st.send_errors += errors;
         if let (Some(capture), Some(sent)) = (out.presented, first_sent) {
@@ -833,7 +820,10 @@ fn wait_for_initial_peer(
     }
 }
 
-pub(super) fn run_media<B: FrameBuffer>(p: MediaParams<B>, stop: Arc<AtomicBool>) -> Result<MediaEnd> {
+pub(super) fn run_media<B: FrameBuffer>(
+    p: MediaParams<B>,
+    stop: Arc<AtomicBool>,
+) -> Result<MediaEnd> {
     let local = p.tx.local_addr()?;
     info!(
         local_bind = %local,
@@ -871,11 +861,12 @@ pub(super) fn run_media<B: FrameBuffer>(p: MediaParams<B>, stop: Arc<AtomicBool>
         RateConfig::default().with_pixels(pixels)
     };
     let rate_cfg = base.with_cap(p.bitrate_cap);
-    let mut rc = RateController::new_session(rate_cfg, p.remembered_target_bps);
+    let mut rc =
+        RateController::new_session_for_mode(rate_cfg, p.remembered_target_bps, p.low_bandwidth);
     p.live_target_bps.store(rc.target_bps(), Ordering::Relaxed);
-    let mut enc = p
-        .encoder
-        .open_with_config(layout, initial_fps, Some(u64::from(rc.target_bps())))?;
+    let mut enc =
+        p.encoder
+            .open_with_config(layout, initial_fps, Some(u64::from(rc.target_bps())))?;
     ensure!(
         enc.layout() == layout,
         "encoder returned a different HEVC strip layout"
@@ -937,18 +928,15 @@ pub(super) fn run_media<B: FrameBuffer>(p: MediaParams<B>, stop: Arc<AtomicBool>
         payload_limit = packet_config.mtu_payload,
         "HP video packet sizing"
     );
-    let pacing_bps = p.live_target_bps;
-    pacing_bps.store(rc.target_bps(), Ordering::Relaxed);
+    let initial = rc.decision(Duration::ZERO);
     let pacing_fps = Arc::new(AtomicU32::new(initial_fps));
-    let traffic = Arc::new(Traffic::new());
-    traffic.set_limits(rc.pacing_feedback(Duration::ZERO));
+    let traffic = Arc::new(Traffic::new(initial));
     let sent_frames = Arc::new(AtomicU64::new(0));
     let mailbox = Arc::new(EncodeMailbox::new(first));
     let sender = Sender {
         stop: stop.clone(),
         sent_frames: sent_frames.clone(),
         encode_wake: Some(mailbox.clone()),
-        pacing_bps: pacing_bps.clone(),
         pacing_fps: pacing_fps.clone(),
         traffic: traffic.clone(),
         ip_udp_overhead: ip_udp_overhead(peer),
@@ -977,9 +965,9 @@ pub(super) fn run_media<B: FrameBuffer>(p: MediaParams<B>, stop: Arc<AtomicBool>
     let enc_stop = stop.clone();
     let enc_screen = p.external.clone();
     let enc_mailbox = mailbox.clone();
-    let enc_pacing_bps = pacing_bps.clone();
     let enc_pacing_fps = pacing_fps.clone();
     let enc_sent_frames = sent_frames.clone();
+    let enc_traffic = traffic.clone();
     let encode_thread = std::thread::Builder::new()
         .name("hp-encode".into())
         .spawn(move || {
@@ -988,14 +976,17 @@ pub(super) fn run_media<B: FrameBuffer>(p: MediaParams<B>, stop: Arc<AtomicBool>
                 enc_screen.as_ref(),
                 enc,
                 &enc_mailbox,
-                &enc_pacing_bps,
+                initial.encoder_bps,
                 &enc_pacing_fps,
                 &enc_sent_frames,
+                &enc_traffic,
+                start,
                 initial_fps,
             )
         })?;
 
     let r = media_loop(
+        p.ssrc,
         &stop,
         &p.tx,
         &p.rx,
@@ -1003,7 +994,7 @@ pub(super) fn run_media<B: FrameBuffer>(p: MediaParams<B>, stop: Arc<AtomicBool>
         layout,
         &mailbox,
         &mut rc,
-        &pacing_bps,
+        &p.live_target_bps,
         &traffic,
         &mut rx,
         first_events,
@@ -1073,7 +1064,6 @@ struct MailboxState<B: FrameBuffer> {
     keyframe: bool,
     refresh: bool,
     confirmed_ltr_mask: u8,
-    bitrate_bps: Option<u64>,
     rtcp_seen: bool,
     dropped: u64,
     submitted: u64,
@@ -1097,7 +1087,6 @@ impl<B: FrameBuffer> EncodeMailbox<B> {
                 keyframe: false,
                 refresh: false,
                 confirmed_ltr_mask: 0,
-                bitrate_bps: None,
                 rtcp_seen: false,
                 dropped: 0,
                 submitted: 0,
@@ -1125,15 +1114,31 @@ impl<B: FrameBuffer> Wake for EncodeMailbox<B> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct SubmitTiming {
+    started: Instant,
+    finished: Instant,
+}
+
+impl SubmitTiming {
+    fn cadence_wait(self, now: Instant, interval: Duration) -> Duration {
+        // A blocking encode consumes part of the frame interval. Only the
+        // idle cleanup timer starts when submission finishes.
+        interval.saturating_sub(now.duration_since(self.started))
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn encode_loop<B: FrameBuffer>(
     stop: &AtomicBool,
     screen: &dyn super::ExternalScreen<B>,
     mut enc: Encoder<B>,
     mailbox: &EncodeMailbox<B>,
-    pacing_bps: &AtomicU32,
+    mut applied_bps: u32,
     pacing_fps: &AtomicU32,
     sent_frames: &AtomicU64,
+    traffic: &Traffic,
+    start: Instant,
     initial_fps: u32,
 ) {
     let layout = enc.layout();
@@ -1142,7 +1147,7 @@ fn encode_loop<B: FrameBuffer>(
         initial_fps.max(1),
         initial_fps.max(1),
         layout_pixels,
-        pacing_bps.load(Ordering::Relaxed),
+        applied_bps,
     );
     if current_fps != initial_fps.max(1) {
         pacing_fps.store(current_fps, Ordering::Relaxed);
@@ -1150,7 +1155,7 @@ fn encode_loop<B: FrameBuffer>(
     }
     let mut last_fps_change: Option<Instant> = None;
     let mut last_forced_idr: Option<Instant> = None;
-    let mut last_submit: Option<Instant> = None;
+    let mut last_submit: Option<SubmitTiming> = None;
     let mut last: Option<crate::capture::Frame<B>> = None;
     // Emit at most one full-damage cleanup frame once guest scanouts settle after motion,
     // advancing the viewer's playout buffer and sharpening CBR residuals without racing VBlank.
@@ -1158,17 +1163,22 @@ fn encode_loop<B: FrameBuffer>(
 
     while !stop.load(Ordering::Relaxed) {
         let display_fps = screen.refresh_hz().clamp(1, 240);
-        let target_bps = pacing_bps.load(Ordering::Relaxed);
-        let desired_fps = adaptive_fps(display_fps, current_fps, layout_pixels, target_bps);
+        let target_bps = traffic.decision().encoder_bps;
+        let fps_cap = traffic
+            .frames
+            .lock()
+            .unwrap()
+            .fps_cap(display_fps, start.elapsed());
+        let desired_fps = adaptive_fps(fps_cap, current_fps, layout_pixels, target_bps);
         if desired_fps != current_fps
             && (desired_fps < current_fps
-                || desired_fps > display_fps
                 || last_fps_change.is_none_or(|t| t.elapsed() >= FPS_UPGRADE_HOLD))
         {
             debug!(
                 from_fps = current_fps,
                 to_fps = desired_fps,
                 display_fps,
+                fps_cap,
                 target_bps,
                 "adaptive FPS adjusted"
             );
@@ -1186,8 +1196,9 @@ fn encode_loop<B: FrameBuffer>(
             if stop.load(Ordering::Relaxed) {
                 return;
             }
-            if let Some(bps) = s.bitrate_bps.take() {
-                enc.set_bitrate(bps);
+            if target_bps != applied_bps {
+                enc.set_bitrate(u64::from(target_bps));
+                applied_bps = target_bps;
             }
             if s.confirmed_ltr_mask != 0 {
                 let mask = std::mem::take(&mut s.confirmed_ltr_mask);
@@ -1207,22 +1218,26 @@ fn encode_loop<B: FrameBuffer>(
             let in_flight = enc
                 .coded_frames()
                 .saturating_sub(sent_frames.load(Ordering::Acquire));
-            let can_submit = in_flight < MAX_IN_FLIGHT_FRAMES;
+            let can_submit = traffic.frames.lock().unwrap().can_submit(in_flight);
             let urgent = enc.wants_frame();
-            let throttled = current_fps < display_fps;
-            let cadence_due =
-                !throttled || urgent || last_submit.is_none_or(|t| t.elapsed() >= frame_interval);
+            let cadence_wait = if current_fps < display_fps && !urgent {
+                last_submit.map_or(Duration::ZERO, |t| {
+                    t.cadence_wait(Instant::now(), frame_interval)
+                })
+            } else {
+                Duration::ZERO
+            };
 
             let picked = if !can_submit {
                 None
-            } else if s.latest.is_some() && cadence_due {
+            } else if s.latest.is_some() && cadence_wait.is_zero() {
                 needs_settle = true;
                 s.latest.take()
             } else if s.latest.is_none() && urgent {
                 last.as_ref().map(|f| repeat_frame(f, false))
             } else if s.latest.is_none()
                 && needs_settle
-                && last_submit.is_some_and(|t| t.elapsed() >= settle_delay)
+                && last_submit.is_some_and(|t| t.finished.elapsed() >= settle_delay)
             {
                 needs_settle = false;
                 last.as_ref().map(|f| repeat_frame(f, true))
@@ -1234,12 +1249,12 @@ fn encode_loop<B: FrameBuffer>(
                 let wait = if !can_submit {
                     Duration::from_millis(10)
                 } else if s.latest.is_some() {
-                    last_submit
-                        .map_or(Duration::ZERO, |t| frame_interval.saturating_sub(t.elapsed()))
-                        .max(Duration::from_millis(1))
+                    cadence_wait
                 } else if needs_settle {
                     last_submit
-                        .map_or(settle_delay, |t| settle_delay.saturating_sub(t.elapsed()))
+                        .map_or(settle_delay, |t| {
+                            settle_delay.saturating_sub(t.finished.elapsed())
+                        })
                         .max(Duration::from_millis(1))
                 } else {
                     Duration::from_millis(50)
@@ -1253,8 +1268,7 @@ fn encode_loop<B: FrameBuffer>(
                 s.resized = Some(size);
                 return;
             }
-            if !s.rtcp_seen
-                && last_forced_idr.is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
+            if !s.rtcp_seen && last_forced_idr.is_none_or(|t| t.elapsed() >= Duration::from_secs(1))
             {
                 enc.request_keyframe(None);
                 last_forced_idr = Some(Instant::now());
@@ -1263,6 +1277,7 @@ fn encode_loop<B: FrameBuffer>(
             frame
         };
 
+        let started = Instant::now();
         let res = enc.submit(&frame);
         let mut s = mailbox.state.lock().unwrap();
         s.busy = false;
@@ -1272,8 +1287,12 @@ fn encode_loop<B: FrameBuffer>(
             }
             return;
         }
-        last_submit = Some(Instant::now());
-        s.submit_ms.push(frame.ready_at.elapsed().as_secs_f64() * 1e3);
+        last_submit = Some(SubmitTiming {
+            started,
+            finished: Instant::now(),
+        });
+        s.submit_ms
+            .push(frame.ready_at.elapsed().as_secs_f64() * 1e3);
         s.submitted += 1;
         last = Some(frame);
     }
@@ -1281,6 +1300,7 @@ fn encode_loop<B: FrameBuffer>(
 
 #[allow(clippy::too_many_arguments)]
 fn media_loop<B: FrameBuffer>(
+    ssrc: u32,
     stop: &AtomicBool,
     tx_mux: &MuxTx,
     mux_rx: &MuxRx,
@@ -1288,7 +1308,7 @@ fn media_loop<B: FrameBuffer>(
     layout: TileLayout,
     mailbox: &EncodeMailbox<B>,
     rc: &mut RateController,
-    pacing_bps: &AtomicU32,
+    live_target_bps: &AtomicU32,
     traffic: &Traffic,
     rx: &mut RtcpFeedback,
     first_events: Vec<RtcpEvent>,
@@ -1341,9 +1361,9 @@ fn media_loop<B: FrameBuffer>(
             sent,
             traffic,
         );
-        pacing_bps.store(rc.target_bps(), Ordering::Relaxed);
+        // Session handoff only. Live encoder and pacer read Traffic together.
+        live_target_bps.store(rc.target_bps(), Ordering::Relaxed);
         let now = Instant::now();
-        traffic.set_limits(rc.pacing_feedback(now.saturating_duration_since(start)));
         rx.check_timeout(start, now)?;
 
         {
@@ -1387,6 +1407,7 @@ fn media_loop<B: FrameBuffer>(
             stats.dropped = dropped;
             let primary_mbps = bps(delta.submitted_primary, log_dt) as f64 / 1e6;
             info!(
+                ssrc,
                 fps = format_args!("{:.1}", st.frames_window as f64 / secs),
                 mbps = format_args!("{primary_mbps:.1}"),
                 offered_coded_mbps = format_args!("{:.1}", bps(delta.offered_coded, log_dt) as f64 / 1e6),
@@ -1413,8 +1434,13 @@ fn media_loop<B: FrameBuffer>(
                 last_recv_error = ?rx.last_recv_error,
                 don_acks = stats.acks,
                 ack_samples = stats.ack_ms.len(),
+                matched_acks_per_sec = format_args!("{:.1}", stats.ack_ms.len() as f64 / secs),
                 ack_unmatched = stats.unmatched,
                 rr_samples = stats.report_rtt_ms.len(),
+                rr_highest_seq = ?stats.rr_highest_seq,
+                rr_max_fraction_lost = ?stats.rr_max_fraction_lost,
+                rr_recoveries = rc.rr_recoveries(),
+                stale_feedback = stats.stale_feedback,
                 rr_rtt_p50_ms = ?pct(&mut stats.report_rtt_ms, 0.5),
                 rr_rtt_p95_ms = ?pct(&mut stats.report_rtt_ms, 0.95),
                 ack_bursts = stats.ack_bursts,
@@ -1426,6 +1452,8 @@ fn media_loop<B: FrameBuffer>(
                 target_mbps = format_args!("{:.1}", rc.target_bps() as f64 / 1e6),
                 bwe_mbps = ?stats.feedback.as_ref().map(|f| f.bwe_bps as f64 / 1e6),
                 owrd_ms = ?stats.feedback.as_ref().map(|f| (f.owrd * 1000.0).round()),
+                rx_packets = ?stats.feedback.as_ref().map(|f| f.rx_packets),
+                ms_since_last_rx = ?stats.feedback.as_ref().map(|f| f.ms_since_last_rx),
                 other_rtcp = stats.other_rtcp,
                 nack_requests = stats.nack_requests,
                 retransmitted = total.repairs_sent,
@@ -1445,11 +1473,14 @@ fn media_loop<B: FrameBuffer>(
                 encode_p50_ms = ?pct(&mut st.encode_ms, 0.5),
                 encode_p95_ms = ?pct(&mut st.encode_ms, 0.95),
                 send_p50_ms = ?pct(&mut st.send_ms, 0.5),
+                send_p95_ms = ?pct(&mut st.send_ms, 0.95),
                 "HP stats"
             );
             stats.ack_ms.clear();
             stats.unmatched = 0;
             stats.report_rtt_ms.clear();
+            stats.rr_highest_seq = None;
+            stats.rr_max_fraction_lost = None;
             stats.ack_bursts = 0;
             stats.burst_gaps_ms.clear();
             stats.present_to_ready_ms.clear();
@@ -1512,7 +1543,6 @@ fn repeat_frame<B: FrameBuffer>(
 
 #[derive(Debug, PartialEq, Eq)]
 enum MediaAction {
-    SetBitrate(u64),
     RequestKeyframe,
     RequestRefresh,
     ConfirmLtr(u8),
@@ -1531,6 +1561,7 @@ fn handle_rtcp_event(
     sent: &mut SentTiles,
     actions: &mut Vec<MediaAction>,
 ) {
+    let first_sample = stats.report_rtt_ms.len();
     if let RtcpEvent::ReceiverReport { blocks, .. } | RtcpEvent::SenderReport { blocks, .. } = &ev
         && let Some(at) = arrival
     {
@@ -1539,14 +1570,29 @@ fn handle_rtcp_event(
                 sent.report_rtt(block.ssrc, block.last_sr, block.delay_since_last_sr, at)
             {
                 stats.report_rtt_ms.push(ms);
-                stats.on_rtt(ms);
                 rc.on_rtt(ms);
             }
         }
     }
-    if let Some(bps) = rc.on_event(&ev, now.saturating_duration_since(start)) {
-        debug!(bps, "rate control: new target");
-        actions.push(MediaAction::SetBitrate(bps as u64));
+    let recoveries = rc.rr_recoveries();
+    // Preserve raw RTT samples for diagnostics. Stale reports must not
+    // affect refresh timing or replace the current bandwidth estimate.
+    let Ok(sample) = rc.on_event_checked(&ev, now.saturating_duration_since(start)) else {
+        stats.stale_feedback += 1;
+        let kind = if matches!(ev, RtcpEvent::RateControl { .. }) {
+            "rctl"
+        } else {
+            "report"
+        };
+        debug!(target: "hp_video", kind, "ignored stale receiver feedback");
+        return;
+    };
+    if let Some(ms) = stats.report_rtt_ms[first_sample..]
+        .iter()
+        .copied()
+        .min_by(f64::total_cmp)
+    {
+        stats.on_rtt(ms);
     }
     match ev {
         RtcpEvent::GenericNack {
@@ -1589,16 +1635,14 @@ fn handle_rtcp_event(
                 stats.confirmed_tiles += 1;
                 stats.ack_associated_wire_bytes += wire_bytes;
                 if refreshed {
+                    stats.retried_refresh = false;
                     stats.unacked_refreshes = 0;
                 }
                 if let Some(slot) = ltr_slot {
                     actions.push(MediaAction::ConfirmLtr(slot));
                 }
                 stats.ack_ms.push(ms);
-                if let Some(bps) = rc.on_ack_delay(ms, now.saturating_duration_since(start)) {
-                    debug!(bps, delay_ms = ms, "rate control: ack delay");
-                    actions.push(MediaAction::SetBitrate(bps as u64));
-                }
+                rc.on_ack_delay(ms, now.saturating_duration_since(start));
                 if let Some(at) = arrival {
                     let gap = stats
                         .last_ack_arrival
@@ -1616,12 +1660,17 @@ fn handle_rtcp_event(
                 stats.unmatched += 1;
             }
         }
-        RtcpEvent::RateControl { ref data, .. } => {
-            if let Some(fb) = RateFeedback::parse(data) {
-                stats.feedback = Some(fb);
+        RtcpEvent::RateControl { .. } => stats.feedback = sample.or(stats.feedback),
+        RtcpEvent::ReceiverReport { blocks, .. } | RtcpEvent::SenderReport { blocks, .. } => {
+            if tile_count == 1 && rc.rr_recoveries() != recoveries && stats.retry_refresh(now) {
+                info!("retrying unacknowledged refresh after packet delivery recovered");
+                actions.push(MediaAction::RequestRefresh);
             }
+            stats.rr_highest_seq = blocks.first().map(|b| b.highest_seq);
+            stats.rr_max_fraction_lost = stats
+                .rr_max_fraction_lost
+                .max(blocks.iter().map(|b| b.fraction_lost).max());
         }
-        RtcpEvent::ReceiverReport { .. } | RtcpEvent::SenderReport { .. } => {}
         RtcpEvent::Sdes => {}
         other => {
             stats.other_rtcp += 1;
@@ -1649,6 +1698,9 @@ fn apply_rtcp_events<B: FrameBuffer>(
     for (ev, arrival) in events {
         let now = Instant::now();
         actions.clear();
+        if matches!(ev, RtcpEvent::RateControl { .. }) {
+            rc.expect_frame_until(traffic.frames.lock().unwrap().expected_finish);
+        }
         {
             let mut ledger = sent.lock().unwrap();
             handle_rtcp_event(
@@ -1665,10 +1717,6 @@ fn apply_rtcp_events<B: FrameBuffer>(
         }
         for action in actions.drain(..) {
             match action {
-                MediaAction::SetBitrate(bps) => {
-                    mailbox.state.lock().unwrap().bitrate_bps = Some(bps);
-                    wake_encoder = true;
-                }
                 MediaAction::RequestKeyframe => {
                     mailbox.state.lock().unwrap().keyframe = true;
                     wake_encoder = true;
@@ -1690,7 +1738,9 @@ fn apply_rtcp_events<B: FrameBuffer>(
             }
         }
     }
-    if wake_encoder {
+    // Update expiring limits even when this batch contained no feedback.
+    let rate_changed = traffic.publish(rc.decision(start.elapsed()));
+    if rate_changed || wake_encoder {
         mailbox.wake();
     }
 }
@@ -1719,7 +1769,71 @@ mod tests {
     use super::*;
 
     #[test]
+    fn packet_stall_limits_outstanding_video_and_recovers_on_the_next_report() {
+        // Offer 2 Mbps at 130 ms RTT. The receiver keeps reporting every
+        // 50 ms, but no new packets arrive for 600 ms. Compare the same
+        // sender with a steadily advancing packet counter.
+        let run = |outage: bool| {
+            let mut rc = RateController::new_session(RateConfig::default(), None);
+            let mut pacer = Pacer::new();
+            let start = Instant::now();
+            rc.on_rtt(130.0);
+            rc.on_socket_sample(2_000_000, false, Duration::from_millis(250));
+            let mut sent = [0, 0];
+            let mut next_packet = 0;
+            for t in 0u16..750 {
+                let now = Duration::from_millis(u64::from(t));
+                if t % 50 == 0 {
+                    let idle = if outage && t < 650 {
+                        t.saturating_sub(50)
+                    } else {
+                        0
+                    };
+                    let mut data = vec![0u8; 20];
+                    data[0] = 0x85;
+                    data[3] = 4;
+                    data[10..12].copy_from_slice(&idle.to_be_bytes());
+                    data[12..14].copy_from_slice(&(t + 1000).to_be_bytes());
+                    data[16..18].copy_from_slice(&((t - idle) / 5).to_be_bytes());
+                    data[18..20].copy_from_slice(&6000u16.to_be_bytes());
+                    rc.on_event(
+                        &RtcpEvent::RateControl {
+                            ssrc: 1,
+                            subtype: 0,
+                            data,
+                        },
+                        now,
+                    );
+                }
+                let rate = live_frame_pace(rc.decision(now), 60, 1, false, 4000);
+                // Retry the pending packet until it earns credit. The
+                // source offers another 1250 bytes 5 ms after submission.
+                if t >= next_packet && pacer.poll(1250, rate, start + now).is_zero() {
+                    next_packet = t + 5;
+                    if t >= 50 {
+                        sent[usize::from(t >= 650)] += 1;
+                    }
+                }
+                if t == 654 {
+                    assert_eq!(sent[1], 1, "first packet should resume within 5 ms");
+                }
+            }
+            sent
+        };
+        let healthy = run(false);
+        let stalled = run(true);
+        assert_eq!(healthy, [120, 20]);
+        assert!((30..=50).contains(&stalled[0]), "{stalled:?}");
+        assert_eq!(stalled[1], healthy[1]);
+    }
+
+    #[test]
     fn continuous_token_bucket_pacer_and_whole_frame_rate() {
+        let limits = |base, bwe, allow_burst| RateDecision {
+            bandwidth_bps: Some(bwe),
+            allow_burst,
+            ..RateDecision::initial(base)
+        };
         assert_eq!(frame_pace_bps(20_000_000, 0, 60, 4, false, 0), 25_000_000);
         assert_eq!(
             frame_pace_bps(6_000_000, 9_872_000, 60, 4, false, 0),
@@ -1755,14 +1869,8 @@ mod tests {
             frame_pace_bps(6_000_000, 0, 60, 4, false, 150_000),
             9_600_000
         );
-        assert_eq!(
-            frame_pace_bps(1_000_000, 0, 60, 4, true, 80_000),
-            8_000_000
-        );
-        assert_eq!(
-            frame_pace_bps(2_000_000, 0, 60, 4, true, 50_000),
-            7_200_000
-        );
+        assert_eq!(frame_pace_bps(1_000_000, 0, 60, 4, true, 80_000), 8_000_000);
+        assert_eq!(frame_pace_bps(2_000_000, 0, 60, 4, true, 50_000), 7_200_000);
         assert_eq!(
             frame_pace_bps(1_000_000, 0, 60, 4, false, 40_000),
             1_600_000
@@ -1793,19 +1901,19 @@ mod tests {
         // Runtime wrapper enforces a fresh BWE ceiling even below the encoder quality floor,
         // and disables refresh burst acceleration under loss while keeping base wire headroom.
         assert_eq!(
-            live_frame_pace(1_000_000, 160_000, false, 60, 4, true, 150_000),
+            live_frame_pace(limits(1_000_000, 160_000, true), 60, 4, true, 150_000),
             152_000
         );
         assert_eq!(
-            live_frame_pace(2_000_000, 20_000_000, true, 60, 4, true, 150_000),
+            live_frame_pace(limits(2_000_000, 20_000_000, false), 60, 4, true, 150_000),
             2_500_000
         );
         assert_eq!(
-            live_frame_pace(2_000_000, 20_000_000, true, 60, 1, true, 150_000),
+            live_frame_pace(limits(2_000_000, 20_000_000, false), 60, 1, true, 150_000),
             2_400_000
         );
         assert_eq!(
-            live_frame_pace(2_000_000, 1_500_000, true, 60, 4, true, 150_000),
+            live_frame_pace(limits(2_000_000, 1_500_000, false), 60, 4, true, 150_000),
             1_425_000
         );
         // Deterministic token-bucket regression tests live in media/traffic.rs.
@@ -1823,9 +1931,8 @@ mod tests {
             sent_frames: Arc::new(AtomicU64::new(0)),
             encode_wake: None,
             tx_mux: MuxTx::for_test(sock, peer.local_addr().unwrap()),
-            pacing_bps: Arc::new(AtomicU32::new(20_000_000)),
             pacing_fps: Arc::new(AtomicU32::new(60)),
-            traffic: Arc::new(Traffic::new()),
+            traffic: Arc::new(Traffic::new(RateDecision::initial(20_000_000))),
             ip_udp_overhead: 28,
             pacer: Pacer::new(),
             pk: Packetizer::new(PacketizerConfig::new(0x1234, 100, 1, (1280, 720))),
@@ -1877,13 +1984,33 @@ mod tests {
     }
 
     #[test]
+    fn throttled_cadence_includes_blocking_encode_time() {
+        let interval = Duration::from_secs_f64(1.0 / 30.0);
+        let started = Instant::now();
+        let encode = Duration::from_micros(7_500);
+        let timing = SubmitTiming {
+            started,
+            finished: started + encode,
+        };
+        let wait = timing.cadence_wait(timing.finished, interval);
+        assert_eq!(timing.finished + wait, timing.started + interval);
+        // An overrun must leave the next available frame immediately eligible.
+        let late = started + Duration::from_millis(45);
+        let slow = SubmitTiming {
+            started,
+            finished: late,
+        };
+        assert!(slow.cadence_wait(late, interval).is_zero());
+    }
+
+    #[test]
     fn adaptive_fps_scales_with_bpp_and_preserves_hysteresis_and_held_damage() {
         let retina_px = 1600_u64 * 3474; // 5.56 MP
         // Normal 2.5-8 Mbps on Retina keeps full 60 fps for responsive touch/pointer tracking.
         assert_eq!(adaptive_fps(60, 60, retina_px, 8_000_000), 60);
         assert_eq!(adaptive_fps(60, 60, retina_px, 2_500_000), 60);
         // Severe starvation at 1.2 Mbps (< 0.0045 bpp @ 60 Hz = 1.50 Mbps) steps down to 30 fps
-        // and never drops below the 30 fps interactive floor.
+        // and retains 30 fps at 1 Mbps.
         assert_eq!(adaptive_fps(60, 60, retina_px, 1_200_000), 30);
         assert_eq!(adaptive_fps(60, 30, retina_px, 1_000_000), 30);
         // Hysteresis holds 30 fps at 1.9 Mbps (< 0.0065 bpp @ 60 Hz = 2.17 Mbps) and restores 60 fps at 2.3 Mbps.
@@ -2124,7 +2251,9 @@ mod tests {
         let mut rc = RateController::new(RateConfig::default());
         let mut stats = Stats::default();
         let mut sent = SentTiles::new();
-        let mut pkt = vec![0x80, 100, 0, 15, 0, 0, 0, 0, 0xaa, 0xbb, 0xcc, 0xdd, 1, 2, 3];
+        let mut pkt = vec![
+            0x80, 100, 0, 15, 0, 0, 0, 0, 0xaa, 0xbb, 0xcc, 0xdd, 1, 2, 3,
+        ];
         pkt[2..4].copy_from_slice(&15u16.to_be_bytes());
         sent.remember_rtp(pkt.clone());
 
@@ -2175,6 +2304,17 @@ mod tests {
             &mut actions,
         );
         assert_eq!(actions, [MediaAction::SendRetransmit(pkt)]);
+    }
+
+    #[test]
+    fn unanswered_refresh_gets_only_one_retry_after_delivery_recovers() {
+        let start = Instant::now();
+        let mut stats = Stats::default();
+        assert!(!stats.retry_refresh(start));
+        assert!(stats.allow_refresh(start, false));
+        assert!(!stats.retry_refresh(start + Duration::from_secs(1)));
+        assert!(stats.retry_refresh(start + FIR_BACKOFF_RESET));
+        assert!(!stats.retry_refresh(start + FIR_BACKOFF_RESET * 3));
     }
 
     #[test]
@@ -2231,13 +2371,8 @@ mod tests {
             &mut actions,
         );
         assert_eq!(stats.firs, 3);
-        assert_eq!(
-            actions,
-            [
-                MediaAction::SetBitrate(7_000_000),
-                MediaAction::RequestKeyframe,
-            ]
-        );
+        assert_eq!(rc.target_bps(), 7_000_000);
+        assert_eq!(actions, [MediaAction::RequestKeyframe]);
 
         // Consecutive unacked refreshes back off (next window = 540 ms, so +900 ms is suppressed,
         // +1050 ms fires), then reset immediately once a refresh DonAck arrives.
@@ -2422,6 +2557,7 @@ mod tests {
             ssrc: 7,
             blocks: vec![rtcp::ReportBlock {
                 ssrc: 42,
+                highest_seq: 28090,
                 last_sr: 0xabcd_0001,
                 delay_since_last_sr: 32_768, // 0.5 s
                 ..Default::default()
@@ -2439,6 +2575,33 @@ mod tests {
             &mut actions,
         );
         assert_eq!(stats.report_rtt_ms, [12.0]);
+
+        // An old report can arrive seconds later on the previous route.
+        handle_rtcp_event(
+            RtcpEvent::ReceiverReport {
+                ssrc: 7,
+                blocks: vec![rtcp::ReportBlock {
+                    ssrc: 42,
+                    highest_seq: 25652,
+                    last_sr: 0xabcd_0001,
+                    fraction_lost: 245,
+                    ..Default::default()
+                }],
+            },
+            Some(sent_at + Duration::from_secs(11)),
+            start + Duration::from_secs(11),
+            start,
+            1,
+            &mut rc,
+            &mut stats,
+            &mut sent,
+            &mut actions,
+        );
+        assert!(actions.is_empty());
+        assert_eq!(stats.stale_feedback, 1);
+        assert_eq!(stats.rr_highest_seq, Some(28090));
+        assert_eq!(stats.rtt_ewma_ms, Some(12.0));
+        assert_eq!(stats.report_rtt_ms, [12.0, 11000.0]);
     }
 
     #[test]
@@ -2482,7 +2645,8 @@ mod tests {
                 &mut actions,
             );
         }
-        assert_eq!(actions, [MediaAction::SetBitrate(9_000_000)]);
+        assert!(actions.is_empty());
+        assert_eq!(rc.target_bps(), 9_000_000);
         assert_eq!(stats.feedback.unwrap().bwe_bps, 10_000_000);
     }
 
@@ -2528,13 +2692,8 @@ mod tests {
         );
         assert_eq!(stats.sli, 1);
         assert_eq!(stats.other_rtcp, 0);
-        assert_eq!(
-            actions,
-            [
-                MediaAction::SetBitrate(17_000_000),
-                MediaAction::RequestRefresh
-            ]
-        );
+        assert_eq!(actions, [MediaAction::RequestRefresh]);
+        assert_eq!(rc.target_bps(), 20_000_000);
     }
 
     #[test]
@@ -2548,9 +2707,8 @@ mod tests {
 
         let stop = Arc::new(AtomicBool::new(false));
         let sent_frames = Arc::new(AtomicU64::new(0));
-        let pacing_bps = Arc::new(AtomicU32::new(20_000_000));
         let pacing_fps = Arc::new(AtomicU32::new(60));
-        let traffic = Arc::new(Traffic::new());
+        let traffic = Arc::new(Traffic::new(RateDecision::initial(20_000_000)));
         let send_stats = Arc::new(Mutex::new(SendStats::default()));
         let sent = Arc::new(Mutex::new(SentTiles::new()));
         let key = [0x11; KEY_LEN];
@@ -2560,7 +2718,6 @@ mod tests {
             sent_frames: sent_frames.clone(),
             encode_wake: None,
             tx_mux: MuxTx::for_test(sock, peer.local_addr().unwrap()),
-            pacing_bps: pacing_bps.clone(),
             pacing_fps: pacing_fps.clone(),
             traffic: traffic.clone(),
             ip_udp_overhead: 28,
@@ -2614,7 +2771,7 @@ mod tests {
         assert!(traffic.snapshot().submitted_primary > 10_000);
 
         // Queue 30 slow frames behind a 100 kbps ceiling and verify stop aborts without draining.
-        pacing_bps.store(100_000, Ordering::Relaxed);
+        assert!(traffic.publish(RateDecision::initial(100_000)));
         pacing_fps.store(30, Ordering::Relaxed);
         let (frame_tx, frame_rx) = std::sync::mpsc::channel();
         for seq in 1..=30 {
