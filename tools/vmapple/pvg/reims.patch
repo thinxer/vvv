@@ -230,38 +230,33 @@ index 1f70f17..55980b3 100644
          },
          |r| check_a_beside_another_abort(r, "panic. aborting.")
 diff --git a/crates/reims-vgpu-vulkan/src/api.rs b/crates/reims-vgpu-vulkan/src/api.rs
-index afd740b..3bf9e81 100644
+index afd740b..c4f686e 100644
 --- a/crates/reims-vgpu-vulkan/src/api.rs
 +++ b/crates/reims-vgpu-vulkan/src/api.rs
-@@ -5,7 +5,182 @@ use metal2vulkan_runtime as rt;
+@@ -5,8 +5,198 @@ use metal2vulkan_runtime as rt;
  use reims_vgpu_core::num::ToU64;
  
  use crate::answer::{get, plain};
--use crate::gpu::resource::VulkanTexture;
 +use crate::gpu::device::VulkanDevice;
-+use crate::gpu::resource::{VulkanBuffer, VulkanTexture};
-+
+ use crate::gpu::resource::VulkanTexture;
+ 
 +#[cfg(unix)]
-+struct ExportedAllocation {
++struct ExportedImage {
 +    device: VulkanDevice,
-+    buffer: ash::vk::Buffer,
++    image: ash::vk::Image,
 +    memory: ash::vk::DeviceMemory,
-+    mapped: bool,
 +}
 +
 +#[cfg(unix)]
-+impl Drop for ExportedAllocation {
++impl Drop for ExportedImage {
 +    fn drop(&mut self) {
 +        use ash::vk;
-+        // SAFETY: `FrameTarget` drops its texture and `rt::Buffer` before this guard, and
++        // SAFETY: `FrameTarget` drops its `VulkanTexture` before this guard, and
 +        // `self.device` keeps the runtime's `VkDevice` alive past teardown.
 +        unsafe {
 +            let raw = self.device.raw.raw();
-+            if self.mapped {
-+                raw.device.unmap_memory(self.memory);
-+            }
-+            if self.buffer != vk::Buffer::null() {
-+                raw.device.destroy_buffer(self.buffer, None);
++            if self.image != vk::Image::null() {
++                raw.device.destroy_image(self.image, None);
 +            }
 +            if self.memory != vk::DeviceMemory::null() {
 +                raw.device.free_memory(self.memory, None);
@@ -270,29 +265,31 @@ index afd740b..3bf9e81 100644
 +    }
 +}
 +
-+/// Allocates a host-coherent, mapped `VkBuffer` of `length` bytes on `device`'s own `VkDevice`,
-+/// exports a Linux `DMA_BUF_EXT` file descriptor for zero-copy consumer import, and wraps it as a
-+/// shared `VulkanBuffer`.
++/// Allocates a `DEVICE_LOCAL` `OPTIMAL` BGRA8 `VkImage` on `device`'s own `VkDevice`,
++/// exports a Linux `OPAQUE_FD` file descriptor for zero-copy CUDA/consumer import, and wraps it
++/// directly as a native `VulkanTexture` (eliminating `metal2vulkan-degrade-shadowed-texture`).
 +#[cfg(unix)]
-+pub fn exported_scanout_buffer(
++pub fn exported_scanout_image(
 +    device: &VulkanDevice,
-+    length: u64,
++    width: u32,
++    height: u32,
 +) -> Option<(
-+    VulkanBuffer,
++    VulkanTexture,
 +    std::os::fd::OwnedFd,
++    u64,
 +    Box<dyn std::any::Any + Send + Sync>,
 +)> {
 +    use std::ffi::c_void;
 +    use std::os::fd::{FromRawFd, OwnedFd};
-+    use std::ptr::NonNull;
++    use std::sync::Arc;
 +
 +    use ash::{khr, vk};
++    use metal2vulkan::metal::{PixelFormat, TextureUsage};
 +    use reims_vgpu_core::platform::Handle as _;
 +
-+    if length == 0 || length % 16 != 0 {
++    if width == 0 || height == 0 {
 +        return None;
 +    }
-+    let len_usize = usize::try_from(length).ok()?;
 +    let rt_dev = &device.raw;
 +    rt_dev.device_proc_addr(c"vkGetMemoryFdKHR")?;
 +    let fd_fns = khr::external_memory_fd::DeviceFn::load(|name| {
@@ -301,21 +298,32 @@ index afd740b..3bf9e81 100644
 +            .map_or(std::ptr::null(), |f| f as *const c_void)
 +    });
 +    // SAFETY: `device` keeps `rt_dev` and its Vulkan handles alive throughout this call
-+    // and inside `ExportedAllocation`.
++    // and inside `ExportedImage`.
 +    unsafe {
 +        let raw = rt_dev.raw();
-+        let usage: vk::BufferUsageFlags = rt_dev.vk_buffer_usage().into();
-+        let handle_type = vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT;
++        let handle_type = vk::ExternalMemoryHandleTypeFlags::OPAQUE_FD;
++        let format = vk::Format::B8G8R8A8_UNORM;
++        let usage = vk::ImageUsageFlags::COLOR_ATTACHMENT
++            | vk::ImageUsageFlags::TRANSFER_SRC
++            | vk::ImageUsageFlags::TRANSFER_DST;
 +
-+        let ext_query = vk::PhysicalDeviceExternalBufferInfo::default()
++        let mut ext_fmt =
++            vk::PhysicalDeviceExternalImageFormatInfo::default().handle_type(handle_type);
++        let fmt_info = vk::PhysicalDeviceImageFormatInfo2::default()
++            .format(format)
++            .ty(vk::ImageType::TYPE_2D)
++            .tiling(vk::ImageTiling::OPTIMAL)
 +            .usage(usage)
-+            .handle_type(handle_type);
-+        let mut ext_props = vk::ExternalBufferProperties::default();
-+        raw.instance.get_physical_device_external_buffer_properties(
-+            raw.physical_device,
-+            &ext_query,
-+            &mut ext_props,
-+        );
++            .push_next(&mut ext_fmt);
++        let mut ext_props = vk::ExternalImageFormatProperties::default();
++        let mut fmt_props = vk::ImageFormatProperties2::default().push_next(&mut ext_props);
++        raw.instance
++            .get_physical_device_image_format_properties2(
++                raw.physical_device,
++                &fmt_info,
++                &mut fmt_props,
++            )
++            .ok()?;
 +        let ext_features = ext_props
 +            .external_memory_properties
 +            .external_memory_features;
@@ -324,67 +332,62 @@ index afd740b..3bf9e81 100644
 +        }
 +
 +        let make_plain_info = || {
-+            let info = vk::BufferCreateInfo::default().size(length).usage(usage);
++            let info = vk::ImageCreateInfo::default()
++                .image_type(vk::ImageType::TYPE_2D)
++                .format(format)
++                .extent(vk::Extent3D {
++                    width,
++                    height,
++                    depth: 1,
++                })
++                .mip_levels(1)
++                .array_layers(1)
++                .samples(vk::SampleCountFlags::TYPE_1)
++                .tiling(vk::ImageTiling::OPTIMAL)
++                .usage(usage)
++                .initial_layout(vk::ImageLayout::UNDEFINED);
 +            if raw.queue_families.len() > 1 {
 +                info.sharing_mode(vk::SharingMode::CONCURRENT)
 +                    .queue_family_indices(raw.queue_families)
 +            } else {
-+                info
++                info.sharing_mode(vk::SharingMode::EXCLUSIVE)
 +            }
 +        };
-+        let mut ext_buf = vk::ExternalMemoryBufferCreateInfo::default().handle_types(handle_type);
-+        let create_info = make_plain_info().push_next(&mut ext_buf);
-+        let vk_buffer = raw.device.create_buffer(&create_info, None).ok()?;
-+        let mut guard = ExportedAllocation {
++        let mut ext_img = vk::ExternalMemoryImageCreateInfo::default().handle_types(handle_type);
++        let create_info = make_plain_info().push_next(&mut ext_img);
++        let vk_image = raw.device.create_image(&create_info, None).ok()?;
++        let mut guard = ExportedImage {
 +            device: device.clone_ref(),
-+            buffer: vk_buffer,
++            image: vk_image,
 +            memory: vk::DeviceMemory::null(),
-+            mapped: false,
 +        };
 +
-+        let req = raw.device.get_buffer_memory_requirements(vk_buffer);
++        let req = raw.device.get_image_memory_requirements(vk_image);
 +        let mem_props = raw
 +            .instance
 +            .get_physical_device_memory_properties(raw.physical_device);
-+        let coherent =
-+            vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
-+        let cached = coherent | vk::MemoryPropertyFlags::HOST_CACHED;
-+        let pick = |want: vk::MemoryPropertyFlags| {
-+            (0..mem_props.memory_type_count).find(|&i| {
-+                req.memory_type_bits & (1 << i) != 0
-+                    && usize::try_from(i)
-+                        .ok()
-+                        .and_then(|idx| mem_props.memory_types.get(idx))
-+                        .is_some_and(|mt| mt.property_flags.contains(want))
-+            })
-+        };
-+        let type_index = pick(cached).or_else(|| pick(coherent))?;
++        let type_index = (0..mem_props.memory_type_count).find(|&i| {
++            req.memory_type_bits & (1 << i) != 0
++                && usize::try_from(i)
++                    .ok()
++                    .and_then(|idx| mem_props.memory_types.get(idx))
++                    .is_some_and(|mt| {
++                        mt.property_flags
++                            .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
++                    })
++        })?;
 +
 +        let mut export_info = vk::ExportMemoryAllocateInfo::default().handle_types(handle_type);
-+        let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().buffer(vk_buffer);
-+        let mut addr_flags =
-+            vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
-+        let mut alloc = vk::MemoryAllocateInfo::default()
++        let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(vk_image);
++        let alloc = vk::MemoryAllocateInfo::default()
 +            .allocation_size(req.size)
 +            .memory_type_index(type_index)
-+            .push_next(&mut export_info);
-+        if ext_features.contains(vk::ExternalMemoryFeatureFlags::DEDICATED_ONLY) {
-+            alloc = alloc.push_next(&mut dedicated);
-+        }
-+        if usage.contains(vk::BufferUsageFlags::SHADER_DEVICE_ADDRESS) {
-+            alloc = alloc.push_next(&mut addr_flags);
-+        }
++            .push_next(&mut export_info)
++            .push_next(&mut dedicated);
 +        guard.memory = raw.device.allocate_memory(&alloc, None).ok()?;
 +        raw.device
-+            .bind_buffer_memory(vk_buffer, guard.memory, 0)
++            .bind_image_memory(vk_image, guard.memory, 0)
 +            .ok()?;
-+        let ptr = raw
-+            .device
-+            .map_memory(guard.memory, 0, req.size, vk::MemoryMapFlags::empty())
-+            .ok()?;
-+        guard.mapped = true;
-+        let contents = NonNull::new(ptr.cast::<u8>())?;
-+        std::ptr::write_bytes(contents.as_ptr(), 0, len_usize);
 +
 +        let get_fd = vk::MemoryGetFdInfoKHR::default()
 +            .memory(guard.memory)
@@ -396,27 +399,39 @@ index afd740b..3bf9e81 100644
 +        if raw_fd < 0 {
 +            return None;
 +        }
-+        let dmabuf = OwnedFd::from_raw_fd(raw_fd);
++        let fd = OwnedFd::from_raw_fd(raw_fd);
 +
 +        let plain_info = make_plain_info();
-+        let vk_mem = rt::VkBufferMemory::new(guard.memory, 0, type_index, Some(contents));
-+        let rt_buf = plain(|| {
-+            rt_dev.new_buffer_with_vk_buffer(
-+                vk_buffer,
-+                &plain_info,
-+                vk_mem,
-+                length,
-+                rt::ResourceOptions::shared(),
-+            )
++        let mut rt_desc = rt::TextureDescriptor::texture_2d(
++            PixelFormat::BGRA8Unorm,
++            u64::from(width),
++            u64::from(height),
++            false,
++        );
++        rt_desc.usage = TextureUsage::RENDER_TARGET;
++        rt_desc.resource_options = rt::ResourceOptions::private();
++        rt_desc.placement = rt::IdPlacement::Outside;
++        let layouts = rt::VkImageLayouts::new(
++            metal2vulkan::vk::ImageLayout::UNDEFINED,
++            metal2vulkan::vk::ImageLayout::GENERAL,
++        );
++        let rt_tex = plain(|| {
++            rt_dev.new_texture_with_vk_image(&rt_desc, vk_image, &plain_info, layouts)
 +        })
 +        .ok()?;
-+        let buffer = device.buffer(rt_buf, None);
-+        Some((buffer, dmabuf, Box::new(guard)))
++        let texture = device.texture_of(
++            rt_tex,
++            None,
++            0,
++            Arc::new(crate::gpu::metal_space::Hold::NONE),
++        );
++        Some((texture, fd, req.size, Box::new(guard)))
 +    }
 +}
- 
++
  /// Copies the whole of `texture`'s first level and slice into `dst`: `height` rows of `width * 4`
  /// bytes, each `bytes_per_row` after the last, the bytes between rows left as they are
+ /// (`getBytes:bytesPerRow:fromRegion:mipmapLevel:`). The caller has checked that `dst` holds
 diff --git a/crates/reims-vgpu-vulkan/src/os/linux/threads.rs b/crates/reims-vgpu-vulkan/src/os/linux/threads.rs
 index 748a77e..8f5c0ee 100644
 --- a/crates/reims-vgpu-vulkan/src/os/linux/threads.rs
@@ -489,7 +504,7 @@ index 004c0cb..6cac99c 100644
      }
  }
 diff --git a/crates/reims-vgpu/src/frame.rs b/crates/reims-vgpu/src/frame.rs
-index 55801c1..1b4b580 100644
+index 55801c1..97e8b9c 100644
 --- a/crates/reims-vgpu/src/frame.rs
 +++ b/crates/reims-vgpu/src/frame.rs
 @@ -16,6 +16,7 @@ use reims_vgpu_core::platform::command::CommandBuffer as _;
@@ -500,18 +515,19 @@ index 55801c1..1b4b580 100644
  use reims_vgpu_core::platform::{Handle as _, Platform};
  use reims_vgpu_core::raise::{OnFault, RaiseResult};
  
-@@ -90,6 +91,10 @@ pub struct Region {
+@@ -90,6 +91,11 @@ pub struct Region {
  /// What a frame target holds.
  struct Target<P: Platform> {
      texture: P::Texture,
 +    pixels: Option<P::Buffer>,
 +    #[cfg(unix)]
 +    dmabuf: Option<std::os::fd::OwnedFd>,
++    opaque_size: Option<u64>,
 +    _exported: Option<Box<dyn std::any::Any + Send + Sync>>,
      width: u32,
      height: u32,
      format: PixelFormat,
-@@ -121,6 +126,7 @@ impl<P: Platform> FrameTarget<P> {
+@@ -121,6 +127,7 @@ impl<P: Platform> FrameTarget<P> {
          width: u32,
          height: u32,
          format: PixelFormat,
@@ -519,7 +535,7 @@ index 55801c1..1b4b580 100644
      ) -> Result<FrameTarget<P>, Error> {
          entry::run(|_| {
              let size = 1..=MAX_FRAME_TARGET_SIZE;
-@@ -137,11 +143,35 @@ impl<P: Platform> FrameTarget<P> {
+@@ -137,11 +144,36 @@ impl<P: Platform> FrameTarget<P> {
              ));
              td.set_usage(TARGET_USAGE);
              td.set_resource_options(TARGET_RESOURCE_OPTIONS);
@@ -552,11 +568,12 @@ index 55801c1..1b4b580 100644
 +                pixels,
 +                #[cfg(unix)]
 +                dmabuf: None,
++                opaque_size: None,
 +                _exported: None,
                  width,
                  height,
                  format,
-@@ -161,6 +191,19 @@ impl<P: Platform> FrameTarget<P> {
+@@ -161,6 +193,24 @@ impl<P: Platform> FrameTarget<P> {
          }
      }
  
@@ -566,21 +583,26 @@ index 55801c1..1b4b580 100644
 +        self.inner.pixels.as_ref().map_or(std::ptr::null_mut(), |b| b.contents().as_ptr())
 +    }
 +
-+    /// Borrow the exported Linux `DMA_BUF_EXT` descriptor backing this target, if exported.
++    /// Borrow the exported Linux memory descriptor (`OPAQUE_FD`) backing this target, if exported.
 +    #[cfg(unix)]
 +    pub fn dmabuf(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
 +        use std::os::fd::AsFd as _;
 +        self.inner.dmabuf.as_ref().map(|fd| fd.as_fd())
 +    }
 +
++    /// Allocation size in bytes of an exported `OPAQUE_FD` optimal image, if exported.
++    pub fn opaque_size(&self) -> Option<u64> {
++        self.inner.opaque_size
++    }
++
      /// Pixels wide.
      pub fn width(&self) -> u32 {
          self.inner.width
-@@ -188,6 +231,58 @@ impl<P: Platform> FrameTarget<P> {
+@@ -188,6 +238,43 @@ impl<P: Platform> FrameTarget<P> {
  }
  
  impl<P: ApiPlatform> FrameTarget<P> {
-+    /// A zero-copy `DMA_BUF_EXT` BGRA8 target allocated directly on `device`.
++    /// A zero-copy `OPAQUE_FD` optimal BGRA8 target allocated directly on `device`.
 +    #[cfg(unix)]
 +    pub(crate) fn new_exported(
 +        platform: &Arc<P>,
@@ -594,32 +616,17 @@ index 55801c1..1b4b580 100644
 +            if !size.contains(&width) || !size.contains(&height) {
 +                return Err(Error::InvalidArgument);
 +            }
-+            let row = u64::from(width) * 4;
-+            if format != PixelFormat::Bgra8Unorm || row % 256 != 0 {
++            if format != PixelFormat::Bgra8Unorm {
 +                return Err(Error::InvalidArgument);
 +            }
-+            let td = no_catch(platform.texture_2d_descriptor(
-+                OnFault::Die,
-+                u64::from(format.metal()),
-+                u64::from(width),
-+                u64::from(height),
-+                false,
-+            ));
-+            td.set_usage(TARGET_USAGE);
-+            td.set_resource_options(TARGET_RESOURCE_OPTIONS);
-+            let (buffer, dmabuf, exported) = platform
-+                .exported_scanout_buffer(device, row * u64::from(height))
++            let (texture, dmabuf, opaque_size, exported) = platform
++                .exported_scanout_image(device, width, height)
 +                .ok_or(Error::Metal)?;
-+            if buffer.contents().is_null() {
-+                return Err(Error::Metal);
-+            }
-+            let texture = no_catch(buffer.new_texture(OnFault::Die, &td, 0, row));
-+            drop(td);
-+            let texture = texture.ok_or(Error::Metal)?;
 +            let target = Target {
 +                texture,
-+                pixels: Some(buffer),
++                pixels: None,
 +                dmabuf: Some(dmabuf),
++                opaque_size: Some(opaque_size),
 +                _exported: Some(exported),
 +                width,
 +                height,
@@ -636,26 +643,28 @@ index 55801c1..1b4b580 100644
      /// `bytes_per_row` after the last, in the target's format. It reads what the GPU has
      /// written so far: wait for the frames that draw into it first. [`Error::InvalidArgument`]
 diff --git a/crates/reims-vgpu/src/platform.rs b/crates/reims-vgpu/src/platform.rs
-index 77cd3d3..980ef6a 100644
+index 77cd3d3..9dea8aa 100644
 --- a/crates/reims-vgpu/src/platform.rs
 +++ b/crates/reims-vgpu/src/platform.rs
-@@ -55,6 +55,22 @@ pub trait ApiPlatform: Platform {
+@@ -55,6 +55,24 @@ pub trait ApiPlatform: Platform {
      /// `bytes_per_row` after the last. The caller has checked that `dst` holds them.
      fn read_pixels(&self, texture: &Self::Texture, dst: &mut [u8], bytes_per_row: usize);
  
-+    /// Allocates an exported host-coherent scanout buffer of `length` bytes on `device`,
-+    /// returning `(buffer, dmabuf_fd, keep_alive)` when supported by the platform.
++    /// Allocates an exported `DEVICE_LOCAL` `OPTIMAL` BGRA8 scanout image on `device`,
++    /// returning `(texture, opaque_fd, alloc_size, keep_alive)` when supported by the platform.
 +    #[cfg(unix)]
-+    fn exported_scanout_buffer(
++    fn exported_scanout_image(
 +        &self,
 +        device: &Self::Device,
-+        length: u64,
++        width: u32,
++        height: u32,
 +    ) -> Option<(
-+        Self::Buffer,
++        Self::Texture,
 +        std::os::fd::OwnedFd,
++        u64,
 +        Box<dyn Any + Send + Sync>,
 +    )> {
-+        let _ = (device, length);
++        let _ = (device, width, height);
 +        None
 +    }
 +
@@ -663,26 +672,62 @@ index 77cd3d3..980ef6a 100644
      /// device takes it as it is created and drops it after core's teardown. `dirty` is the
      /// device's dirty log, for a device with a dirty source: where the platform keeps copies of
 diff --git a/crates/reims-vgpu/src/platform/vulkan.rs b/crates/reims-vgpu/src/platform/vulkan.rs
-index 5c5d0f5..ae2eff8 100644
+index 5c5d0f5..10df50b 100644
 --- a/crates/reims-vgpu/src/platform/vulkan.rs
 +++ b/crates/reims-vgpu/src/platform/vulkan.rs
-@@ -55,6 +55,19 @@ impl ApiPlatform for VulkanPlatform {
+@@ -55,6 +55,21 @@ impl ApiPlatform for VulkanPlatform {
          reims_vgpu_vulkan::api::read_pixels(texture, dst, bytes_per_row);
      }
  
 +    #[cfg(unix)]
-+    fn exported_scanout_buffer(
++    fn exported_scanout_image(
 +        &self,
 +        device: &<Self as Platform>::Device,
-+        length: u64,
++        width: u32,
++        height: u32,
 +    ) -> Option<(
-+        <Self as Platform>::Buffer,
++        <Self as Platform>::Texture,
 +        std::os::fd::OwnedFd,
++        u64,
 +        Box<dyn Any + Send + Sync>,
 +    )> {
-+        reims_vgpu_vulkan::api::exported_scanout_buffer(device, length)
++        reims_vgpu_vulkan::api::exported_scanout_image(device, width, height)
 +    }
 +
      /// The files behind the map's ranges, registered while the device lives
      /// (`reims_vgpu_vulkan::os::lease_guest_memory`): on Linux the platform makes its views of the
      /// guest's pages of them. A range without a file is not registered, and a view of its pages
+diff --git a/crates/reims-vgpu-core/src/deserializer/render.rs b/crates/reims-vgpu-core/src/deserializer/render.rs
+index aaaaaaa..bbbbbbb 100644
+--- a/crates/reims-vgpu-core/src/deserializer/render.rs
++++ b/crates/reims-vgpu-core/src/deserializer/render.rs
+@@ -43,7 +43,7 @@ use crate::deserializer::short_list::ShortList;
+ use crate::deserializer::walk::next_record;
+ use crate::deserializer::{Deserializer, upgrade};
+ use crate::memory::cursor::Cursor;
+-use crate::platform::Platform;
++use crate::platform::{Handle, Platform};
+ use crate::platform::caps::{DeviceCaps, Flags};
+ use crate::platform::command::CommandBuffer as _;
+ use crate::platform::device::GpuDevice as _;
+@@ -260,12 +260,15 @@ impl<P: Platform> RenderDecoder<P> {
+             }
+             self.encoder = encoder;
+         }
+-        if self.encoder.is_none() {
++        let Some(enc) = self.encoder.as_ref().map(Handle::clone_ref) else {
+             crate::raise!(RaiseKind::NoEncoder, "no render encoder");
+-        }
+-        while let Some((record_header, mut record)) = next_record(segment)? {
+-            self.dispatch(hold, record_header.command_id, &mut record)?;
+-        }
++        };
++        enc.encoding(|| -> RaiseResult<()> {
++            while let Some((record_header, mut record)) = next_record(segment)? {
++                self.dispatch(hold, record_header.command_id, &mut record)?;
++            }
++            Ok(())
++        })?;
+         if header.continued_by_next == 0 {
+             self.send(RenderCmd::EndEncoding)?;
+             self.pipeline = None;

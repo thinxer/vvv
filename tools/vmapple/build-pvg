@@ -23,7 +23,7 @@ tmp_vmm=$(mktemp .cache/vmapple/vmm-bin.XXXXXXXX)
 install -m755 .cache/vmapple/target/release/crosvm-vmapple "$tmp_vmm"
 mv -f "$tmp_vmm" .cache/vmapple/crosvm-vmapple
 
-tools/vmapple/build rustc --locked --release -p vvv-pvg --bin vvv-pvg -- \
+CARGO_PROFILE_RELEASE_LTO=thin tools/vmapple/build rustc --locked --release -p vvv-pvg --bin vvv-pvg -- \
     -C target-feature=+rcpc,+lse --cfg vvv_pvg --extern "reims_vgpu=${rlibs[0]}" "${args[@]}"
 tmp_pvg=$(mktemp .cache/vmapple/pvg-bin.XXXXXXXX)
 install -m755 .cache/vmapple/target/release/vvv-pvg "$tmp_pvg"

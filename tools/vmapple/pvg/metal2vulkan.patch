@@ -92,21 +92,83 @@ index 307b9eb..a3b14e0 100644
          let imports = shadows.in_place().then(|| lock(&shadows.imports));
          for used in uses.iter().filter(|used| !used.write.is_empty()) {
              let seen = (self.written.iter().rev().take(8))
+diff --git a/crates/metal2vulkan-runtime/src/memory.rs b/crates/metal2vulkan-runtime/src/memory.rs
+index aaaaaaa..bbbbbbb 100644
+--- a/crates/metal2vulkan-runtime/src/memory.rs
++++ b/crates/metal2vulkan-runtime/src/memory.rs
+@@ -599,7 +599,14 @@ impl<T> Pool<T> {
+         let kept = (self.blocks.iter().enumerate())
+             .filter(|&(other, block)| other != index && block.as_ref().is_some_and(PoolBlock::kept))
+             .count();
+-        if !dedicated && kept < KEPT_EMPTY_BLOCKS {
++        let kept_limit = if std::env::var_os("VVV_PVG_UHD_CACHE").as_deref()
++            == Some(std::ffi::OsStr::new("1"))
++        {
++            KEPT_EMPTY_BLOCKS * 2
++        } else {
++            KEPT_EMPTY_BLOCKS
++        };
++        if !dedicated && kept < kept_limit {
+             if let Some(block) = self.blocks[index].as_mut() {
+                 block.emptied = Some(now);
+             }
+@@ -618,12 +625,19 @@ impl<T> Pool<T> {
+         if kept < 2 {
+             return None;
+         }
++        let kept_for = if std::env::var_os("VVV_PVG_UHD_CACHE").as_deref()
++            == Some(std::ffi::OsStr::new("1"))
++        {
++            Duration::from_secs(10)
++        } else {
++            KEPT_EMPTY_FOR
++        };
+         let (index, _) = (self.blocks.iter().enumerate())
+             .filter_map(|(index, block)| {
+                 let block = block.as_ref().filter(|block| block.kept())?;
+                 Some((index, block.emptied?))
+             })
+-            .filter(|&(_, at)| now.saturating_duration_since(at) >= KEPT_EMPTY_FOR)
++            .filter(|&(_, at)| now.saturating_duration_since(at) >= kept_for)
+             .min_by_key(|&(_, at)| at)?;
+         Some(self.take(index)?)
+     }
+@@ -1195,12 +1209,15 @@ impl Memory {
+             .iter()
+             .map(|heap| (heap.size, 0))
+             .collect();
++        let uhd_cache = std::env::var_os("VVV_PVG_UHD_CACHE").as_deref()
++            == Some(std::ffi::OsStr::new("1"));
++        let block_bytes = if uhd_cache { 256 << 20 } else { BLOCK_BYTES };
+         Memory {
+             pools: (types.iter().chain(&types))
+                 .map(|_| Pool::default())
+                 .collect(),
+             types,
+-            block_bytes: BLOCK_BYTES.min(max_allocation.max(1)),
++            block_bytes: block_bytes.min(max_allocation.max(1)),
+             device_address,
+             address_types: None,
+             kept: None,
 diff --git a/crates/metal2vulkan-runtime/src/recycle.rs b/crates/metal2vulkan-runtime/src/recycle.rs
 index fc916fd..79cc0c5 100644
 --- a/crates/metal2vulkan-runtime/src/recycle.rs
 +++ b/crates/metal2vulkan-runtime/src/recycle.rs
-@@ -197,6 +197,16 @@ pub(crate) type Gone<R> = Vec<(R, Placement)>;
+@@ -197,6 +197,20 @@ pub(crate) type Gone<R> = Vec<(R, Placement)>;
  impl<R: Copy + Eq + Hash, M: Clone + Eq + Hash> Recycler<R, M> {
      /// A recycler that parks within `bounds`.
      pub(crate) fn new(bounds: Bounds) -> Self {
-+        // A UHD frame needs 63.75 MiB per transient image and 126.56 MiB
-+        // for a 16-byte-per-pixel buffer. Retain two sets with room for
-+        // smaller resources. Keep the existing object count and expiry.
++        // A UHD / Retina 2x frame needs 45-66 MiB per transient RGBA16Float image
++        // and 126 MiB for a 16-byte-per-pixel buffer. Keep a larger pool and
++        // object count so window drags do not churn vkAllocateMemory/vkFreeMemory.
 +        let bounds = if std::env::var_os("VVV_PVG_UHD_CACHE").as_deref()
 +            == Some(std::ffi::OsStr::new("1"))
 +        {
-+            Bounds { most_bytes: 384 << 20, ..bounds }
++            Bounds {
++                most: bounds.most * 4,
++                most_bytes: 512 << 20,
++                parked_for: Duration::from_secs(5),
++            }
 +        } else {
 +            bounds
 +        };

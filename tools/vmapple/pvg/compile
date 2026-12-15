@@ -12,5 +12,4 @@ cargo test --manifest-path reims/Cargo.toml --locked -p reims-vgpu-core \
     --lib -- iosurface:: display::guest_display:: --test-threads=1
 cargo test --manifest-path reims/Cargo.toml --locked -p reims-vgpu-vulkan \
     --lib os::linux::threads:: -- --test-threads=1
-export CARGO_PROFILE_RELEASE_LTO=off
 cargo build --release --manifest-path reims/Cargo.toml --locked -p reims-vgpu
