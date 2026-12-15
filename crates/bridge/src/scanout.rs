@@ -1,5 +1,5 @@
 //! Session-lifetime `scanout.sock` listener ingesting DMA-BUF / SHM scanouts and cursor updates
-//! from external GPU producers (`vvv-gpu` on Linux, `crosvm-vmapple` on macOS).
+//! from external GPU producers (such as `vvv-gpu`).
 use crate::daemon::{BridgeState, SharedFd, bind_unix};
 use rustix::{
     event::{PollFd, PollFlags, Timespec, poll},
@@ -239,6 +239,7 @@ struct ProducerConn {
 pub(crate) struct ScanoutServer {
     listener: UnixListener,
     conn: Option<ProducerConn>,
+    producer_mode: Option<(u32, u32, u32, u32)>,
     requested_mode: Option<(u32, u32, u32, u32)>,
     producer_exited: bool,
 }
@@ -248,6 +249,7 @@ impl ScanoutServer {
         Ok(Self {
             listener: bind_unix(path)?,
             conn: None,
+            producer_mode: None,
             requested_mode: None,
             producer_exited: false,
         })
@@ -279,6 +281,29 @@ impl ScanoutServer {
         }
     }
 
+    /// Cap idle sessions at `idle_hz` while preserving the active dimensions across viewer
+    /// leaves and same-size reconnects.
+    pub(crate) fn update_idle_refresh(
+        &mut self,
+        resize: Option<(u32, u32, u32, u32)>,
+        primary_hz: Option<u32>,
+        idle_hz: u32,
+    ) {
+        let Some((w, h, dpi)) = resize
+            .or(self.requested_mode)
+            .or(self.producer_mode)
+            .map(|(w, h, dpi, _)| (w, h, dpi))
+        else {
+            return;
+        };
+        let mode = (w, h, dpi, primary_hz.unwrap_or(idle_hz));
+        if self.requested_mode != Some(mode)
+            && !(self.requested_mode.is_none() && self.producer_mode == Some(mode))
+        {
+            self.request_resize(mode.0, mode.1, mode.2, mode.3);
+        }
+    }
+
     fn flush_pending_out(
         conn: &mut ProducerConn,
         requested_mode: Option<(u32, u32, u32, u32)>,
@@ -304,6 +329,7 @@ impl ScanoutServer {
     }
 
     fn detach_producer(&mut self, st: &mut BridgeState) {
+        self.producer_mode = None;
         if let Some(old) = self.conn.take() {
             for scanout_id in old.scanouts {
                 st.scanout_removed(scanout_id);
@@ -380,7 +406,10 @@ impl ScanoutServer {
                     height,
                     dpi,
                     refresh_hz,
-                } => st.set_display_config(width, height, dpi, refresh_hz),
+                } => {
+                    self.producer_mode = Some((width, height, dpi, refresh_hz));
+                    st.set_display_config(width, height, dpi, refresh_hz);
+                }
                 ScanoutEvent::ImportDmabuf { buf_id, dmabuf, fd } => {
                     if let Some(c) = &mut self.conn {
                         c.buffers.insert(buf_id);
@@ -589,6 +618,33 @@ mod tests {
                 ..
             }
         ));
+
+        let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn idle_and_same_size_reconnect_preserve_dimensions() -> io::Result<()> {
+        let dir = std::env::temp_dir().join(format!("vvv-scanout-idle-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir)?;
+        let sock_path = dir.join("scanout.sock");
+        let mut server = ScanoutServer::bind(&sock_path)?;
+
+        server.update_idle_refresh(None, None, 30);
+        assert_eq!(server.requested_mode, None);
+
+        server.producer_mode = Some((3840, 2160, 192, 30));
+        server.update_idle_refresh(None, None, 30);
+        assert_eq!(server.requested_mode, None);
+        server.update_idle_refresh(None, Some(60), 30);
+        assert_eq!(server.requested_mode, Some((3840, 2160, 192, 60)));
+
+        server.update_idle_refresh(Some((1952, 1664, 192, 120)), Some(120), 30);
+        for (primary, hz) in [(None, 30), (Some(60), 60), (Some(120), 120), (None, 30)] {
+            server.update_idle_refresh(None, primary, 30);
+            assert_eq!(server.requested_mode, Some((1952, 1664, 192, hz)));
+        }
 
         let _ = fs::remove_dir_all(&dir);
         Ok(())

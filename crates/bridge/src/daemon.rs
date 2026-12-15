@@ -473,6 +473,7 @@ pub(crate) fn bind_unix(path: &Path) -> io::Result<UnixListener> {
 pub fn run_with_options(
     session_dir: &Path,
     persistent: bool,
+    idle_refresh_hz: Option<u32>,
     ready_fd: Option<OwnedFd>,
     stop: &AtomicBool,
     power_button: &AtomicBool,
@@ -647,7 +648,7 @@ pub fn run_with_options(
 
         let iter_t0 = (stall_thresh > 0).then(Instant::now);
 
-        let resizes = {
+        let (resizes, primary_hz) = {
             let mut st = state.borrow_mut();
             accept_latest(&mouse_listener, &mut st.mouse_stream)?;
             accept_latest(&mouse_rel_listener, &mut st.mouse_rel_stream)?;
@@ -675,11 +676,15 @@ pub fn run_with_options(
             for conn_id in readable_streamers {
                 resizes.extend(st.read_streamer_input(conn_id));
             }
-            resizes
+            (resizes, st.core.primary_refresh_hz())
         };
 
-        for (w, h, dpi, refresh_hz) in resizes {
-            scanout.request_resize(w, h, dpi, refresh_hz);
+        if let Some(idle_hz) = idle_refresh_hz {
+            scanout.update_idle_refresh(resizes.last().copied(), primary_hz, idle_hz);
+        } else {
+            for (w, h, dpi, refresh_hz) in resizes {
+                scanout.request_resize(w, h, dpi, refresh_hz);
+            }
         }
 
         let gpu_t0 = (stall_thresh > 0).then(Instant::now);
@@ -1148,6 +1153,35 @@ mod tests {
         assert_eq!(overflow_writes.len(), 2);
         assert_eq!(overflow_writes[0].device, InputDevice::Keyboard);
         assert_eq!(overflow_writes[1].device, InputDevice::Tablet);
+    }
+
+    #[test]
+    fn refresh_follows_primary_until_last_viewer_leaves() {
+        let mut core = BridgeCore::<u32>::new();
+        let apple = core.connect_streamer();
+        let rdp = core.connect_streamer();
+        assert_eq!(core.primary_refresh_hz(), None);
+        let join = protocol::encode_seat_join(1, SeatProtocol::Apple);
+        core.feed_streamer_bytes(apple, &join.bytes, 1);
+        assert_eq!(core.primary_refresh_hz(), Some(60));
+        let layout = protocol::encode_seat_layout(
+            1,
+            SeatLayoutWire {
+                backing: (1952, 1664),
+                logical: (976, 832),
+                refresh_hz: 120,
+            },
+        );
+        core.feed_streamer_bytes(apple, &layout.bytes, 2);
+        let join_rdp = protocol::encode_seat_join(1, SeatProtocol::Rdp);
+        core.feed_streamer_bytes(rdp, &join_rdp.bytes, 3);
+        assert_eq!(core.primary_refresh_hz(), Some(120));
+        core.feed_streamer_bytes(rdp, &protocol::encode_seat_take_control(1).bytes, 4);
+        assert_eq!(core.primary_refresh_hz(), Some(60));
+        core.disconnect_streamer(rdp, 5);
+        assert_eq!(core.primary_refresh_hz(), Some(120));
+        core.feed_streamer_bytes(apple, &protocol::encode_seat_leave(1).bytes, 6);
+        assert_eq!(core.primary_refresh_hz(), None);
     }
 
     #[test]

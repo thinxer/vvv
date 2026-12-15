@@ -309,6 +309,14 @@ impl<F: Clone> BridgeCore<F> {
             .is_none_or(|m| m.conn_id == conn_id)
     }
 
+    pub(crate) fn primary_refresh_hz(&self) -> Option<u32> {
+        self.seat_members.first().map(|member| {
+            member
+                .preferred
+                .map_or(60, |layout| u32::from(layout.refresh_hz))
+        })
+    }
+
     fn primary_member(&self) -> Option<(u64, u64)> {
         self.seat_members
             .first()
