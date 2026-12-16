@@ -239,3 +239,54 @@ index aaaaaaa..bbbbbbb 100644
          let bytes = matches!(&self.source, ShadowSource::Bytes { .. });
          let other_writer = !self.only_commands_write();
          bytes && other_writer && !self.drops_writes && self.unmerged().is_none()
+diff --git a/crates/metal2vulkan-runtime/src/render.rs b/crates/metal2vulkan-runtime/src/render.rs
+index aaaaaaa..bbbbbbb 100644
+--- a/crates/metal2vulkan-runtime/src/render.rs
++++ b/crates/metal2vulkan-runtime/src/render.rs
+@@ -4800,17 +4800,25 @@ impl RenderCommandEncoder {
+         // copied in and stored: the words its pass changed merged back into the bytes, over the
+         // area copied in, never a copy back of the area, which would write the pixels no draw
+         // wrote with what the copy in read (`linear_merge.rs`).
++        static SKIP_LINEAR_MERGE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++        let skip_linear_merge = *SKIP_LINEAR_MERGE.get_or_init(|| {
++            std::env::var_os("VVV_PVG_UHD_CACHE").as_deref() == Some(std::ffi::OsStr::new("1"))
++        });
+         let over_bytes = |own: &StandIn| own.copies() && own.own.texture.aliases_buffer();
+-        let merging = layout
+-            .colors
+-            .iter()
+-            .enumerate()
+-            .filter_map(|(index, c)| {
+-                let c = c.as_ref()?;
+-                let own = c.stand_in.as_ref().filter(|s| over_bytes(s))?;
+-                (loaded(index, c) && stored(c)).then_some((index, c, own))
+-            })
+-            .collect::<Vec<_>>();
++        let merging = if skip_linear_merge {
++            Vec::new()
++        } else {
++            layout
++                .colors
++                .iter()
++                .enumerate()
++                .filter_map(|(index, c)| {
++                    let c = c.as_ref()?;
++                    let own = c.stand_in.as_ref().filter(|s| over_bytes(s))?;
++                    (loaded(index, c) && stored(c)).then_some((index, c, own))
++                })
++                .collect::<Vec<_>>()
++        };
+         // A linear attachment's passes rendered apart, and a shadowed texture's merged back, one
+         // after another, merge once, after the last (`pass_runs.rs`): the colors whose merge the
+         // pass leaves to its batch's submission, each with what it took from the runs, and the
+@@ -5104,7 +5112,9 @@ impl RenderCommandEncoder {
+             true => None,
+             false => StandInCopies::plan_aspects(
+                 &scratch(&|index, c| {
+-                    stored(c) && !loaded(index, c) && c.stand_in.as_ref().is_some_and(over_bytes)
++                    stored(c)
++                        && !merged.iter().any(|&(at, _)| at == index)
++                        && c.stand_in.as_ref().is_some_and(over_bytes)
+                 }),
+                 false,
+             )?,
