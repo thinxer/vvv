@@ -24,12 +24,11 @@ pub fn create_vm(memory: GuestMemory) -> Result<KvmVm> {
     Ok(vm)
 }
 
-pub fn create_cpu(vm: &KvmVm, id: usize) -> Result<KvmVcpu> {
-    let cpu = vm.create_kvm_vcpu(id)?;
-    if id == 0 {
-        cpu.init(&[VcpuFeature::PsciV0_2])?;
-    } else {
+fn init_cpu(cpu: &KvmVcpu, power_off: bool) -> Result<()> {
+    if power_off {
         cpu.init(&[VcpuFeature::PsciV0_2, VcpuFeature::PowerOff])?;
+    } else {
+        cpu.init(&[VcpuFeature::PsciV0_2])?;
     }
     // XNU rejects the host default PSCI 1.3. Match the Apple machine's 1.1.
     let version = 0x1_0001u64;
@@ -39,10 +38,24 @@ pub fn create_cpu(vm: &KvmVm, id: usize) -> Result<KvmVcpu> {
     };
     // SAFETY: firmware register PSCI_VERSION is a u64. KVM reads it
     // synchronously on this initialized vCPU before its first run.
-    if unsafe { base::ioctl_with_ref(&cpu, KVM_SET_ONE_REG, &reg) } != 0 {
+    if unsafe { base::ioctl_with_ref(cpu, KVM_SET_ONE_REG, &reg) } != 0 {
         return Err(std::io::Error::last_os_error()).context("select PSCI 1.1");
     }
+    Ok(())
+}
+
+pub fn create_cpu(vm: &KvmVm, id: usize) -> Result<KvmVcpu> {
+    let cpu = vm.create_kvm_vcpu(id)?;
+    init_cpu(&cpu, id != 0)?;
     Ok(cpu)
+}
+
+pub fn power_off_cpu(cpu: &KvmVcpu) -> Result<()> {
+    init_cpu(cpu, true)?;
+    cpu.set_mp_state(&kvm_mp_state {
+        mp_state: KVM_MP_STATE_STOPPED,
+    })?;
+    Ok(())
 }
 
 pub fn set_entry(cpu: &KvmVcpu, entry: u64) -> Result<()> {
@@ -115,6 +128,7 @@ pub fn spi(vm: &KvmVm, index: u32, level: bool) -> Result<()> {
     Ok(())
 }
 
+pub const CPU_OFF: u64 = 0x8400_0002;
 pub const CPU_ON: u64 = 0x8400_0003;
 pub const CPU_ON64: u64 = 0xc400_0003;
 
@@ -181,6 +195,55 @@ mod tests {
                 panic!("expected write")
             };
             assert_eq!(bytes, &0x1234u32.to_le_bytes());
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires Arm KVM and SMCCC forwarding"]
+    fn secondary_cpu_power_off_and_re_online() -> Result<()> {
+        let ram = GuestMemory::new(&[
+            (GuestAddress(FIRMWARE), 1 << 20),
+            (GuestAddress(RAM), 2 << 20),
+        ])?;
+        ram.write_obj_at_addr(0xb9000020u32, GuestAddress(FIRMWARE + 4))?; // str w0, [x1]
+        ram.write_obj_at_addr(0x52800040u32, GuestAddress(FIRMWARE + 8))?; // mov w0, #0x0002
+        ram.write_obj_at_addr(0x72b08000u32, GuestAddress(FIRMWARE + 12))?; // movk w0, #0x8400, lsl #16
+        ram.write_obj_at_addr(0xd4000002u32, GuestAddress(FIRMWARE + 16))?; // hvc #0
+
+        let vm = create_vm(ram)?;
+        vm.enable_hypercalls(CPU_ON64, 1)?;
+        vm.enable_hypercalls(CPU_OFF, 1)?;
+        let a = create_cpu(&vm, 0)?;
+        let b = create_cpu(&vm, 1)?;
+        let _gic = create_gic(&vm)?;
+
+        start_secondary(&a, &b, FIRMWARE + 4, 0x1111)?;
+        b.set_one_reg(X(1), 0x3020_0000)?;
+        assert!(matches!(b.run()?, VcpuExit::Mmio));
+        b.handle_mmio(&mut |io| {
+            assert_eq!(io.address, 0x3020_0000);
+            let IoOperation::Write(bytes) = io.operation else {
+                panic!("expected write")
+            };
+            assert_eq!(bytes, &0x1111u32.to_le_bytes());
+            Ok(())
+        })?;
+
+        assert!(matches!(b.run()?, VcpuExit::Hypercall));
+        assert_eq!(b.get_one_reg(X(0))? & 0xffff_ffff, CPU_OFF);
+        power_off_cpu(&b)?;
+
+        start_secondary(&a, &b, FIRMWARE + 4, 0x2222)?;
+        b.set_one_reg(X(1), 0x3020_0000)?;
+        assert!(matches!(b.run()?, VcpuExit::Mmio));
+        b.handle_mmio(&mut |io| {
+            assert_eq!(io.address, 0x3020_0000);
+            let IoOperation::Write(bytes) = io.operation else {
+                panic!("expected write")
+            };
+            assert_eq!(bytes, &0x2222u32.to_le_bytes());
             Ok(())
         })?;
         Ok(())

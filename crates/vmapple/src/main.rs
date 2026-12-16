@@ -457,6 +457,7 @@ fn main() -> Result<std::process::ExitCode> {
     let disk = resolved.disk.clone();
 
     let vm = Arc::new(kvm::create_vm(memory(&args, &resolved)?)?);
+    vm.enable_hypercalls(kvm::CPU_OFF, 1)?;
     vm.enable_hypercalls(kvm::CPU_ON, 1)?;
     vm.enable_hypercalls(kvm::CPU_ON64, 1)?;
     let mut cpus = (0..args.cpus)
@@ -641,6 +642,11 @@ struct Machine {
     unmapped_mmio_logs: std::sync::atomic::AtomicUsize,
 }
 
+enum VcpuOutcome {
+    VmExit(std::process::ExitCode),
+    PoweredOff,
+}
+
 impl Machine {
     fn spawn(self: &Arc<Self>, id: usize, cpu: Arc<KvmVcpu>) -> Result<()> {
         let m = self.clone();
@@ -649,9 +655,17 @@ impl Machine {
             .stack_size(16 << 20)
             .spawn(move || {
                 let result =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.run(id, &cpu)))
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.run(id, cpu)))
                         .unwrap_or_else(|_| Err(anyhow::anyhow!("vCPU panic")));
-                let _ = m.tx.send(result.with_context(|| format!("vCPU{id}")));
+                match result {
+                    Ok(VcpuOutcome::PoweredOff) => {}
+                    Ok(VcpuOutcome::VmExit(code)) => {
+                        let _ = m.tx.send(Ok(code));
+                    }
+                    Err(e) => {
+                        let _ = m.tx.send(Err(e).with_context(|| format!("vCPU{id}")));
+                    }
+                }
             })?;
         Ok(())
     }
@@ -686,7 +700,7 @@ impl Machine {
         Ok(())
     }
 
-    fn run(self: &Arc<Self>, id: usize, cpu: &KvmVcpu) -> Result<std::process::ExitCode> {
+    fn run(self: &Arc<Self>, id: usize, cpu: Arc<KvmVcpu>) -> Result<VcpuOutcome> {
         loop {
             match cpu.run() {
                 Err(e) if e.errno() == libc::EINTR => continue,
@@ -727,15 +741,39 @@ impl Machine {
                         }
                     }
                 }
-                Ok(VcpuExit::Hypercall) => self.hypercall(cpu)?,
+                Ok(VcpuExit::Hypercall) => {
+                    let function = cpu.get_one_reg(VcpuRegAArch64::X(0))? & 0xffff_ffff;
+                    if function == kvm::CPU_OFF {
+                        kvm::power_off_cpu(&cpu)?;
+                        let all_off = {
+                            let mut cpus = self.cpus.lock().unwrap();
+                            if let Some(slot) = cpus.get_mut(id) {
+                                *slot = Some(cpu);
+                            }
+                            cpus.iter().all(Option::is_some)
+                        };
+                        eprintln!("CPU_OFF vCPU{id}");
+                        if all_off {
+                            ensure!(
+                                self.until.is_none(),
+                                "guest powered off all CPUs before the requested milestone"
+                            );
+                            return Ok(VcpuOutcome::VmExit(std::process::ExitCode::SUCCESS));
+                        }
+                        return Ok(VcpuOutcome::PoweredOff);
+                    }
+                    self.hypercall(&cpu)?;
+                }
                 // Same reset status as crosvm. The supervisor keeps streamers alive.
-                Ok(VcpuExit::SystemEventReset) => return Ok(std::process::ExitCode::from(32)),
+                Ok(VcpuExit::SystemEventReset) => {
+                    return Ok(VcpuOutcome::VmExit(std::process::ExitCode::from(32)));
+                }
                 Ok(VcpuExit::SystemEventShutdown | VcpuExit::Shutdown(Ok(()))) => {
                     ensure!(
                         self.until.is_none(),
                         "guest shut down before the requested milestone"
                     );
-                    return Ok(std::process::ExitCode::SUCCESS);
+                    return Ok(VcpuOutcome::VmExit(std::process::ExitCode::SUCCESS));
                 }
                 Ok(exit) => bail!("unexpected exit {exit:?}"),
             }
