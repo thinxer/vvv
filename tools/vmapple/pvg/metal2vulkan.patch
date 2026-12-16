@@ -290,3 +290,47 @@ index aaaaaaa..bbbbbbb 100644
                  }),
                  false,
              )?,
+diff --git a/crates/metal2vulkan-runtime/src/in_place.rs b/crates/metal2vulkan-runtime/src/in_place.rs
+index aaaaaaa..bbbbbbb 100644
+--- a/crates/metal2vulkan-runtime/src/in_place.rs
++++ b/crates/metal2vulkan-runtime/src/in_place.rs
+@@ -251,11 +251,17 @@ pub(crate) fn in_place(
+     if policy == HostPageTexturePolicy::Shadow {
+         return Err(ShadowCause::Exact);
+     }
+-    if usage.contains(TextureUsage::RENDER_TARGET) {
+-        return Err(ShadowCause::RenderTarget);
+-    }
+-    if usage.intersects(TextureUsage::SHADER_WRITE | TextureUsage::SHADER_ATOMIC) {
+-        return Err(ShadowCause::ShaderWrite);
++    static ALLOW_WRITABLE_IN_PLACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    let allow_writable = *ALLOW_WRITABLE_IN_PLACE.get_or_init(|| {
++        std::env::var_os("VVV_PVG_UHD_CACHE").as_deref() == Some(std::ffi::OsStr::new("1"))
++    });
++    if !allow_writable {
++        if usage.contains(TextureUsage::RENDER_TARGET) {
++            return Err(ShadowCause::RenderTarget);
++        }
++        if usage.intersects(TextureUsage::SHADER_WRITE | TextureUsage::SHADER_ATOMIC) {
++            return Err(ShadowCause::ShaderWrite);
++        }
+     }
+     match verdict(class) {
+         Verdict::Passed => Ok(()),
+diff --git a/crates/metal2vulkan-runtime/src/texture.rs b/crates/metal2vulkan-runtime/src/texture.rs
+index aaaaaaa..bbbbbbb 100644
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -2245,7 +2245,11 @@ impl Device {
+         let device_copy = match class {
+             Some(class) if !past && !in_place::checking() && !texels.buffer.detached() => {
+                 let policy = self.compile_device().policy().host_page_textures;
+-                in_place::in_place(policy, usage, class, |_| Verdict::Passed).is_ok()
++                !usage.intersects(
++                    TextureUsage::RENDER_TARGET
++                        | TextureUsage::SHADER_WRITE
++                        | TextureUsage::SHADER_ATOMIC,
++                ) && in_place::in_place(policy, usage, class, |_| Verdict::Passed).is_ok()
+                     && texels.device_copy(self)
+             }
+             _ => false,
