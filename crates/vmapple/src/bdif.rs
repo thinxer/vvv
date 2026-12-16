@@ -1,19 +1,30 @@
 //! Synchronous firmware disk reads. Only locked, private session copies can be written.
 use anyhow::{Context, Result, bail, ensure};
 use hypervisor::IoOperation;
-use std::{fs::File, os::unix::fs::FileExt, path::Path};
+use std::{
+    fs::File,
+    os::unix::fs::FileExt,
+    path::Path,
+    sync::atomic::{AtomicU32, Ordering},
+};
 use vm_memory::{GuestAddress, GuestMemory};
 
 const AUX_SIZE: u64 = 32 << 20;
 const HEADER: u64 = 16 << 10;
 const VZ_MAGIC: [u8; 8] = [0xa5, 0xd5, 0xb3, 0xfe, 0x97, 0xad, 0x1d, 0x27];
+const CMD_READ: u32 = 0;
+const CMD_WRITE: u32 = 1;
+const SECTOR_NEXT: u32 = 0x0001_0001;
+const STATUS_WRITE: u32 = 0x0002_0001;
 const READ: u32 = 0x0003_0001;
+const WRITE: u32 = 0x0001_0001;
 
 pub struct Drive {
     file: File,
     pub persistent: bool,
     start: u64,
     len: u64,
+    driver_status: AtomicU32,
 }
 
 impl Drive {
@@ -29,6 +40,7 @@ impl Drive {
             persistent: false,
             start: 0,
             len,
+            driver_status: AtomicU32::new(0),
         })
     }
 
@@ -43,6 +55,7 @@ impl Drive {
             persistent: false,
             start,
             len: AUX_SIZE,
+            driver_status: AtomicU32::new(0),
         })
     }
 
@@ -77,6 +90,7 @@ impl Drive {
             persistent: true,
             start: 0,
             len,
+            driver_status: AtomicU32::new(0),
         })
     }
 
@@ -90,6 +104,7 @@ impl Drive {
             persistent: true,
             start,
             len: AUX_SIZE,
+            driver_status: AtomicU32::new(0),
         })
     }
 
@@ -133,11 +148,19 @@ impl Drive {
                     0 | 0x10 | 0x400 => 1, // active, ready
                     4 => 2,
                     8 => 0x420,
+                    0x404 => u64::from(self.driver_status.load(Ordering::Relaxed)),
                     0x420 => self.len / 512,
                     0x434 => 0,
                     _ => bail!("unimplemented BDIF read {offset:#x}"),
                 };
                 bytes.copy_from_slice(&value.to_le_bytes()[..bytes.len()]);
+                Ok(())
+            }
+            (0x404, IoOperation::Write(bytes)) if bytes.len() <= 8 => {
+                let mut raw = [0u8; 8];
+                raw[..bytes.len()].copy_from_slice(bytes);
+                self.driver_status
+                    .store(u64::from_le_bytes(raw) as u32, Ordering::Relaxed);
                 Ok(())
             }
             (4 | 0x400 | 0x434, IoOperation::Write(_)) => Ok(()),
@@ -151,32 +174,61 @@ impl Drive {
         mem.read_exact_at_addr(bytes.as_flattened_mut(), GuestAddress(request))?;
         let [sector, data, status] = bytes.map(Descriptor::parse);
         ensure!(
-            status.len == 1 && status.flags == 0 && mem.address_in_range(status.addr),
+            status.len == 1
+                && matches!(status.flags, 0 | STATUS_WRITE)
+                && mem.address_in_range(status.addr),
             "invalid BDIF status pointer"
         );
-        let result = self.read(mem, sector, data);
+        let result = self.transfer(mem, sector, data);
         mem.write_obj_at_addr(u8::from(result.is_err()), status.addr)?;
         result
     }
 
-    fn read(&self, mem: &GuestMemory, sector: Descriptor, data: Descriptor) -> Result<()> {
+    fn transfer(&self, mem: &GuestMemory, sector: Descriptor, data: Descriptor) -> Result<()> {
         ensure!(
-            sector.len == 16 && sector.flags == 0 && data.flags == READ,
-            "unsupported BDIF request"
+            sector.len == 16
+                && matches!(sector.flags, 0 | SECTOR_NEXT)
+                && mem.is_valid_range(sector.addr, 16),
+            "unsupported BDIF sector descriptor"
         );
         let mut block = [0u8; 16];
         mem.read_exact_at_addr(&mut block, sector.addr)?;
-        let offset = u64::from(u32::from_le_bytes(block[8..12].try_into().unwrap())) * 512;
+        let cmd = u32::from_le_bytes(block[0..4].try_into().unwrap());
+        let sector_num = u64::from_le_bytes(block[8..16].try_into().unwrap());
+        let offset = sector_num.checked_mul(512).context("BDIF sector overflow")?;
         let len = u64::from(data.len);
         ensure!(
             len <= 128 << 20 && mem.is_valid_range(data.addr, len),
             "invalid BDIF destination"
         );
-        ensure!(offset + len <= self.len, "BDIF read beyond disk");
-        let mut buf = vec![0u8; data.len as usize];
-        self.read_at(&mut buf, offset)?;
-        mem.write_all_at_addr(&buf, data.addr)?;
-        Ok(())
+        match (cmd, data.flags) {
+            (CMD_READ, READ) => {
+                ensure!(
+                    offset <= self.len && len <= self.len - offset,
+                    "BDIF read beyond disk"
+                );
+                let mut buf = vec![0u8; data.len as usize];
+                self.read_at(&mut buf, offset)?;
+                mem.write_all_at_addr(&buf, data.addr)?;
+                Ok(())
+            }
+            (CMD_READ | CMD_WRITE, WRITE) => {
+                ensure!(self.persistent, "BDIF write on read-only drive");
+                ensure!(
+                    offset <= self.len && len <= self.len - offset,
+                    "BDIF write beyond disk"
+                );
+                let mut buf = vec![0u8; data.len as usize];
+                mem.read_exact_at_addr(&mut buf, data.addr)?;
+                self.write_at(&buf, offset)?;
+                self.flush()?;
+                Ok(())
+            }
+            _ => bail!(
+                "unsupported BDIF request (cmd {cmd:#x}, flags {:#x})",
+                data.flags
+            ),
+        }
     }
 }
 
@@ -279,6 +331,71 @@ mod tests {
             assert!(submit(sector, dest, len, flags).is_err());
             assert_eq!(mem.read_obj_from_addr::<u8>(GuestAddress(80))?, 1);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn xnu_paniclog_descriptors_and_reg_404_work_on_persistent_aux() -> Result<()> {
+        let file = tempfile::NamedTempFile::new_in(env!("CARGO_MANIFEST_DIR"))?;
+        file.as_file().set_len(HEADER + AUX_SIZE + 512)?;
+        file.as_file().write_all_at(&VZ_MAGIC, 0)?;
+        let drive = Drive::aux_private(file.path())?;
+        let mem = GuestMemory::new(&[(GuestAddress(0), 0x10000)])?;
+
+        drive.access(&mem, 0x400, IoOperation::Write(&1u32.to_le_bytes()))?;
+        let mut reg = [0u8; 4];
+        drive.access(&mem, 0x400, IoOperation::Read(&mut reg))?;
+        assert_eq!(u32::from_le_bytes(reg), 1);
+
+        drive.access(&mem, 0x404, IoOperation::Write(&3u32.to_le_bytes()))?;
+        drive.access(&mem, 0x404, IoOperation::Read(&mut reg))?;
+        assert_eq!(u32::from_le_bytes(reg), 3);
+
+        drive.access(&mem, 0x10, IoOperation::Read(&mut reg))?;
+        assert_eq!(u32::from_le_bytes(reg), 1);
+
+        let submit = |cmd: u32, sector_num: u64, buf_addr: u64, data_flags: u32| -> Result<()> {
+            for (slot, (addr, size, kind)) in [
+                (64u64, 16u32, SECTOR_NEXT),
+                (buf_addr, 512u32, data_flags),
+                (80u64, 1u32, STATUS_WRITE),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let at = slot as u64 * 16;
+                mem.write_obj_at_addr(addr, GuestAddress(at))?;
+                mem.write_obj_at_addr(size, GuestAddress(at + 8))?;
+                mem.write_obj_at_addr(kind, GuestAddress(at + 12))?;
+            }
+            mem.write_obj_at_addr(cmd, GuestAddress(64))?;
+            mem.write_obj_at_addr(0u32, GuestAddress(68))?;
+            mem.write_obj_at_addr(sector_num, GuestAddress(72))?;
+            mem.write_obj_at_addr(1u8, GuestAddress(80))?;
+            drive.access(&mem, 0x408, IoOperation::Write(&0u64.to_le_bytes()))
+        };
+
+        mem.write_all_at_addr(&[0x5a; 512], GuestAddress(512))?;
+        submit(CMD_WRITE, 64, 512, WRITE)?;
+        assert_eq!(mem.read_obj_from_addr::<u8>(GuestAddress(80))?, 0);
+
+        mem.write_all_at_addr(&[0; 512], GuestAddress(1024))?;
+        submit(CMD_READ, 64, 1024, READ)?;
+        assert_eq!(mem.read_obj_from_addr::<u8>(GuestAddress(80))?, 0);
+        let mut read_back = [0u8; 512];
+        mem.read_exact_at_addr(&mut read_back, GuestAddress(1024))?;
+        assert_eq!(read_back, [0x5a; 512]);
+
+        let mut header = [0u8; 8];
+        file.as_file().read_exact_at(&mut header, 0)?;
+        assert_eq!(header, VZ_MAGIC);
+        let mut trailer = [0xffu8; 512];
+        file.as_file()
+            .read_exact_at(&mut trailer, HEADER + AUX_SIZE)?;
+        assert_eq!(trailer, [0; 512]);
+
+        assert!(submit(CMD_WRITE, AUX_SIZE / 512, 512, WRITE).is_err());
+        assert_eq!(mem.read_obj_from_addr::<u8>(GuestAddress(80))?, 1);
         Ok(())
     }
 }
