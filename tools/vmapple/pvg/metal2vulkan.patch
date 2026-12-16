@@ -222,3 +222,20 @@ index 154eeb1..d97be63 100644
 +        copy.unname(key);
 +    }
 +}
+diff --git a/crates/metal2vulkan-runtime/src/shadow.rs b/crates/metal2vulkan-runtime/src/shadow.rs
+index aaaaaaa..bbbbbbb 100644
+--- a/crates/metal2vulkan-runtime/src/shadow.rs
++++ b/crates/metal2vulkan-runtime/src/shadow.rs
+@@ -927,6 +927,12 @@ impl ShadowCopies {
+     /// image's shadow, a turned one and two planes take no merge ([`unmerged`](Self::unmerged)),
+     /// and writes Metal drops go back no way.
+     pub(super) fn merges_back(&self) -> bool {
++        static SKIP_MERGE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++        if *SKIP_MERGE.get_or_init(|| {
++            std::env::var_os("VVV_PVG_UHD_CACHE").as_deref() == Some(std::ffi::OsStr::new("1"))
++        }) {
++            return false;
++        }
+         let bytes = matches!(&self.source, ShadowSource::Bytes { .. });
+         let other_writer = !self.only_commands_write();
+         bytes && other_writer && !self.drops_writes && self.unmerged().is_none()
