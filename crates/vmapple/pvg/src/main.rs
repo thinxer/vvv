@@ -981,8 +981,8 @@ mod worker_impl {
                 }
             }
             // Keep macOS on the session's max refresh grid (e.g. 120 Hz) so 4K compositing
-            // avoids the 60 -> 30 Hz single-frame commit-deadline cliff, while announcing the
-            // viewer's requested `remote_hz` to vvv-bridge so streamers still pace at target_fps.
+            // and WebGL avoid the 60 -> 30 Hz half-rate cliff (half-rate of 120 Hz is 60 Hz),
+            // while announcing `remote_hz` to vvv-bridge so streamers still pace at target_fps.
             requested.2 = local_hz.max(remote_hz);
             if requested != offered {
                 offered = requested;

@@ -523,6 +523,8 @@ async fn spawn_guest_process(ctx: &GuestSpawnCtx<'_>, has_net: bool) -> Result<C
         .arg("--memory-gib")
         .arg((ctx.spec.mem_mib / 1024).to_string())
         .args(["--pvg-socket", "pvg.sock", "--pvg", ".", "--input-dir", "."])
+        .arg("--refresh")
+        .arg(ctx.spec.max_fps.to_string())
         .args(["--serial-input", "uart.sock"])
         .args(["--vhost-user-console", "console-vu.sock"])
         .stdin(Stdio::null())
