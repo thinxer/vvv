@@ -282,41 +282,79 @@ impl IndirectVring {
         Ok(written + 1)
     }
 
-    fn process(&mut self, mem: &GuestMemory, disk: &Drive, overlay: &mut Overlay) -> Result<bool> {
+    fn process_batch(
+        &mut self,
+        mem: &GuestMemory,
+        disk: &Drive,
+        overlay: &mut Overlay,
+    ) -> (bool, Result<()>) {
         if self.size == 0 {
-            return Ok(false);
+            return (false, Ok(()));
         }
         let mut raw = [0u8; 2];
-        mem.read_exact_at_addr(&mut raw, Gpa(self.avail + 2))?;
+        if let Err(e) = mem.read_exact_at_addr(&mut raw, Gpa(self.avail + 2)) {
+            return (false, Err(e.into()));
+        }
         let avail_idx = u16::from_le_bytes(raw);
         if avail_idx == self.next {
-            return Ok(false);
+            return (false, Ok(()));
         }
         fence(Ordering::Acquire);
-        ensure!(
-            avail_idx.wrapping_sub(self.next) <= self.size,
-            "virtqueue overflow"
-        );
-        mem.read_exact_at_addr(&mut raw, Gpa(self.used + 2))?;
-        let mut used_idx = u16::from_le_bytes(raw);
-        while self.next != avail_idx {
-            let slot = self.avail + 4 + 2 * u64::from(self.next % self.size);
-            mem.read_exact_at_addr(&mut raw, Gpa(slot))?;
-            let head = u16::from_le_bytes(raw);
-            let used_len = self.complete(mem, disk, overlay, head)?;
-            let mut elem = [0u8; 8];
-            elem[..4].copy_from_slice(&u32::from(head).to_le_bytes());
-            elem[4..].copy_from_slice(&used_len.to_le_bytes());
-            let dst = self.used + 4 + 8 * u64::from(used_idx % self.size);
-            mem.write_all_at_addr(&elem, Gpa(dst))?;
-            used_idx = used_idx.wrapping_add(1);
-            self.next = self.next.wrapping_add(1);
+        if avail_idx.wrapping_sub(self.next) > self.size {
+            return (false, Err(anyhow::anyhow!("virtqueue overflow")));
         }
-        fence(Ordering::Release);
-        mem.write_all_at_addr(&used_idx.to_le_bytes(), Gpa(self.used + 2))?;
-        fence(Ordering::SeqCst);
-        mem.read_exact_at_addr(&mut raw, Gpa(self.avail))?;
-        Ok(u16::from_le_bytes(raw) & 1 == 0)
+        if let Err(e) = mem.read_exact_at_addr(&mut raw, Gpa(self.used + 2)) {
+            return (false, Err(e.into()));
+        }
+        let initial_used_idx = u16::from_le_bytes(raw);
+        let mut used_idx = initial_used_idx;
+        let mut batch_err: Option<anyhow::Error> = None;
+        while self.next != avail_idx {
+            let slot_res = (|| -> Result<()> {
+                let slot = self.avail + 4 + 2 * u64::from(self.next % self.size);
+                mem.read_exact_at_addr(&mut raw, Gpa(slot))?;
+                let head = u16::from_le_bytes(raw);
+                let used_len = self.complete(mem, disk, overlay, head)?;
+                let mut elem = [0u8; 8];
+                elem[..4].copy_from_slice(&u32::from(head).to_le_bytes());
+                elem[4..].copy_from_slice(&used_len.to_le_bytes());
+                let dst = self.used + 4 + 8 * u64::from(used_idx % self.size);
+                mem.write_all_at_addr(&elem, Gpa(dst))?;
+                Ok(())
+            })();
+            match slot_res {
+                Ok(()) => {
+                    used_idx = used_idx.wrapping_add(1);
+                    self.next = self.next.wrapping_add(1);
+                }
+                Err(e) => {
+                    batch_err = Some(e);
+                    break;
+                }
+            }
+        }
+        let mut notify = false;
+        if used_idx != initial_used_idx {
+            fence(Ordering::Release);
+            if let Err(e) = mem.write_all_at_addr(&used_idx.to_le_bytes(), Gpa(self.used + 2)) {
+                batch_err.get_or_insert_with(|| e.into());
+            } else {
+                fence(Ordering::SeqCst);
+                match mem.read_exact_at_addr(&mut raw, Gpa(self.avail)) {
+                    Ok(()) => notify = u16::from_le_bytes(raw) & 1 == 0,
+                    Err(e) => {
+                        batch_err.get_or_insert_with(|| e.into());
+                    }
+                }
+            }
+        }
+        (notify, batch_err.map_or(Ok(()), Err))
+    }
+
+    #[cfg(test)]
+    fn process(&mut self, mem: &GuestMemory, disk: &Drive, overlay: &mut Overlay) -> Result<bool> {
+        let (notify, res) = self.process_batch(mem, disk, overlay);
+        res.map(|()| notify)
     }
 }
 
@@ -426,16 +464,29 @@ impl VirtioDevice for AppleVirtioBlk {
                 return queue;
             };
             let mut vring = IndirectVring::from_queue(&queue);
+            let (notify, res) = {
+                let mut guard = overlay.lock().unwrap();
+                vring.process_batch(&mem, &drive, &mut guard)
+            };
+            if let Err(e) = res {
+                eprintln!("apple-blk ring error: {e:#}");
+            }
+            if notify {
+                interrupt.signal_used_queue(queue.vector());
+            }
             'wait: while let Ok(events) = wait_ctx.wait() {
                 let mut should_notify = false;
                 for event in events {
                     match event.token {
                         WorkerToken::Queue => {
                             let _ = queue.event().wait();
-                            let mut guard = overlay.lock().unwrap();
-                            match vring.process(&mem, &drive, &mut guard) {
-                                Ok(notify) => should_notify |= notify,
-                                Err(e) => eprintln!("apple-blk ring error: {e:#}"),
+                            let (notify, res) = {
+                                let mut guard = overlay.lock().unwrap();
+                                vring.process_batch(&mem, &drive, &mut guard)
+                            };
+                            should_notify |= notify;
+                            if let Err(e) = res {
+                                eprintln!("apple-blk ring error: {e:#}");
                             }
                         }
                         WorkerToken::Kill => break 'wait,
@@ -721,6 +772,64 @@ mod tests {
         let mut out = [0u8; 512];
         mem.read_exact_at_addr(&mut out, Gpa(data_addr))?;
         assert_eq!(out, [0xa5u8; 512]);
+        Ok(())
+    }
+
+    #[test]
+    fn indirect_vring_publishes_completed_requests_before_malformed_descriptor() -> Result<()> {
+        let file = tempfile::NamedTempFile::new_in(env!("CARGO_MANIFEST_DIR"))?;
+        file.as_file().set_len(32 << 20)?;
+        let drive = Drive::aux(file.path())?;
+        let mut overlay = Overlay::default();
+        let base = crate::kvm::RAM;
+        let mem = GuestMemory::new(&[(Gpa(base), 0x20000)])?;
+
+        let mut vring = IndirectVring {
+            size: 8,
+            desc: base,
+            avail: base + 0x1000,
+            used: base + 0x2000,
+            next: 0,
+        };
+        let indirect_table = base + 0x3000;
+        let hdr_addr = base + 0x4000;
+        let data_addr = base + 0x5000;
+        let status_addr = base + 0x6000;
+
+        let write_desc = |table: u64, idx: u64, addr: u64, len: u32, flags: u16, next: u16| {
+            let mut d = [0u8; 16];
+            d[..8].copy_from_slice(&addr.to_le_bytes());
+            d[8..12].copy_from_slice(&len.to_le_bytes());
+            d[12..14].copy_from_slice(&flags.to_le_bytes());
+            d[14..16].copy_from_slice(&next.to_le_bytes());
+            mem.write_all_at_addr(&d, Gpa(table + idx * 16)).unwrap();
+        };
+
+        let mut hdr = [0u8; 16];
+        hdr[..4].copy_from_slice(&1u32.to_le_bytes());
+        hdr[8..16].copy_from_slice(&4u64.to_le_bytes());
+        mem.write_all_at_addr(&hdr, Gpa(hdr_addr))?;
+        mem.write_all_at_addr(&[0x5au8; 512], Gpa(data_addr))?;
+        mem.write_all_at_addr(&[0xffu8], Gpa(status_addr))?;
+        write_desc(vring.desc, 0, indirect_table, 48, 4, 0);
+        write_desc(indirect_table, 0, hdr_addr, 16, 1, 1);
+        write_desc(indirect_table, 1, data_addr, 512, 1, 2);
+        write_desc(indirect_table, 2, status_addr, 1, 2, 0);
+
+        mem.write_all_at_addr(&0u16.to_le_bytes(), Gpa(vring.avail + 4))?;
+        mem.write_all_at_addr(&99u16.to_le_bytes(), Gpa(vring.avail + 6))?;
+        mem.write_all_at_addr(&2u16.to_le_bytes(), Gpa(vring.avail + 2))?;
+
+        let (notify, res) = vring.process_batch(&mem, &drive, &mut overlay);
+        assert!(notify);
+        assert!(res.is_err());
+        assert_eq!(vring.next, 1);
+        let mut used_idx_raw = [0u8; 2];
+        mem.read_exact_at_addr(&mut used_idx_raw, Gpa(vring.used + 2))?;
+        assert_eq!(u16::from_le_bytes(used_idx_raw), 1);
+        let mut st = [0xffu8; 1];
+        mem.read_exact_at_addr(&mut st, Gpa(status_addr))?;
+        assert_eq!(st[0], VIRTIO_BLK_S_OK);
         Ok(())
     }
 }
