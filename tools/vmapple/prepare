@@ -19,6 +19,11 @@ def main():
         action="store_true",
         help="Enable 1 GHz Swift and CoreAudio timing compatibility",
     )
+    parser.add_argument(
+        "--refresh-bundle",
+        action="store_true",
+        help="Rebuild ambrosia.bin and config.cpio in an existing prepared guest directory",
+    )
     args = parser.parse_args()
     os.umask(0o077)
     dest = prepare_guest(
@@ -27,6 +32,7 @@ def main():
         args.disk.resolve(),
         args.aux.resolve(),
         gb10_clock=args.gb10_clock,
+        refresh_bundle=args.refresh_bundle,
     )
     print(dest)
 
