@@ -331,7 +331,7 @@ impl BusDevice for AesBus {
         PlatformDeviceId::DirectMmio.into()
     }
     fn read(&mut self, info: BusAccessInfo, data: &mut [u8]) {
-        if info.offset == 0x1_0000 {
+        if info.offset >= 0x1_0000 {
             data.fill(0);
             return;
         }
@@ -343,7 +343,7 @@ impl BusDevice for AesBus {
         }
     }
     fn write(&mut self, info: BusAccessInfo, data: &[u8]) {
-        if info.offset == 0x1_0000 {
+        if info.offset >= 0x1_0000 {
             return;
         }
         if let Err(e) = self
@@ -381,6 +381,32 @@ impl BusDevice for Pl061Gpio {
             && !data.is_empty()
         {
             self.0[((info.offset - 0x400) / 4) as usize] = data[0];
+        }
+    }
+}
+
+const PVPANIC_BASE: u64 = 0x2007_0000;
+const PVPANIC_SIZE: u64 = 0x1000;
+const PVPANIC_PANICKED: u8 = 1 << 0;
+
+struct PvPanic;
+impl Suspendable for PvPanic {}
+impl BusDevice for PvPanic {
+    fn debug_label(&self) -> String {
+        "pvpanic".into()
+    }
+    fn device_id(&self) -> DeviceId {
+        PlatformDeviceId::DirectMmio.into()
+    }
+    fn read(&mut self, info: BusAccessInfo, data: &mut [u8]) {
+        data.fill(0);
+        if info.offset == 0 && !data.is_empty() {
+            data[0] = PVPANIC_PANICKED;
+        }
+    }
+    fn write(&mut self, info: BusAccessInfo, data: &[u8]) {
+        if info.offset == 0 && !data.is_empty() && data[0] != 0 {
+            eprintln!("pvpanic: guest reported panic (events={:#x})", data[0]);
         }
     }
 }
@@ -488,6 +514,11 @@ fn main() -> Result<std::process::ExitCode> {
         0x1000,
     )?;
     mmio_bus.insert(
+        Arc::new(CrosvmMutex::new(PvPanic)),
+        PVPANIC_BASE,
+        PVPANIC_SIZE,
+    )?;
+    mmio_bus.insert(
         Arc::new(CrosvmMutex::new(BdifBus {
             drive: disk.clone(),
             mem: vm.get_memory().clone(),
@@ -509,7 +540,7 @@ fn main() -> Result<std::process::ExitCode> {
             vm: vm.clone(),
         })),
         0x3022_0000,
-        0x1_0004,
+        0x2_0000,
     )?;
     mmio_bus.insert(
         Arc::new(CrosvmMutex::new(RtcBus(rtc::Rtc::default()))),
@@ -559,6 +590,7 @@ fn main() -> Result<std::process::ExitCode> {
         cpus: StdMutex::new(cpus),
         until: args.until,
         tx,
+        unmapped_mmio_logs: std::sync::atomic::AtomicUsize::new(0),
     });
 
     if let Some(socket) = args.serial_input {
@@ -599,11 +631,14 @@ fn main() -> Result<std::process::ExitCode> {
     Ok(exit)
 }
 
+const MAX_UNMAPPED_MMIO_LOGS: usize = 32;
+
 struct Machine {
     mmio_bus: Arc<Bus>,
     cpus: StdMutex<Vec<Option<Arc<KvmVcpu>>>>,
     until: Option<uart::Milestone>,
     tx: mpsc::Sender<Result<std::process::ExitCode>>,
+    unmapped_mmio_logs: std::sync::atomic::AtomicUsize,
 }
 
 impl Machine {
@@ -657,32 +692,40 @@ impl Machine {
                 Err(e) if e.errno() == libc::EINTR => continue,
                 Err(e) => return Err(e).context("KVM_RUN"),
                 Ok(VcpuExit::Mmio) => {
-                    let mut result = Ok(());
+                    let mut unmapped = None;
                     cpu.handle_mmio(&mut |IoParams { address, operation }| {
                         match operation {
                             IoOperation::Read(data) => {
                                 if !self.mmio_bus.read(address, data) {
-                                    result = Err(anyhow::anyhow!(
-                                        "unimplemented MMIO read {address:#x}"
-                                    ));
+                                    data.fill(0);
+                                    unmapped = Some((false, address, data.len()));
                                 }
                             }
                             IoOperation::Write(data) => {
                                 if !self.mmio_bus.write(address, data) {
-                                    result = Err(anyhow::anyhow!(
-                                        "unimplemented MMIO write {address:#x}"
-                                    ));
+                                    unmapped = Some((true, address, data.len()));
                                 }
                             }
                         }
                         Ok(())
                     })?;
-                    result.with_context(|| {
-                        format!(
-                            "vCPU{id} PC {:#x}",
-                            cpu.get_one_reg(VcpuRegAArch64::Pc).unwrap_or_default()
-                        )
-                    })?;
+                    if let Some((is_write, address, len)) = unmapped {
+                        let prev = self
+                            .unmapped_mmio_logs
+                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        if prev < MAX_UNMAPPED_MMIO_LOGS {
+                            let pc = cpu.get_one_reg(VcpuRegAArch64::Pc).unwrap_or_default();
+                            let op = if is_write { "write" } else { "read" };
+                            let suffix = if prev + 1 == MAX_UNMAPPED_MMIO_LOGS {
+                                " (further unmapped MMIO logs suppressed)"
+                            } else {
+                                ""
+                            };
+                            eprintln!(
+                                "vCPU{id} PC {pc:#x}: unmapped MMIO {op} {address:#x} ({len}B){suffix}"
+                            );
+                        }
+                    }
                 }
                 Ok(VcpuExit::Hypercall) => self.hypercall(cpu)?,
                 // Same reset status as crosvm. The supervisor keeps streamers alive.
@@ -732,6 +775,31 @@ mod tests {
             r#"{"ecid": 9876543210, "swift_clock": true}"#,
         )?;
         assert_eq!(parse_guest_manifest(dir.path())?, (9876543210, true));
+        Ok(())
+    }
+
+    #[test]
+    fn pvpanic_exposes_supported_event_bit_on_mmio_bus() -> Result<()> {
+        let bus = Bus::new(BusType::Mmio);
+        bus.insert(
+            Arc::new(CrosvmMutex::new(PvPanic)),
+            PVPANIC_BASE,
+            PVPANIC_SIZE,
+        )?;
+        let mut byte = [0u8; 1];
+        assert!(bus.read(PVPANIC_BASE, &mut byte));
+        assert_eq!(byte, [PVPANIC_PANICKED]);
+
+        let mut word = [0xffu8; 4];
+        assert!(bus.read(PVPANIC_BASE, &mut word));
+        assert_eq!(word, [PVPANIC_PANICKED, 0, 0, 0]);
+
+        let mut off1 = [0xffu8; 1];
+        assert!(bus.read(PVPANIC_BASE + 1, &mut off1));
+        assert_eq!(off1, [0]);
+
+        assert!(bus.write(PVPANIC_BASE, &[PVPANIC_PANICKED]));
+        assert!(!bus.read(0x2008_0000, &mut byte));
         Ok(())
     }
 }
