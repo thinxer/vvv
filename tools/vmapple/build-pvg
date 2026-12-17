@@ -28,8 +28,12 @@ tmp_vmm=$(mktemp .cache/vmapple/vmm-bin.XXXXXXXX)
 install -m755 .cache/vmapple/target/release/crosvm-vmapple "$tmp_vmm"
 mv -f "$tmp_vmm" .cache/vmapple/crosvm-vmapple
 
+# Cargo only sees the --extern path. Rebuilding patched Reims can reuse that
+# path, so include the library fingerprint in the worker's rustc arguments.
+reims_hash=$(sha256sum < "${rlibs[0]}")
 CARGO_PROFILE_RELEASE_LTO=thin tools/vmapple/build rustc --locked --release -p vvv-pvg --bin vvv-pvg -- \
-    -C target-feature=+rcpc,+lse --cfg vvv_pvg --extern "reims_vgpu=${rlibs[0]}" "${args[@]}"
+    -C target-feature=+rcpc,+lse -C "metadata=${reims_hash%% *}" --cfg vvv_pvg \
+    --extern "reims_vgpu=${rlibs[0]}" "${args[@]}"
 tmp_pvg=$(mktemp .cache/vmapple/pvg-bin.XXXXXXXX)
 install -m755 .cache/vmapple/target/release/vvv-pvg "$tmp_pvg"
 mv -f "$tmp_pvg" .cache/vmapple/vvv-pvg
