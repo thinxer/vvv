@@ -21,3 +21,17 @@ the pinned revisions is exported. If a revision or patch changes, move
 the corresponding exported directory under `.cache/pvg/` aside before
 rebuilding. See the [guest guide](../../../crates/vmapple/README.md) for
 prerequisites, launch instructions and limitations.
+
+## Reusing GPU imports on Linux
+
+For a writable IOSurface that maps multiple runs of guest pages, Reims counts
+successful pointer-backed buffer creations at offset zero. On the 16th use it
+tries once to keep the GPU import alive between guest buffers. This avoids
+retaining imports for most short-lived surfaces created during resizes.
+
+A private buffer outside the guest GPU address space holds the mapping.
+It releases its reference when the surface dies, so a guest buffer can
+outlive the surface and finish using the pages safely. There is no global
+budget or eviction pass. Memory held by the driver can grow with the number
+and size of live surfaces that cross the threshold. If retention fails,
+guest buffers continue to import and release the pages as usual.

@@ -731,3 +731,230 @@ index aaaaaaa..bbbbbbb 100644
          if header.continued_by_next == 0 {
              self.send(RenderCmd::EndEncoding)?;
              self.pipeline = None;
+diff --git a/crates/reims-vgpu-vulkan/src/gpu/device.rs b/crates/reims-vgpu-vulkan/src/gpu/device.rs
+index 532ebf8..35117ad 100644
+--- a/crates/reims-vgpu-vulkan/src/gpu/device.rs
++++ b/crates/reims-vgpu-vulkan/src/gpu/device.rs
+@@ -844,10 +844,41 @@
+             Some(other) => descriptor.with_range_of(other),
+             None => descriptor,
+         };
+-        create_buffer(sel, nil, None, || {
++        let result = create_buffer(sel, nil, None, || {
+             self.raw
+                 .new_buffer_with_descriptor(with_token(descriptor, token))
+-        })
++        })?;
++        #[cfg(target_os = "linux")]
++        if offset == 0
++            && !read_only
++            && let Some(buffer) = &result
++            && buffer.host_backing() == Some(rt::HostBacking::ImportedByPointer)
++        {
++            // The runtime shares an import between live buffers of this device over
++            // the same range. Keeping the guest buffer would retain the surface in
++            // its deallocator and form a cycle. Keep a private buffer instead.
++            surface.retain_frequent_import(|| {
++                let view = crate::os::import_view(base, length, false);
++                if !view.vouched() {
++                    return None;
++                }
++                let hold = crate::os::surface_memory_hold(surface);
++                let contents = rt::BufferContents::NoCopy {
++                    // SAFETY: this is the same writable view as above. The hold
++                    // keeps its pages mapped until the runtime frees the import.
++                    memory: unsafe { crate::os::host_memory(base, true) },
++                    deallocator: None,
++                    keep_alive: Some(backing::keep_alive((hold, view))),
++                };
++                let desc =
++                    rt::BufferDescriptor::new(length, rt::ResourceOptions::default(), contents)
++                        .with_placement(rt::AddressPlacement::Outside);
++                let private = self.raw.new_buffer_with_descriptor(desc).ok()?;
++                (private.host_backing() == Some(rt::HostBacking::ImportedByPointer))
++                    .then_some(private)
++            });
++        }
++        Ok(result)
+     }
+
+     /// A live buffer of this device over the surface `key` at its range's address
+diff --git a/crates/reims-vgpu-vulkan/src/os/linux/surface.rs b/crates/reims-vgpu-vulkan/src/os/linux/surface.rs
+index 3ffff61..aa75c57 100644
+--- a/crates/reims-vgpu-vulkan/src/os/linux/surface.rs
++++ b/crates/reims-vgpu-vulkan/src/os/linux/surface.rs
+@@ -75,6 +75,7 @@
+ use std::ptr::NonNull;
+ use std::sync::Arc;
+
++use metal2vulkan_runtime as rt;
+ use reims_vgpu_core::host::{HostPtr, PhysicalMemoryRange};
+ use reims_vgpu_core::num::{ToU64, ToUsize};
+ use reims_vgpu_core::platform::os::surface::{
+@@ -134,6 +135,8 @@
+     base: u64,
+     /// The memory it mapped, freed with the last holder of it.
+     memory: Arc<Memory>,
++    /// Shared by every lookup of this surface. The buffer keeps the memory, not the surface.
++    import: Mutex<SurfaceImport>,
+     /// What it was made over ([`crate::os::surface_memory`] and the helpers beside it).
+     made: Mutex<MadeOver>,
+     /// What the host attached to it ([`attachment`]).
+@@ -141,6 +144,14 @@
+     /// For a surface whose GPU writes never reach its memory, its count among the objects whose
+     /// GPU writes may reach read-only memory ([`crate::gpu::writes::any_kept`]).
+     _kept: Option<crate::gpu::writes::Keeping>,
++}
++
++/// A resize can create several buffers over a short-lived view. Wait for repeated
++/// use before keeping its GPU registration between guest buffer lifetimes.
++#[derive(Debug, Default)]
++struct SurfaceImport {
++    uses: u8,
++    buffer: Option<rt::Buffer>,
+ }
+
+ /// The memory a surface mapped: its own, or its view of the guest's pages; none for one over a
+@@ -247,6 +258,30 @@
+ }
+
+ impl LinuxSurface {
++    /// The caller has just imported this surface's writable, zero-offset view.
++    /// Only the sixteenth use attempts retention, even if several tasks race.
++    /// A failed optimization leaves the normal buffer and its release path intact.
++    pub(crate) fn retain_frequent_import(&self, make: impl FnOnce() -> Option<rt::Buffer>) {
++        const THRESHOLD: u8 = 16;
++        let data = self.data();
++        if data.memory.view.is_none() {
++            return;
++        }
++        {
++            let mut import = data.import.lock();
++            if import.uses == THRESHOLD {
++                return;
++            }
++            import.uses += 1;
++            if import.uses != THRESHOLD {
++                return;
++            }
++        }
++        // No surface lock across the driver call. The surface is live through self.
++        let buffer = make();
++        data.import.lock().buffer = buffer;
++    }
++
+     /// A new surface: one reference to a new object over `data`.
+     fn new(data: Data) -> LinuxSurface {
+         LinuxSurface(ManuallyDrop::new(Arc::new(Object(Arc::new(data)))))
+@@ -659,6 +694,7 @@
+                 view: view_made,
+             }),
+             made: Mutex::new(made),
++            import: Mutex::default(),
+             attached: Attached::default(),
+             _kept: kept,
+         }))
+@@ -706,6 +742,7 @@
+                 view: None,
+             }),
+             made: Mutex::new(MadeOver::default()),
++            import: Mutex::default(),
+             attached: Attached::default(),
+             _kept: None,
+         }))
+@@ -785,6 +822,95 @@
+     fn read(at: u64) -> u8 {
+         // SAFETY: the tests' mapped memory.
+         unsafe { std::ptr::with_exposed_provenance::<u8>(at.to_usize()).read_volatile() }
++    }
++
++    #[test]
++    fn frequent_import_is_attempted_once_per_view() {
++        use std::sync::atomic::{AtomicUsize, Ordering};
++
++        let surfaces = LinuxSurfaces::new();
++        let (at, pages) = guest_pages(2);
++        let spec = SurfaceSpec {
++            alloc_size: 2 * page_size(),
++            client_address_ranges: Some(pages),
++            ..host_only()
++        };
++        let own = surfaces.create(&host_only()).unwrap();
++        for _ in 0..32 {
++            own.retain_frequent_import(|| panic!("no view"));
++        }
++        for _ in 0..2 {
++            let surface = surfaces.create(&spec).unwrap();
++            for _ in 0..15 {
++                surface.retain_frequent_import(|| panic!("too early"));
++            }
++            let attempts = AtomicUsize::new(0);
++            std::thread::scope(|scope| {
++                for _ in 0..4 {
++                    let lookup = surface.lookup_by_port().unwrap();
++                    let attempts = &attempts;
++                    scope.spawn(move || {
++                        for _ in 0..100 {
++                            lookup.retain_frequent_import(|| {
++                                attempts.fetch_add(1, Ordering::Relaxed);
++                                None
++                            });
++                        }
++                    });
++                }
++            });
++            assert_eq!(attempts.into_inner(), 1);
++            assert_eq!(surface.data().import.lock().uses, 16);
++        }
++        free(at, spec.alloc_size);
++    }
++
++    #[test]
++    fn frequent_import_shares_the_pages_without_retaining_the_surface() {
++        use crate::answer::Nil;
++        use std::time::{Duration, Instant};
++
++        let device = crate::gpu::device::tests::dev();
++        let (at, pages) = guest_pages(16);
++        let spec = SurfaceSpec {
++            alloc_size: 16 * page_size(),
++            client_address_ranges: Some(pages.into_iter().rev().collect()),
++            ..host_only()
++        };
++        let surface = Arc::new(LinuxSurfaces::new().create(&spec).unwrap());
++        let data = Arc::downgrade(&surface.0.0);
++        let memory = Arc::downgrade(&surface.data().memory);
++        let mut hits = 0;
++        let mut imports = None;
++        for _ in 0..24 {
++            let buffer = device
++                .buffer_over_surface_at(
++                    "newBufferWithIOSurface:",
++                    &surface,
++                    (rt::AddressPlacement::Any, None),
++                    None,
++                    Nil::BufferLength,
++                )
++                .unwrap()
++                .unwrap();
++            if buffer.host_backing() == Some(rt::HostBacking::ImportedByPointer) {
++                hits += 1;
++            }
++            drop(buffer);
++            assert_eq!(surface.data().import.lock().buffer.is_some(), hits >= 16);
++            if hits >= 16 {
++                let count = device.raw.work_counts().host_pointer_imports_made;
++                assert_eq!(*imports.get_or_insert(count), count);
++            }
++        }
++        drop(surface);
++        assert!(data.upgrade().is_none());
++        let start = Instant::now();
++        while memory.upgrade().is_some() {
++            assert!(start.elapsed() < Duration::from_secs(10));
++            std::thread::sleep(Duration::from_millis(1));
++        }
++        free(at, spec.alloc_size);
+     }
+
+     /// A surface of its own memory is one reference, answers the spec, and its memory is

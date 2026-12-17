@@ -12,5 +12,6 @@ export RUSTFLAGS="-C target-feature=+rcpc,+lse" CARGO_PROFILE_DEV_DEBUG=0
 cargo test --manifest-path reims/Cargo.toml --locked -p reims-vgpu-core \
     --lib -- iosurface:: display::guest_display:: --test-threads=1
 cargo test --manifest-path reims/Cargo.toml --locked -p reims-vgpu-vulkan \
-    --lib os::linux::threads:: -- --test-threads=1
+    --lib -- os::linux::threads:: os::linux::surface::tests::frequent_import_is_attempted_once_per_view \
+    --test-threads=1
 cargo build --release --manifest-path reims/Cargo.toml --locked -p reims-vgpu
