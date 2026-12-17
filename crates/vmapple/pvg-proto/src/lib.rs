@@ -1,9 +1,11 @@
 //! Wire protocol between `crosvm-vmapple` and the standalone `vvv-pvg` daemon over `pvg.sock`.
 //!
-//! Startup performs one `SCM_RIGHTS` handshake carrying the guest RAM `memfd` and two KVM SPI
-//! notification `eventfd`s (`0x10` IOSurface, `0x11` PVG), followed by a `b"OK\0\0"` readiness
-//! reply once Reims initializes. Runtime MMIO traps then exchange fixed-size 24-byte requests
-//! and 8-byte replies in strict vCPU program order.
+//! Startup passes guest RAM, the shared MMIO page and two KVM interrupt eventfds
+//! (`0x10` IOSurface, `0x11` PVG) via `SCM_RIGHTS`. Once Reims initializes, graphics-only
+//! workers reply `b"OK\0\0"`. The VMM requires `b"VT01"` before passing video
+//! queue endpoints over this socket. Runtime MMIO uses the shared page.
+pub mod video;
+
 use std::{
     io::{self, Read, Write},
     mem::{MaybeUninit, size_of},
@@ -22,11 +24,13 @@ pub const SPI_PVG: u32 = 0x11;
 
 const INIT_MAGIC: [u8; 4] = *b"PVG1";
 const READY_ACK: [u8; 4] = *b"OK\0\0";
+const VIDEO_ACK: [u8; 4] = *b"VT01";
 const INIT_HEADER_LEN: usize = 34;
 const MAX_WORK_DIR_LEN: usize = 4096;
 
 pub const FLAG_BRIDGED: u8 = 1 << 0;
 pub const FLAG_SHM: u8 = 1 << 1;
+const FLAG_VIDEO: u8 = 1 << 2;
 
 pub const OP_READ: u8 = 1;
 pub const OP_WRITE: u8 = 2;
@@ -58,6 +62,7 @@ pub struct PvgInit {
     pub ram_shm_offset: u64,
     pub refresh_hz: u16,
     pub bridged: bool,
+    pub video: bool,
     pub shm: bool,
     pub work_dir: PathBuf,
 }
@@ -188,6 +193,7 @@ union CmsgSpace4 {
     align: libc::cmsghdr,
 }
 
+/// Returns whether the worker accepted the VideoToolbox device.
 pub fn send_init(
     mut stream: &UnixStream,
     init: &PvgInit,
@@ -195,7 +201,7 @@ pub fn send_init(
     irq_iosurface_fd: BorrowedFd<'_>,
     irq_gpu_fd: BorrowedFd<'_>,
     mmio_shm_fd: BorrowedFd<'_>,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     let dir_str = init
         .work_dir
         .to_str()
@@ -219,6 +225,9 @@ pub fn send_init(
     }
     if init.shm {
         flags |= FLAG_SHM;
+    }
+    if init.video {
+        flags |= FLAG_VIDEO;
     }
     header[30] = flags;
     header[32..34].copy_from_slice(&(dir_bytes.len() as u16).to_le_bytes());
@@ -277,13 +286,15 @@ pub fn send_init(
     stream.write_all(dir_bytes)?;
     let mut ack = [0u8; 4];
     stream.read_exact(&mut ack)?;
-    if ack != READY_ACK {
-        return Err(io::Error::new(
+    match ack {
+        // Older workers ignore FLAG_VIDEO and still provide graphics.
+        READY_ACK => Ok(false),
+        VIDEO_ACK if init.video => Ok(true),
+        _ => Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "unexpected readiness reply from vvv-pvg",
-        ));
+        )),
     }
-    Ok(())
 }
 
 pub fn recv_init(mut stream: &UnixStream) -> io::Result<(PvgInit, PvgInitFds)> {
@@ -390,6 +401,7 @@ pub fn recv_init(mut stream: &UnixStream) -> io::Result<(PvgInit, PvgInitFds)> {
         ram_size: u64::from_le_bytes(header[12..20].try_into().unwrap()),
         ram_shm_offset: u64::from_le_bytes(header[20..28].try_into().unwrap()),
         refresh_hz: u16::from_le_bytes([header[28], header[29]]),
+        video: (flags & FLAG_VIDEO) != 0,
         bridged: (flags & FLAG_BRIDGED) != 0,
         shm: (flags & FLAG_SHM) != 0,
         work_dir,
@@ -397,8 +409,12 @@ pub fn recv_init(mut stream: &UnixStream) -> io::Result<(PvgInit, PvgInitFds)> {
     Ok((init, fds))
 }
 
-pub fn send_ready_ack(mut stream: &UnixStream) -> io::Result<()> {
-    stream.write_all(&READY_ACK)
+fn ready_ack(video: bool) -> [u8; 4] {
+    if video { VIDEO_ACK } else { READY_ACK }
+}
+
+pub fn send_ready_ack(mut stream: &UnixStream, video: bool) -> io::Result<()> {
+    stream.write_all(&ready_ack(video))
 }
 
 pub fn mmio_read(mut stream: &UnixStream, address: u64, data: &mut [u8]) -> io::Result<()> {
@@ -834,6 +850,22 @@ mod tests {
 
     #[test]
     fn handshake_eventfd_and_mmio_roundtrip() -> io::Result<()> {
+        handshake(false, false)?;
+        handshake(true, true)
+    }
+
+    #[test]
+    fn older_worker_keeps_graphics_without_video() -> io::Result<()> {
+        handshake(true, false)
+    }
+
+    #[test]
+    fn reject_unsolicited_video() {
+        let err = handshake(false, true).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    fn handshake(video: bool, worker_video: bool) -> io::Result<()> {
         let (client, server) = UnixStream::pair()?;
         let memfd_raw =
             unsafe { libc::memfd_create(c"pvg-proto-test".as_ptr(), libc::MFD_CLOEXEC) };
@@ -850,6 +882,7 @@ mod tests {
             ram_shm_offset: 0x4000,
             refresh_hz: 144,
             bridged: true,
+            video,
             shm: false,
             work_dir: PathBuf::from("/tmp/boot-test"),
         };
@@ -865,7 +898,10 @@ mod tests {
             f.read_to_end(&mut contents)?;
             assert_eq!(contents, b"guest-ram");
             signal_eventfd(fds.irq_gpu_fd.as_fd())?;
-            send_ready_ack(&server)?;
+            send_ready_ack(&server, worker_video)?;
+            if worker_video && !init.video {
+                return Ok(());
+            }
 
             let req1 = recv_mmio_req(&server)?.unwrap();
             assert_eq!(
@@ -892,7 +928,7 @@ mod tests {
             Ok(())
         });
 
-        send_init(
+        let video_ready = send_init(
             &client,
             &expected,
             ram_file.as_fd(),
@@ -900,6 +936,7 @@ mod tests {
             irq1.as_fd(),
             mmio_fd.as_fd(),
         )?;
+        assert_eq!(video_ready, worker_video);
         drop(mmio_shm);
         assert!(!drain_eventfd(irq0.as_fd())?);
         assert!(drain_eventfd(irq1.as_fd())?);

@@ -5,6 +5,8 @@
 //! Vulkan `DMA_BUF_EXT` scanouts over `<session_dir>/scanout.sock` to `vvv-bridge`.
 #[allow(dead_code)]
 mod lease;
+#[cfg(vvv_pvg)]
+mod video;
 
 use anyhow::{Context, Result, bail};
 #[cfg(vvv_pvg)]
@@ -577,7 +579,10 @@ mod worker_impl {
             init.refresh_hz,
             bridge,
         )?;
-        send_ready_ack(&stream).context("sending PVG ready ack")?;
+        if init.video {
+            crate::video::spawn(stream.try_clone()?, runtime.surface.clone_ref())?;
+        }
+        send_ready_ack(&stream, init.video).context("sending PVG ready ack")?;
 
         let eof_mmio = mmio.clone();
         thread::Builder::new()

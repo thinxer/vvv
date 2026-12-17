@@ -7,3 +7,4 @@ publish = false
 
 [dependencies]
 libc = "0.2"
+rustix = { version = "1", features = ["net"] }

@@ -15,7 +15,7 @@ aarch64_sys_reg = { path = "../../.cache/vmapple/crosvm/aarch64_sys_reg" }
 aes = "0.8.4"
 argh = "0.1"
 base = { path = "../../.cache/vmapple/crosvm/base" }
-clap = { version = "4", features = ["derive"] }
+clap = { version = "4", features = ["derive", "env"] }
 cros_async = { path = "../../.cache/vmapple/crosvm/cros_async" }
 data_model = { path = "../../.cache/vmapple/crosvm/common/data_model" }
 device_virtio_console = { path = "../../.cache/vmapple/crosvm/devices/device_virtio_console" }

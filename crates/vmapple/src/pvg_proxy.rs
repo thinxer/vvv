@@ -24,7 +24,6 @@ use vvv_pvg_proto::{
 };
 
 pub struct PvgBus {
-    _stream: UnixStream,
     mmio: Arc<MmioShm>,
     _irq_iosurface: Event,
     _irq_gpu: Event,
@@ -42,12 +41,9 @@ impl PvgBus {
     pub fn connect(
         vm: &Arc<KvmVm>,
         socket_path: &Path,
-        work_dir: &Path,
-        refresh_hz: u16,
-        bridged: bool,
-        shm: bool,
+        args: &crate::Args,
         exit_tx: mpsc::Sender<Result<ExitCode>>,
-    ) -> Result<Self> {
+    ) -> Result<(Self, Option<UnixStream>)> {
         let mut ram_region = None;
         for region in vm.get_memory().regions() {
             if region.guest_addr.0 == kvm::RAM {
@@ -73,6 +69,7 @@ impl PvgBus {
             .context("registering IOSurface KVM_IRQFD")?;
         vm.register_irqfd(SPI_PVG, &irq_gpu, None)
             .context("registering PVG KVM_IRQFD")?;
+        let work_dir = &args.pvg;
         let canonical_dir = fs::canonicalize(work_dir)
             .with_context(|| format!("resolving PVG work dir {}", work_dir.display()))?;
 
@@ -99,9 +96,10 @@ impl PvgBus {
             ram_gpa,
             ram_size,
             ram_shm_offset,
-            refresh_hz,
-            bridged,
-            shm,
+            refresh_hz: args.refresh,
+            bridged: args.input_dir.is_some(),
+            shm: args.shm,
+            video: args.videotoolbox,
             work_dir: canonical_dir,
         };
         let (mmio_shm, mmio_shm_fd) = MmioShm::create().context("creating PVG MMIO shm page")?;
@@ -114,7 +112,7 @@ impl PvgBus {
                 BorrowedFd::borrow_raw(irq_gpu.as_raw_descriptor()),
             )
         };
-        send_init(
+        let video_ready = send_init(
             &stream,
             &init,
             ram_fd.as_fd(),
@@ -123,6 +121,9 @@ impl PvgBus {
             mmio_shm_fd.as_fd(),
         )
         .context("initializing standalone vvv-pvg daemon")?;
+        if init.video && !video_ready {
+            eprintln!("vvv-pvg lacks VideoToolbox support, continuing with graphics only");
+        }
 
         let watch_stream = stream.try_clone().context("cloning pvg.sock handle")?;
         let watch_mmio = mmio.clone();
@@ -156,14 +157,14 @@ impl PvgBus {
                 }
             })?;
 
-        Ok(Self {
-            _stream: stream,
+        let bus = Self {
             mmio,
             _irq_iosurface: irq_iosurface,
             _irq_gpu: irq_gpu,
             exit_tx,
             disconnected: false,
-        })
+        };
+        Ok((bus, video_ready.then_some(stream)))
     }
 
     fn report_disconnect(&mut self, err: anyhow::Error) {

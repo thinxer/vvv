@@ -148,6 +148,47 @@ button mapping on both the absolute tablet (`mouse.sock`) and the relative
 mouse (`mouse-rel.sock`), preserving standard mouse and wheel events from
 `vvv-bridge` without guest-specific bridge code.
 
+### VideoToolbox acceleration
+
+PVG-backed macOS guests get the VideoToolbox device by default. This
+includes `vvv up` sessions and standalone boots with `--pvg-socket`.
+If an older `vvv-pvg` worker only supports graphics, the VMM logs a
+warning and boots without the video device. Rebuild both binaries with
+`tools/vmapple/build-pvg` to enable acceleration.
+
+To disable the device for a session, start the stopped guest with
+
+```sh
+VVV_VMAPPLE_VIDEO=0 target/release/vvv up macos --vmapple .local/guests/macos
+```
+
+The supervisor forwards the setting to detached sessions. It does
+not affect viewer stream encoding.
+
+The device exposes the Reims VideoToolbox backend, including supported
+encoding operations. Use it with trusted guests. On GB10 the tested path
+uses NVDEC. Driver capabilities and application choices determine which
+streams use hardware. Software decoding remains possible. Hardware decoding
+alone did not resolve the Safari timeline jumps observed on macOS 27.2.
+
+To check capabilities in the guest, copy
+[`check-videotoolbox.js`](../../tools/vmapple/check-videotoolbox.js) there
+and run it with `osascript -l JavaScript check-videotoolbox.js`. The probe
+registers the supplemental VP9 decoder for its own process. Pass absolute
+paths to short SDR clips to also require a hardware session for each format
+and read up to 120 frames through AVFoundation.
+
+```sh
+osascript -l JavaScript check-videotoolbox.js "$PWD/avc.mp4" "$PWD/av1.mp4"
+```
+
+Check `grep videotoolbox: .local/sessions/macos/logs/gpu.log` on the host.
+The hardware-only probe opens a session without submitting frames. The
+separate AVAssetReader pass should produce a decoder close entry with a
+positive frame count, zero failures and matching output count. For browser
+tests, close the tab to flush the session statistics. Chrome also reports
+`VideoToolboxVideoDecoder` in `chrome://media-internals` when selected.
+
 ### GB10 clock compatibility
 
 The `tools/vmapple/prepare` example enables `--gb10-clock` for the tested Darwin 27.2 installation.

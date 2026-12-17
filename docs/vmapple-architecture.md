@@ -3,8 +3,8 @@
 A session has one supervisor, one guest process, one bridge and optional
 network, console and streaming processes. Both Linux and macOS guests share
 crosvm's Virtio PCI / `vhost-user` device stack and the same bridge protocol
-for viewers; only boot firmware, Apple platform MMIO/storage roles and the
-Apple PVG graphics path differ.
+for viewers. The macOS guest also has Apple-specific boot firmware, MMIO,
+storage, graphics and VideoToolbox devices.
 
 | Responsibility | Linux | macOS |
 | --- | --- | --- |
@@ -105,6 +105,16 @@ through the bridge to the PVG display. macOS chooses the logical scale.
   [pci_bus.rs](../crates/vmapple/src/pci_bus.rs) adapting Darwin's secondary/middle
   button numbering. Audio (`snd.sock`), networking (`net.sock`) and
   the clipboard console port (`console-vu.sock`) run over `VhostUserFrontend`.
+* **[VideoToolbox](../crates/vmapple/README.md#videotoolbox-acceleration).**
+  The VMM requests video by default at PVG startup. When the worker
+  confirms support, [AppleVideo](../crates/vmapple/src/apple_video.rs)
+  presents virtio PCI `106b:1a03`. The VMM passes two new
+  socket endpoints over `pvg.sock` on each DRIVER_OK. Queue 0 carries requests
+  and synchronous status words. Queue 1 receives callbacks independently,
+  including callbacks issued before a request returns. Reset closes the pair
+  to isolate late replies. The [PVG video worker](../crates/vmapple/pvg/src/video.rs)
+  uses the graphics device's IOSurface mapper so decoded frames stay in
+  mapped guest memory. Only protocol messages cross the video sockets.
 * **Storage.** Ambrosia reads the disks through [BDIF](../crates/vmapple/src/bdif.rs).
   XNU uses [AppleVirtioBlk](../crates/vmapple/src/apple_blk.rs), a thin
   `VirtioDevice` + `VirtioPciDevice` wrapper (`106b:1a00`, Apple vendor

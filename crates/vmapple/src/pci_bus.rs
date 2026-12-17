@@ -1,8 +1,8 @@
 //! Crosvm `PciRoot`, `PciConfigMmio`, `VirtioPciDevice`, `VhostUserFrontend`, and `virtio::input`
 //! assembly for the VMApple PCIe complex (`ECAM @ 0x4000_0000`, `MMIO @ 0x5000_0000..0x1_0000_0000`).
 use crate::{
-    apple_blk::AppleVirtioBlk, apple_pci::AppleVirtioPci, bdif::Drive, irqchip::GicV2mIrqChip,
-    usb_kbd::UsbKeyboardPci,
+    apple_blk::AppleVirtioBlk, apple_pci::AppleVirtioPci, apple_video::AppleVideo, bdif::Drive,
+    irqchip::GicV2mIrqChip, usb_kbd::UsbKeyboardPci,
 };
 use anyhow::{Context, Result, bail};
 use base::{AsRawDescriptor, Event, RawDescriptor, SendTube, Tube};
@@ -451,6 +451,12 @@ impl PciTopologyBuilder {
         Ok(())
     }
 
+    pub fn add_apple_video(&mut self, control: UnixStream) -> Result<()> {
+        let vpci = self.wrap_virtio_pci(Box::new(AppleVideo::new(control)))?;
+        self.devices.push(Box::new(AppleVirtioPci::video(vpci)));
+        Ok(())
+    }
+
     pub fn add_vhost_user(
         &mut self,
         type_: DeviceType,
@@ -614,6 +620,24 @@ impl PciTopologyBuilder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apple_video_pci_identity() -> Result<()> {
+        let mem = GuestMemory::new(&[(GuestAddress(crate::kvm::RAM), 0x10000)])?;
+        let (tx, _rx) = Tube::directional_pair()?;
+        let mut bus = PciTopologyBuilder::new(mem, tx);
+        let (client, _server) = UnixStream::pair()?;
+        bus.add_apple_video(client)?;
+        let mut dev = bus.devices.pop().unwrap();
+        let mut alloc = create_system_allocator()?;
+        dev.allocate_address(&mut alloc)?;
+        dev.allocate_io_bars(&mut alloc)?;
+        dev.register_device_capabilities()?;
+        assert_eq!(dev.read_config_register(0), 0x1a03_106b);
+        assert_eq!(dev.read_config_register(2), 0x1200_0001);
+        assert_eq!(dev.read_config_register(11), 0x1a03_106b);
+        Ok(())
+    }
 
     #[test]
     fn apple_input_adapts_single_queue_activation_and_darwin_config() {

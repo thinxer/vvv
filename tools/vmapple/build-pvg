@@ -13,7 +13,12 @@ if [[ ${#rlibs[@]} != 1 ]]; then
     echo "Expected one patched reims-vgpu release rlib under $release" >&2
     exit 1
 fi
-args=()
+mapfile -t logs < <(find "$release" -name 'liblog-*.rlib')
+if [[ ${#logs[@]} != 1 ]]; then
+    echo "Expected one Reims log rlib under $release" >&2
+    exit 1
+fi
+args=(--extern "reims_log=${logs[0]}")
 while read -r dir; do
     args+=("-Ldependency=$dir")
 done < <(find "$release" \( -name '*.rlib' -o -name 'lib*.so' \) -printf '%h\n' | sort -u)

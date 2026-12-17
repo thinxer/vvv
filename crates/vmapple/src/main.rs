@@ -3,6 +3,7 @@
 mod apple_aes;
 mod apple_blk;
 mod apple_pci;
+mod apple_video;
 mod bdif;
 mod irqchip;
 mod kvm;
@@ -61,6 +62,13 @@ struct Args {
     /// Unix socket bound by standalone `vvv-pvg` daemon (`pvg.sock`)
     #[arg(long)]
     pvg_socket: Option<PathBuf>,
+    /// Enable VideoToolbox (on with --pvg-socket unless VVV_VMAPPLE_VIDEO=0)
+    #[arg(
+        long, env = "VVV_VMAPPLE_VIDEO",
+        default_value_if("pvg_socket", clap::builder::ArgPredicate::IsPresent, "true"),
+        value_parser = clap::builder::BoolishValueParser::new()
+    )]
+    videotoolbox: bool,
     /// Private boot directory for `display.sock` and `frames.log`
     #[arg(long, default_value = ".")]
     pvg: PathBuf,
@@ -440,6 +448,11 @@ fn main() -> Result<std::process::ExitCode> {
     }
 
     let args = Args::parse();
+    // Clap's "requires" also triggers when the environment explicitly disables video.
+    ensure!(
+        !args.videotoolbox || args.pvg_socket.is_some(),
+        "--videotoolbox requires --pvg-socket"
+    );
     let ready = args
         .ready_fd
         .map(|fd| {
@@ -477,16 +490,10 @@ fn main() -> Result<std::process::ExitCode> {
     let mmio_bus = Arc::new(Bus::new(BusType::Mmio));
     let io_bus = Arc::new(Bus::new(BusType::Io));
 
+    let mut video_control = None;
     if let Some(pvg_sock) = args.pvg_socket.as_ref() {
-        let proxy = pvg_proxy::PvgBus::connect(
-            &vm,
-            pvg_sock,
-            &args.pvg,
-            args.refresh,
-            args.input_dir.is_some(),
-            args.shm,
-            tx.clone(),
-        )?;
+        let (proxy, control) = pvg_proxy::PvgBus::connect(&vm, pvg_sock, &args, tx.clone())?;
+        video_control = control;
         mmio_bus.insert(
             Arc::new(CrosvmMutex::new(proxy)),
             PVG_MMIO_BASE,
@@ -569,6 +576,9 @@ fn main() -> Result<std::process::ExitCode> {
     }
     if let Some(input_dir) = &args.input_dir {
         pci_builder.add_inputs(input_dir)?;
+    }
+    if let Some(control) = video_control {
+        pci_builder.add_apple_video(control)?;
     }
 
     let (irq_tubes, memory_tubes, device_tubes) =
@@ -785,6 +795,25 @@ impl Machine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn videotoolbox_defaults_to_pvg_availability() {
+        use clap::{CommandFactory, FromArgMatches};
+        let parse = |extra: &[&str]| {
+            // Ignore any video override in the test runner's environment.
+            let matches = Args::command()
+                .mut_arg("videotoolbox", |arg| arg.env(None::<&str>))
+                .get_matches_from(
+                    ["vmm", "--guest-dir", "."]
+                        .into_iter()
+                        .chain(extra.iter().copied()),
+                );
+            Args::from_arg_matches(&matches).unwrap().videotoolbox
+        };
+        assert!(!parse(&[]));
+        assert!(parse(&["--pvg-socket", "pvg.sock"]));
+    }
+
     #[test]
     fn firmware_exposes_all_cpu_ids() {
         let buf = config(16, 42, 8 << 30, [0; 4]);
