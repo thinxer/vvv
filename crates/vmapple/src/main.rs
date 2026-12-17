@@ -2,6 +2,7 @@
 //! `VirtioPciDevice`, `VhostUserFrontend`, and `virtio::input` stack, plus Apple PVG graphics.
 mod apple_aes;
 mod apple_blk;
+mod apple_pci;
 mod bdif;
 mod irqchip;
 mod kvm;

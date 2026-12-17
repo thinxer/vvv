@@ -1,9 +1,7 @@
 //! Crosvm `PciRoot`, `PciConfigMmio`, `VirtioPciDevice`, `VhostUserFrontend`, and `virtio::input`
 //! assembly for the VMApple PCIe complex (`ECAM @ 0x4000_0000`, `MMIO @ 0x5000_0000..0x1_0000_0000`).
 use crate::{
-    apple_blk::{AppleBlkPci, AppleVirtioBlk},
-    bdif::Drive,
-    irqchip::GicV2mIrqChip,
+    apple_blk::AppleVirtioBlk, apple_pci::AppleVirtioPci, bdif::Drive, irqchip::GicV2mIrqChip,
     usb_kbd::UsbKeyboardPci,
 };
 use anyhow::{Context, Result, bail};
@@ -449,7 +447,7 @@ impl PciTopologyBuilder {
         let preferred = PciAddress::new(0, 0, u32::from(pci_dev), 0).ok();
         let blk = AppleVirtioBlk::new(drive, role, preferred);
         let vpci = self.wrap_virtio_pci(Box::new(blk))?;
-        self.devices.push(Box::new(AppleBlkPci::new(vpci)));
+        self.devices.push(Box::new(AppleVirtioPci::block(vpci)));
         Ok(())
     }
 
