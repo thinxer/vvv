@@ -1,0 +1,83 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>WebGL surface reuse</title>
+<style>
+  body { font: 17px system-ui; margin: 3em auto; max-width: 44em; padding: 0 1em; }
+  button { font: inherit; padding: .5em 1em; }
+  canvas { width: 100%; height: auto; }
+  canvas:fullscreen { width: 100vw; height: 100vh; }
+  output { display: block; margin: 1em 0; }
+</style>
+<h1>WebGL surface reuse</h1>
+<p>One WebGL 2 canvas draws at 2752 × 2064 for 20 seconds.
+   The result measures browser callbacks. Compare it with the renderer’s
+   surface log and desktop frame timestamps over the same interval.</p>
+<button id="start" autofocus>Run fullscreen</button>
+<output id="result"></output>
+<canvas id="view" width="2752" height="2064"></canvas>
+<script>
+const start = document.querySelector("#start")
+const view = document.querySelector("#view")
+const result = document.querySelector("#result")
+const gl = view.getContext("webgl2", { alpha: false, antialias: false })
+if (!gl) {
+    start.disabled = true
+    result.textContent = "WebGL 2 is unavailable."
+    throw Error(result.textContent)
+}
+const program = gl.createProgram()
+function shader(type, source) {
+    const s = gl.createShader(type)
+    gl.shaderSource(s, "#version 300 es\nprecision highp float;\n" + source)
+    gl.compileShader(s)
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(s))
+    gl.attachShader(program, s)
+}
+shader(gl.VERTEX_SHADER, `
+    void main() {
+        vec2 v = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+        gl_Position = vec4(2.0 * v - 1.0, 0.0, 1.0);
+    }`)
+shader(gl.FRAGMENT_SHADER, `
+    out vec4 color;
+    uniform float t;
+    void main() {
+        vec2 uv = gl_FragCoord.xy / 500.0;
+        color = vec4(.5 + .5 * cos(uv.xyx + t + vec3(0., 2., 4.)), 1.);
+    }`)
+gl.linkProgram(program)
+if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program))
+gl.useProgram(program)
+const time = gl.getUniformLocation(program, "t")
+
+async function run() {
+    if (start.disabled) return
+    start.disabled = true
+    result.textContent = ""
+    try {
+        await view.requestFullscreen()
+        const first = await new Promise(requestAnimationFrame)
+        let previous = first
+        let count = 0
+        let late = 0
+        while (previous - first < 20000) {
+            const now = await new Promise(requestAnimationFrame)
+            if (document.fullscreenElement !== view || document.hidden || gl.isContextLost())
+                throw Error("Run interrupted.")
+            gl.uniform1f(time, now / 500)
+            gl.drawArrays(gl.TRIANGLES, 0, 3)
+            count++
+            if (now - previous > 25) late++
+            previous = now
+        }
+        const rate = (count * 1000 / (previous - first)).toFixed(2)
+        result.textContent = `${rate} callbacks/s. ${late} of ${count} intervals exceeded 25 ms.`
+    } catch (error) {
+        result.textContent = error.message
+    } finally {
+        start.disabled = false
+        if (document.fullscreenElement === view) await document.exitFullscreen()
+    }
+}
+start.onclick = run
+</script>

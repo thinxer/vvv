@@ -35,3 +35,41 @@ outlive the surface and finish using the pages safely. There is no global
 budget or eviction pass. Memory held by the driver can grow with the number
 and size of live surfaces that cross the threshold. If retention fails,
 guest buffers continue to import and release the pages as usual.
+
+## Measuring surface churn
+
+Run `osascript -l JavaScript bench-surfaces.js` inside a macOS test guest
+with Metal enabled. The [benchmark](bench-surfaces.js) times a 2752 × 2064
+BGRA blit through command completion. It first reuses the destination for
+30 samples, then creates a new IOSurface and Metal texture for each of 60
+samples. Each series skips five warmups and checks the last copy against
+the source outside the timed section. Allow about 1.5 GiB for the fresh
+destinations if the guest retains them all.
+
+The difference includes guest allocation, mapping and texture setup.
+Measure presentation separately. WebKit can issue more animation callbacks
+than the renderer presents frames.
+
+Open [bench-webgl.html](bench-webgl.html) in the guest and select
+**Run fullscreen**. The test draws one 2752 × 2064 WebGL 2 canvas for
+20 seconds. Launch the renderer with
+`REIMS_VGPU_LOG=warn,reims_vgpu_core::iosurface::table=debug` and count
+` made, IOSurface ` lines during the run, excluding the initial fullscreen
+transition. This counts new mappings of all sizes across the desktop.
+In `frames.log`, compare the changes in columns 2 and 5 (completed desktop
+frames and guest presents) over the elapsed nanoseconds in column 1.
+
+For pacing, set `REIMS_VGPU_TRACE` to a separate file for each run.
+A display swap (`cmd` opcode 8) can name a graphics FIFO and stamp it
+needs. Compare the time from `cmd` to `bar` (dependencies satisfied) with
+the time from `presented` to frame export. On Linux the trace uses
+`CLOCK_MONOTONIC_RAW` and `frames.log` uses `CLOCK_MONOTONIC`. Sample both
+clocks throughout the run to align timestamps. An `imp 6` event records
+a buffer over a surface's base address. Several such buffers can share
+one Vulkan import while their lifetimes overlap.
+
+Record the guest WebKit build with the results.
+[WebKit change 323882](https://github.com/WebKit/WebKit/commit/33bdc3c5ad47961c02aeca80ca80a5029ef002e9)
+keeps up to two retired WebGL surfaces and reuses them when the compositor
+releases them. The browser controls that decision. Reims cannot substitute
+an old surface for a fresh allocation backed by different guest pages.
