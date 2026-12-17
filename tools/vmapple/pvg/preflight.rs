@@ -2,6 +2,7 @@
 //! No guest code executes. The mock auxiliary disk only supplies a test bank.
 use ambrosia::adt::Node;
 use ambrosia::boot::{self, Memory};
+use ambrosia::bundle::Bundle;
 use ambrosia::config::Config;
 use ambrosia::graphics::Framebuffer;
 use ambrosia::tree::Machine;
@@ -46,23 +47,48 @@ impl Memory for Ram {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let path = std::env::args_os()
-        .nth(1)
-        .ok_or("expected a raw disk path")?;
+    let mut args = std::env::args_os().skip(1).peekable();
+    let path = args.next().ok_or("expected a raw disk path")?;
+    let metadata = args.next_if(|a| a == "--metadata").is_some();
+    let bundle = if args.next_if(|a| a == "--mach-24mhz").is_some() {
+        Some(std::fs::read(args.next().ok_or("expected config.cpio")?)?)
+    } else {
+        None
+    };
+    if args.next().is_some() {
+        return Err("usage: pvg-preflight DISK [--metadata] [--mach-24mhz CONFIG.CPIO]".into());
+    }
     let mut disk = Disk::Root(File::open(path)?);
     let mut objects = files::read_all(&mut disk, &mut Disk::Zero, &mut |_| {})
         .map_err(|e| format!("reading boot objects failed with {e}"))?;
 
-    // The launcher only needs the chip ID from the boot manifest.
-    if std::env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--metadata")) {
+    let ecid = if metadata {
         use ambrosia::im4m::{Manifest, Value};
         let manifest = Manifest::parse(&objects.manifest).map_err(|e| e.to_string())?;
         let Some(Value::Int(ecid)) = manifest.get(b"ECID") else {
             return Err("the boot manifest has no ECID".into());
         };
-        println!("{ecid}");
-        return Ok(());
-    }
+        if bundle.is_none() {
+            println!("{ecid}");
+            return Ok(());
+        }
+        Some(ecid)
+    } else {
+        None
+    };
+    // A scaled boot must also pass the ordinary kernel patches. Exercise
+    // the same bundle and configuration parser that the firmware uses.
+    let (config, hz) = if let Some(bytes) = &bundle {
+        let archive = Bundle::find(bytes)
+            .ok_or("missing configuration archive")?
+            .map_err(|e| e.to_string())?;
+        (
+            Config::read(&archive).map_err(|e| e.to_string())?,
+            24_000_000,
+        )
+    } else {
+        (Config::default(), HZ)
+    };
 
     // Two banks, just as boot::prepare expects. Only the first has an NVRAM
     // signature and the Adler-32 checksum of an otherwise empty payload.
@@ -94,7 +120,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             stride: 7680,
             displays: 1,
         }),
-        display_nodes: Vec::new(),
+        display_nodes: config.display_nodes.clone(),
         avp_rtc: true,
         pvg: true,
         timebase_hz: HZ,
@@ -103,7 +129,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let handoff = boot::prepare(
         &m,
         &objects.files(),
-        &Config::default(),
+        &config,
         &mut ram,
         BASE + (512 << 20),
         &[1; 48],
@@ -124,7 +150,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     assert_eq!(cpus.len(), m.cpus as usize);
     for cpu in cpus {
         let rate = cpu.get("timebase-frequency").unwrap();
-        assert!(rate == HZ.to_le_bytes() || rate == u64::from(HZ).to_le_bytes());
+        if rate != hz.to_le_bytes() && rate != u64::from(hz).to_le_bytes() {
+            return Err(format!("expected {hz} Hz in every CPU's device tree node").into());
+        }
     }
     for (path, offset, irq) in [
         ("arm-io/gfx", 0x2020_0000u64, 49u32),
@@ -134,6 +162,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(node.get("reg").unwrap()[..8], offset.to_le_bytes());
         assert_eq!(node.get("interrupts").unwrap()[..4], irq.to_le_bytes());
     }
-    println!("Prepared kernel handoff with 4 CPUs, 1 GHz timer and both PVG nodes");
+    if let Some(ecid) = ecid {
+        // A legacy preflight silently ignores arguments after --metadata.
+        // Report the checked rate so the launcher can detect those builds.
+        println!("{ecid} {hz}");
+    } else {
+        println!("Prepared kernel handoff with 4 CPUs, {hz} Hz Mach clock and both PVG nodes");
+    }
     Ok(())
 }

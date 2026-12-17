@@ -289,3 +289,63 @@ index 85f2d77..ad03b5d 100644
  /// lies in, so its base points at a framebuffer of its width, height and
  /// stride that the console may write.
  pub unsafe fn start(fb: &Framebuffer) {
+diff --git a/crates/ambrosia/src/boot.rs b/crates/ambrosia/src/boot.rs
+--- a/crates/ambrosia/src/boot.rs
++++ b/crates/ambrosia/src/boot.rs
+@@ -21,6 +21,9 @@
+ //! The boot arguments' video fields give the kernel's console the display a
+ //! graphics driver module set up, if there is one, and otherwise that
+ //! framebuffer in RAM, which nothing shows. Its carveout stays either way.
++
++#[path = "mach24.rs"]
++mod mach24;
+
+ use crate::adt::{self, Node};
+ use crate::bootargs::{self, BootArgs, Video};
+@@ -85,6 +88,8 @@
+ /// What can go wrong while preparing the boot.
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub enum Error {
++    /// The requested virtual timebase cannot be provided.
++    Clock(&'static str),
+     /// A named IMG4 image could not be parsed or unpacked.
+     Image(&'static str, img4::Error),
+     /// The device tree template could not be parsed.
+@@ -134,6 +139,7 @@
+ impl fmt::Display for Error {
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+         match self {
++            Error::Clock(reason) => f.write_str(reason),
+             Error::Image(name, e) => write!(f, "{name}: {e}"),
+             Error::Tree(e) => write!(f, "the device tree template doesn't parse: {e}"),
+             Error::Populate(e) => write!(f, "{e}"),
+@@ -358,6 +364,18 @@
+     seed: &[u8; 48],
+     log: &mut dyn FnMut(fmt::Arguments<'_>),
+ ) -> Result<Handoff, Error> {
++    let scaled = config.command_line.split_ascii_whitespace().any(|a| a == "vvv_mach24=1");
++    let mut guest;
++    let m = if scaled {
++        if m.timebase_hz != 1_000_000_000 {
++            return Err(Error::Clock("Mach 24 MHz requires a 1 GHz counter"));
++        }
++        guest = m.clone();
++        guest.timebase_hz = 24_000_000;
++        &guest
++    } else {
++        m
++    };
+     let ram_end = m.ram_base + m.ram_size;
+
+     let template = unpack("devicetree", f.device_tree)?;
+@@ -497,6 +515,10 @@
+     kernel
+         .unpack_into(kc)
+         .map_err(|e| Error::Image("kernelcache", e))?;
++    if scaled {
++        mach24::apply(kc).map_err(Error::Clock)?;
++        log(format_args!("VMApple Mach timebase 24 MHz over 1 GHz, 882 reads and 4 deadlines"));
++    }
+     let h = Header::parse(kc).map_err(Error::Kernel)?;
+     let (lo, _) = h.vm_range();
+     log(format_args!(

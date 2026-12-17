@@ -142,18 +142,24 @@ def append_disk_images_patches(config: dict):
     ))
 
 
-def build_bundle(pvg: Path, disk: Path, out_dir: Path, gb10_clock: bool = False):
+def build_bundle(
+    pvg: Path, disk: Path, out_dir: Path, gb10_clock: bool = False, *, mach24: bool = False,
+):
+    if gb10_clock and mach24:
+        raise ValueError("Choose a single guest clock mode")
     target = pvg / "ambrosia/target"
     firmware = target / "ambrosia.bin"
     if not firmware.is_file():
         raise FileNotFoundError(f"Missing Ambrosia firmware at {firmware}")
-    metadata = subprocess.check_output([
-        target / "debug/examples/pvg-preflight", disk, "--metadata",
-    ])
-    ecid = int(metadata.split(b"\n", 1)[0].split()[0])
+    if mach24 and b"VMApple Mach timebase 24 MHz over 1 GHz" not in firmware.read_bytes():
+        raise ValueError("Rebuild Ambrosia with Mach 24 MHz support")
     config = plistlib.loads((pvg / "kvm.plist").read_bytes())
     config["BootArgs"] = "serial=3 -v keepsyms=1"
     append_disk_images_patches(config)
+    if mach24:
+        # XNU selects the hardware WFE event bit from Mach ticks per event.
+        # Keep the same bit as 1 GHz / 1,000,000 events per second.
+        config["BootArgs"] += " vvv_mach24=1 wfe_events_sec=24000"
     if gb10_clock:
         # Darwin 27.2 sched_realtime_timebase_init. CoreAudio requests
         # budgets in 24 MHz ticks. Keep its minimum at 50 * 24 ticks when
@@ -178,6 +184,14 @@ def build_bundle(pvg: Path, disk: Path, out_dir: Path, gb10_clock: bool = False)
         )
     finally:
         plist.unlink(missing_ok=True)
+
+    check = [target / "debug/examples/pvg-preflight", disk, "--metadata"]
+    if mach24:
+        check.extend(["--mach-24mhz", bundle])
+    metadata = subprocess.check_output(check).split()
+    if mach24 and metadata[1:] != [b"24000000"]:
+        raise ValueError("Rebuild pvg-preflight to verify the 24 MHz kernel handoff")
+    ecid = int(metadata[0])
     return ecid, firmware, bundle
 
 
@@ -200,7 +214,11 @@ def prepare_guest(
     gb10_clock: bool = False,
     refresh_bundle: bool = False,
     bundle_builder=build_bundle,
+    *,
+    mach24: bool = False,
 ) -> Path:
+    if gb10_clock and mach24:
+        raise ValueError("Choose a single guest clock mode")
     sources = {"disk": disk, "aux": aux}
     expected = {name: identity(path) for name, path in sources.items()}
     dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -217,7 +235,7 @@ def prepare_guest(
                 _sync_and_chmod(target)
                 if identity(source) != expected[name]:
                     raise ValueError(f"Base image changed during import: {source}")
-            ecid, firmware, bundle = bundle_builder(pvg, tmp / "disk", tmp, gb10_clock)
+            ecid, firmware, bundle = bundle_builder(pvg, tmp / "disk", tmp, gb10_clock, mach24=mach24)
             fw_dest = tmp / "ambrosia.bin"
             shutil.copyfile(firmware, fw_dest)
             _sync_and_chmod(fw_dest)
@@ -225,6 +243,7 @@ def prepare_guest(
             manifest = {
                 "ecid": ecid,
                 "swift_clock": gb10_clock,
+                "mach24": mach24,
                 "sources": expected,
             }
             with (tmp / "guest.json").open("x") as f:
@@ -241,7 +260,11 @@ def prepare_guest(
                 shutil.rmtree(tmp)
 
     saved = json.loads((dest / "guest.json").read_text())
-    if saved.get("sources") != expected or saved.get("swift_clock") != gb10_clock:
+    if (
+        saved.get("sources") != expected
+        or saved.get("swift_clock") != gb10_clock
+        or saved.get("mach24", False) != mach24
+    ):
         raise ValueError(f"Different base images or clock option for {dest}. Use a new directory.")
     for required in ("ambrosia.bin", "config.cpio"):
         if not (dest / required).is_file():
@@ -260,7 +283,7 @@ def prepare_guest(
     if refresh_bundle and not created:
         tmp = Path(tempfile.mkdtemp(prefix=".bundle-", dir=dest.parent))
         try:
-            ecid, firmware, bundle = bundle_builder(pvg, dest / "disk", tmp, gb10_clock)
+            ecid, firmware, bundle = bundle_builder(pvg, dest / "disk", tmp, gb10_clock, mach24=mach24)
             if ecid != saved.get("ecid"):
                 raise ValueError(f"Different ECID for {dest}: expected {saved.get('ecid')}, got {ecid}")
             fw_dest = tmp / "ambrosia.bin"

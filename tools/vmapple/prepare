@@ -14,7 +14,13 @@ def main():
     parser.add_argument("--pvg", required=True, type=Path, help="Patched PVG/Ambrosia build directory")
     parser.add_argument("--disk", required=True, type=Path, help="Base raw macOS root disk")
     parser.add_argument("--aux", required=True, type=Path, help="Matching macOS auxiliary storage")
-    parser.add_argument(
+    clocks = parser.add_mutually_exclusive_group()
+    clocks.add_argument(
+        "--mach-24mhz",
+        action="store_true",
+        help="Experimental 24 MHz Mach clock on a 1 GHz host (VMApple 26B123 only)",
+    )
+    clocks.add_argument(
         "--gb10-clock",
         action="store_true",
         help="Enable 1 GHz Swift and CoreAudio timing compatibility",
@@ -32,6 +38,7 @@ def main():
         args.disk.resolve(),
         args.aux.resolve(),
         gb10_clock=args.gb10_clock,
+        mach24=args.mach_24mhz,
         refresh_bundle=args.refresh_bundle,
     )
     print(dest)

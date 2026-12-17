@@ -191,6 +191,15 @@ tests, close the tab to flush the session statistics. Chrome also reports
 
 ### GB10 clock compatibility
 
+For a private **26B123** VMApple guest with a 1 GHz counter, try
+`--mach-24mhz` in place of `--gb10-clock` in the preparation example. Use a
+new guest directory. Ambrosia checks the exact unpacked kernel collection
+before translating the guest's Mach reads and deadlines in memory. Stock
+Linux KVM and the hardware counter stay at 1 GHz. The Swift and scheduler
+workarounds below remain off. See [setup, measurements and limitations](../../docs/vmapple-timebase.md).
+An updated guest with a different collection will fail to boot in this
+mode. Keep the original installation available.
+
 The `tools/vmapple/prepare` example enables `--gb10-clock` for the tested Darwin 27.2 installation.
 This experimental option defaults off. On this 1 GHz KVM timer, Swift tasks
 using [24 MHz deadlines](https://github.com/swiftlang/swift/blob/main/stdlib/public/Concurrency/DispatchGlobalExecutor.cpp#L256-L289)

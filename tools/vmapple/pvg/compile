@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd /work
+cp /scripts/mach24.rs ambrosia/crates/ambrosia/src/mach24.rs
 make -C ambrosia CARGO_FLAGS=--locked image test
 cargo build --locked --manifest-path ambrosia/Cargo.toml -p ambrosia-bundle
 mkdir -p ambrosia/crates/ambrosia/examples

@@ -16,7 +16,8 @@ storage, graphics and VideoToolbox devices.
 | Playback | `vhost-user-snd` in `vvv-bridge` | `vhost-user-snd` in `vvv-bridge` via crosvm `VhostUserFrontend` |
 | Input | crosvm `virtio-input` (`keyboard.sock`, `mouse.sock`, `mouse-rel.sock`) | crosvm `virtio-input` (`mouse.sock`, `mouse-rel.sock`, with Darwin button swap in `crosvm-vmapple`) + PCI USB boot keyboard (`keyboard.sock`) |
 | Clipboard / console | `crosvm device console` (`console-vu.sock` -> `vdagent.sock`) | `crosvm device console` (`console-vu.sock` -> `vdagent.sock`) |
-| Time | Optional `vhost-user-rtc` | Emulated Apple AVP RTC |
+| Wall clock | Optional `vhost-user-rtc` | Emulated Apple AVP RTC |
+| Monotonic counter on Arm KVM | Arm generic timer | [Arm generic timer and Mach timebase](vmapple-timebase.md) |
 | Detached service | User template `vvv@<name>.service` | User template `vvv@<name>.service` |
 
 The VMApple crates have a separate Cargo workspace (`crosvm-vmapple`,

@@ -109,7 +109,7 @@ struct Args {
     until: Option<uart::Milestone>,
 }
 
-fn load(mem: &GuestMemory, path: &Path, addr: u64, max: u64) -> Result<()> {
+fn read_boot_file(path: &Path, max: u64) -> Result<Vec<u8>> {
     let f = File::open(path).with_context(|| format!("open {}", path.display()))?;
     let mut buf = Vec::new();
     f.take(max + 1).read_to_end(&mut buf)?;
@@ -118,7 +118,16 @@ fn load(mem: &GuestMemory, path: &Path, addr: u64, max: u64) -> Result<()> {
         "{} must contain 1..={max} bytes",
         path.display()
     );
-    mem.write_all_at_addr(&buf, GuestAddress(addr))?;
+    Ok(buf)
+}
+
+// Check the actual Ambrosia boot arguments, including for direct --bundle boots.
+fn check_clock_mode(bundle: &[u8], swift_clock: bool) -> Result<()> {
+    const MACH24: &[u8] = b"vvv_mach24=1";
+    ensure!(
+        !swift_clock || !bundle.windows(MACH24.len()).any(|w| w == MACH24),
+        "--swift-clock requires a 1 GHz Mach clock"
+    );
     Ok(())
 }
 
@@ -216,9 +225,14 @@ fn memory(args: &Args, boot: &ResolvedBoot) -> Result<GuestMemory> {
         (GuestAddress(CONFIG), 1 << 16),
         (GuestAddress(RAM), size),
     ])?;
-    load(&mem, &boot.firmware, FIRMWARE, 1 << 20)?;
+    mem.write_all_at_addr(
+        &read_boot_file(&boot.firmware, 1 << 20)?,
+        GuestAddress(FIRMWARE),
+    )?;
     if let Some(path) = &boot.bundle {
-        load(&mem, path, BUNDLE, 512 << 20)?;
+        let bundle = read_boot_file(path, 512 << 20)?;
+        check_clock_mode(&bundle, boot.swift_clock)?;
+        mem.write_all_at_addr(&bundle, GuestAddress(BUNDLE))?;
     }
     let mut seed = [0; 4];
     File::open("/dev/urandom")?.read_exact(&mut seed)?;
@@ -833,6 +847,14 @@ mod tests {
         assert_eq!(&buf[0x38..0x3c], &[1, 2, 3, 4]);
         assert_eq!(&buf[0x540..0x547], b"VM0001\0");
         assert_eq!(&buf[0x5a4..], &[0; 4]);
+    }
+
+    #[test]
+    fn swift_workaround_rejects_scaled_bundle() {
+        let bundle = b"serial=3 vvv_mach24=1 wfe_events_sec=24000";
+        assert!(check_clock_mode(bundle, true).is_err());
+        assert!(check_clock_mode(bundle, false).is_ok());
+        assert!(check_clock_mode(b"serial=3", true).is_ok());
     }
 
     #[test]
