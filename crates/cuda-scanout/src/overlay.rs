@@ -41,16 +41,17 @@ impl Drop for GpuBitmap {
     }
 }
 
-struct StampPixels {
+/// Straight-alpha RGBA pixels with a lazy, reusable device copy.
+pub struct OverlayBitmap {
     width: usize,
-    pixels: Arc<[u8]>,
+    pixels: Box<[u8]>,
     gpu: OnceLock<Result<GpuBitmap, String>>,
 }
 
 #[derive(Clone)]
 pub struct Stamp {
     corner: Corner,
-    data: Arc<StampPixels>,
+    data: Arc<OverlayBitmap>,
 }
 
 impl Stamp {
@@ -72,11 +73,7 @@ impl Stamp {
         }
         Self {
             corner: Corner::LowerLeft,
-            data: Arc::new(StampPixels {
-                width,
-                pixels: pixels.into(),
-                gpu: OnceLock::new(),
-            }),
+            data: Arc::new(OverlayBitmap::new(width, pixels)),
         }
     }
 
@@ -176,18 +173,51 @@ impl Stamp {
     }
 
     pub(crate) fn gpu_ptr(&self) -> Result<u64> {
-        let res = self.data.gpu.get_or_init(|| {
+        self.data.gpu_ptr()
+    }
+}
+
+impl OverlayBitmap {
+    pub fn new(width: usize, pixels: Vec<u8>) -> Self {
+        assert!(width > 0 && !pixels.is_empty() && pixels.len().is_multiple_of(width * 4));
+        Self {
+            width,
+            pixels: pixels.into(),
+            gpu: OnceLock::new(),
+        }
+    }
+
+    fn height(&self) -> usize {
+        self.pixels.len() / (self.width * 4)
+    }
+
+    /// Blend over the last rows of a tightly packed, same-width RGBA preview.
+    pub fn blend_bottom(&self, tile: &mut [u8]) {
+        let offset = tile.len() - self.pixels.len();
+        for (dst, src) in tile[offset..]
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(self.pixels.as_chunks::<4>().0)
+        {
+            let a = u32::from(src[3]);
+            for k in 0..3 {
+                dst[k] =
+                    ((u32::from(src[k]) * a + u32::from(dst[k]) * (255 - a) + 127) / 255) as u8;
+            }
+            dst[3] = 255;
+        }
+    }
+
+    fn gpu_ptr(&self) -> Result<u64> {
+        let res = self.gpu.get_or_init(|| {
             (|| -> Result<GpuBitmap> {
                 let d = driver()?;
                 let _ctx = d.enter()?;
-                let ptr = d.alloc_mem(self.data.pixels.len())?;
+                let ptr = d.alloc_mem(self.pixels.len())?;
                 let upload = unsafe {
                     ok(
-                        (d.htod)(
-                            ptr,
-                            self.data.pixels.as_ptr().cast(),
-                            self.data.pixels.len(),
-                        ),
+                        (d.htod)(ptr, self.pixels.as_ptr().cast(), self.pixels.len()),
                         "upload stamp bitmap",
                     )
                     .and_then(|_| ok((d.sync)(), "finish stamp upload"))
@@ -204,7 +234,9 @@ impl Stamp {
             .map(|b| b.ptr)
             .map_err(|e| anyhow::anyhow!("{e}"))
     }
+}
 
+impl Stamp {
     pub fn draw_bitmap(&self, data: &mut [u8], w: usize, h: usize, status: bool) {
         let (x, y, rw, rh) = self.rect(w, h, status);
         for row in 0..rh {
@@ -452,13 +484,22 @@ impl ObserverCanvas {
         badge: Option<&Stamp>,
         cursor: Option<&ObserverCursor>,
     ) -> Result<()> {
-        self.draw(src, badge, cursor, None)
+        self.draw(src, badge, cursor, None, None)
     }
 
     /// Replace a rectangular part of the canvas with an aspect-fitted preview.
     /// The existing fit kernels support a pitched subregion and null overlays.
     pub fn preview(&mut self, src: GpuSource, rect: vvv_desktop::Rect) -> Result<()> {
-        self.draw(src, None, None, Some(rect))
+        self.preview_with_overlay(src, rect, None)
+    }
+
+    pub fn preview_with_overlay(
+        &mut self,
+        src: GpuSource,
+        rect: vvv_desktop::Rect,
+        overlay: Option<&OverlayBitmap>,
+    ) -> Result<()> {
+        self.draw(src, None, None, Some(rect), overlay)
     }
 
     /// Copy a linear picker canvas, dimming toward the letterbox color.
@@ -514,6 +555,7 @@ impl ObserverCanvas {
         badge: Option<&Stamp>,
         cursor: Option<&ObserverCursor>,
         preview: Option<vvv_desktop::Rect>,
+        overlay: Option<&OverlayBitmap>,
     ) -> Result<()> {
         let d = driver()?;
         let _ctx = d.enter()?;
@@ -568,18 +610,28 @@ impl ObserverCanvas {
         } else {
             (0, usize::from(frame.width), usize::from(frame.height))
         };
-        let button = Stamp::button();
-        let (btn_x, btn_y, btn_w, btn_h) = button.rect(w, h, false);
-        let btn_ptr = if preview.is_none() && btn_w > 0 && btn_h > 0 {
-            button.gpu_ptr()?
+        // The button layer is in destination coordinates, after aspect fitting.
+        let (btn_ptr, (btn_x, btn_y, btn_w, btn_h), stride) = if let Some(strip) = overlay {
+            let rows = strip.height();
+            anyhow::ensure!(strip.width == w && rows <= h, "invalid preview overlay");
+            (strip.gpu_ptr()?, (0, h - rows, w, rows), w)
+        } else if preview.is_some() {
+            (0, (0, 0, 0, 0), 0)
         } else {
-            0
+            let button = Stamp::button();
+            let rect = button.rect(w, h, false);
+            let ptr = if rect.2 > 0 && rect.3 > 0 {
+                button.gpu_ptr()?
+            } else {
+                0
+            };
+            (ptr, rect, button.width())
         };
         let mut btn_x = btn_x as i32;
         let mut btn_y = btn_y as i32;
         let mut btn_w = btn_w as i32;
         let mut btn_h = btn_h as i32;
-        let mut btn_stride = button.width() as i32;
+        let mut btn_stride = stride as i32;
 
         let (left, top, fw, fh) = viewport(sw, sh, w, h);
         let mut sw_i = sw as i32;

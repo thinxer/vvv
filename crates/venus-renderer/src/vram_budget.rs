@@ -1,6 +1,6 @@
 //! Shared cross-process VRAM budget tracker for guest Vulkan allocations.
 //!
-//! Uses a single 4 KiB `memfd` mapped `MAP_SHARED` into `vvv-bridge` and every
+//! Uses a single 4 KiB `memfd` mapped `MAP_SHARED` into `vvv-gpu` and every
 //! `--venus-worker` child process so `vkAllocateMemory` / `vkFreeMemory` enforce
 //! a session-wide cap with a single lock-free atomic CAS and zero IPC overhead.
 //! Per-worker slot counters let the parent reclaim any leaked bytes if a worker
@@ -56,7 +56,11 @@ fn saturating_sub_atomic(atom: &AtomicU64, delta: u64) {
 }
 
 impl VramBudget {
-    /// Creates a new shared VRAM budget `memfd` with the given cap in bytes.
+    pub(crate) fn from_limit(limit: Option<u64>) -> Result<Option<Arc<Self>>, i32> {
+        limit.filter(|&l| l > 0).map(Self::create).transpose()
+    }
+
+    /// Creates a new shared VRAM budget. A zero cap tracks usage without limiting it.
     pub fn create(limit_bytes: u64) -> Result<Arc<Self>, i32> {
         let raw_fd =
             unsafe { libc::memfd_create(c"vkr-vram-budget".as_ptr(), libc::MFD_CLOEXEC) };
@@ -95,7 +99,7 @@ impl VramBudget {
     }
 
     /// Maps an existing shared VRAM budget `memfd` in a worker process for `slot`.
-    pub fn from_fd(fd: OwnedFd, slot: usize) -> Result<Arc<Self>, i32> {
+    pub(crate) fn from_fd(fd: OwnedFd, slot: usize) -> Result<Arc<Self>, i32> {
         let mapped = unsafe {
             libc::mmap(
                 ptr::null_mut(),
@@ -122,7 +126,7 @@ impl VramBudget {
     }
 
     #[inline]
-    pub fn fd(&self) -> RawFd {
+    pub(crate) fn fd(&self) -> RawFd {
         self.fd.as_raw_fd()
     }
 
@@ -138,9 +142,9 @@ impl VramBudget {
 
     /// Attempts to reserve `bytes` against the session-wide VRAM budget.
     /// Returns `None` if the allocation would exceed `limit_bytes`.
-    pub fn try_reserve(self: &Arc<Self>, bytes: u64) -> Option<VramReservation> {
+    pub(crate) fn try_reserve(self: &Arc<Self>, bytes: u64) -> Option<VramReservation> {
         let limit = self.limit_bytes();
-        if bytes == 0 || limit == 0 {
+        if bytes == 0 {
             return Some(VramReservation {
                 budget: Arc::clone(self),
                 bytes: 0,
@@ -150,7 +154,7 @@ impl VramBudget {
         let mut cur = page.total_used.load(Ordering::Acquire);
         loop {
             let next = cur.checked_add(bytes)?;
-            if next > limit {
+            if limit != 0 && next > limit {
                 return None;
             }
             match page.total_used.compare_exchange_weak(
@@ -185,7 +189,7 @@ impl VramBudget {
     }
 
     /// Reclaims any bytes still attributed to `slot` after a worker exits.
-    pub fn reclaim_worker_slot(&self, slot: usize) -> u64 {
+    pub(crate) fn reclaim_worker_slot(&self, slot: usize) -> u64 {
         if slot >= MAX_VRAM_BUDGET_SLOTS {
             return 0;
         }
@@ -222,6 +226,20 @@ impl Drop for VramReservation {
 mod tests {
     use super::*;
     use crate::resources::clone_fd;
+
+    #[test]
+    fn uncapped_usage_includes_workers_and_recovers_on_exit() {
+        let budget = VramBudget::create(0).unwrap();
+        let worker = VramBudget::from_fd(clone_fd(&budget.fd).unwrap(), 1).unwrap();
+        let allocation = worker.try_reserve(1 << 34).unwrap();
+        assert_eq!(budget.limit_bytes(), 0);
+        assert_eq!(budget.total_used(), 1 << 34);
+        drop(allocation);
+        assert_eq!(budget.total_used(), 0);
+        std::mem::forget(worker.try_reserve(4096).unwrap());
+        assert_eq!(budget.reclaim_worker_slot(1), 4096);
+        assert_eq!(budget.total_used(), 0);
+    }
 
     #[test]
     fn enforces_cap_and_releases_on_drop() {

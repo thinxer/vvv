@@ -9,6 +9,7 @@ publish = false
 anyhow = { workspace = true }
 cuda-scanout = { path = "../cuda-scanout" }
 fontdue = { version = "0.9", default-features = false, features = ["std"] }
+rustix = { workspace = true, features = ["fs", "net"] }
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 tracing = { workspace = true }
 vvv = { path = "../.." }

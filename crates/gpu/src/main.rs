@@ -1,5 +1,6 @@
 //! Standalone `vhost-user-gpu` + Venus daemon exporting scanouts to `vvv-bridge` over `scanout.sock`.
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::net::{self, AddressFamily, SendFlags, SocketAddrUnix, SocketFlags, SocketType};
 use std::{
     collections::{BTreeMap, VecDeque},
     env,
@@ -10,11 +11,12 @@ use std::{
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
     sync::{
-        OnceLock,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
 };
+use venus_renderer::VramBudget;
 use vhost_gpu::{DisplaySink, DmabufInfo, VenusBackend, VhostGpuServer};
 use vvv_bridge_proto::{
     Dmabuf,
@@ -499,29 +501,85 @@ impl Drop for SocketCleanup {
     }
 }
 
-fn open_venus_backend(
-    vram_limit_bytes: Option<u64>,
-) -> Result<Box<dyn VenusBackend + Send>, Box<dyn Error>> {
-    match env::var("VVV_VENUS_BACKEND") {
-        Ok(val) if val == "virgl" => Ok(Box::new(vhost_gpu::VirglVenusBackend::new()?)),
-        Ok(val) if val == "rust-inproc" => Ok(Box::new(
-            venus_renderer::RustVenusBackend::with_vram_limit(vram_limit_bytes)
-                .map_err(|rc| format!("RustVenusBackend init failed: {rc}"))?,
-        )),
-        Ok(val) if val == "rust" || val == "rust-mp" => Ok(Box::new(
-            venus_renderer::ProcessVenusBackend::with_vram_limit(vram_limit_bytes)
-                .map_err(|rc| format!("ProcessVenusBackend init failed: {rc}"))?,
-        )),
-        Ok(val) => Err(format!(
-            "unsupported VVV_VENUS_BACKEND={val:?} (expected \"rust\", \"rust-mp\", \"rust-inproc\", or \"virgl\")"
-        )
-        .into()),
-        Err(env::VarError::NotPresent) => Ok(Box::new(
-            venus_renderer::ProcessVenusBackend::with_vram_limit(vram_limit_bytes)
-                .map_err(|rc| format!("ProcessVenusBackend init failed: {rc}"))?,
-        )),
-        Err(err) => Err(format!("invalid VVV_VENUS_BACKEND: {err}").into()),
+/// A connection receives a single JSON packet [used_bytes, limit_bytes].
+/// Keep the writable budget mapping private to the renderer and its workers.
+struct VramStats {
+    listener: OwnedFd,
+    budget: Arc<VramBudget>,
+    _cleanup: SocketCleanup,
+}
+
+impl VramStats {
+    fn bind(dir: &Path, budget: Arc<VramBudget>) -> io::Result<Self> {
+        use std::os::unix::fs::FileTypeExt;
+        let path = dir.join("vram.sock");
+        if path
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_socket())
+        {
+            fs::remove_file(&path)?;
+        }
+        let listener = net::socket_with(
+            AddressFamily::UNIX,
+            SocketType::SEQPACKET,
+            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK,
+            None,
+        )?;
+        net::bind(&listener, &SocketAddrUnix::new(&path)?)?;
+        let cleanup = SocketCleanup(path);
+        net::listen(&listener, 8)?;
+        Ok(Self {
+            listener,
+            budget,
+            _cleanup: cleanup,
+        })
     }
+
+    fn reply(&self) {
+        let flags = SocketFlags::CLOEXEC | SocketFlags::NONBLOCK;
+        if let Ok(client) = net::accept_with(&self.listener, flags) {
+            let stats = format!(
+                "[{},{}]",
+                self.budget.total_used(),
+                self.budget.limit_bytes()
+            );
+            let _ = net::send(client, stats.as_bytes(), SendFlags::NOSIGNAL);
+        }
+    }
+}
+
+type Backend = Box<dyn VenusBackend + Send>;
+
+fn open_venus_backend(
+    dir: &Path,
+    vram_limit_bytes: Option<u64>,
+) -> Result<(Backend, Option<VramStats>), Box<dyn Error>> {
+    let in_process = match env::var("VVV_VENUS_BACKEND").as_deref() {
+        Ok("virgl") => return Ok((Box::new(vhost_gpu::VirglVenusBackend::new()?), None)),
+        Ok("rust-inproc") => true,
+        Ok("rust" | "rust-mp") | Err(env::VarError::NotPresent) => false,
+        Ok(val) => return Err(format!(
+            "unsupported VVV_VENUS_BACKEND={val:?} (expected \"rust\", \"rust-mp\", \"rust-inproc\", or \"virgl\")"
+        ).into()),
+        Err(err) => return Err(format!("invalid VVV_VENUS_BACKEND: {err}").into()),
+    };
+    let budget = VramBudget::create(vram_limit_bytes.unwrap_or(0))
+        .map_err(|rc| format!("VRAM accounting init failed: {rc}"))?;
+    let backend: Backend = if in_process {
+        Box::new(
+            venus_renderer::RustVenusBackend::with_vram_budget(Some(budget.clone()))
+                .map_err(|rc| format!("RustVenusBackend init failed: {rc}"))?,
+        )
+    } else {
+        Box::new(
+            venus_renderer::ProcessVenusBackend::with_vram_budget(Some(budget.clone()))
+                .map_err(|rc| format!("ProcessVenusBackend init failed: {rc}"))?,
+        )
+    };
+    let stats = VramStats::bind(dir, budget)
+        .inspect_err(|err| eprintln!("vvv-gpu: VRAM stats unavailable: {err}"))
+        .ok();
+    Ok((backend, stats))
 }
 
 fn run_daemon(
@@ -542,7 +600,7 @@ fn run_daemon(
     let gpu_path = dir.join("gpu.sock");
     let scanout_path = (!no_scanout).then(|| dir.join("scanout.sock"));
     let vram_limit_bytes = vram_mib.map(|m| u64::from(m) * 1024 * 1024);
-    let backend = open_venus_backend(vram_limit_bytes)?;
+    let (backend, stats) = open_venus_backend(&dir, vram_limit_bytes)?;
     let mut vhost_gpu = VhostGpuServer::bind_with_backend(gpu_path.clone(), backend, shm)?;
     let _cleanup = SocketCleanup(gpu_path);
 
@@ -566,11 +624,19 @@ fn run_daemon(
             let mut fds = Vec::with_capacity(8);
             vhost_gpu.push_poll_fds(&mut fds);
             let scanout_idx = sink.poll_fd(&mut fds);
+            if let Some(stats) = &stats {
+                fds.push(PollFd::new(&stats.listener, PollFlags::IN));
+            }
             if let Err(err) = poll(&mut fds, Some(&timeout)) {
                 if err == rustix::io::Errno::INTR {
                     continue;
                 }
                 return Err(err.into());
+            }
+            if let Some(stats) = &stats
+                && fds.last().unwrap().revents().contains(PollFlags::IN)
+            {
+                stats.reply();
             }
             match scanout_idx.and_then(|idx| fds.get(idx)) {
                 Some(pfd) => {
@@ -688,6 +754,26 @@ fn main() -> Result<(), Box<dyn Error>> {
 mod tests {
     use super::*;
     use std::os::fd::AsRawFd;
+
+    #[test]
+    fn vram_socket_reports_the_cap_and_closes_with_the_backend() -> io::Result<()> {
+        let dir = PathBuf::from(format!("target/vram-{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let path = dir.join("vram.sock");
+        for limit in [0, 1 << 32] {
+            let stats = VramStats::bind(&dir, VramBudget::create(limit).unwrap())?;
+            let client = net::socket(AddressFamily::UNIX, SocketType::SEQPACKET, None)?;
+            net::connect(&client, &SocketAddrUnix::new(&path)?)?;
+            stats.reply();
+            let mut buf = [0; 64];
+            let (_, n) = net::recv(client, &mut buf[..], net::RecvFlags::DONTWAIT)?;
+            assert_eq!(&buf[..n], format!("[0,{limit}]").as_bytes());
+            drop(stats);
+            assert!(!path.exists());
+        }
+        fs::remove_dir(dir)?;
+        Ok(())
+    }
 
     fn temp_fd(contents: &[u8]) -> io::Result<OwnedFd> {
         let raw = unsafe { libc::memfd_create(c"vvv-gpu-test".as_ptr(), libc::MFD_CLOEXEC) };

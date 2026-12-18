@@ -1,9 +1,10 @@
 //! Per-viewer desktop switching shared by Apple Screen Sharing and RDP.
-//! Only preview captures are shared. A selected guest uses the normal bridge
+//! Preview captures and memory samples are shared. A selected guest uses the normal bridge
 //! path, with its own seat membership, input sender, audio and clipboard.
 mod discovery;
 mod grid;
 mod input;
+mod memory;
 
 pub const DEV_USER: &str = "user";
 pub const DEV_PASSWORD: &str = "pass";
@@ -43,6 +44,7 @@ pub struct Guest {
 struct Preview {
     capture: Capture,
     screen: Arc<Screen>,
+    memory: Mutex<memory::Sampler>,
 }
 
 pub struct Mux {
@@ -70,7 +72,11 @@ impl Mux {
         // No local viewer joins this seat. Receiving scanouts cannot promote
         // a preview, change the guest's resolution or take clipboard ownership.
         let capture = Capture::preview(&guest.socket, guest.shm, screen.clone())?;
-        let p = Arc::new(Preview { screen, capture });
+        let p = Arc::new(Preview {
+            screen,
+            capture,
+            memory: Mutex::default(),
+        });
         previews.insert(guest.clone(), Arc::downgrade(&p));
         Ok(p)
     }
@@ -375,7 +381,19 @@ impl Worker {
                 frames[i] = Some((u64::MAX, frame.clone()));
                 Some((grid.previews[i], frame.clone()))
             });
-            match renderer.render(&grid, &guests, focus, &frames) {
+            let memory: Vec<_> = visible
+                .iter()
+                .map(|guest| {
+                    let Some(preview) = previews.get(guest) else {
+                        return memory::Memory::default();
+                    };
+                    let Some(dir) = guest.socket.parent() else {
+                        return memory::Memory::default();
+                    };
+                    preview.memory.lock().unwrap().sample(dir, start)
+                })
+                .collect();
+            match renderer.render(&grid, &guests, focus, &frames, &memory) {
                 Ok(Some(buffer)) => {
                     if let Some((tile, desktop)) = returning {
                         self.zoom(

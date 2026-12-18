@@ -334,6 +334,55 @@ mod worker_impl {
         surface: IoSurfaceDevice,
     }
 
+    // Match vvv-gpu's one-packet protocol. The per-boot worker owns the
+    // Vulkan device, and only queries the driver when a preview asks.
+    fn serve_vram(gpu: Device) -> io::Result<()> {
+        use rustix::net::{
+            self, AddressFamily, SendFlags, SocketAddrUnix, SocketFlags, SocketType,
+        };
+        use std::os::unix::fs::FileTypeExt;
+
+        let path = Path::new("vram.sock");
+        if path
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_socket())
+        {
+            std::fs::remove_file(path)?;
+        }
+        let listener = net::socket_with(
+            AddressFamily::UNIX,
+            SocketType::SEQPACKET,
+            SocketFlags::CLOEXEC,
+            None,
+        )?;
+        net::bind(&listener, &SocketAddrUnix::new(path)?)?;
+        net::listen(&listener, 8)?;
+        thread::Builder::new()
+            .name("pvg-vram".into())
+            .spawn(move || {
+                loop {
+                    let client = match net::accept_with(&listener, SocketFlags::CLOEXEC) {
+                        Ok(fd) => fd,
+                        Err(rustix::io::Errno::INTR | rustix::io::Errno::CONNABORTED) => continue,
+                        Err(err) => {
+                            eprintln!("PVG memory stats stopped: {err}");
+                            break;
+                        }
+                    };
+                    // The driver's dynamic budget is shared. PVG has no session cap.
+                    if let Some(used) = gpu.device_local_usage() {
+                        let packet = format!("[{used},0]");
+                        let _ = net::send(
+                            client,
+                            packet.as_bytes(),
+                            SendFlags::NOSIGNAL | SendFlags::DONTWAIT,
+                        );
+                    }
+                }
+            })?;
+        Ok(())
+    }
+
     fn eventfd_irq(fd: OwnedFd, label: &'static str) -> RaiseInterrupt {
         Arc::new(move |_| {
             if let Err(e) = signal_eventfd(fd.as_fd()) {
@@ -579,6 +628,11 @@ mod worker_impl {
             init.refresh_hz,
             bridge,
         )?;
+        if init.bridged
+            && let Err(err) = serve_vram(runtime.gpu.clone_ref())
+        {
+            eprintln!("PVG memory stats unavailable: {err}");
+        }
         if init.video {
             crate::video::spawn(stream.try_clone()?, runtime.surface.clone_ref())?;
         }

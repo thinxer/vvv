@@ -1,9 +1,9 @@
 //! One layout drives painting, keyboard navigation and pointer hit testing.
-use crate::Guest;
+use crate::{Guest, memory::Memory};
 use anyhow::{Result, ensure};
 use cuda_scanout::{
     buffer::DmabufBuffer,
-    overlay::{CanvasPool, ObserverCanvas, glyph, viewport},
+    overlay::{CanvasPool, ObserverCanvas, OverlayBitmap, glyph, viewport},
 };
 use fontdue::Font;
 use std::{
@@ -347,6 +347,32 @@ fn panel(image: &mut Pixmap, r: Rect, radius: f32, rgb: [u8; 3]) {
     );
 }
 
+fn font() -> Option<&'static Font> {
+    static FONT: OnceLock<Option<Font>> = OnceLock::new();
+    FONT.get_or_init(|| {
+        [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/google-noto-vf/NotoSans[wght].ttf",
+        ]
+        .iter()
+        .find_map(|p| Font::from_bytes(fs::read(p).ok()?, Default::default()).ok())
+    })
+    .as_ref()
+}
+
+fn text_width(text: &str, size: f32) -> u32 {
+    if let Some(font) = font() {
+        text.chars()
+            .map(|ch| font.metrics(ch, size).advance_width)
+            .sum::<f32>()
+            .ceil() as u32
+    } else {
+        text.chars().count() as u32 * 6 * (size / 10.).round().max(1.) as u32
+    }
+}
+
 fn label(
     image: &mut Pixmap,
     text: &str,
@@ -356,17 +382,7 @@ fn label(
     width: u32,
     rgb: [u8; 3],
 ) {
-    static FONT: OnceLock<Option<Font>> = OnceLock::new();
-    let font = FONT.get_or_init(|| {
-        [
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-            "/usr/share/fonts/TTF/DejaVuSans.ttf",
-            "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
-            "/usr/share/fonts/google-noto-vf/NotoSans[wght].ttf",
-        ]
-        .iter()
-        .find_map(|p| Font::from_bytes(fs::read(p).ok()?, Default::default()).ok())
-    });
+    let font = font();
     let w = image.width();
     let h = image.height();
     let mut pixel = |x: i32, y: i32, alpha: u8| {
@@ -420,6 +436,79 @@ fn label(
     }
 }
 
+/// The strip is in viewer pixels, including the letterbox area. It doesn't
+/// affect preview geometry, hit testing, or the zoom destination.
+fn memory_strip(rect: Rect, scale: f32, memory: &Memory) -> Option<OverlayBitmap> {
+    let missing = if font().is_some() { "—" } else { "-" };
+    let mut values = [
+        memory.ram.as_deref().unwrap_or(missing).to_owned(),
+        memory.vram.as_deref().unwrap_or(missing).to_owned(),
+    ];
+    let labels = ["RAM", "VRAM"];
+    let pad = (9. * scale).round() as u32;
+    let size = (14. * scale).max(9.);
+    let measure = |values: &[String; 2]| {
+        [0, 1].map(|i| text_width(labels[i], size * 0.9) + pad / 2 + text_width(&values[i], size))
+    };
+    let mut widths = measure(&values);
+    if widths[0] + widths[1] + 3 * pad > rect.width {
+        for value in &mut values {
+            *value = value
+                .replace(" / ", "/")
+                .replace(" GiB", "G")
+                .replace(" MiB", "M");
+        }
+        widths = measure(&values);
+    }
+    // Very narrow previews have room for two short lines, even at 640x360.
+    let (second, dy) = if widths[0] + widths[1] + 3 * pad <= rect.width {
+        (
+            (rect.width / 2).clamp(widths[0] + 2 * pad, rect.width - pad - widths[1]),
+            0,
+        )
+    } else if widths[0].max(widths[1]) + 2 * pad <= rect.width {
+        (pad, (size * 1.2).round() as u32)
+    } else {
+        return None;
+    };
+    let height = (size * 2.).round() as u32 + dy;
+    if rect.height < height * 2 {
+        return None;
+    }
+    let mut image = Pixmap::new(rect.width, height)?;
+    image.fill(Color::from_rgba8(10, 15, 26, 255));
+    for (i, x) in [pad, second].into_iter().enumerate() {
+        let baseline = (size * 1.35).round() as u32 + i as u32 * dy;
+        let label_size = size * 0.9;
+        label(
+            &mut image,
+            labels[i],
+            x,
+            baseline,
+            label_size,
+            widths[i],
+            [183, 198, 219],
+        );
+        let x = x + text_width(labels[i], label_size) + pad / 2;
+        label(
+            &mut image,
+            &values[i],
+            x,
+            baseline,
+            size,
+            widths[i],
+            [245, 248, 255],
+        );
+    }
+    let mut pixels = image.take();
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        if pixel[..3] == [10, 15, 26] {
+            pixel[3] = 222;
+        }
+    }
+    Some(OverlayBitmap::new(rect.width as usize, pixels))
+}
+
 pub fn pointer() -> CursorImage {
     let mut pixels = vec![0; 20 * 24];
     for y in 0..20 {
@@ -455,6 +544,7 @@ struct Background {
 pub struct Renderer {
     background: Option<Background>,
     last: Vec<u64>,
+    strips: Vec<(Memory, Option<OverlayBitmap>)>,
     pool: CanvasPool,
 }
 
@@ -467,8 +557,10 @@ impl Renderer {
         guests: &[Guest],
         focus: usize,
         frames: &[Preview],
+        memory: &[Memory],
     ) -> Result<Option<DmabufBuffer>> {
         ensure!(grid.previews.len() == frames.len(), "preview count changed");
+        ensure!(memory.len() == frames.len(), "memory sample count changed");
         let live: Vec<_> = frames.iter().map(Option::is_some).collect();
         let seq: Vec<_> = frames
             .iter()
@@ -477,8 +569,22 @@ impl Renderer {
         let changed = self.background.as_ref().is_none_or(|bg| {
             bg.grid != *grid || bg.guests != guests || bg.focus != focus || bg.live != live
         });
-        if !changed && seq == self.last {
+        if !changed && seq == self.last && self.strips.iter().map(|s| &s.0).eq(memory) {
             return Ok(None);
+        }
+        if self.background.as_ref().is_none_or(|bg| bg.grid != *grid) {
+            self.strips.clear();
+        }
+        for (i, sample) in memory.iter().enumerate() {
+            if self.strips.get(i).is_some_and(|s| s.0 == *sample) {
+                continue;
+            }
+            let strip = memory_strip(grid.previews[i], grid.scale, sample);
+            if i == self.strips.len() {
+                self.strips.push((sample.clone(), strip));
+            } else {
+                self.strips[i] = (sample.clone(), strip);
+            }
         }
         if changed {
             let names: Vec<_> = guests.iter().map(|g| g.name.clone()).collect();
@@ -507,17 +613,17 @@ impl Renderer {
                     image.data(),
                 )?;
             }
-            for (rect, frame) in grid.previews.iter().zip(frames) {
+            for ((rect, frame), (_, strip)) in grid.previews.iter().zip(frames).zip(&self.strips) {
                 if let Some((_, buf)) = frame {
-                    draw_tile(canvas, buf, *rect)?;
+                    draw_tile(canvas, buf, *rect, strip.as_ref())?;
                 }
             }
             DmabufBuffer::from_fitted(canvas.frame().clone())
         } else {
             let mut rgba = image.data().to_vec();
-            for (rect, frame) in grid.previews.iter().zip(frames) {
+            for ((rect, frame), (_, strip)) in grid.previews.iter().zip(frames).zip(&self.strips) {
                 if let Some((_, buf)) = frame {
-                    let tile = bitmap_tile(buf, *rect)?;
+                    let tile = bitmap_tile(buf, *rect, strip.as_ref())?;
                     for (row, pixels) in tile.chunks_exact(4 * rect.width as usize).enumerate() {
                         let start = 4 * ((rect.y as usize + row) * w as usize + rect.x as usize);
                         rgba[start..start + pixels.len()].copy_from_slice(pixels);
@@ -534,11 +640,18 @@ impl Renderer {
     }
 }
 
-fn draw_tile(canvas: &mut ObserverCanvas, buffer: &DmabufBuffer, rect: Rect) -> Result<()> {
-    if let Some(result) = buffer.with_gpu_source(|src, _| canvas.preview(src, rect)) {
+fn draw_tile(
+    canvas: &mut ObserverCanvas,
+    buffer: &DmabufBuffer,
+    rect: Rect,
+    strip: Option<&OverlayBitmap>,
+) -> Result<()> {
+    if let Some(result) =
+        buffer.with_gpu_source(|src, _| canvas.preview_with_overlay(src, rect, strip))
+    {
         result
     } else {
-        let tile = bitmap_tile(buffer, rect)?;
+        let tile = bitmap_tile(buffer, rect, strip)?;
         canvas.frame().lock().unwrap().upload_rgba(rect, &tile)
     }
 }
@@ -586,7 +699,7 @@ impl Zoom {
             self.background
                 .with_gpu_source(|gpu, _| canvas.fade_grid(gpu, fade))
                 .unwrap()?;
-            draw_tile(canvas, &self.desktop, rect)?;
+            draw_tile(canvas, &self.desktop, rect, None)?;
             return Ok(DmabufBuffer::from_fitted(canvas.frame().clone()));
         }
         let (w, h) = (self.background.width, self.background.height);
@@ -596,7 +709,7 @@ impl Zoom {
                 *c = ((u16::from(*c) * (256 - fade) + bg * fade + 128) >> 8) as u8;
             }
         }
-        let tile = bitmap_tile(&self.desktop, rect)?;
+        let tile = bitmap_tile(&self.desktop, rect, None)?;
         for (row, src) in tile.chunks_exact(rect.width as usize * 4).enumerate() {
             let start = 4 * ((rect.y as usize + row) * w as usize + rect.x as usize);
             let dst = &mut pixels[start..start + src.len()];
@@ -609,7 +722,11 @@ impl Zoom {
     }
 }
 
-fn bitmap_tile(buffer: &DmabufBuffer, rect: Rect) -> Result<Vec<u8>> {
+fn bitmap_tile(
+    buffer: &DmabufBuffer,
+    rect: Rect,
+    strip: Option<&OverlayBitmap>,
+) -> Result<Vec<u8>> {
     let (w, h) = (rect.width as usize, rect.height as usize);
     let (sw, sh) = (buffer.width as usize, buffer.height as usize);
     let (left, top, fw, fh) = viewport(sw, sh, w, h);
@@ -624,6 +741,9 @@ fn bitmap_tile(buffer: &DmabufBuffer, rect: Rect) -> Result<Vec<u8>> {
                 tile[dst..dst + 4].copy_from_slice(&[bgr[2], bgr[1], bgr[0], 255]);
             }
         }
+        if let Some(strip) = strip {
+            strip.blend_bottom(&mut tile);
+        }
         tile
     })
 }
@@ -631,6 +751,90 @@ fn bitmap_tile(buffer: &DmabufBuffer, rect: Rect) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn memory_only_updates_replace_the_strip_and_keep_the_background() -> Result<()> {
+        let grid = Grid::new((1280, 720), 10, 9);
+        let guests: Vec<_> = (0..10)
+            .map(|i| Guest {
+                name: format!("guest{i}"),
+                socket: Default::default(),
+                shm: true,
+                max_fps: 60,
+                supervisor_pid: i,
+            })
+            .collect();
+        let frames = [Some((
+            7,
+            Arc::new(DmabufBuffer::from_bgrx(
+                16,
+                9,
+                [255, 255, 255, 255].repeat(16 * 9),
+            )?),
+        ))];
+        let mut renderer = Renderer::default();
+        let mut memory = [Memory::default()];
+        let first = renderer
+            .render(&grid, &guests, 9, &frames, &memory)?
+            .unwrap();
+        let bg = renderer.background.as_ref().unwrap().image.data().as_ptr();
+        memory[0].ram = Some("1.1 / 3.8 GiB".into());
+        memory[0].vram = Some("111 MiB / 2 GiB".into());
+        let second = renderer
+            .render(&grid, &guests, 9, &frames, &memory)?
+            .unwrap();
+        assert_eq!(
+            renderer.background.as_ref().unwrap().image.data().as_ptr(),
+            bg
+        );
+        assert!(
+            renderer
+                .render(&grid, &guests, 9, &frames, &memory)?
+                .is_none()
+        );
+        let r = grid.previews[0];
+        let pixels = |frame: &DmabufBuffer| frame.with_read(|p| p.bytes().to_vec());
+        let (a, b) = (pixels(&first)?, pixels(&second)?);
+        let end = ((r.y + r.height) * 1280 * 4) as usize;
+        let top = end - 30 * 1280 * 4;
+        assert!(a[..top] == b[..top] && a[end..] == b[end..]);
+        assert!(a[top..end] != b[top..end]);
+        Ok(())
+    }
+
+    #[test]
+    fn strips_fit_nine_previews_including_narrow_and_portrait_views() {
+        let memory = Memory {
+            ram: Some("12.1 / 15.6 GiB".into()),
+            vram: Some("550 MiB / 8 GiB".into()),
+        };
+        for size in [
+            (640, 360),
+            (1280, 720),
+            (864, 1024),
+            (1920, 1080),
+            (3840, 2160),
+        ] {
+            let grid = Grid::new(size, PAGE, 0);
+            assert!(
+                memory_strip(grid.previews[0], grid.scale, &memory).is_some(),
+                "{size:?}"
+            );
+        }
+        assert!(
+            memory_strip(
+                Rect {
+                    x: 0,
+                    y: 0,
+                    width: 16,
+                    height: 12
+                },
+                0.5,
+                &memory
+            )
+            .is_none()
+        );
+    }
+
     #[test]
     fn zoom_preserves_aspect_and_fades_to_the_letterbox_color() -> Result<()> {
         let zoom = Zoom {
@@ -763,10 +967,13 @@ mod tests {
         let blue = Some((1, gpu([0, 0, 255, 255])?));
         let red = Some((2, gpu([255, 0, 0, 255])?));
         let mut renderer = Renderer::default();
+        let memory = [Memory::default(), Memory::default()];
         let first = renderer
-            .render(&grid, &guests, 0, &[blue.clone(), red.clone()])?
+            .render(&grid, &guests, 0, &[blue.clone(), red.clone()], &memory)?
             .unwrap();
-        let second = renderer.render(&grid, &guests, 0, &[red, blue])?.unwrap();
+        let second = renderer
+            .render(&grid, &guests, 0, &[red, blue], &memory)?
+            .unwrap();
         let center = |frame: &DmabufBuffer, index: usize| {
             let r = grid.previews[index];
             frame.with_read(|g| {
@@ -793,6 +1000,12 @@ mod tests {
                 p.bytes()[offset..offset + 3].to_vec()
             })
         };
+        let tile = grid.previews[0];
+        let x = (tile.x + tile.width / 2) as usize;
+        let y = (tile.y + tile.height - 1) as usize;
+        // The same translucent overlay should cover the bottom of both GPU previews.
+        assert_eq!(sample(&first, x, y)?, [56, 13, 9]);
+        assert_eq!(sample(&second, x, y)?, [23, 13, 42]);
         assert_eq!(sample(&end, 320, 180)?, [0, 0, 255]);
         assert_eq!(sample(&end, 0, 0)?, [24, 19, 16]);
         assert_eq!(sample(&mid, 0, 0)?, [26, 19, 16]);

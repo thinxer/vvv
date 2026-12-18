@@ -308,7 +308,7 @@ pub fn dispatch_allocate_memory(
     // Charge non-import allocations against the session VRAM cap before calling the host driver.
     // Imports (DMA-BUF / opaque FD / SHM) alias already-allocated memory and do not consume new VRAM.
     let vram_reservation = if !is_import {
-        if let Some(budget) = pd.vram_budget.as_ref().filter(|b| b.limit_bytes() > 0) {
+        if let Some(budget) = pd.vram_budget.as_ref() {
             let Some(resv) = budget.try_reserve(alloc_info.allocationSize) else {
                 args.ret = VK_ERROR_OUT_OF_DEVICE_MEMORY;
                 return Ok(());

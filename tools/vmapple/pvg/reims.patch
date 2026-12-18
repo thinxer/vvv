@@ -432,6 +432,43 @@ index afd740b..c4f686e 100644
  /// Copies the whole of `texture`'s first level and slice into `dst`: `height` rows of `width * 4`
  /// bytes, each `bytes_per_row` after the last, the bytes between rows left as they are
  /// (`getBytes:bytesPerRow:fromRegion:mipmapLevel:`). The caller has checked that `dst` holds
+diff --git a/crates/reims-vgpu-vulkan/src/gpu/identity.rs b/crates/reims-vgpu-vulkan/src/gpu/identity.rs
+--- a/crates/reims-vgpu-vulkan/src/gpu/identity.rs
++++ b/crates/reims-vgpu-vulkan/src/gpu/identity.rs
+@@ -226,4 +226,9 @@
+ /// [`GpuDevice::own_memory_budget`]: reims_vgpu_core::platform::device::GpuDevice::own_memory_budget
+ pub(crate) fn device_local_budget(device: &rt::Device) -> u64 {
++    device_local_memory(device).map_or_else(|| device_local_bytes(device), |(budget, _)| budget)
++}
++
++/// The current process's device-local budget and estimated usage, in bytes.
++pub fn device_local_memory(device: &rt::Device) -> Option<(u64, u64)> {
+     // SAFETY: the instance and physical device are the runtime's, read only, while `device`
+     // lives.
+@@ -237,5 +242,5 @@
+     };
+     if !lists {
+-        return device_local_bytes(device);
++        return None;
+     }
+     let mut budget = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
+@@ -248,7 +253,12 @@
+     }
+     let properties = memory.memory_properties;
+-    (properties.memory_heaps_as_slice().iter())
+-        .zip(budget.heap_budget)
+-        .filter(|(heap, _)| heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL))
+-        .fold(0u64, |sum, (_, budget)| sum.saturating_add(budget))
++    let mut total = 0u64;
++    let mut used = 0u64;
++    for (i, heap) in properties.memory_heaps_as_slice().iter().enumerate() {
++        if heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL) {
++            total = total.saturating_add(budget.heap_budget[i]);
++            used = used.saturating_add(budget.heap_usage[i]);
++        }
++    }
++    Some((total, used))
+ }
 diff --git a/crates/reims-vgpu-vulkan/src/os/linux/threads.rs b/crates/reims-vgpu-vulkan/src/os/linux/threads.rs
 index 748a77e..8f5c0ee 100644
 --- a/crates/reims-vgpu-vulkan/src/os/linux/threads.rs
@@ -459,7 +496,7 @@ diff --git a/crates/reims-vgpu/src/device.rs b/crates/reims-vgpu/src/device.rs
 index 004c0cb..6cac99c 100644
 --- a/crates/reims-vgpu/src/device.rs
 +++ b/crates/reims-vgpu/src/device.rs
-@@ -514,6 +514,43 @@ impl<P: Platform> Device<P> {
+@@ -514,6 +514,52 @@ impl<P: Platform> Device<P> {
              width,
              height,
              format,
@@ -482,6 +519,15 @@ index 004c0cb..6cac99c 100644
 +            format,
 +            true,
 +        )
++    }
++}
++
++#[cfg(vulkan_platform)]
++impl Device<crate::VulkanPlatform> {
++    /// This renderer process's estimated Vulkan device-local memory use in bytes.
++    pub fn device_local_usage(&self) -> Option<u64> {
++        let device = self.handle.mtl_device_ref();
++        reims_vgpu_vulkan::gpu::identity::device_local_memory(&device.raw).map(|(_, used)| used)
 +    }
 +}
 +

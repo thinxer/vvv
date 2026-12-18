@@ -59,6 +59,33 @@ or reboot can terminate the VMM without giving macOS time to flush writes.
 `vvv rm <name>` removes `.local/sessions/<name>` without deleting the external
 prepared guest directory.
 
+## Mux memory reporting
+
+The mux asks the supervisor for the VM process ID and configured RAM size.
+It locates the `crosvm_guest` memfd under `/proc/<pid>/fd` and uses `fstat`
+every 500 ms while the preview is visible. Each sample checks the file
+identity and closes the descriptor so a viewer cannot keep a stopped VM’s
+RAM alive. This works for existing Linux and macOS guests without a balloon
+device, guest agent or firmware update.
+
+The allocation is `st_blocks × 512` bytes. It can include guest caches, free
+pages the guest has yet to return, and swapped pages. Linux virtio-balloon
+free-page reporting can release backing storage. VMApple leaves freed pages
+allocated for the guest to reuse, so RAM can stay near the configured size
+even after apps quit. Small firmware and configuration regions share the
+same file, so the grid caps the reading at the configured RAM size.
+
+For VRAM the per-boot `vvv-pvg` worker replies to each Unix seqpacket
+connection on `vram.sock` with `[used_bytes,0]`. It sums estimated process
+usage across device-local heaps using `VK_EXT_memory_budget`. The driver’s
+budget varies with host activity, so the mux leaves the cap blank. On
+systems with unified memory the two readings can overlap. Avoid adding
+them together.
+
+To enable VRAM reporting, rebuild the worker with `tools/vmapple/build-pvg`
+and the updated [Reims patch](../tools/vmapple/pvg/README.md), then restart
+the session to pick up the new graphics daemon.
+
 ## Graphics and frame lifetime
 
 ```text

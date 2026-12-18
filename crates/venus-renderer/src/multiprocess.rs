@@ -421,10 +421,14 @@ impl ProcessVenusBackend {
     }
 
     pub fn with_vram_limit(vram_limit_bytes: Option<u64>) -> Result<Self, i32> {
+        Self::with_vram_budget(VramBudget::from_limit(vram_limit_bytes)?)
+    }
+
+    pub fn with_vram_budget(budget: Option<Arc<VramBudget>>) -> Result<Self, i32> {
         let worker_exe = std::env::current_exe().map_err(|e| {
             -e.raw_os_error().unwrap_or(libc::ENOENT)
         })?;
-        Self::with_exe_and_vram_limit(worker_exe, vram_limit_bytes)
+        Self::with_exe_and_budget(worker_exe, budget)
     }
 
     pub fn with_exe(worker_exe: PathBuf) -> Result<Self, i32> {
@@ -435,10 +439,13 @@ impl ProcessVenusBackend {
         worker_exe: PathBuf,
         vram_limit_bytes: Option<u64>,
     ) -> Result<Self, i32> {
-        let vram_budget = match vram_limit_bytes.filter(|&l| l > 0) {
-            Some(limit) => Some(VramBudget::create(limit)?),
-            None => None,
-        };
+        Self::with_exe_and_budget(worker_exe, VramBudget::from_limit(vram_limit_bytes)?)
+    }
+
+    fn with_exe_and_budget(
+        worker_exe: PathBuf,
+        vram_budget: Option<Arc<VramBudget>>,
+    ) -> Result<Self, i32> {
         let free_budget_slots = if vram_budget.is_some() {
             (0..MAX_VRAM_BUDGET_SLOTS).rev().collect()
         } else {

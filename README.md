@@ -115,6 +115,14 @@ For a single guest, keep using `--socket PATH` or the streamers started by `vvv 
 
 Apple media uses UDP on the media port and that port plus two. Binding a standalone mux outside loopback requires `--dev-login`.
 
+### Memory on the grid
+
+Each live preview shows **RAM** and **VRAM** along its bottom edge. Mux samples visible sessions every 500 ms and shares the readings across viewers of the same streamer. A dash means the reading is unavailable.
+
+- **RAM** shows the host’s allocation for guest memory alongside the configured size. Both Linux and macOS work without guest changes. Linux free-page reporting lets the host reclaim unused pages, so this number can drop as the guest frees memory.
+- **Linux VRAM** shows the Rust Venus renderer’s guest Vulkan allocations and the `--vram` cap when set. Existing Linux sessions need a new `vvv-gpu` process to report VRAM.
+- **macOS VRAM** shows the Vulkan driver’s estimate for the session’s PVG worker, including renderer overhead. PVG has no per-session cap. See [VMApple memory reporting](docs/vmapple-architecture.md#mux-memory-reporting) for upgrade instructions.
+
 ## Hardware encoding inside a guest
 
 Arch GNOME applications can use the host GPU through Vulkan Video. Build the

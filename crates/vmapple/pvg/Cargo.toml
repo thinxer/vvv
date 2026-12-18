@@ -8,6 +8,7 @@ publish = false
 [dependencies]
 anyhow = "1"
 libc = "0.2"
+rustix = { version = "1", features = ["net"] }
 vvv-bridge-proto = { path = "../../bridge-proto" }
 vvv-pvg-proto = { path = "../pvg-proto" }
 

@@ -26,6 +26,7 @@ pub use backend::RustVenusBackend;
 pub use multiprocess::{
     ProcessVenusBackend, WORKER_CTRL_FD, WORKER_FENCE_FD, run_worker_from_inherited_fds,
 };
+pub use vram_budget::VramBudget;
 
 pub(crate) fn stall_threshold_ms() -> u64 {
     static THRESHOLD: OnceLock<u64> = OnceLock::new();

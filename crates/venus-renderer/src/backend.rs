@@ -97,11 +97,13 @@ impl RustVenusBackend {
     }
 
     pub fn with_vram_limit(vram_limit_bytes: Option<u64>) -> Result<Self, i32> {
+        Self::with_vram_budget(VramBudget::from_limit(vram_limit_bytes)?)
+    }
+
+    pub fn with_vram_budget(budget: Option<Arc<VramBudget>>) -> Result<Self, i32> {
         let vulkan = Arc::new(VulkanLibrary::load()?);
         let mut backend = Self::with_vulkan(vulkan)?;
-        if let Some(limit) = vram_limit_bytes.filter(|&l| l > 0) {
-            backend.vram_budget = Some(VramBudget::create(limit)?);
-        }
+        backend.vram_budget = budget;
         Ok(backend)
     }
 
