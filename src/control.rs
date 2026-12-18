@@ -282,7 +282,8 @@ pub fn format_human_duration(secs: u64) -> String {
     }
 }
 
-fn parse_kv<'a>(line: &'a str, key: &str) -> Option<&'a str> {
+/// Read a field from one line of a supervisor status reply.
+pub fn parse_kv<'a>(line: &'a str, key: &str) -> Option<&'a str> {
     line.split_whitespace()
         .find_map(|tok| tok.strip_prefix(key)?.strip_prefix('='))
 }

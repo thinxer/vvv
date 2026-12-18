@@ -1,4 +1,6 @@
 //! Unified rootless `vvv` VM session manager & streamer supervisor CLI.
+mod streamer;
+
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::{
@@ -13,8 +15,8 @@ use std::{
     time::Duration,
 };
 use vvv::{
-    AutoBool, ControlCommand, DiskSpec, ProfileKind, SessionSpec, StreamerAction, StreamerName,
-    StreamerSelection, cleanup_session_unit,
+    AutoBool, ControlCommand, DiskSpec, ProfileKind, SessionSpec, StreamerSelection,
+    cleanup_session_unit,
     control::probe_locked_supervisor_pid,
     disable_session_service, enable_session_service, find_workspace, is_linger_enabled,
     list_sessions,
@@ -56,15 +58,15 @@ enum Commands {
         #[arg(short = 'n', long, default_value_t = 100)]
         lines: usize,
     },
-    /// Inspect or control the supervised `vvv-vnc` and `vvv-rdp` streamers of a running session.
+    /// List all streamers, or manage mux services and per-session streamers.
+    #[command(after_help = "Actions target mux by default. Name sessions after the action to target their direct streamers.
+
+  vvv streamer enable --now
+  vvv streamer restart --rdp
+  vvv streamer restart --rdp arch-gnome")]
     Streamer {
-        /// Session name.
-        session: String,
-        /// Action (`status`, `start`, `stop`, or `restart`; defaults to `status`).
-        #[arg(default_value = "status")]
-        action: StreamerAction,
-        /// Optional streamer target (`vnc` or `rdp`; omit for both).
-        target: Option<StreamerName>,
+        #[command(subcommand)]
+        action: Option<streamer::Action>,
     },
     /// Connect over SSH using the session's forwarded `:22` port (`vvv ssh [user@]<session> [-- args...]`).
     Ssh {
@@ -700,23 +702,7 @@ async fn main() -> Result<()> {
             let log_path = session_dir.join("logs/vm.log");
             tail_file(&log_path, lines, follow)
         }
-        Commands::Streamer {
-            session,
-            action,
-            target,
-        } => {
-            let session_dir = session_dir_for(&workspace, &session)?;
-            let reply = send_control(
-                &session_dir,
-                &ControlCommand::Streamer { action, target },
-                Duration::from_secs(10),
-            )?;
-            ensure!(reply.ok, "{}", reply.lines.join("\n"));
-            for line in reply.lines {
-                println!("{line}");
-            }
-            Ok(())
-        }
+        Commands::Streamer { action } => streamer::run(&workspace, action),
         Commands::Ssh { target, ssh_args } => {
             let (user_opt, session) = match target.split_once('@') {
                 Some((u, s)) if !u.is_empty() => (Some(u), s),
@@ -995,27 +981,7 @@ mod tests {
     }
 
     #[test]
-    fn streamer_logs_stop_rm_and_ssh_parse_positionally() -> Result<()> {
-        let s1 = Cli::try_parse_from(["vvv", "streamer", "debian-gnome"])?;
-        assert!(matches!(
-            s1.command,
-            Commands::Streamer {
-                action: StreamerAction::Status,
-                target: None,
-                ..
-            }
-        ));
-
-        let s2 = Cli::try_parse_from(["vvv", "streamer", "debian-gnome", "restart", "rdp"])?;
-        assert!(matches!(
-            s2.command,
-            Commands::Streamer {
-                action: StreamerAction::Restart,
-                target: Some(StreamerName::Rdp),
-                ..
-            }
-        ));
-
+    fn logs_stop_rm_and_ssh_parse_positionally() -> Result<()> {
         let l1 = Cli::try_parse_from(["vvv", "logs", "-f", "debian-gnome", "vnc"])?;
         if let Commands::Logs(a) = l1.command {
             assert_eq!(a.session, "debian-gnome");

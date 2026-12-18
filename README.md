@@ -25,7 +25,7 @@ Inspect and manage running sessions, boot persistence (`loginctl enable-linger`)
 ```sh
 ./target/debug/vvv ps
 ./target/debug/vvv status demo
-./target/debug/vvv streamer demo restart rdp
+./target/debug/vvv streamer restart --rdp demo
 ./target/debug/vvv reboot demo
 ./target/debug/vvv logs -f demo vnc
 ./target/debug/vvv console -f demo
@@ -39,9 +39,42 @@ Inspect and manage running sessions, boot persistence (`loginctl enable-linger`)
 
 [Guest networking](docs/networking.md) uses `vvv-net` to provide an isolated dual-stack Ethernet link over vhost-user. Networking is enabled by default and requires the `vvv-net` binary. Use `--no-net` to boot offline and `--net` to re-enable it. Use `-p 127.0.0.1:2222:22` for local SSH access or `--net-proxy socks5://127.0.0.1:1080` for proxied TCP and UDP. Guest access to host loopback through the gateway requires `--net-host-loopback`. [Full-cone UDP mappings](docs/networking.md#udp-reachability) allow unsolicited packets to active guest endpoints. Use the guest firewall to restrict them.
 
+## Manage streamers
+
+Run `vvv streamer` to list mux services and all saved sessions. Each row shows the current state, PID, listen address and autostart setting. Put the action first. Omit session names to manage the workspace mux, or supply one or more names for direct streamers. Omit the protocol for both, or choose `--vnc` or `--rdp`.
+
+```sh
+./target/release/vvv streamer
+./target/release/vvv streamer status
+./target/release/vvv streamer enable --now
+./target/release/vvv streamer restart --rdp
+./target/release/vvv streamer logs --vnc -f
+./target/release/vvv streamer restart --rdp arch-gnome
+./target/release/vvv streamer disable --now demo arch-gnome
+```
+
+| Action | Mux | Direct streamers |
+| --- | --- | --- |
+| `start`, `stop`, `restart` | Control the user services | Ask each running guest's supervisor |
+| `enable`, `disable` | Set autostart at user login | Set `vnc.enabled` or `rdp.enabled` in each saved `session.conf` for the next session start |
+| `logs` | Read the user journal | Read each session's VNC or RDP log files |
+
+Runtime actions leave autostart unchanged. Add `--now` to `enable` or `disable` to also start or stop the selected streamers immediately. For a stopped guest, only the saved settings change. These commands never start or stop the VM. Use `logs -n 20` for recent lines or `logs -f` to follow.
+
+Mux `start`, `restart` and `enable` install or refresh the selected systemd user units (`vvv-mux-vnc.service` and `vvv-mux-rdp.service`). They use one workspace per user and create `.local/mux.conf` on first use. With user lingering, services can start at boot before login. Run `vvv streamer restart` after editing the file. New workspaces start with these settings.
+
+```ini
+vnc.listen = "127.0.0.1:5900"
+vnc.media_port = 5902
+rdp.listen = "127.0.0.1:3389"
+dev_login = false
+```
+
+For a trusted network, setting `dev_login = true` permits non-loopback addresses such as `[::]:5900` and `[::]:3389`. **The fixed development credentials grant access to every running guest in this workspace.** Use `--streamers none` when launching guests that only need mux access.
+
 ## Choose a guest on one connection
 
-Start either streamer with `--mux` for a live grid of running guests. To run both protocols, use separate terminals.
+The mux shows a live grid of running guests. Connect to the managed services above, or run standalone listeners in separate terminals with `--mux` and the ports of your choice.
 
 ```sh
 ./target/release/vvv-vnc --mux
@@ -50,7 +83,7 @@ Start either streamer with `--mux` for a live grid of running guests. To run bot
 
 Each streamer discovers the workspace automatically or uses `VVV_ROOT`. It reads each guest’s capture settings and shares visible preview captures across its viewers. Previews never join a guest’s input seat. Each viewer can switch independently, and the selected guest keeps its usual seat and clipboard rules.
 
-- Connect Apple Screen Sharing to `127.0.0.1:5990` or an RDP client to `127.0.0.1:3389`. Use `user` / `pass`. For RDP use TLS with credentials sent at login and NLA disabled.
+- Connect Apple Screen Sharing to the VNC listener (managed default `127.0.0.1:5900`, standalone default `127.0.0.1:5990`) or an RDP client to `127.0.0.1:3389`. Use `user` / `pass`. For RDP use TLS with credentials sent at login and NLA disabled.
 - Tap or click a preview, press a number from **1** to **9**, or use the arrow keys and **Enter**. **Page Up** and **Page Down** move between pages.
 - Tap **Esc** three times to return to the grid without reconnecting. Keep each press and each gap under 350 ms. Esc presses go straight to the guest, so they can also dismiss dialogs. Press **Enter** to reopen the highlighted guest. The grid returns automatically if a guest disconnects.
 
@@ -65,7 +98,7 @@ For a single guest, keep using `--socket PATH` or the streamers started by `vvv 
 ./target/release/vvv-rdp --mux --listen 127.0.0.1:13389
 ```
 
-Apple media uses UDP on the media port and that port plus two. **The mux development login grants access to all running guests in the workspace**, including those with their own VNC passwords. Binding outside loopback requires `--dev-login`. Use only on a trusted network.
+Apple media uses UDP on the media port and that port plus two. Binding a standalone mux outside loopback requires `--dev-login`.
 
 ## Hardware encoding inside a guest
 

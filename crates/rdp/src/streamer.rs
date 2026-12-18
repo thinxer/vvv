@@ -202,6 +202,7 @@ async fn serve_mux(args: RdpConfig, shutdown: impl std::future::Future<Output = 
     listener.set_nonblocking(true)?;
     let tls = crate::tls::build_tls_acceptor()?;
     tracing::info!(listen=%args.listen,"RDP mux listening");
+    vvv_mux::notify_listening(listener.local_addr()?);
     let mut config = rdp_server::ServerConfig::new(tls);
     config.check_login =
         Some(|user, password| user == vvv_mux::DEV_USER && password == vvv_mux::DEV_PASSWORD);

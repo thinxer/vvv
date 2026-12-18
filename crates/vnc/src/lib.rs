@@ -157,7 +157,10 @@ async fn serve_mux(args: VncConfig, shutdown: impl std::future::Future<Output = 
         }
     });
     let cfg = configure(&args, auth_cfg, (1280, 720), targets)?;
-    rfb::serve(args.listen, Arc::new(cfg), shutdown).await
+    let listener = tokio::net::TcpListener::bind(args.listen).await?;
+    tracing::info!(listen=%args.listen, "VNC mux listening");
+    vvv_mux::notify_listening(listener.local_addr()?);
+    rfb::serve_on(listener, Arc::new(cfg), shutdown).await
 }
 
 pub async fn serve(args: VncConfig, shutdown: impl std::future::Future<Output = ()>) -> Result<()> {

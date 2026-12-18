@@ -1,6 +1,6 @@
 # RDP streamer (`vvv-rdp`)
 
-`vvv-rdp` (`crates/rdp`, built over `crates/ironrdp` and `crates/rdp-server`) connects directly to `vvv-bridge` over `streamer.sock` for zero-copy DMA-BUF scanouts, audio, display resize/refresh-rate requests, seat arbitration, and virtio keyboard/tablet/mouse input. `vvv` supervises `vvv-rdp` alongside `vvv-vnc`, and `vvv streamer NAME restart rdp` restarts `vvv-rdp` independently without rebooting the guest.
+`vvv-rdp` (`crates/rdp`, built over `crates/ironrdp` and `crates/rdp-server`) connects directly to `vvv-bridge` over `streamer.sock` for zero-copy DMA-BUF scanouts, audio, display resize/refresh-rate requests, seat arbitration, and virtio keyboard/tablet/mouse input. `vvv` supervises `vvv-rdp` alongside `vvv-vnc`, and `vvv streamer restart --rdp NAME` restarts `vvv-rdp` independently without rebooting the guest.
 
 Build with `./build.sh` and start a session:
 

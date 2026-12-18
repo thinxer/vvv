@@ -565,7 +565,7 @@ fn write_kv(out: &mut String, key: &str, val: &str) {
     let _ = writeln!(out, "{key} = {escaped}");
 }
 
-fn unescape_val(raw: &str) -> Result<String> {
+pub(crate) fn unescape_val(raw: &str) -> Result<String> {
     if !(raw.starts_with('"') && raw.ends_with('"') && raw.len() >= 2) {
         return Ok(raw.to_owned());
     }

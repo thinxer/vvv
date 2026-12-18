@@ -8,6 +8,13 @@ mod input;
 pub const DEV_USER: &str = "user";
 pub const DEV_PASSWORD: &str = "pass";
 
+/// Signal readiness only after the protocol has bound its listening socket.
+pub fn notify_listening(listen: std::net::SocketAddr) {
+    if let Some(notify) = vvv::systemd::SdNotify::from_env() {
+        notify.notify_ready(&format!("Listening on {listen}"));
+    }
+}
+
 use anyhow::Result;
 use cuda_scanout::{buffer::DmabufBuffer, overlay::CanvasPool};
 use grid::{PAGE, Renderer, Zoom};

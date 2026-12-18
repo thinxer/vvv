@@ -1,4 +1,6 @@
 //! `systemd --user` unit management (`vvv@<session>.service`) and zero-dependency `sd_notify`.
+pub mod mux;
+
 use crate::{
     control::{ControlCommand, probe_locked_supervisor_pid, send_control},
     provision::{ensure_private_dir, validate_session_name},
@@ -40,14 +42,20 @@ pub struct SdNotify {
 }
 
 impl SdNotify {
+    /// Read the manager's notification socket without mutating the process environment.
+    pub fn from_env() -> Option<Self> {
+        let raw_target = env::var("NOTIFY_SOCKET").ok().filter(|s| !s.is_empty())?;
+        Some(Self { raw_target })
+    }
+
     /// Capture `$NOTIFY_SOCKET` from the current process environment and unset it so children do not inherit it.
     pub fn take_from_env() -> Option<Self> {
-        let raw = env::var("NOTIFY_SOCKET").ok().filter(|s| !s.is_empty())?;
+        let notify = Self::from_env()?;
         // SAFETY: called once on supervisor startup before spawning child worker tasks that read env.
         unsafe {
             env::remove_var("NOTIFY_SOCKET");
         }
-        Some(Self { raw_target: raw })
+        Some(notify)
     }
 
     pub fn notify(&self, payload: &str) {
