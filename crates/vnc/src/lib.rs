@@ -10,7 +10,7 @@ mod view;
 
 pub use config::{DEFAULT_MEDIA_PORT, DEFAULT_VNC_LISTEN, VncConfig};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use apple_screen_sharing::{
     auth::StaticPassword,
     rfb::{
@@ -21,16 +21,14 @@ use apple_screen_sharing::{
 };
 use std::sync::Arc;
 use vvv_bridge_client::{
-    Capture, GuestDisplay, InputDevice, InputSender, Screen, ViewerSeat, VirtioInput,
-    start_view_updates,
+    Capture, GuestDisplay, InputSender, Screen, ViewerSeat, start_view_updates,
 };
 
-const DEV_LOGIN_USER: &str = "user";
-const DEV_LOGIN_PASS: &str = "pass";
+use vvv_mux::{DEV_PASSWORD as DEV_LOGIN_PASS, DEV_USER as DEV_LOGIN_USER};
 
 pub fn auth(args: &VncConfig) -> Result<AuthConfig> {
     ensure!(
-        args.dev_login != args.srp_file.is_some(),
+        (args.mux || args.dev_login) != args.srp_file.is_some(),
         "choose an SRP verifier or explicit development login"
     );
     ensure!(
@@ -45,7 +43,6 @@ pub fn auth(args: &VncConfig) -> Result<AuthConfig> {
         None => {
             tracing::info!(
                 user = DEV_LOGIN_USER,
-                password = DEV_LOGIN_PASS,
                 "development login enabled (Apple SRP type 36 with DH type 30 fallback)"
             );
             AuthConfig {
@@ -63,29 +60,32 @@ pub fn auth(args: &VncConfig) -> Result<AuthConfig> {
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn configure(
-    args: &VncConfig,
-    auth_cfg: AuthConfig,
+#[derive(Clone)]
+struct Target {
     screen: Arc<Screen>,
     bridge: InputSender,
     display: Arc<GuestDisplay>,
-    keyboard: Arc<VirtioInput>,
-    tablet: Arc<VirtioInput>,
-    touch: Arc<VirtioInput>,
     seat: Arc<ViewerSeat>,
+    mux: Option<Arc<vvv_mux::Desktop>>,
+}
+
+type Targets = Arc<dyn Fn(rfb::SessionId) -> Target + Send + Sync>;
+
+fn configure(
+    args: &VncConfig,
+    auth_cfg: AuthConfig,
+    size: (u16, u16),
+    targets: Targets,
 ) -> Result<Config> {
-    let (w, h) = screen.size_or_configured();
-    let mut cfg = Config::new("vvv", w, h, auth_cfg);
+    let mut cfg = Config::new("vvv", size.0, size.1, auth_cfg);
     let apple_state = Arc::new(view::AppleDisplayState::default());
-    let view_screen = screen.clone();
+    let view_targets = targets.clone();
     let view_state = apple_state.clone();
     let screens: ExternalScreenFactory<video::ScanoutBuffer> = Arc::new(move |session| {
-        Arc::new(view::AppleView::new(
-            session,
-            view_screen.clone(),
-            view_state.clone(),
-        )) as Arc<dyn ExternalScreen<video::ScanoutBuffer>>
+        let target = view_targets(session);
+        let mut view = view::AppleView::new(session, target.screen, view_state.clone());
+        view.mux = target.mux;
+        Arc::new(view) as Arc<dyn ExternalScreen<video::ScanoutBuffer>>
     });
     video::configure_video_modes(
         &mut cfg,
@@ -98,84 +98,108 @@ fn configure(
             nvenc::Chroma::Yuv444
         },
         args.apple_hdr,
-        Some(screen.audio.clone()),
+        args.mux,
     )?;
-    let cursors = screen.clone();
-    let cursor_display = display.clone();
+    let cursors = targets.clone();
     let cursor_state = apple_state.clone();
     cfg.session_cursor_source = Some(Arc::new(move |session| {
+        let target = cursors(session);
         Box::new(cursor::GuestCursor::new(
             session,
-            cursors.clone(),
-            cursor_display.clone(),
+            target.screen,
+            target.display,
             cursor_state.clone(),
         ))
     }));
-    let input_screen = screen;
-    let input_bridge = bridge;
-    let input_keyboard = keyboard;
-    let input_tablet = tablet;
-    let input_touch = touch;
-    cfg.input = Some(Arc::new(move |w, h| {
-        Ok(Box::new(input::GuestInput::new(
-            input_screen.clone(),
-            input_bridge.clone(),
-            input_keyboard.clone(),
-            input_tablet.clone(),
-            input_touch.clone(),
-            w,
-            h,
-        )))
-    }));
-    view::configure_apple_seat(
-        &mut cfg,
-        display.clone(),
-        apple_state.clone(),
-        seat.clone(),
-    );
-    clipboard::configure_apple_clipboard(&mut cfg, apple_state.clone(), seat);
-    cfg.display = Some(Arc::new(view::AppleDisplayControl::new(display, apple_state)));
+    view::configure_apple_seat(&mut cfg, apple_state.clone(), targets.clone());
+    clipboard::configure_apple_clipboard(&mut cfg, apple_state.clone(), targets.clone());
+    cfg.display = Some(Arc::new(view::AppleDisplayControl::new(
+        targets,
+        apple_state,
+    )));
     Ok(cfg)
 }
 
-pub async fn serve(
-    args: VncConfig,
-    shutdown: impl std::future::Future<Output = ()>,
-) -> Result<()> {
+/// The RFB frame source exists before authentication. Seed it with a blank
+/// frame and start the picker only when the authenticated input sink opens.
+async fn serve_mux(args: VncConfig, shutdown: impl std::future::Future<Output = ()>) -> Result<()> {
+    use std::{
+        collections::HashMap,
+        sync::{Mutex, Weak},
+    };
+    ensure!(
+        args.socket.is_none() && !args.shm && args.srp_file.is_none(),
+        "mux uses per-guest capture settings and development login"
+    );
+    let mux = vvv_mux::Mux::from_workspace(args.listen, args.dev_login, args.max_fps)?;
+    let auth_cfg = auth(&args)?;
+    let blank = cuda_scanout::buffer::DmabufBuffer::from_bgrx(1280, 720, vec![0; 1280 * 720 * 4])?;
+    let sessions = Mutex::new(HashMap::<rfb::SessionId, Weak<vvv_mux::Desktop>>::new());
+    let targets: Targets = Arc::new(move |id| {
+        let mut sessions = sessions.lock().unwrap();
+        sessions.retain(|_, d| d.strong_count() > 0);
+        let desktop = sessions
+            .get(&id)
+            .and_then(Weak::upgrade)
+            .unwrap_or_else(|| {
+                let d = Arc::new(vvv_mux::Desktop::new(mux.clone()));
+                d.screen
+                    .publish(blank.clone(), vvv_desktop::monotonic_now());
+                sessions.insert(id, Arc::downgrade(&d));
+                d
+            });
+        Target {
+            screen: desktop.screen.clone(),
+            bridge: desktop.input.clone(),
+            display: desktop.display.clone(),
+            seat: desktop.seat.clone(),
+            mux: Some(desktop),
+        }
+    });
+    let cfg = configure(&args, auth_cfg, (1280, 720), targets)?;
+    rfb::serve(args.listen, Arc::new(cfg), shutdown).await
+}
+
+pub async fn serve(args: VncConfig, shutdown: impl std::future::Future<Output = ()>) -> Result<()> {
+    if args.mux {
+        return serve_mux(args, shutdown).await;
+    }
+    let socket = args
+        .socket
+        .as_ref()
+        .context("supply --socket PATH or --mux")?;
     let auth_cfg = auth(&args)?;
     let screen = Arc::new(Screen::default());
     let input = InputSender::new();
-    let tablet = Arc::new(VirtioInput::new(input.clone(), InputDevice::Tablet));
-    let touch = Arc::new(VirtioInput::new(input.clone(), InputDevice::Touch));
-    let keyboard = Arc::new(VirtioInput::new(input.clone(), InputDevice::Keyboard));
     let seat = Arc::new(ViewerSeat::default());
     start_view_updates(&screen, &seat)?;
     let (_capture, mut capture_end) = Capture::start(
-        args.socket.clone(),
+        socket.clone(),
         args.shm,
         screen.clone(),
         input.clone(),
         seat.clone(),
     )?;
-    let display = Arc::new(GuestDisplay::new(screen.clone(), input.clone(), args.max_fps));
-    let cfg = configure(
-        &args,
-        auth_cfg,
+    let display = Arc::new(GuestDisplay::new(
         screen.clone(),
-        input,
-        display,
-        keyboard,
-        tablet,
-        touch,
-        seat,
-    )?;
+        input.clone(),
+        args.max_fps,
+    ));
     let (w, h) = screen.size_or_configured();
+    let target = Target {
+        screen,
+        bridge: input,
+        display,
+        seat,
+        mux: None,
+    };
+    let cfg = configure(&args, auth_cfg, (w, h), Arc::new(move |_| target.clone()))?;
     tracing::info!(
         listen = %args.listen,
         w,
         h,
         media_port = args.media_port,
-        socket = %args.socket.display(),
+        socket = %socket.display(),
         "Apple NVENC receiver ready"
     );
     let mut outcome = Ok(());

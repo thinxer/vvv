@@ -18,6 +18,7 @@ pub struct Input {
     buttons: BTreeSet<u16>,
     relative_buttons: BTreeSet<u16>,
     last_relative: bool,
+    outside: bool,
     pub position: (i32, i32),
     pub size: (u32, u32),
 }
@@ -33,6 +34,7 @@ impl Input {
             buttons: BTreeSet::new(),
             relative_buttons: BTreeSet::new(),
             last_relative: false,
+            outside: false,
             position: (0, 0),
             size: (1408, 1008),
         }
@@ -53,9 +55,39 @@ impl Input {
             .send(&[(3, 0, axis(x, self.size.0)), (3, 1, axis(y, self.size.1))]);
     }
 
+    /// Called only after viewer-space takeover hit testing and seat arbitration.
+    pub(crate) fn viewport_event(
+        &mut self,
+        view: vvv_bridge_client::Viewport,
+        event: RdpEvent,
+    ) -> bool {
+        self.size = (view.guest.0.into(), view.guest.1.into());
+        let mapped = match event {
+            RdpEvent::Move { x, y } => {
+                self.outside = !view.contains((x, y));
+                if self.outside && self.buttons.is_empty() {
+                    return false;
+                }
+                let (x, y) = view.to_guest((x, y));
+                RdpEvent::Move { x, y }
+            }
+            RdpEvent::Button { down: true, .. } | RdpEvent::Wheel120 { .. } if self.outside => {
+                return false;
+            }
+            RdpEvent::Relative { .. } => {
+                self.outside = false;
+                event
+            }
+            _ => event,
+        };
+        self.event(mapped);
+        true
+    }
+
     pub fn event(&mut self, event: RdpEvent) {
         match event {
             RdpEvent::Reset => {
+                self.outside = false;
                 self.wheel = Default::default();
                 self.last_relative = false;
                 for k in std::mem::take(&mut self.keys) {
@@ -179,7 +211,7 @@ fn transition(held: &mut BTreeSet<u16>, key: u16, down: bool) -> bool {
 }
 
 // XT set 1 matches evdev for the base keys. E0-prefixed keys are remapped.
-fn scancode(code: i32) -> Option<u16> {
+pub(crate) fn scancode(code: i32) -> Option<u16> {
     Some(match code {
         1..=0x58 => code as u16,
         0x11c => 96,
@@ -204,7 +236,7 @@ fn scancode(code: i32) -> Option<u16> {
     })
 }
 
-fn ascii_key(ch: u16) -> Option<(u16, bool)> {
+pub(crate) fn ascii_key(ch: u16) -> Option<(u16, bool)> {
     let ch = u8::try_from(ch).ok()?;
     for (base, plain, shifted) in [
         (2, &b"1234567890-="[..], &b"!@#$%^&*()_+"[..]),
@@ -241,6 +273,28 @@ mod tests {
         fn send(&mut self, events: &[(u16, u16, i32)]) {
             self.0.lock().unwrap().push(events.to_vec());
         }
+    }
+
+    #[test]
+    fn letterbox_blocks_clicks_but_releases_a_drag_at_the_edge() {
+        let tablet = Arc::new(Mutex::new(Vec::new()));
+        let mut input = Input::from_devices(
+            Box::new(SharedDev(Default::default())),
+            Box::new(SharedDev(tablet.clone())),
+        );
+        let view = vvv_bridge_client::Viewport::new((1920, 1080), (1024, 768));
+        let button = |down| RdpEvent::Button { code: 272, down };
+        assert!(!input.viewport_event(view, RdpEvent::Move { x: 100, y: 2 }));
+        assert!(!input.viewport_event(view, button(true)));
+        input.viewport_event(view, button(false));
+        assert!(tablet.lock().unwrap().is_empty());
+        assert!(input.viewport_event(view, RdpEvent::Move { x: 0, y: 96 }));
+        assert_eq!(input.position, (0, 0));
+        assert!(input.viewport_event(view, button(true)));
+        assert!(input.viewport_event(view, RdpEvent::Move { x: 1023, y: 740 }));
+        assert_eq!(input.position, (1919, 1079));
+        assert!(input.viewport_event(view, button(false)));
+        assert_eq!(tablet.lock().unwrap().last().unwrap(), &[(1, 272, 0)]);
     }
 
     #[test]

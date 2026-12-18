@@ -10,7 +10,9 @@ use apple_screen_sharing::{
 };
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
-use vvv_bridge_client::{GuestDisplay, Screen, Viewer, ViewerSeat};
+#[cfg(test)]
+use vvv_bridge_client::ViewerSeat;
+use vvv_bridge_client::{InputDevice, Screen, Viewer, VirtioInput};
 use vvv_desktop::DisplayLayout;
 
 #[derive(Default)]
@@ -79,21 +81,32 @@ pub fn apple_display(
     }
 }
 
-pub fn configure_apple_seat(
+pub(super) fn configure_apple_seat(
     cfg: &mut Config,
-    display: Arc<GuestDisplay>,
     state: Arc<AppleDisplayState>,
-    seat: Arc<ViewerSeat>,
+    targets: crate::Targets,
 ) {
-    let apple_seat = seat.clone();
-    let make_input = cfg.input.take().expect("guest input initialized");
-    let apple_display = display.clone();
-    cfg.viewer_slot = None;
     cfg.session_input = Some(Arc::new(move |session, w, h| {
-        let sink = Arc::new(Mutex::new(make_input(w, h)?));
+        let target = targets(session);
+        if let Some(mux) = &target.mux {
+            mux.activate()?
+        }
+        let device = |kind| Arc::new(VirtioInput::new(target.bridge.clone(), kind));
+        let input = crate::input::GuestInput::new(
+            target.screen,
+            target.bridge.clone(),
+            device(InputDevice::Keyboard),
+            device(InputDevice::Tablet),
+            device(InputDevice::Touch),
+            w,
+            h,
+        );
+        let sink: Arc<Mutex<Box<dyn InputSink>>> = Arc::new(Mutex::new(Box::new(input)));
         let reset = sink.clone();
-        let resize = apple_display.clone();
-        let viewer = Arc::new(apple_seat.join(
+        let resize = target.display;
+        let controls = target.mux.map(|m| m.controls.clone());
+        let picker = controls.clone();
+        let viewer = Arc::new(target.seat.join(
             "Apple",
             move || {
                 if let Err(e) = reset.lock().unwrap().release_all() {
@@ -101,7 +114,14 @@ pub fn configure_apple_seat(
                 }
             },
             move |layout| {
-                if let Err(e) = resize.apply_layout(layout) {
+                let result = match &picker {
+                    Some(m) => match m.layout(layout) {
+                        Some(l) => resize.replay_layout(l),
+                        None => return,
+                    },
+                    None => resize.apply_layout(layout),
+                };
+                if let Err(e) = result {
                     tracing::warn!("Apple resize: {e:#}");
                 }
             },
@@ -109,6 +129,7 @@ pub fn configure_apple_seat(
         state.set_viewer(session, Arc::downgrade(&viewer));
         Ok(Box::new(AppleInput {
             viewer,
+            controls,
             sink,
             extent: (w, h),
         }))
@@ -116,6 +137,7 @@ pub fn configure_apple_seat(
 }
 
 struct AppleInput {
+    controls: Option<Arc<vvv_mux::Controls>>,
     viewer: Arc<Viewer>,
     sink: Arc<Mutex<Box<dyn InputSink>>>,
     extent: (u32, u32),
@@ -123,12 +145,46 @@ struct AppleInput {
 
 impl InputSink for AppleInput {
     fn key(&mut self, down: bool, sym: u32, code: Option<u16>) -> Result<()> {
+        if let Some(m) = &self.controls {
+            use apple_screen_sharing::input::{
+                evdev::{KEY_LEFTCTRL, KEY_RIGHTCTRL},
+                keysym, kvk,
+            };
+            let modifier = code
+                .and_then(kvk::modifier)
+                .or_else(|| keysym::modifier(sym));
+            let key = match modifier {
+                Some(k) if k.key == keysym::ModKey::Control => {
+                    if k.right {
+                        KEY_RIGHTCTRL
+                    } else {
+                        KEY_LEFTCTRL
+                    }
+                }
+                _ => code
+                    .and_then(kvk::to_evdev)
+                    .or_else(|| keysym::fixed(sym))
+                    .or_else(|| keysym::us(sym).map(|k| k.0))
+                    .unwrap_or(0),
+            };
+            if m.key(key as u16, down) {
+                return Ok(());
+            }
+        }
         self.viewer
             .input(|| self.sink.lock().unwrap().key(down, sym, code))
             .unwrap_or(Ok(()))
     }
 
     fn pointer(&mut self, x: i32, y: i32, buttons: u8) -> Result<()> {
+        if let Some(m) = &self.controls {
+            if buttons & !1 != 0 {
+                m.interrupt();
+            }
+            if m.pointer(x, y, Some(buttons & 1 != 0)) {
+                return Ok(());
+            }
+        }
         let send = || {
             self.viewer
                 .pointer(7, buttons & 7, (x, y), || {
@@ -144,18 +200,27 @@ impl InputSink for AppleInput {
     }
 
     fn scroll(&mut self, event: &ScrollEvent) -> Result<()> {
+        if self.controls.as_ref().is_some_and(|m| m.interrupt()) {
+            return Ok(());
+        }
         self.viewer
             .input(|| self.sink.lock().unwrap().scroll(event))
             .unwrap_or(Ok(()))
     }
 
     fn gesture(&mut self, ev: &Gesture) -> Result<()> {
+        if self.controls.as_ref().is_some_and(|m| m.interrupt()) {
+            return Ok(());
+        }
         self.viewer
             .input(|| self.sink.lock().unwrap().gesture(ev))
             .unwrap_or(Ok(()))
     }
 
     fn touch(&mut self, report: &TouchReport) -> Result<()> {
+        if self.controls.as_ref().is_some_and(|m| m.interrupt()) {
+            return Ok(());
+        }
         let first = report.touching().next();
         let down = if first.is_some() { 8 } else { 0 };
         let (x, y) = match first {
@@ -185,6 +250,9 @@ impl InputSink for AppleInput {
     }
 
     fn release_all(&mut self) -> Result<()> {
+        if let Some(m) = &self.controls {
+            m.reset()
+        }
         self.viewer
             .input(|| self.sink.lock().unwrap().release_all())
             .unwrap_or(Ok(()))
@@ -192,19 +260,20 @@ impl InputSink for AppleInput {
 }
 
 pub struct AppleDisplayControl {
-    display: Arc<GuestDisplay>,
+    targets: crate::Targets,
     state: Arc<AppleDisplayState>,
 }
 
 impl AppleDisplayControl {
-    pub fn new(display: Arc<GuestDisplay>, state: Arc<AppleDisplayState>) -> Self {
-        Self { display, state }
+    pub(super) fn new(targets: crate::Targets, state: Arc<AppleDisplayState>) -> Self {
+        Self { targets, state }
     }
 }
 
 impl DisplayControl for AppleDisplayControl {
     fn configure(&self, id: SessionId, req: &DisplayRequest) -> Result<Option<AppliedDisplay>> {
-        let display = &self.display;
+        let target = (self.targets)(id);
+        let display = target.display;
         let mode = req
             .displays
             .first()
@@ -235,6 +304,9 @@ impl DisplayControl for AppleDisplayControl {
             display.apply_layout(layout)?;
         }
         self.state.set_preferred_layout(id, layout);
+        if target.mux.is_some() {
+            return Ok(Some(apple_display(&self.state, id, pixels)));
+        }
         let guest = display.screen.size_or_configured();
         let size = self
             .state
@@ -251,6 +323,7 @@ impl DisplayControl for AppleDisplayControl {
 }
 
 pub struct AppleView {
+    pub mux: Option<Arc<vvv_mux::Desktop>>,
     session: SessionId,
     screen: Arc<Screen>,
     state: Arc<AppleDisplayState>,
@@ -261,6 +334,7 @@ impl AppleView {
     pub fn new(session: SessionId, screen: Arc<Screen>, state: Arc<AppleDisplayState>) -> Self {
         Self {
             session,
+            mux: None,
             screen,
             state,
             cache: Default::default(),
@@ -272,11 +346,20 @@ impl AppleView {
     }
 
     fn canvas(&self, guest: (u16, u16)) -> Option<(u16, u16)> {
+        if self.mux.is_some() {
+            return None;
+        }
         self.viewer()?.canvas(guest)
     }
 }
 
 impl ExternalScreen<ScanoutBuffer> for AppleView {
+    fn audio_source(&self) -> Option<Arc<dyn apple_screen_sharing::audio::AudioSource>> {
+        Some(Arc::new(crate::video::DesktopAudioSource(
+            self.screen.audio.clone(),
+        )))
+    }
+
     fn display(&self) -> AppliedDisplay {
         apple_display(&self.state, self.session, self.size())
     }
@@ -544,11 +627,13 @@ mod tests {
         ));
 
         let mut input1 = AppleInput {
+            controls: None,
             viewer: v1.clone(),
             sink: sink1,
             extent: (1000, 1000),
         };
         let mut input2 = AppleInput {
+            controls: None,
             viewer: v2.clone(),
             sink: sink2,
             extent: (1000, 1000),

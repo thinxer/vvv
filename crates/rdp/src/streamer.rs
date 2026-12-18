@@ -1,5 +1,9 @@
 //! Standalone RDP streamer/server connected directly to `vvv-bridge`.
-use anyhow::Result;
+use crate::{
+    Encoder, RdpEvent, Receiver,
+    input::{Input, InputDevice as RdpInputDevice},
+};
+use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use cuda_scanout::buffer::DmabufBuffer;
 use std::{
@@ -12,19 +16,22 @@ use vvv_bridge_client::{
     ViewerSeat, VirtioInput, VirtioInputEvent, start_view_updates,
 };
 use vvv_desktop::CursorImage;
-use crate::{
-    Encoder, RdpEvent, Receiver,
-    input::{Input, InputDevice as RdpInputDevice},
-};
 
 pub const DEFAULT_RDP_LISTEN: SocketAddr =
     SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 3389));
 
 #[derive(Clone, Debug, Parser)]
+#[command(group(clap::ArgGroup::new("source").required(true).args(["socket", "mux"])))]
 pub struct RdpConfig {
     /// Unix socket (`streamer.sock`) hosted by `vvv-bridge`.
-    #[arg(long)]
-    pub socket: PathBuf,
+    #[arg(long, value_name = "PATH")]
+    pub socket: Option<PathBuf>,
+    /// Browse running guests in this workspace. Triple-tap Esc to switch.
+    #[arg(long, conflicts_with = "shm")]
+    pub mux: bool,
+    /// Expose the mux development login (user / pass) beyond loopback.
+    #[arg(long, conflicts_with = "socket")]
+    pub dev_login: bool,
     /// Use CPU-copied SHM scanouts via `vvv-bridge` instead of zero-copy GPU DMA-BUF capture.
     #[arg(long)]
     pub shm: bool,
@@ -44,7 +51,9 @@ pub struct RdpConfig {
 impl RdpConfig {
     pub fn new(socket: PathBuf) -> Self {
         Self {
-            socket,
+            socket: Some(socket),
+            mux: false,
+            dev_login: false,
             shm: false,
             software: false,
             max_fps: vvv_desktop::MAX_REFRESH_HZ,
@@ -98,61 +107,148 @@ impl DesktopOutput for RdpOutput {
     }
 }
 
-pub async fn serve(
-    args: RdpConfig,
-    shutdown: impl std::future::Future<Output = ()>,
-) -> Result<()> {
-    let screen = Arc::new(Screen::default());
-    let bridge = InputSender::new();
-    let keyboard = Arc::new(VirtioInput::new(bridge.clone(), BridgeInputDevice::Keyboard));
+fn event_handler(
+    screen: Arc<Screen>,
+    bridge: InputSender,
+    display: Arc<GuestDisplay>,
+    controls: Option<Arc<vvv_mux::Controls>>,
+) -> crate::EventHandler {
+    let keyboard = Arc::new(VirtioInput::new(
+        bridge.clone(),
+        BridgeInputDevice::Keyboard,
+    ));
     let tablet = Arc::new(VirtioInput::new(bridge.clone(), BridgeInputDevice::Tablet));
     let mouse = Arc::new(VirtioInput::new(bridge.clone(), BridgeInputDevice::Mouse));
-    let seat = Arc::new(ViewerSeat::default());
-    start_view_updates(&screen, &seat)?;
-    let (_capture, mut capture_end) = Capture::start(
-        args.socket.clone(),
-        args.shm,
-        screen.clone(),
-        bridge.clone(),
-        seat.clone(),
-    )?;
-    let display = Arc::new(GuestDisplay::new(screen.clone(), bridge.clone(), args.max_fps));
     let desktop = screen.clone();
     let pointer_bridge = bridge;
     let input = Mutex::new(
         Input::from_devices(Box::new(Device(keyboard)), Box::new(Device(tablet)))
             .with_mouse(Box::new(Device(mouse))),
     );
+    Arc::new(move |event| match event {
+        RdpEvent::Resize(layout) => {
+            let (w, h) = layout.backing;
+            if vvv_desktop::is_valid_display_size(w.into(), h.into()) {
+                let layout = layout.with_refresh_hz(display.default_rdp_refresh_hz());
+                let result = match &controls {
+                    Some(m) => match m.layout(layout) {
+                        Some(l) => display.replay_layout(l),
+                        None => return,
+                    },
+                    None => display.apply_layout(layout),
+                };
+                if let Err(e) = result {
+                    tracing::warn!("RDP resize: {e:#}");
+                }
+            }
+        }
+        event => {
+            let mut input = input.lock().unwrap();
+            if let Some(pos) = *desktop.pointer_position.lock().unwrap() {
+                input.position = pos;
+            }
+            let moved = matches!(event, RdpEvent::Move { .. } | RdpEvent::Relative { .. });
+            if controls.is_some() {
+                let Some(view) = desktop.viewport() else {
+                    if matches!(event, RdpEvent::Reset) {
+                        input.event(event);
+                    }
+                    return;
+                };
+                if !input.viewport_event(view, event) {
+                    return;
+                }
+            } else {
+                let (w, h) = desktop.size_or_configured();
+                input.size = (w.into(), h.into());
+                input.event(event);
+            }
+            if moved {
+                desktop.set_pointer_local(input.position, &pointer_bridge);
+            }
+        }
+    })
+}
+
+fn mux_peer(mux: Arc<vvv_mux::Mux>) -> Result<crate::Peer> {
+    let desktop = Arc::new(vvv_mux::Desktop::new(mux));
+    let receiver = Arc::new(Receiver::channels());
+    let output: Arc<dyn DesktopOutput> = Arc::new(RdpOutput(receiver.clone()));
+    desktop.screen.attach_output(output.clone())?;
+    Ok(crate::Peer {
+        frames: receiver.frames.subscribe(),
+        cursor: receiver.cursor.subscribe(),
+        handler: event_handler(
+            desktop.screen.clone(),
+            desktop.input.clone(),
+            desktop.display.clone(),
+            Some(desktop.controls.clone()),
+        ),
+        refresh_hz: receiver.refresh_hz.clone(),
+        audio: desktop.screen.audio.clone(),
+        seat: Some(desktop.seat.clone()),
+        mux: Some(desktop),
+        _output: Some(output),
+    })
+}
+
+async fn serve_mux(args: RdpConfig, shutdown: impl std::future::Future<Output = ()>) -> Result<()> {
+    ensure!(
+        args.socket.is_none() && !args.shm,
+        "mux uses per-guest capture settings"
+    );
+    let mux = vvv_mux::Mux::from_workspace(args.listen, args.dev_login, args.max_fps)?;
+    let listener = std::net::TcpListener::bind(args.listen)?;
+    listener.set_nonblocking(true)?;
+    let tls = crate::tls::build_tls_acceptor()?;
+    tracing::info!(listen=%args.listen,"RDP mux listening");
+    let mut config = rdp_server::ServerConfig::new(tls);
+    config.check_login =
+        Some(|user, password| user == vvv_mux::DEV_USER && password == vvv_mux::DEV_PASSWORD);
+    crate::accept_loop(
+        listener,
+        config,
+        true,
+        args.encoder(),
+        shutdown,
+        false,
+        move || mux_peer(mux.clone()),
+    )
+    .await
+}
+
+pub async fn serve(args: RdpConfig, shutdown: impl std::future::Future<Output = ()>) -> Result<()> {
+    if args.mux {
+        return serve_mux(args, shutdown).await;
+    }
+    ensure!(!args.dev_login, "--dev-login requires --mux");
+    let socket = args
+        .socket
+        .as_ref()
+        .context("supply --socket PATH or --mux")?;
+    let screen = Arc::new(Screen::default());
+    let bridge = InputSender::new();
+    let seat = Arc::new(ViewerSeat::default());
+    start_view_updates(&screen, &seat)?;
+    let (_capture, mut capture_end) = Capture::start(
+        socket.clone(),
+        args.shm,
+        screen.clone(),
+        bridge.clone(),
+        seat.clone(),
+    )?;
+    let display = Arc::new(GuestDisplay::new(
+        screen.clone(),
+        bridge.clone(),
+        args.max_fps,
+    ));
     let addr = args.listen;
     let encoder = args.encoder();
     let tls = crate::tls::build_tls_acceptor()?;
     let receiver = Arc::new(crate::start_on_with_audio(
         addr,
         tls,
-        Arc::new(move |event| match event {
-            RdpEvent::Resize(layout) => {
-                let (w, h) = layout.backing;
-                if vvv_desktop::is_valid_display_size(w.into(), h.into()) {
-                    let layout = layout.with_refresh_hz(display.default_rdp_refresh_hz());
-                    if let Err(e) = display.apply_layout(layout) {
-                        tracing::warn!("RDP resize: {e:#}");
-                    }
-                }
-            }
-            event => {
-                let mut input = input.lock().unwrap();
-                let (w, h) = desktop.size_or_configured();
-                input.size = (w.into(), h.into());
-                if let Some(pos) = *desktop.pointer_position.lock().unwrap() {
-                    input.position = pos;
-                }
-                let moved = matches!(event, RdpEvent::Move { .. } | RdpEvent::Relative { .. });
-                input.event(event);
-                if moved {
-                    desktop.set_pointer_local(input.position, &pointer_bridge);
-                }
-            }
-        }),
+        event_handler(screen.clone(), bridge, display, None),
         true,
         encoder,
         Some(seat),
@@ -162,7 +258,7 @@ pub async fn serve(
     screen.attach_output(output.clone())?;
     tracing::info!(
         listen = %addr,
-        socket = %args.socket.display(),
+        socket = %socket.display(),
         ?encoder,
         "shared desktop RDP listener ready"
     );
@@ -180,9 +276,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn mux_and_single_guest_are_exclusive() {
+        let mux = RdpConfig::try_parse_from(["vvv-rdp", "--mux"]).unwrap();
+        assert!(mux.mux && mux.socket.is_none());
+        assert!(RdpConfig::try_parse_from(["vvv-rdp"]).is_err());
+        assert!(RdpConfig::try_parse_from(["vvv-rdp", "--mux", "--socket", "x"]).is_err());
+        assert!(RdpConfig::try_parse_from(["vvv-rdp", "--socket", "x", "--dev-login"]).is_err());
+        assert!(RdpConfig::try_parse_from(["vvv-rdp", "--mux", "--shm"]).is_err());
+    }
+
+    #[test]
     fn rdp_defaults_to_nvenc_and_falls_back_in_shm_or_software_mode() {
         let cli = RdpConfig::try_parse_from(["vvv-rdp", "--socket", "streamer.sock"]).unwrap();
         let sdk = RdpConfig::new("streamer.sock".into());
+        assert!(!cli.mux && !sdk.mux);
+        assert_eq!(cli.socket, sdk.socket);
         assert_eq!(cli.listen, sdk.listen);
         assert_eq!(cli.max_fps, sdk.max_fps);
         assert_eq!(

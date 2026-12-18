@@ -106,6 +106,16 @@ impl AppleClipboardSession {
             return;
         };
         match ev {
+            ClipboardEvent::Detached => {
+                self.waiting_guest_reqs.clear();
+                for batch in self.pending_batches.drain(..) {
+                    self.ready_queue.push_back(ServerClipboardEvent::Reply {
+                        opaque: batch.opaque,
+                        content: ClipContent::default(),
+                    });
+                }
+                self.process_bridge_event(ClipboardEvent::Grab { formats_mask: 0 });
+            }
             ClipboardEvent::Grab { formats_mask } => {
                 self.viewer_promised_mask = 0;
                 self.viewer_cached = ClipContent::default();
@@ -302,11 +312,11 @@ impl ClipboardSession for AppleClipboardSession {
 pub fn configure_apple_clipboard(
     cfg: &mut Config,
     state: Arc<AppleDisplayState>,
-    seat: Arc<ViewerSeat>,
+    targets: crate::Targets,
 ) {
     cfg.session_clipboard = Some(Arc::new(move |session| {
         let viewer_id = state.viewer(session).map(|v| v.id());
-        Box::new(AppleClipboardSession::new(seat.clone(), viewer_id))
+        Box::new(AppleClipboardSession::new(targets(session).seat, viewer_id))
     }));
 }
 

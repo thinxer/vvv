@@ -139,6 +139,8 @@ pub struct SessionContext {
 #[derive(Clone)]
 pub struct ServerConfig {
     pub tls: TlsAcceptor,
+    /// Optional login check for credentials sent in Client Info over TLS.
+    pub check_login: Option<fn(&str, &str) -> bool>,
     pub max_request_size: u32,
     pub honor_client_desktop_size: Option<DesktopSize>,
 }
@@ -150,6 +152,7 @@ impl ServerConfig {
             tls,
             max_request_size: DEFAULT_MAX_REQUEST_SIZE,
             honor_client_desktop_size: None,
+            check_login: None,
         }
     }
 }
@@ -190,6 +193,7 @@ where
         registry.into_static_channels(),
     );
 
+    acceptor.check_login = config.check_login;
     let mut plain = FramedStream::new(stream);
     drive_until_tls(&mut plain, &mut acceptor).await?;
     let tls_stream = config

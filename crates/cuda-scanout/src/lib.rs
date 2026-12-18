@@ -66,6 +66,46 @@ pub struct Frame {
     ptr: u64,
 }
 impl Frame {
+    fn region(&self, rect: vvv_desktop::Rect) -> Result<(usize, usize, usize)> {
+        ensure!(
+            rect.width > 0
+                && rect.height > 0
+                && rect.x.saturating_add(rect.width) <= u32::from(self.width)
+                && rect.y.saturating_add(rect.height) <= u32::from(self.height),
+            "invalid canvas region"
+        );
+        Ok((
+            rect.y as usize * self.pitch + rect.x as usize * 4,
+            rect.width as usize,
+            rect.height as usize,
+        ))
+    }
+
+    /// Upload tightly packed RGBA pixels into a pitched device canvas.
+    pub fn upload_rgba(&mut self, rect: vvv_desktop::Rect, pixels: &[u8]) -> Result<()> {
+        let (offset, width, height) = self.region(rect)?;
+        ensure!(pixels.len() == width * height * 4, "wrong RGBA length");
+        let d = driver()?;
+        let _ctx = d.enter()?;
+        let copy = Copy2D {
+            src: CopySide {
+                kind: 1,
+                host: pixels.as_ptr() as usize,
+                pitch: width * 4,
+                ..Default::default()
+            },
+            dst: CopySide {
+                kind: 2,
+                device: self.ptr + offset as u64,
+                pitch: self.pitch,
+                ..Default::default()
+            },
+            width: width * 4,
+            height,
+        };
+        unsafe { ok((d.copy)(&copy), "upload canvas") }
+    }
+
     pub fn device_ptr(&self) -> u64 {
         self.ptr
     }

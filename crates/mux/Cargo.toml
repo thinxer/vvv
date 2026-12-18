@@ -1,0 +1,20 @@
+[package]
+name = "vvv-mux"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+anyhow = { workspace = true }
+cuda-scanout = { path = "../cuda-scanout" }
+fontdue = { version = "0.9", default-features = false, features = ["std"] }
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+tracing = { workspace = true }
+vvv = { path = "../.." }
+vvv-bridge-client = { path = "../bridge-client" }
+vvv-desktop = { path = "../desktop" }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros"] }
+vvv-bridge-proto = { path = "../bridge-proto" }

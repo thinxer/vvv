@@ -14,8 +14,8 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 use tokio::sync::watch;
-use vvv_desktop::DisplayLayout;
 use vvv_bridge_client::{Viewer, ViewerSeat};
+use vvv_desktop::DisplayLayout;
 
 /// Typed input and display events emitted by an RDP session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -122,6 +122,7 @@ pub(crate) type Cursor = watch::Receiver<DisplayUpdate>;
 
 #[derive(Clone)]
 pub(crate) struct Session {
+    pub(crate) mux: Option<Arc<vvv_mux::Desktop>>,
     pub(crate) seat: Option<Arc<ViewerSeat>>,
     pub(crate) viewer: Arc<OnceLock<Viewer>>,
     pub(crate) pointer: Arc<Mutex<(i32, i32)>>,
@@ -132,6 +133,7 @@ impl Session {
     pub(crate) fn new(seat: Option<Arc<ViewerSeat>>, handler: EventHandler) -> Self {
         Self {
             seat,
+            mux: None,
             viewer: Default::default(),
             pointer: Default::default(),
             target: Arc::new(Mutex::new(Some(handler))),
@@ -155,6 +157,12 @@ impl Session {
     }
 
     pub(crate) fn activate(&self) {
+        if let Some(mux) = &self.mux
+            && let Err(e) = mux.activate()
+        {
+            tracing::error!("starting mux desktop: {e:#}");
+            return;
+        }
         if let Some(seat) = &self.seat {
             let handler = self.target.lock().unwrap().clone();
             if let Some(handler) = handler {
@@ -171,7 +179,58 @@ impl Session {
         }
     }
 
+    fn mux_input(&self, desktop: &vvv_mux::Desktop, event: RdpEvent) -> bool {
+        let controls = &desktop.controls;
+        match event {
+            RdpEvent::Key {
+                code,
+                extended,
+                down,
+            } => {
+                let raw = i32::from(code) | (i32::from(extended) << 8);
+                controls.key(crate::input::scancode(raw).unwrap_or(0), down)
+            }
+            RdpEvent::Unicode(ch) => {
+                if controls.in_grid() {
+                    if let Some((code, _)) = crate::input::ascii_key(ch) {
+                        controls.key(code, true);
+                        controls.key(code, false);
+                    }
+                    true
+                } else {
+                    controls.interrupt()
+                }
+            }
+            RdpEvent::Move { x, y } if controls.in_grid() => {
+                *self.pointer.lock().unwrap() = (x, y);
+                controls.pointer(x, y, None)
+            }
+            RdpEvent::Relative { dx, dy } if controls.in_grid() => {
+                let (w, h) = desktop.screen.size_or_configured();
+                let mut pos = self.pointer.lock().unwrap();
+                pos.0 = pos.0.saturating_add(dx).clamp(0, i32::from(w) - 1);
+                pos.1 = pos.1.saturating_add(dy).clamp(0, i32::from(h) - 1);
+                controls.pointer(pos.0, pos.1, None)
+            }
+            RdpEvent::Button { code: 272, down } => {
+                let (x, y) = *self.pointer.lock().unwrap();
+                controls.pointer(x, y, Some(down))
+            }
+            RdpEvent::Button { .. } | RdpEvent::Wheel120 { .. } => controls.interrupt(),
+            RdpEvent::Reset => {
+                controls.reset();
+                false
+            }
+            _ => false,
+        }
+    }
+
     fn dispatch(&self, event: RdpEvent) -> bool {
+        if let Some(mux) = &self.mux
+            && self.mux_input(mux, event)
+        {
+            return true;
+        }
         let handler = self.target.lock().unwrap().clone();
         let Some(handler) = handler else {
             return false;
@@ -199,8 +258,10 @@ impl Session {
             RdpEvent::Button { code, down } => {
                 let mask = 1u8 << code.saturating_sub(272).min(7);
                 let pos = *self.pointer.lock().unwrap();
-                blocking(|| viewer.pointer(mask, if down { mask } else { 0 }, pos, || handler(event)))
-                    .is_some()
+                blocking(|| {
+                    viewer.pointer(mask, if down { mask } else { 0 }, pos, || handler(event))
+                })
+                .is_some()
             }
             _ => viewer.input(|| handler(event)).is_some(),
         }
@@ -450,7 +511,9 @@ impl DisplayUpdates for Updates {
                             self.observing = observing;
                             self.cursor.mark_changed();
                         }
-                        let canvas = self.session.viewer.get().and_then(|v| v.canvas(frame.dimensions()));
+                        // The mux already publishes a separate, composed frame per viewer.
+                        let canvas = self.session.viewer.get().filter(|_| self.session.mux.is_none())
+                            .and_then(|v| v.canvas(frame.dimensions()));
                         let cursor = if canvas.is_some() {
                             self.session.seat.as_ref().filter(|_| observing)
                                 .and_then(|s| s.observer_cursor.lock().unwrap().clone())
@@ -620,7 +683,10 @@ impl DisplayHandler for Display {
         self.size().await
     }
 
-    async fn updates(&mut self, ctx: &rdp_server::SessionContext) -> rdp_server::Result<Self::Updates> {
+    async fn updates(
+        &mut self,
+        ctx: &rdp_server::SessionContext,
+    ) -> rdp_server::Result<Self::Updates> {
         self.session.activate();
         let mut frames = self.frames.clone();
         let mut cursor = self.cursor.clone();

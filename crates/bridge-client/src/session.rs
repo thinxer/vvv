@@ -132,6 +132,20 @@ pub struct Views {
 }
 
 impl Views {
+    /// A mux seat has exactly one local member, even while observing a
+    /// primary connected through another streamer.
+    pub(crate) fn local_view(&self) -> ((u16, u16), bool) {
+        let local = self
+            .entries
+            .iter()
+            .enumerate()
+            .find(|(_, e)| e.local_id.is_some());
+        let size = local
+            .and_then(|(_, e)| e.preferred)
+            .map_or((1280, 720), |l| l.backing);
+        (size, local.is_some_and(|(index, _)| index != 0))
+    }
+
     pub fn status(&self) -> Option<(&'static str, usize)> {
         (self.entries.len() > 1).then(|| (self.entries[0].protocol, self.entries.len()))
     }
@@ -156,6 +170,35 @@ pub struct Viewer {
 }
 
 impl ViewerSeat {
+    /// An observer can resize its own canvas without a guest resize callback.
+    pub fn local_layout(&self) -> Option<DisplayLayout> {
+        let state = self.state.lock().unwrap();
+        state.members.first()?.preferred
+    }
+
+    /// Drain queued handoffs and reset local input engines between bridges.
+    /// Disconnecting the old socket also releases the bridge's physical keys.
+    pub fn reset_inputs(&self) {
+        let mut state = self.state.lock().unwrap();
+        let releases: Vec<_> = state
+            .members
+            .iter_mut()
+            .map(|member| {
+                member.global_id = None;
+                member.held = 0;
+                member.suppressed = 0;
+                member.release.clone()
+            })
+            .collect();
+        let ticket = state.reserve();
+        drop(state);
+        self.actions.run(ticket, || {
+            for release in releases {
+                release();
+            }
+        });
+    }
+
     pub fn subscribe(&self) -> tokio::sync::watch::Receiver<Views> {
         self.views.subscribe()
     }

@@ -35,6 +35,10 @@ pub fn clamp_refresh_hz(hz: f64, max_hz: u32) -> u32 {
 /// Guest display and frame source supplied by the host application.
 pub trait ExternalScreen<B: FrameBuffer>: Send + Sync {
     fn size(&self) -> (u16, u16);
+    /// Override the shared audio source when each connection views a different desktop.
+    fn audio_source(&self) -> Option<Arc<dyn crate::audio::AudioSource>> {
+        None
+    }
     fn display(&self) -> crate::rfb::AppliedDisplay {
         let pixels = self.size();
         crate::rfb::AppliedDisplay {
@@ -277,6 +281,9 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
         hdr_requested: bool,
     ) -> Result<Option<MediaAnswer>> {
         let external = (self.screens)(session);
+        let audio_source = external
+            .audio_source()
+            .or_else(|| self.audio_source.clone());
         let display = external.display();
         let stream_size = (u32::from(display.pixels.0), u32::from(display.pixels.1));
         let video = Offer::parse(&config.video1.offer).context("parsing video offer")?;
@@ -429,7 +436,7 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
                     params,
                     a_tx,
                     a_rx,
-                    self.audio_source.clone(),
+                    audio_source,
                 )
             });
             match sender {

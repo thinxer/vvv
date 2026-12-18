@@ -27,7 +27,7 @@ impl FrameBuffer for ScanoutBuffer {
     }
 }
 
-struct DesktopAudioSource(AudioHub);
+pub(crate) struct DesktopAudioSource(pub AudioHub);
 struct DesktopAudioStream(AudioSubscriber);
 
 impl AudioStream for DesktopAudioStream {
@@ -51,13 +51,13 @@ pub fn configure_video_modes(
     media_port: u16,
     chroma: Chroma,
     hdr: bool,
-    audio: Option<AudioHub>,
+    multiplexed: bool,
 ) -> anyhow::Result<()> {
     let mut encoder = EncoderConfig {
         chroma,
         ..Default::default()
     };
-    encoder.check_and_resolve()?;
+
     let standard = screens.clone();
     cfg.session_frame_source = Some(Arc::new(move |session| {
         let screen = standard(session);
@@ -71,6 +71,13 @@ pub fn configure_video_modes(
             pixels: Default::default(),
         }))
     }));
+    if let Err(e) = encoder.check_and_resolve() {
+        if !multiplexed {
+            return Err(e);
+        }
+        tracing::warn!("Apple High Performance unavailable, serving standard RFB only: {e:#}");
+        return Ok(());
+    }
     let hdr_encoder = hdr.then(|| EncoderConfig {
         color: ColorTags {
             primaries: Primaries::DisplayP3,
@@ -79,17 +86,8 @@ pub fn configure_video_modes(
         },
         ..encoder.clone()
     });
-    let mut hp = HpServer::new_per_session(
-        screens,
-        listen,
-        media_port,
-        Arc::new(encoder),
-        None,
-        true,
-    );
-    if let Some(hub) = audio {
-        hp = hp.with_audio_source(Arc::new(DesktopAudioSource(hub)));
-    }
+    let mut hp =
+        HpServer::new_per_session(screens, listen, media_port, Arc::new(encoder), None, true);
     if let Some(cfg) = hdr_encoder {
         hp = hp.with_hdr_encoder(Arc::new(cfg));
     }

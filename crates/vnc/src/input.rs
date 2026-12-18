@@ -259,6 +259,9 @@ pub struct GuestInput {
     keyboard: KeyboardEngine,
     shift: ShiftBridge,
     pointer: PointerEngine,
+    pointer_extent: (u32, u32),
+    held_buttons: u8,
+    suppressed_buttons: u8,
     wheel: vvv_desktop::wheel::Wheel,
     tablet: Arc<VirtioInput>,
     touch: Arc<VirtioInput>,
@@ -293,6 +296,9 @@ impl GuestInput {
                 h,
             ),
             wheel: Default::default(),
+            pointer_extent: (w, h),
+            held_buttons: 0,
+            suppressed_buttons: 0,
             gesture: GestureState::default(),
             touch_state: TouchState::default(),
         }
@@ -326,7 +332,27 @@ impl InputSink for GuestInput {
         self.shift.apply(actions, |c, d| self.keys.key(c, d))
     }
 
-    fn pointer(&mut self, x: i32, y: i32, buttons: u8) -> Result<()> {
+    fn pointer(&mut self, mut x: i32, mut y: i32, mut buttons: u8) -> Result<()> {
+        if self.screen.has_viewer_canvas() {
+            let Some(view) = self.screen.viewport() else {
+                return Ok(());
+            };
+            let extent = (u32::from(view.guest.0), u32::from(view.guest.1));
+            if self.pointer_extent != extent {
+                self.set_extent(extent.0, extent.1);
+            }
+            self.suppressed_buttons &= buttons;
+            let outside = !view.contains((x, y));
+            if outside {
+                self.suppressed_buttons |= buttons & !self.held_buttons;
+                if self.held_buttons == 0 {
+                    return Ok(());
+                }
+            }
+            buttons &= !self.suppressed_buttons;
+            self.held_buttons = buttons & 7;
+            (x, y) = view.to_guest((x, y));
+        }
         self.screen.set_pointer_local((x, y), &self.bridge);
         send_pointer_actions(
             &self.tablet,
@@ -340,6 +366,7 @@ impl InputSink for GuestInput {
     }
 
     fn set_extent(&mut self, w: u32, h: u32) {
+        self.pointer_extent = (w, h);
         self.pointer.set_extent(w, h);
     }
 
@@ -407,7 +434,19 @@ impl InputSink for GuestInput {
     }
 
     fn touch(&mut self, report: &TouchReport) -> Result<()> {
-        let events = self.touch_state.update(report);
+        let mut mapped = *report;
+        if self.screen.has_viewer_canvas() {
+            let Some(view) = self.screen.viewport() else {
+                return Ok(());
+            };
+            for contact in &mut mapped.slots {
+                match view.touch(contact.x, contact.y) {
+                    Some((x, y)) => (contact.x, contact.y) = (x, y),
+                    None => contact.touching = false,
+                }
+            }
+        }
+        let events = self.touch_state.update(&mapped);
         if events.is_empty() {
             return Ok(());
         }
@@ -415,6 +454,8 @@ impl InputSink for GuestInput {
     }
 
     fn release_all(&mut self) -> Result<()> {
+        self.held_buttons = 0;
+        self.suppressed_buttons = 0;
         self.wheel = Default::default();
         self.gesture.magnify_accum = 0.0;
         let touch_release = self.touch_state.release_all();

@@ -60,11 +60,30 @@ impl GuestDisplay {
             .map(|mode| ((mode.0 + 6) / 12).clamp(8, 32) as u16)
     }
 
+    fn layout_dpi(layout: vvv_desktop::DisplayLayout) -> u32 {
+        let scale = f64::from(layout.backing.0) / f64::from(layout.logical.0);
+        (96.0 * scale.clamp(1.0, 4.0)).round() as u32
+    }
+
+    /// Send the initial mode even when the previous source had identical
+    /// dimensions. Do not block the switcher waiting for a guest hotplug.
+    pub fn replay_layout(&self, layout: vvv_desktop::DisplayLayout) -> Result<()> {
+        let (w, h) = layout.backing;
+        let dpi = Self::layout_dpi(layout);
+        let hz = layout.refresh_hz.min(self.max_fps);
+        self.bridge.resize(w.into(), h.into(), dpi, hz)?;
+        *self.mode.lock().unwrap() = (dpi, hz);
+        Ok(())
+    }
+
     pub fn apply_layout(&self, layout: vvv_desktop::DisplayLayout) -> Result<()> {
         let (w, h) = layout.backing;
-        let scale = f64::from(w) / f64::from(layout.logical.0);
-        let dpi = (96.0 * scale.clamp(1.0, 4.0)).round() as u32;
-        self.resize(w.into(), h.into(), dpi, layout.refresh_hz)
+        self.resize(
+            w.into(),
+            h.into(),
+            Self::layout_dpi(layout),
+            layout.refresh_hz,
+        )
     }
 
     pub fn resize(&self, w: u32, h: u32, dpi: u32, refresh_hz: u32) -> Result<()> {

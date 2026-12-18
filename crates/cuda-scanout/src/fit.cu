@@ -194,3 +194,19 @@ extern "C" __global__ void fit_tex(
         cursor, cx, cy, cw, ch,
         button, btn_x, btn_y, btn_w, btn_h, btn_stride);
 }
+
+// The picker background is already an RGBA canvas at the viewer resolution.
+// Fade it to the letterbox color before drawing the moving desktop on top.
+extern "C" __global__ void fade_grid(
+    const uchar4 *src, int src_pitch_px, uchar4 *dst, int dst_pitch_px,
+    int width, int height, unsigned fade) {
+    int x = blockIdx.x * blockDim.x + threadIdx.x;
+    int y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= width || y >= height) return;
+    uchar4 p = src[y * src_pitch_px + x];
+    unsigned keep = 256u - fade;
+    dst[y * dst_pitch_px + x] = make_uchar4(
+        (p.x * keep + 16u * fade + 128u) >> 8,
+        (p.y * keep + 19u * fade + 128u) >> 8,
+        (p.z * keep + 24u * fade + 128u) >> 8, 255);
+}

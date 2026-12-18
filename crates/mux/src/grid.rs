@@ -1,0 +1,695 @@
+//! One layout drives painting, keyboard navigation and pointer hit testing.
+use crate::Guest;
+use anyhow::{Result, ensure};
+use cuda_scanout::{
+    buffer::DmabufBuffer,
+    overlay::{CanvasPool, ObserverCanvas, glyph, viewport},
+};
+use fontdue::Font;
+use std::{
+    fs,
+    sync::{Arc, OnceLock},
+};
+use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Transform};
+use vvv_desktop::{CursorImage, Rect};
+
+pub const PAGE: usize = 9;
+type Size = (u16, u16);
+
+#[derive(Clone, Default, PartialEq)]
+pub struct Grid {
+    pub size: Size,
+    pub first: usize,
+    pub cols: usize,
+    pub cards: Vec<Rect>,
+    pub previews: Vec<Rect>,
+    scale: f32,
+}
+
+impl Grid {
+    pub fn new(size: Size, count: usize, focus: usize) -> Self {
+        let first = focus / PAGE * PAGE;
+        let n = (count - first).min(PAGE);
+        let (w, h) = (u32::from(size.0), u32::from(size.1));
+        let scale = (w as f32 / 1200.).min(h as f32 / 760.).clamp(0.5, 3.);
+        let px = |value: f32| (value * scale).round() as u32;
+        let (margin, gap, top, bottom) = (px(44.), px(22.), px(96.), px(72.));
+        let (pad, caption) = (px(7.), px(46.));
+        let mut grid = Self {
+            size,
+            first,
+            scale,
+            ..Default::default()
+        };
+        // Choose the arrangement with the largest 16:9 preview, even on portrait displays.
+        let mut best = 0;
+        for cols in 1..=n {
+            let rows = n.div_ceil(cols) as u32;
+            let cw = (w - 2 * margin + gap) / cols as u32 - gap;
+            let ch = (h - top - bottom + gap) / rows - gap;
+            let pw = cw
+                .saturating_sub(2 * pad)
+                .min(ch.saturating_sub(caption + pad) * 16 / 9);
+            if pw > best {
+                best = pw;
+                grid.cols = cols;
+            }
+        }
+        if n == 0 {
+            return grid;
+        }
+        let cols = grid.cols.max(1);
+        let rows = n.div_ceil(cols) as u32;
+        let cw = ((w - 2 * margin + gap) / cols as u32 - gap).min(px(900.));
+        let ch =
+            ((h - top - bottom + gap) / rows - gap).min((cw - 2 * pad) * 10 / 16 + caption + pad);
+        let y0 = top + (h - top - bottom + gap - rows * (ch + gap)) / 2;
+        for i in 0..n {
+            let row = i / cols;
+            let row_count = (n - row * cols).min(cols) as u32;
+            let x = (w + gap - (cw + gap) * row_count) / 2 + (i % cols) as u32 * (cw + gap);
+            let y = y0 + row as u32 * (ch + gap);
+            grid.cards.push(Rect {
+                x,
+                y,
+                width: cw,
+                height: ch,
+            });
+            grid.previews.push(Rect {
+                x: x + pad,
+                y: y + pad,
+                width: cw - 2 * pad,
+                height: ch - caption - pad,
+            });
+        }
+        grid
+    }
+
+    pub fn hit(&self, x: i32, y: i32) -> Option<usize> {
+        let (x, y) = (x as u32, y as u32);
+        self.cards
+            .iter()
+            .position(|r| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height)
+            .map(|i| self.first + i)
+    }
+
+    fn paint(&self, names: &[String], focus: usize, live: &[bool]) -> Pixmap {
+        let (w, h) = (u32::from(self.size.0), u32::from(self.size.1));
+        let mut image = Pixmap::new(w, h).unwrap();
+        image.fill(Color::from_rgba8(15, 19, 28, 255));
+        let s = self.scale;
+        let px = |n: f32| (n * s).round() as u32;
+        let white = [240, 245, 255];
+        let secondary = [167, 179, 200];
+        let accent = [107, 192, 255];
+        for i in 0..4 {
+            panel(
+                &mut image,
+                Rect {
+                    x: px(44.) + px(15.) * (i % 2),
+                    y: px(36.) + px(15.) * (i / 2),
+                    width: px(12.),
+                    height: px(12.),
+                },
+                3. * s,
+                accent,
+            );
+        }
+        label(
+            &mut image,
+            "Sessions",
+            px(86.),
+            px(60.),
+            32. * s,
+            w / 2,
+            white,
+        );
+        if names.len() > PAGE {
+            let page = format!("{} / {}", self.first / PAGE + 1, names.len().div_ceil(PAGE));
+            label(
+                &mut image,
+                &page,
+                w - px(130.),
+                px(56.),
+                18. * s,
+                px(110.),
+                secondary,
+            );
+        }
+        if names.is_empty() {
+            let x = w.saturating_sub(px(260.)) / 2;
+            label(
+                &mut image,
+                "No running sessions",
+                x,
+                h / 2,
+                25. * s,
+                w - x,
+                secondary,
+            );
+            return image;
+        }
+        for (i, (&card, &preview)) in self.cards.iter().zip(&self.previews).enumerate() {
+            let selected = i + self.first == focus;
+            if selected {
+                let t = px(3.);
+                panel(
+                    &mut image,
+                    Rect {
+                        x: card.x - t,
+                        y: card.y - t,
+                        width: card.width + t * 2,
+                        height: card.height + t * 2,
+                    },
+                    15. * s,
+                    accent,
+                );
+            }
+            panel(
+                &mut image,
+                card,
+                12. * s,
+                if selected { [36, 58, 81] } else { [32, 39, 53] },
+            );
+            panel(&mut image, preview, 0., [16, 19, 24]);
+            if !live[i] {
+                label(
+                    &mut image,
+                    "Waiting for display",
+                    preview.x + px(10.),
+                    preview.y + preview.height / 2,
+                    15. * s,
+                    preview.width.saturating_sub(px(20.)),
+                    secondary,
+                );
+            }
+            let baseline = card.y + card.height - px(16.);
+            let inset = px(16.);
+            label(
+                &mut image,
+                &names[self.first + i],
+                card.x + inset,
+                baseline,
+                19. * s,
+                card.width.saturating_sub(px(57.)),
+                white,
+            );
+            label(
+                &mut image,
+                &(i + 1).to_string(),
+                card.x + card.width - px(30.),
+                baseline,
+                16. * s,
+                px(25.),
+                if selected { accent } else { secondary },
+            );
+        }
+        let help = if w >= px(800.) {
+            "Arrows to select     Enter to open     Esc three times to switch"
+        } else {
+            "Enter to open    Esc x3 to switch"
+        };
+        label(
+            &mut image,
+            help,
+            px(44.),
+            h - px(29.),
+            16. * s,
+            w - 2 * px(44.),
+            secondary,
+        );
+        image
+    }
+}
+
+fn panel(image: &mut Pixmap, r: Rect, radius: f32, rgb: [u8; 3]) {
+    let (x, y, w, h) = (r.x as f32, r.y as f32, r.width as f32, r.height as f32);
+    let a = radius.min(w / 2.).min(h / 2.);
+    let mut shape = PathBuilder::new();
+    shape.move_to(x + a, y);
+    shape.line_to(x + w - a, y);
+    shape.quad_to(x + w, y, x + w, y + a);
+    shape.line_to(x + w, y + h - a);
+    shape.quad_to(x + w, y + h, x + w - a, y + h);
+    shape.line_to(x + a, y + h);
+    shape.quad_to(x, y + h, x, y + h - a);
+    shape.line_to(x, y + a);
+    shape.quad_to(x, y, x + a, y);
+    shape.close();
+    let mut paint = Paint::default();
+    paint.set_color_rgba8(rgb[0], rgb[1], rgb[2], 255);
+    image.fill_path(
+        &shape.finish().unwrap(),
+        &paint,
+        FillRule::Winding,
+        Transform::identity(),
+        None,
+    );
+}
+
+fn label(
+    image: &mut Pixmap,
+    text: &str,
+    left: u32,
+    baseline: u32,
+    size: f32,
+    width: u32,
+    rgb: [u8; 3],
+) {
+    static FONT: OnceLock<Option<Font>> = OnceLock::new();
+    let font = FONT.get_or_init(|| {
+        [
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/google-noto-vf/NotoSans[wght].ttf",
+        ]
+        .iter()
+        .find_map(|p| Font::from_bytes(fs::read(p).ok()?, Default::default()).ok())
+    });
+    let w = image.width();
+    let h = image.height();
+    let mut pixel = |x: i32, y: i32, alpha: u8| {
+        if x < 0 || y < 0 || x as u32 >= w.min(left + width) || y as u32 >= h {
+            return;
+        }
+        let offset = 4 * (y as usize * w as usize + x as usize);
+        for (p, c) in image.data_mut()[offset..offset + 3].iter_mut().zip(rgb) {
+            *p = ((u16::from(c) * u16::from(alpha) + u16::from(*p) * u16::from(255 - alpha) + 127)
+                / 255) as u8;
+        }
+    };
+    let mut x = left as f32;
+    for ch in text.chars() {
+        if x >= (left + width) as f32 {
+            break;
+        }
+        if let Some(font) = font {
+            let (m, mask) = font.rasterize(ch, size);
+            for (idx, a) in mask.into_iter().enumerate() {
+                let dx = idx % m.width;
+                let dy = idx / m.width;
+                pixel(
+                    x.round() as i32 + m.xmin + dx as i32,
+                    baseline as i32 - m.ymin - m.height as i32 + dy as i32,
+                    a,
+                );
+            }
+            x += m.advance_width;
+        } else {
+            // Keep the picker usable on headless systems without installed fonts.
+            let scale = (size / 10.).round().max(1.) as i32;
+            for (col, bits) in glyph(ch as u8).into_iter().enumerate() {
+                for row in 0..7 {
+                    if bits & (1 << row) == 0 {
+                        continue;
+                    }
+                    for j in 0..scale {
+                        for k in 0..scale {
+                            pixel(
+                                x as i32 + col as i32 * scale + k,
+                                baseline as i32 + (row - 7) * scale + j,
+                                255,
+                            );
+                        }
+                    }
+                }
+            }
+            x += (scale * 6) as f32;
+        }
+    }
+}
+
+pub fn pointer() -> CursorImage {
+    let mut pixels = vec![0; 20 * 24];
+    for y in 0..20 {
+        for x in 0..=y * 2 / 3 {
+            if y < 15 || x <= 19 - y {
+                pixels[y * 20 + x] =
+                    if x == 0 || x == y * 2 / 3 || y == 19 || (y >= 14 && x >= 19 - y) {
+                        0xff121622
+                    } else {
+                        0xffffffff
+                    };
+            }
+        }
+    }
+    CursorImage {
+        serial: u64::MAX,
+        width: 20,
+        height: 24,
+        hotspot: (0, 0),
+        pixels,
+    }
+}
+
+struct Background {
+    grid: Grid,
+    guests: Vec<Guest>,
+    focus: usize,
+    live: Vec<bool>,
+    image: Pixmap,
+}
+
+#[derive(Default)]
+pub struct Renderer {
+    background: Option<Background>,
+    last: Vec<u64>,
+    pool: CanvasPool,
+}
+
+type Preview = Option<(u64, Arc<DmabufBuffer>)>;
+
+impl Renderer {
+    pub fn render(
+        &mut self,
+        grid: &Grid,
+        guests: &[Guest],
+        focus: usize,
+        frames: &[Preview],
+    ) -> Result<Option<DmabufBuffer>> {
+        ensure!(grid.previews.len() == frames.len(), "preview count changed");
+        let live: Vec<_> = frames.iter().map(Option::is_some).collect();
+        let seq: Vec<_> = frames
+            .iter()
+            .map(|f| f.as_ref().map_or(0, |f| f.0))
+            .collect();
+        let changed = self.background.as_ref().is_none_or(|bg| {
+            bg.grid != *grid || bg.guests != guests || bg.focus != focus || bg.live != live
+        });
+        if !changed && seq == self.last {
+            return Ok(None);
+        }
+        if changed {
+            let names: Vec<_> = guests.iter().map(|g| g.name.clone()).collect();
+            let image = grid.paint(&names, focus, &live);
+            self.background = Some(Background {
+                grid: grid.clone(),
+                guests: guests.to_vec(),
+                focus,
+                live,
+                image,
+            });
+            self.pool.clear();
+        }
+        let image = &self.background.as_ref().unwrap().image;
+        let (w, h) = (image.width(), image.height());
+        let buffer = if frames.iter().flatten().any(|(_, f)| f.is_gpu()) {
+            let (canvas, fresh) = self.pool.acquire(grid.size)?;
+            if fresh {
+                canvas.frame().lock().unwrap().upload_rgba(
+                    Rect {
+                        x: 0,
+                        y: 0,
+                        width: w,
+                        height: h,
+                    },
+                    image.data(),
+                )?;
+            }
+            for (rect, frame) in grid.previews.iter().zip(frames) {
+                if let Some((_, buf)) = frame {
+                    draw_tile(canvas, buf, *rect)?;
+                }
+            }
+            DmabufBuffer::from_fitted(canvas.frame().clone())
+        } else {
+            let mut rgba = image.data().to_vec();
+            for (rect, frame) in grid.previews.iter().zip(frames) {
+                if let Some((_, buf)) = frame {
+                    let tile = bitmap_tile(buf, *rect)?;
+                    for (row, pixels) in tile.chunks_exact(4 * rect.width as usize).enumerate() {
+                        let start = 4 * ((rect.y as usize + row) * w as usize + rect.x as usize);
+                        rgba[start..start + pixels.len()].copy_from_slice(pixels);
+                    }
+                }
+            }
+            for p in rgba.as_chunks_mut::<4>().0 {
+                p.swap(0, 2)
+            }
+            DmabufBuffer::from_bgrx(w, h, rgba)?
+        };
+        self.last = seq;
+        Ok(Some(buffer))
+    }
+}
+
+fn draw_tile(canvas: &mut ObserverCanvas, buffer: &DmabufBuffer, rect: Rect) -> Result<()> {
+    if let Some(result) = buffer.with_gpu_source(|src, _| canvas.preview(src, rect)) {
+        result
+    } else {
+        let tile = bitmap_tile(buffer, rect)?;
+        canvas.frame().lock().unwrap().upload_rgba(rect, &tile)
+    }
+}
+
+/// Both directions use the same two endpoints and the same cubic ease curve.
+/// The backdrop stays immutable while the moving tile samples the full scanout.
+pub struct Zoom {
+    pub background: DmabufBuffer,
+    pub desktop: Arc<DmabufBuffer>,
+    pub tile: Rect,
+}
+
+impl Zoom {
+    pub fn size(&self) -> Size {
+        (self.background.width as u16, self.background.height as u16)
+    }
+
+    fn geometry(&self, t: f32) -> (Rect, u16) {
+        let t = t.clamp(0., 1.);
+        let ease = t * t * (3. - 2. * t);
+        let (w, h) = self.size();
+        let (sw, sh) = (self.desktop.width as usize, self.desktop.height as usize);
+        let r = self.tile;
+        let (x, y, tw, th) = viewport(sw, sh, r.width as usize, r.height as usize);
+        let (left, top, fw, fh) = viewport(sw, sh, w.into(), h.into());
+        let lerp = |a: usize, b: usize| (a as f32 + (b as f32 - a as f32) * ease).round() as u32;
+        let x = r.x as usize + x;
+        let y = r.y as usize + y;
+        let (sx, sy) = (lerp(x, left), lerp(y, top));
+        (
+            Rect {
+                x: sx,
+                y: sy,
+                width: (lerp(x + tw, left + fw) - sx).max(1),
+                height: (lerp(y + th, top + fh) - sy).max(1),
+            },
+            (256. * ease).round() as u16,
+        )
+    }
+
+    pub fn frame(&self, pool: &mut CanvasPool, t: f32) -> Result<DmabufBuffer> {
+        let (rect, fade) = self.geometry(t);
+        if self.background.is_gpu() {
+            let (canvas, _) = pool.acquire(self.size())?;
+            self.background
+                .with_gpu_source(|gpu, _| canvas.fade_grid(gpu, fade))
+                .unwrap()?;
+            draw_tile(canvas, &self.desktop, rect)?;
+            return Ok(DmabufBuffer::from_fitted(canvas.frame().clone()));
+        }
+        let (w, h) = (self.background.width, self.background.height);
+        let mut pixels = self.background.with_read(|p| p.bytes().to_vec())?;
+        for px in pixels.as_chunks_mut::<4>().0 {
+            for (c, bg) in px.iter_mut().zip([24u16, 19, 16]) {
+                *c = ((u16::from(*c) * (256 - fade) + bg * fade + 128) >> 8) as u8;
+            }
+        }
+        let tile = bitmap_tile(&self.desktop, rect)?;
+        for (row, src) in tile.chunks_exact(rect.width as usize * 4).enumerate() {
+            let start = 4 * ((rect.y as usize + row) * w as usize + rect.x as usize);
+            let dst = &mut pixels[start..start + src.len()];
+            dst.copy_from_slice(src);
+            for pixel in dst.as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
+            }
+        }
+        DmabufBuffer::from_bgrx(w, h, pixels)
+    }
+}
+
+fn bitmap_tile(buffer: &DmabufBuffer, rect: Rect) -> Result<Vec<u8>> {
+    let (w, h) = (rect.width as usize, rect.height as usize);
+    let (sw, sh) = (buffer.width as usize, buffer.height as usize);
+    let (left, top, fw, fh) = viewport(sw, sh, w, h);
+    buffer.with_read(|read| {
+        let mut tile = [16, 19, 24, 255].repeat(w * h);
+        for y in 0..fh {
+            let row = y * sh / fh * read.stride;
+            for x in 0..fw {
+                let src = row + x * sw / fw * 4;
+                let dst = 4 * ((y + top) * w + x + left);
+                let bgr = &read.bytes()[src..src + 3];
+                tile[dst..dst + 4].copy_from_slice(&[bgr[2], bgr[1], bgr[0], 255]);
+            }
+        }
+        tile
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn zoom_preserves_aspect_and_fades_to_the_letterbox_color() -> Result<()> {
+        let zoom = Zoom {
+            background: DmabufBuffer::from_bgrx(160, 120, [24, 39, 56, 255].repeat(160 * 120))?,
+            desktop: Arc::new(DmabufBuffer::from_bgrx(
+                32,
+                18,
+                [0, 0, 255, 255].repeat(32 * 18),
+            )?),
+            tile: Rect {
+                x: 4,
+                y: 4,
+                width: 32,
+                height: 32,
+            },
+        };
+        assert_eq!(
+            zoom.geometry(0.),
+            (
+                Rect {
+                    x: 4,
+                    y: 11,
+                    width: 32,
+                    height: 18
+                },
+                0
+            )
+        );
+        assert_eq!(
+            zoom.geometry(0.5),
+            (
+                Rect {
+                    x: 2,
+                    y: 13,
+                    width: 96,
+                    height: 54
+                },
+                128
+            )
+        );
+        assert_eq!(
+            zoom.geometry(1.),
+            (
+                Rect {
+                    x: 0,
+                    y: 15,
+                    width: 160,
+                    height: 90
+                },
+                256
+            )
+        );
+        let mut pool = CanvasPool::default();
+        for (t, color) in [(0., [24, 39, 56]), (0.5, [24, 29, 36]), (1., [24, 19, 16])] {
+            let frame = zoom.frame(&mut pool, t)?;
+            frame.with_read(|p| {
+                assert_eq!(&p.bytes()[..3], &color);
+                let at = p.stride * 18 + 4 * 12;
+                assert_eq!(&p.bytes()[at..at + 3], &[0, 0, 255]);
+            })?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn geometry_stays_inside_landscape_and_portrait_canvases() {
+        for size in [
+            (320, 200),
+            (320, 4320),
+            (7680, 200),
+            (1024, 768),
+            (864, 1024),
+            (3840, 2160),
+        ] {
+            for count in 0..=20 {
+                for focus in 0..count.max(1) {
+                    let grid = Grid::new(size, count, focus);
+                    assert_eq!(grid.cards.len(), (count - grid.first).min(PAGE));
+                    for (i, r) in grid.previews.iter().enumerate() {
+                        assert!(r.width > 0 && r.height > 0);
+                        assert!(
+                            r.x + r.width <= u32::from(size.0)
+                                && r.y + r.height <= u32::from(size.1)
+                        );
+                        assert_eq!(grid.hit(r.x as i32, r.y as i32), Some(grid.first + i));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires CUDA"]
+    fn gpu_grid_keeps_tiles_separate_and_previous_frame_immutable() -> Result<()> {
+        use std::sync::Mutex;
+        let size = (640, 360);
+        let grid = Grid::new(size, 2, 0);
+        let guests: Vec<_> = ["a", "b"]
+            .iter()
+            .map(|s| Guest {
+                name: s.to_string(),
+                socket: Default::default(),
+                shm: false,
+                max_fps: 60,
+                supervisor_pid: 5,
+            })
+            .collect();
+        let gpu = |rgba: [u8; 4]| -> Result<Arc<DmabufBuffer>> {
+            let mut frame = cuda_scanout::Frame::allocate(48, 48)?;
+            frame.upload_rgba(
+                Rect {
+                    x: 0,
+                    y: 0,
+                    width: 48,
+                    height: 48,
+                },
+                &rgba.repeat(48 * 48),
+            )?;
+            Ok(Arc::new(DmabufBuffer::from_fitted(Arc::new(Mutex::new(
+                frame,
+            )))))
+        };
+        let blue = Some((1, gpu([0, 0, 255, 255])?));
+        let red = Some((2, gpu([255, 0, 0, 255])?));
+        let mut renderer = Renderer::default();
+        let first = renderer
+            .render(&grid, &guests, 0, &[blue.clone(), red.clone()])?
+            .unwrap();
+        let second = renderer.render(&grid, &guests, 0, &[red, blue])?.unwrap();
+        let center = |frame: &DmabufBuffer, index: usize| {
+            let r = grid.previews[index];
+            frame.with_read(|g| {
+                let start =
+                    g.stride * (r.y + r.height / 2) as usize + 4 * (r.x + r.width / 2) as usize;
+                g.bytes()[start..start + 3].to_vec()
+            })
+        };
+        assert_eq!(center(&first, 0)?, [255, 0, 0]);
+        assert_eq!(center(&first, 1)?, [0, 0, 255]);
+        assert_eq!(center(&second, 0)?, [0, 0, 255]);
+        assert_eq!(center(&second, 1)?, [255, 0, 0]);
+        let zoom = Zoom {
+            background: first.clone(),
+            desktop: gpu([255, 0, 0, 255])?,
+            tile: grid.previews[0],
+        };
+        let mut pool = CanvasPool::default();
+        let mid = zoom.frame(&mut pool, 0.5)?;
+        let end = zoom.frame(&mut pool, 1.)?;
+        let sample = |frame: &DmabufBuffer, x: usize, y: usize| {
+            frame.with_read(|p| {
+                let offset = p.stride * y + 4 * x;
+                p.bytes()[offset..offset + 3].to_vec()
+            })
+        };
+        assert_eq!(sample(&end, 320, 180)?, [0, 0, 255]);
+        assert_eq!(sample(&end, 0, 0)?, [24, 19, 16]);
+        assert_eq!(sample(&mid, 0, 0)?, [26, 19, 16]);
+        assert_eq!(center(&first, 0)?, [255, 0, 0]);
+        Ok(())
+    }
+}

@@ -9,6 +9,8 @@ use vvv_bridge_proto::ClipboardFormat;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClipboardEvent {
+    /// The bridge is gone. Discard cached offers and outstanding requests.
+    Detached,
     /// Guest updated its clipboard formats (`formats_mask == 0` means cleared/released).
     Grab { formats_mask: u8 },
     /// Guest requested `format` data from this primary viewer (`request_id` must be echoed).
@@ -51,7 +53,7 @@ impl ClipboardHub {
         st.sender = None;
         st.pending_grabs.clear();
         st.listeners
-            .retain(|_, tx| tx.send(ClipboardEvent::Grab { formats_mask: 0 }).is_ok());
+            .retain(|_, tx| tx.send(ClipboardEvent::Detached).is_ok());
     }
 
     /// Subscribe to bridge clipboard events targeted at `viewer_id`.
@@ -96,7 +98,7 @@ impl ClipboardHub {
                     let _ = sender.clipboard_data(viewer_id, request_id, None, &[]);
                 }
             }
-            ClipboardEvent::Data { .. } => {}
+            ClipboardEvent::Data { .. } | ClipboardEvent::Detached => {}
         }
     }
 

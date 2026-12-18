@@ -34,6 +34,11 @@ impl Default for AudioHub {
 }
 
 impl AudioHub {
+    /// Silence unconsumed samples without invalidating existing subscriptions.
+    pub fn silence(&self) {
+        self.inner.state.lock().unwrap().buf.fill(0);
+    }
+
     pub fn new() -> Self {
         Self {
             inner: Arc::new(Inner {

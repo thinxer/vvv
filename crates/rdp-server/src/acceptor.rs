@@ -96,6 +96,7 @@ enum State {
 
 /// Sans-IO TLS-only RDP server acceptance and reactivation state machine.
 pub struct Acceptor {
+    pub(crate) check_login: Option<fn(&str, &str) -> bool>,
     state: State,
     desktop_size: DesktopSize,
     honor_client_desktop_size: Option<DesktopSize>,
@@ -119,6 +120,7 @@ impl Acceptor {
     ) -> Self {
         Self {
             state: State::WaitConnectionRequest,
+            check_login: None,
             desktop_size,
             honor_client_desktop_size,
             server_capabilities: server_capabilities(desktop_size, max_request_size),
@@ -292,7 +294,13 @@ impl Acceptor {
             }
             State::WaitClientInfo => {
                 let data = decode::<X224<mcs::SendDataRequest<'_>>>(bytes)?.0;
-                let _client_info = decode::<rdp::ClientInfoPdu>(data.user_data.as_ref())?;
+                let info = decode::<rdp::ClientInfoPdu>(data.user_data.as_ref())?;
+                let credentials = &info.client_info.credentials;
+                if let Some(check) = self.check_login
+                    && !check(&credentials.username, &credentials.password)
+                {
+                    return Err(Error::protocol("RDP login rejected"));
+                }
                 debug!("Received Client Info PDU (accepting TLS-only client)");
                 let license: LicensePdu = LicensingErrorMessage::new_valid_client()?.into();
                 let write = encode_send_data_indication(USER_CHANNEL_ID, IO_CHANNEL_ID, &license)?;

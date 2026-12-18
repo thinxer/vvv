@@ -168,7 +168,11 @@ impl DmabufBuffer {
                 &owned[..]
             }
             Storage::Fitted(frame) => {
-                owned = frame.lock().unwrap().bgra()?;
+                let mut bgra = frame.lock().unwrap().bgra()?;
+                if let Some(stamp) = &self.badge {
+                    stamp.draw_bitmap(&mut bgra, self.width as usize, self.height as usize, true);
+                }
+                owned = bgra;
                 &owned[..]
             }
         };

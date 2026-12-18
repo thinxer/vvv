@@ -432,6 +432,24 @@ impl CliprdrServer {
                         break;
                     }
                     match ev {
+                        ClipboardEvent::Detached => {
+                            let mut st = state.lock().unwrap();
+                            st.client_offer = ClientOffer::default();
+                            st.client_data_queue.clear();
+                            st.guest_formats_mask = 0;
+                            let mut replies: Vec<_> = st
+                                .guest_data_queue
+                                .drain(..)
+                                .map(|_| svc_pdu(encode_format_data_response(false, &[])))
+                                .collect();
+                            if st.ready {
+                                replies.push(svc_pdu(st.build_server_format_list_pdu()));
+                            }
+                            drop(st);
+                            if !replies.is_empty() {
+                                let _ = channels.send_svc(CHANNEL_NAME, replies);
+                            }
+                        }
                         ClipboardEvent::Grab { formats_mask } => {
                             let pdu = {
                                 let mut st = state.lock().unwrap();

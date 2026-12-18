@@ -1,3 +1,4 @@
+use crate::session::{RemoteMember, SeatRemote, ViewerSeat};
 use crate::{BridgeClient, BridgeEvent, ClipboardEvent, InputSender, Screen, cursor};
 use anyhow::{Context, Result};
 use cuda_scanout::{buffer::DmabufBuffer, dmabuf::DmabufImporter};
@@ -14,37 +15,40 @@ use std::{
 };
 use vvv_bridge_proto::{SeatLayoutWire, SeatProtocol};
 use vvv_desktop::DisplayLayout;
-use crate::session::{RemoteMember, SeatRemote, ViewerSeat};
 
 pub struct Capture {
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
+    wake: Option<std::os::unix::net::UnixStream>,
 }
 
-struct BridgeSeatRemote(InputSender);
+struct BridgeSeatRemote {
+    sender: InputSender,
+    max_fps: u32,
+}
 
 impl SeatRemote for BridgeSeatRemote {
     fn join(&self, client_viewer_id: u64, protocol: &'static str) {
         if let Some(proto) = SeatProtocol::from_name(protocol) {
-            let _ = self.0.seat_join(client_viewer_id, proto);
+            let _ = self.sender.seat_join(client_viewer_id, proto);
         }
     }
 
     fn leave(&self, client_viewer_id: u64) {
-        let _ = self.0.seat_leave(client_viewer_id);
+        let _ = self.sender.seat_leave(client_viewer_id);
     }
 
     fn layout(&self, client_viewer_id: u64, layout: DisplayLayout) {
         let wire = SeatLayoutWire {
             backing: layout.backing,
             logical: layout.logical,
-            refresh_hz: layout.refresh_hz.clamp(24, 240) as u16,
+            refresh_hz: layout.refresh_hz.clamp(24, self.max_fps) as u16,
         };
-        let _ = self.0.seat_layout(client_viewer_id, wire);
+        let _ = self.sender.seat_layout(client_viewer_id, wire);
     }
 
     fn take_control(&self, client_viewer_id: u64) {
-        let _ = self.0.seat_take_control(client_viewer_id);
+        let _ = self.sender.seat_take_control(client_viewer_id);
     }
 }
 
@@ -59,13 +63,50 @@ struct GuestCapture {
 }
 
 impl GuestCapture {
+    fn new(shm: bool, screen: Arc<Screen>, seat: Arc<ViewerSeat>) -> Result<Self> {
+        let dmabuf = if shm {
+            tracing::info!("CPU SHM scanout capture enabled (--shm)");
+            None
+        } else {
+            let importer = DmabufImporter::new()
+                .context("GPU DMA-BUF capture unavailable; pass --shm to allow CPU frame copies")?;
+            Some(importer)
+        };
+        Ok(Self {
+            hotspots: HashMap::new(),
+            explicit_hotspots_seen: false,
+            dmabuf,
+            dmabuf_logged: false,
+            last_shm_size: None,
+            screen,
+            seat,
+        })
+    }
+
+    fn attach(
+        &self,
+        client: &BridgeClient,
+        input: InputSender,
+        max_fps: u32,
+    ) -> Result<DetachGuard> {
+        input.attach(client.try_clone_stream()?);
+        self.seat.clipboard.attach(input.clone());
+        self.seat.attach_remote(Arc::new(BridgeSeatRemote {
+            sender: input.clone(),
+            max_fps: max_fps.clamp(24, 240),
+        }));
+        Ok(DetachGuard {
+            input,
+            seat: self.seat.clone(),
+        })
+    }
+
     fn reset_connection(&mut self) {
         if let Some(importer) = &mut self.dmabuf {
             importer.clear();
         }
         self.last_shm_size = None;
         self.screen.reset_scanouts();
-        self.seat.clipboard.detach();
     }
 
     fn handle(&mut self, event: BridgeEvent) -> Result<()> {
@@ -336,6 +377,81 @@ impl Drop for DetachGuard {
 }
 
 impl Capture {
+    /// Receive only scanouts, without input, seat, cursor, audio or clipboard routing.
+    pub fn preview(path: &std::path::Path, shm: bool, screen: Arc<Screen>) -> Result<Self> {
+        Self::read_once(path, shm, screen, None, Arc::default())
+    }
+
+    /// Attach synchronously to a specific bridge. A mux must return to the picker
+    /// on EOF, never reconnect a viewer to a replacement VM with the same name.
+    pub fn connect_once(
+        path: &std::path::Path,
+        shm: bool,
+        screen: Arc<Screen>,
+        input: InputSender,
+        seat: Arc<ViewerSeat>,
+        max_fps: u32,
+    ) -> Result<Self> {
+        Self::read_once(path, shm, screen, Some((input, max_fps)), seat)
+    }
+
+    fn read_once(
+        path: &std::path::Path,
+        shm: bool,
+        screen: Arc<Screen>,
+        input: Option<(InputSender, u32)>,
+        seat: Arc<ViewerSeat>,
+    ) -> Result<Self> {
+        let mut client = BridgeClient::connect(path)?;
+        let wake = client.try_clone_stream()?;
+        let mut guest = GuestCapture::new(shm, screen, seat)?;
+        let guard = input
+            .map(|(input, cap)| guest.attach(&client, input, cap))
+            .transpose()?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let thread = std::thread::Builder::new()
+            .name("mux-capture".into())
+            .spawn(move || {
+                while !flag.load(Ordering::Acquire) {
+                    let result = match client.recv_timeout(-1) {
+                        Ok(Some(event))
+                            if guard.is_some()
+                                || matches!(
+                                    event,
+                                    BridgeEvent::ImportDmabuf { .. }
+                                        | BridgeEvent::DestroyDmabuf { .. }
+                                        | BridgeEvent::Present { .. }
+                                        | BridgeEvent::ShmFrame { .. }
+                                        | BridgeEvent::ScanoutRemoved { .. }
+                                ) =>
+                        {
+                            guest.handle(event)
+                        }
+                        Ok(Some(_)) => continue,
+                        Ok(None) => continue,
+                        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
+                        Err(e) => Err(e.into()),
+                    };
+                    if let Err(e) = result {
+                        if !flag.load(Ordering::Acquire) {
+                            tracing::warn!("mux capture stopped: {e:#}");
+                        }
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self {
+            stop,
+            thread: Some(thread),
+            wake: Some(wake),
+        })
+    }
+
+    pub fn finished(&self) -> bool {
+        self.thread.as_ref().is_none_or(|t| t.is_finished())
+    }
+
     pub fn start(
         path: PathBuf,
         shm: bool,
@@ -344,23 +460,7 @@ impl Capture {
         seat: Arc<ViewerSeat>,
     ) -> Result<(Self, tokio::sync::oneshot::Receiver<String>)> {
         let stop = Arc::new(AtomicBool::new(false));
-        let dmabuf = if shm {
-            tracing::info!("CPU SHM scanout capture enabled (--shm)");
-            None
-        } else {
-            let importer = DmabufImporter::new()
-                .context("GPU DMA-BUF capture unavailable; pass --shm to allow CPU frame copies")?;
-            Some(importer)
-        };
-        let mut guest = GuestCapture {
-            hotspots: HashMap::new(),
-            explicit_hotspots_seen: false,
-            dmabuf,
-            dmabuf_logged: false,
-            last_shm_size: None,
-            screen,
-            seat: seat.clone(),
-        };
+        let mut guest = GuestCapture::new(shm, screen, seat.clone())?;
         let (tx, rx) = tokio::sync::oneshot::channel();
         let stop_flag = stop.clone();
         let thread = std::thread::Builder::new()
@@ -393,13 +493,7 @@ impl Capture {
                                 Err(err) => return Err(err.into()),
                             }
                         };
-                        input.attach(client.try_clone_stream()?);
-                        seat.clipboard.attach(input.clone());
-                        seat.attach_remote(Arc::new(BridgeSeatRemote(input.clone())));
-                        let _detach = DetachGuard {
-                            input: input.clone(),
-                            seat: seat.clone(),
-                        };
+                        let _detach = guest.attach(&client, input.clone(), 240)?;
                         while !stop_flag.load(Ordering::Acquire) {
                             match client.recv_timeout(100) {
                                 Ok(Some(event)) => guest.handle(event)?,
@@ -428,6 +522,7 @@ impl Capture {
             Self {
                 stop,
                 thread: Some(thread),
+                wake: None,
             },
             rx,
         ))
@@ -437,6 +532,9 @@ impl Capture {
 impl Drop for Capture {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        if let Some(stream) = &self.wake {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }

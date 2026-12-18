@@ -111,14 +111,46 @@ impl Stamp {
     }
 
     pub fn next_clear_corner(&self, w: usize, h: usize, pointer: Option<(i32, i32)>) -> Self {
+        self.next_corner(w, h, pointer, false)
+    }
+
+    /// A composed observer frame already contains the Take Control button.
+    /// Keep the status badge clear of it, including on narrow displays.
+    pub fn place_status(
+        self: Arc<Self>,
+        w: usize,
+        h: usize,
+        pointer: Option<(i32, i32)>,
+        observer: bool,
+    ) -> Arc<Self> {
+        if self.avoids(w, h, pointer) && (!observer || self.clears_button(w, h)) {
+            self
+        } else {
+            Arc::new(self.next_corner(w, h, pointer, observer))
+        }
+    }
+
+    fn clears_button(&self, w: usize, h: usize) -> bool {
+        let (x, y, _, _) = self.rect(w, h, true);
+        x >= BUTTON_X + label_width(LABEL) || y >= BUTTON_Y + HEIGHT
+    }
+
+    fn next_corner(&self, w: usize, h: usize, pointer: Option<(i32, i32)>, observer: bool) -> Self {
         let mut next = self.clone();
+        let mut fallback = self.clone();
         for _ in 0..3 {
             next.corner = next.corner.clockwise();
+            if observer && !next.clears_button(w, h) {
+                continue;
+            }
             if next.avoids(w, h, pointer) {
                 return next;
             }
+            if observer && !fallback.clears_button(w, h) {
+                fallback.corner = next.corner;
+            }
         }
-        self.clone()
+        fallback
     }
 
     pub(crate) fn width(&self) -> usize {
@@ -193,7 +225,7 @@ impl Stamp {
 }
 
 // Five columns per glyph, low bit at the top. Full uppercase ASCII A-Z, 0-9, and basic punctuation.
-fn glyph(c: u8) -> [u8; 5] {
+pub fn glyph(c: u8) -> [u8; 5] {
     match c.to_ascii_uppercase() {
         b'A' => [126, 17, 17, 17, 126],
         b'B' => [127, 73, 73, 73, 54],
@@ -223,6 +255,7 @@ fn glyph(c: u8) -> [u8; 5] {
         b'Z' => [97, 81, 73, 69, 67],
         b'|' => [0, 0, 127, 0, 0],
         b'-' => [8, 8, 8, 8, 8],
+        b'_' => [64; 5],
         b':' => [0, 54, 54, 0, 0],
         b'.' => [0, 96, 96, 0, 0],
         b'/' => [32, 16, 8, 4, 2],
@@ -240,7 +273,7 @@ fn glyph(c: u8) -> [u8; 5] {
     }
 }
 
-pub(crate) fn viewport(sw: usize, sh: usize, w: usize, h: usize) -> (usize, usize, usize, usize) {
+pub fn viewport(sw: usize, sh: usize, w: usize, h: usize) -> (usize, usize, usize, usize) {
     let (fw, fh) = if sw * h > sh * w {
         (w, (sh * w / sw).max(1))
     } else {
@@ -263,6 +296,17 @@ pub fn fit_bitmap_with_cursor(
     w: usize,
     h: usize,
     cursor: Option<&ObserverCursor>,
+) -> Vec<u8> {
+    fit_bitmap_view(src, stride, (sw, sh), (w, h), cursor, true)
+}
+
+pub fn fit_bitmap_view(
+    src: &[u8],
+    stride: usize,
+    (sw, sh): (usize, usize),
+    (w, h): (usize, usize),
+    cursor: Option<&ObserverCursor>,
+    observer: bool,
 ) -> Vec<u8> {
     let cursor = cursor.filter(|c| c.valid());
     let mut dst = [24, 19, 16, 255].repeat(w * h);
@@ -287,7 +331,9 @@ pub fn fit_bitmap_with_cursor(
             }
         }
     }
-    Stamp::button().draw_bitmap(&mut dst, w, h, false);
+    if observer {
+        Stamp::button().draw_bitmap(&mut dst, w, h, false);
+    }
     dst
 }
 
@@ -295,6 +341,7 @@ pub fn fit_bitmap_with_cursor(
 struct FitKernels {
     linear: usize,
     tex: usize,
+    fade: usize,
 }
 
 fn kernels() -> Result<FitKernels> {
@@ -307,9 +354,13 @@ fn kernels() -> Result<FitKernels> {
                 let mut module = 0;
                 let mut linear = 0;
                 let mut tex = 0;
+                let mut fade = 0;
                 unsafe {
                     ok(
-                        (d.load_module)(&mut module, concat!(include_str!("fit.ptx"), "\0").as_ptr()),
+                        (d.load_module)(
+                            &mut module,
+                            concat!(include_str!("fit.ptx"), "\0").as_ptr(),
+                        ),
                         "load presentation kernels",
                     )?;
                     ok(
@@ -320,14 +371,47 @@ fn kernels() -> Result<FitKernels> {
                         (d.function)(&mut tex, module, c"fit_tex".as_ptr().cast()),
                         "find fit_tex kernel",
                     )?;
+                    ok(
+                        (d.function)(&mut fade, module, c"fade_grid".as_ptr().cast()),
+                        "find fade_grid kernel",
+                    )?;
                 }
-                Ok(FitKernels { linear, tex })
+                Ok(FitKernels { linear, tex, fade })
             })()
             .map_err(|e| e.to_string())
         })
         .as_ref()
         .copied()
         .map_err(|e| anyhow::anyhow!("{e}"))
+}
+
+/// Recycle only unreferenced surfaces. A video encoder or RFB reader may still
+/// be using the previous frame while the next one is being composed.
+#[derive(Default)]
+pub struct CanvasPool(Vec<ObserverCanvas>);
+
+impl CanvasPool {
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    pub fn acquire(&mut self, size: (u16, u16)) -> Result<(&mut ObserverCanvas, bool)> {
+        if self.0.first().is_some_and(|c| c.size() != size) {
+            self.clear();
+        }
+        if let Some(i) = self
+            .0
+            .iter()
+            .position(|c| Arc::strong_count(c.frame()) == 1)
+        {
+            return Ok((&mut self.0[i], false));
+        }
+        if self.0.len() == 3 {
+            self.0.remove(0);
+        }
+        self.0.push(ObserverCanvas::new(size.0, size.1)?);
+        Ok((self.0.last_mut().unwrap(), true))
+    }
 }
 
 /// Persistent reusable GPU canvas for observer composition (zero per-frame CUDA allocation).
@@ -367,6 +451,69 @@ impl ObserverCanvas {
         src: GpuSource,
         badge: Option<&Stamp>,
         cursor: Option<&ObserverCursor>,
+    ) -> Result<()> {
+        self.draw(src, badge, cursor, None)
+    }
+
+    /// Replace a rectangular part of the canvas with an aspect-fitted preview.
+    /// The existing fit kernels support a pitched subregion and null overlays.
+    pub fn preview(&mut self, src: GpuSource, rect: vvv_desktop::Rect) -> Result<()> {
+        self.draw(src, None, None, Some(rect))
+    }
+
+    /// Copy a linear picker canvas, dimming toward the letterbox color.
+    pub fn fade_grid(&mut self, src: GpuSource, fade: u16) -> Result<()> {
+        let GpuSourceData::Linear { mut ptr, pitch } = src.data else {
+            anyhow::bail!("expected a linear picker canvas");
+        };
+        let frame = self.frame.lock().unwrap();
+        let (mut w, mut h) = (u32::from(frame.width), u32::from(frame.height));
+        anyhow::ensure!(
+            !src.bgra && (src.width, src.height) == (w, h) && fade <= 256,
+            "invalid picker canvas"
+        );
+        let mut src_pitch = pitch / 4;
+        let mut dst = frame.device_ptr();
+        let mut dst_pitch = (frame.pitch / 4) as u32;
+        let mut fade = u32::from(fade);
+        let mut args = [
+            (&raw mut ptr).cast(),
+            (&raw mut src_pitch).cast(),
+            (&raw mut dst).cast(),
+            (&raw mut dst_pitch).cast(),
+            (&raw mut w).cast(),
+            (&raw mut h).cast(),
+            (&raw mut fade).cast(),
+        ];
+        let d = driver()?;
+        let _ctx = d.enter()?;
+        unsafe {
+            ok(
+                (d.launch)(
+                    kernels()?.fade,
+                    w.div_ceil(16),
+                    h.div_ceil(16),
+                    1,
+                    16,
+                    16,
+                    1,
+                    0,
+                    0,
+                    args.as_mut_ptr(),
+                    std::ptr::null_mut(),
+                ),
+                "fade picker",
+            )?;
+            ok((d.sync)(), "finish picker fade")
+        }
+    }
+
+    fn draw(
+        &mut self,
+        src: GpuSource,
+        badge: Option<&Stamp>,
+        cursor: Option<&ObserverCursor>,
+        preview: Option<vvv_desktop::Rect>,
     ) -> Result<()> {
         let d = driver()?;
         let _ctx = d.enter()?;
@@ -416,10 +563,14 @@ impl ObserverCanvas {
         }
 
         let frame = self.frame.lock().unwrap();
-        let (w, h) = (usize::from(frame.width), usize::from(frame.height));
+        let (offset, w, h) = if let Some(rect) = preview {
+            frame.region(rect)?
+        } else {
+            (0, usize::from(frame.width), usize::from(frame.height))
+        };
         let button = Stamp::button();
         let (btn_x, btn_y, btn_w, btn_h) = button.rect(w, h, false);
-        let btn_ptr = if btn_w > 0 && btn_h > 0 {
+        let btn_ptr = if preview.is_none() && btn_w > 0 && btn_h > 0 {
             button.gpu_ptr()?
         } else {
             0
@@ -434,7 +585,7 @@ impl ObserverCanvas {
         let mut sw_i = sw as i32;
         let mut sh_i = sh as i32;
         let mut src_bgra = i32::from(src.is_bgra());
-        let mut dst_ptr = frame.device_ptr();
+        let mut dst_ptr = frame.device_ptr() + offset as u64;
         let mut dst_pitch_px = (frame.pitch / 4) as i32;
         let mut w_i = w as i32;
         let mut h_i = h as i32;
@@ -600,10 +751,7 @@ impl ObserverFitCache {
             return Ok(cached.clone());
         }
         let fitted = if source.is_gpu() {
-            let need_new = self
-                .canvas
-                .as_ref()
-                .is_none_or(|c| c.size() != canvas_size);
+            let need_new = self.canvas.as_ref().is_none_or(|c| c.size() != canvas_size);
             if need_new {
                 self.canvas = Some(ObserverCanvas::new(canvas_size.0, canvas_size.1)?);
             }
@@ -668,6 +816,11 @@ mod tests {
         let next = upper_left.next_clear_corner(320, 240, pointer);
         assert!(matches!(next.corner, Corner::LowerRight));
         assert!(next.avoids(320, 240, pointer));
+        let status = Arc::new(upper_left);
+        for w in [320, 1024] {
+            let placed = status.clone().place_status(w, 240, Some((40, 210)), true);
+            assert!(placed.clears_button(w, 240));
+        }
     }
 
     #[test]

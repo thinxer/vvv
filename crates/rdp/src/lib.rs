@@ -1,11 +1,11 @@
 //! Multi-viewer RDP listener over `rdp-server`, EGFX (NVENC H.264 + ClearCodec), and Display Control.
-pub mod input;
 mod avc444;
 mod bitrate;
 mod cliprdr;
 mod cursor;
 mod gfx;
 mod h264;
+pub mod input;
 mod nvenc;
 mod png_dib;
 mod rdpsnd;
@@ -20,9 +20,11 @@ use bytes::Bytes;
 use gfx::Graphics;
 pub use h264::Encoder;
 use ironrdp_displaycontrol::server::DisplayControlServer;
-use rdp_server::{BitmapUpdate, DesktopSize, DisplayUpdate, PixelFormat, ServerConfig, serve_connection};
-use session::{Cursor, Display, DisplayControl, Frame, Frames, Session};
+use rdp_server::{
+    BitmapUpdate, DesktopSize, DisplayUpdate, PixelFormat, ServerConfig, serve_connection,
+};
 pub(crate) use session::SubmitFrame;
+use session::{Cursor, Display, DisplayControl, Frame, Frames, Session};
 pub use session::{EventHandler, RdpEvent};
 use std::{
     net::SocketAddr,
@@ -37,8 +39,8 @@ use tokio::{
     sync::{oneshot, watch},
 };
 use tokio_rustls::TlsAcceptor;
-use vvv_desktop::CursorImage;
 use vvv_bridge_client::ViewerSeat;
+use vvv_desktop::CursorImage;
 
 pub struct Receiver {
     frames: watch::Sender<Option<Frame>>,
@@ -50,23 +52,42 @@ pub struct Receiver {
     completion: watch::Receiver<Option<Result<(), String>>>,
 }
 
-async fn serve_peer<S>(
-    stream: S,
-    server_config: Arc<ServerConfig>,
-    frame_rx: Frames,
-    cursor_rx: Cursor,
+#[derive(Clone)]
+struct Peer {
+    frames: Frames,
+    cursor: Cursor,
     handler: EventHandler,
-    managed: bool,
-    encoder: Encoder,
     refresh_hz: Arc<AtomicU32>,
     audio: vvv_desktop::AudioHub,
     seat: Option<Arc<ViewerSeat>>,
+    mux: Option<Arc<vvv_mux::Desktop>>,
+    // The bridge screen keeps a weak reference to the output.
+    _output: Option<Arc<dyn vvv_bridge_client::DesktopOutput>>,
+}
+
+async fn serve_peer<S>(
+    stream: S,
+    server_config: Arc<ServerConfig>,
+    source: Peer,
+    managed: bool,
+    encoder: Encoder,
     peer_label: impl std::fmt::Display,
 ) where
     S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
 {
     tracing::info!("IronRDP peer {peer_label} connected");
-    let session = Session::new(seat, handler);
+    let Peer {
+        frames: frame_rx,
+        cursor: cursor_rx,
+        handler,
+        refresh_hz,
+        audio,
+        seat,
+        mux,
+        _output,
+    } = source;
+    let mut session = Session::new(seat, handler);
+    session.mux = mux;
     struct Retire(Session);
     impl Drop for Retire {
         fn drop(&mut self) {
@@ -121,20 +142,16 @@ async fn serve_peer<S>(
 
 async fn accept_loop(
     listener: std::net::TcpListener,
-    tls: TlsAcceptor,
-    frame_rx: Frames,
-    cursor_rx: Cursor,
-    handler: EventHandler,
+    mut server_config: ServerConfig,
     managed: bool,
     encoder: Encoder,
-    refresh_hz: Arc<AtomicU32>,
-    audio: vvv_desktop::AudioHub,
-    mut stopped: oneshot::Receiver<()>,
-    seat: Option<Arc<ViewerSeat>>,
+    stopped: impl std::future::Future,
+    exclusive: bool,
+    source: impl Fn() -> Result<Peer>,
 ) -> Result<()> {
+    tokio::pin!(stopped);
     let listener = TcpListener::from_std(listener)?;
     let mut peers = tokio::task::JoinSet::new();
-    let mut server_config = ServerConfig::new(tls);
     server_config.honor_client_desktop_size = managed.then_some(DesktopSize {
         width: 8192,
         height: 8192,
@@ -146,39 +163,19 @@ async fn accept_loop(
             accepted = listener.accept() => accepted?,
             Some(_) = peers.join_next(), if !peers.is_empty() => continue,
         };
-        if seat.is_none() {
+        if exclusive {
             peers.abort_all();
             while peers.join_next().await.is_some() {}
         }
-        let (frame_rx, cursor_rx, server_config, handler, seat, refresh_hz, audio) = (
-            frame_rx.clone(),
-            cursor_rx.clone(),
-            server_config.clone(),
-            handler.clone(),
-            seat.clone(),
-            refresh_hz.clone(),
-            audio.clone(),
-        );
+        let server_config = server_config.clone();
+        let source = source()?;
         peers.spawn(async move {
             if let Err(error) = stream.set_nodelay(true) {
                 tracing::warn!("IronRDP peer {peer}: {error}");
                 return;
             }
             set_notsent_lowat(&stream);
-            serve_peer(
-                stream,
-                server_config,
-                frame_rx,
-                cursor_rx,
-                handler,
-                managed,
-                encoder,
-                refresh_hz,
-                audio,
-                seat,
-                peer,
-            )
-            .await;
+            serve_peer(stream, server_config, source, managed, encoder, peer).await;
         });
     }
     peers.abort_all();
@@ -229,7 +226,15 @@ pub fn start_on_with_tls(
     encoder: Encoder,
     seat: Option<Arc<ViewerSeat>>,
 ) -> Result<Receiver> {
-    start_on_with_audio(addr, tls, handler, managed, encoder, seat, vvv_desktop::AudioHub::new())
+    start_on_with_audio(
+        addr,
+        tls,
+        handler,
+        managed,
+        encoder,
+        seat,
+        vvv_desktop::AudioHub::new(),
+    )
 }
 
 pub(crate) fn start_on_with_audio(
@@ -250,18 +255,24 @@ pub(crate) fn start_on_with_audio(
     let (done, completion) = watch::channel(None);
     let served_hz = refresh_hz.clone();
     let task = tokio::spawn(async move {
+        let source = Peer {
+            frames: frame_rx,
+            cursor: cursor_rx,
+            handler,
+            refresh_hz: served_hz,
+            audio,
+            seat,
+            mux: None,
+            _output: None,
+        };
         let result = accept_loop(
             listener,
-            tls,
-            frame_rx,
-            cursor_rx,
-            handler,
+            ServerConfig::new(tls),
             managed,
             encoder,
-            served_hz,
-            audio,
             stopped,
-            seat,
+            source.seat.is_none(),
+            move || Ok(source.clone()),
         )
         .await;
         let result = result.map_err(|error| {
@@ -293,6 +304,18 @@ impl Drop for Receiver {
 }
 
 impl Receiver {
+    fn channels() -> Self {
+        Self {
+            frames: watch::channel(None).0,
+            next_seq: AtomicU64::new(1),
+            cursor: watch::channel(DisplayUpdate::DefaultPointer).0,
+            refresh_hz: Arc::new(AtomicU32::new(vvv_desktop::DEFAULT_REFRESH_HZ)),
+            stop: None,
+            task: None,
+            completion: watch::channel(None).1,
+        }
+    }
+
     /// Updates the refresh-rate hint (clamped to [`MIN_REFRESH_HZ..=MAX_REFRESH_HZ`](vvv_desktop::MAX_REFRESH_HZ))
     /// used when configuring or reconfiguring the NVENC H.264 stream.
     pub fn set_refresh_hz(&self, hz: u32) {
@@ -366,18 +389,8 @@ mod lifecycle_tests {
     use tokio_rustls::rustls;
 
     fn test_receiver() -> (Receiver, watch::Receiver<DisplayUpdate>) {
-        let (frames, _) = watch::channel(None);
-        let (cursor, cursor_rx) = watch::channel(DisplayUpdate::DefaultPointer);
-        let (_, completion) = watch::channel(None);
-        let rx = Receiver {
-            frames,
-            next_seq: AtomicU64::new(1),
-            cursor,
-            refresh_hz: Arc::new(AtomicU32::new(vvv_desktop::DEFAULT_REFRESH_HZ)),
-            stop: None,
-            task: None,
-            completion,
-        };
+        let rx = Receiver::channels();
+        let cursor_rx = rx.cursor.subscribe();
         (rx, cursor_rx)
     }
 
@@ -629,13 +642,12 @@ mod lifecycle_tests {
         let (cert, acceptor) = tls::generate_self_signed_tls().unwrap();
         let mut roots = rustls::RootCertStore::empty();
         roots.add(cert).unwrap();
-        let client_cfg = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls_rustcrypto::provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+        let client_cfg =
+            rustls::ClientConfig::builder_with_provider(Arc::new(rustls_rustcrypto::provider()))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_root_certificates(roots)
+                .with_no_client_auth();
         let connector = tokio_rustls::TlsConnector::from(Arc::new(client_cfg));
 
         let (server_io, mut client_io) = tokio::io::duplex(256 * 1024);
@@ -651,14 +663,18 @@ mod lifecycle_tests {
         let peer_handle = tokio::spawn(serve_peer(
             server_io,
             server_cfg,
-            frame_rx,
-            cursor_rx,
-            handler,
+            Peer {
+                frames: frame_rx,
+                cursor: cursor_rx,
+                handler,
+                refresh_hz: Arc::new(AtomicU32::new(60)),
+                audio: vvv_desktop::AudioHub::new(),
+                seat: Some(seat.clone()),
+                mux: None,
+                _output: None,
+            },
             false,
             Encoder::ClearCodec,
-            Arc::new(AtomicU32::new(60)),
-            vvv_desktop::AudioHub::new(),
-            Some(seat.clone()),
             "duplex-test",
         ));
 
@@ -785,7 +801,9 @@ mod lifecycle_tests {
                 },
             },
         };
-        tls.write_all(&send_data(user_id, io_ch, &info)).await.unwrap();
+        tls.write_all(&send_data(user_id, io_ch, &info))
+            .await
+            .unwrap();
         for _ in 0..3 {
             let _ = read_tpkt(&mut tls, &mut rbuf).await;
         }

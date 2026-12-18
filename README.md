@@ -39,6 +39,32 @@ Inspect and manage running sessions, boot persistence (`loginctl enable-linger`)
 
 [Guest networking](docs/networking.md) uses `vvv-net` to provide an isolated dual-stack Ethernet link over vhost-user. Networking is enabled by default and requires the `vvv-net` binary. Use `--no-net` to boot offline and `--net` to re-enable it. Use `-p 127.0.0.1:2222:22` for local SSH access or `--net-proxy socks5://127.0.0.1:1080` for proxied TCP and UDP. Guest access to host loopback through the gateway requires `--net-host-loopback`. [Full-cone UDP mappings](docs/networking.md#udp-reachability) allow unsolicited packets to active guest endpoints. Use the guest firewall to restrict them.
 
+## Choose a guest on one connection
+
+Start either streamer with `--mux` for a live grid of running guests. To run both protocols, use separate terminals.
+
+```sh
+./target/release/vvv-vnc --mux
+./target/release/vvv-rdp --mux
+```
+
+Each streamer discovers the workspace automatically or uses `VVV_ROOT`. It reads each guest’s capture settings and shares visible preview captures across its viewers. Previews never join a guest’s input seat. Each viewer can switch independently, and the selected guest keeps its usual seat and clipboard rules.
+
+- Connect Apple Screen Sharing to `127.0.0.1:5990` or an RDP client to `127.0.0.1:3389`. Use `user` / `pass`. For RDP use TLS with credentials sent at login and NLA disabled.
+- Click a preview, press a number from **1** to **9**, or use the arrow keys and **Enter**. **Page Up** and **Page Down** move between pages.
+- Tap **Esc** three times to return to the grid without reconnecting. Keep each press and each gap under 350 ms. Esc presses go straight to the guest, so they can also dismiss dialogs. Press **Enter** to reopen the highlighted guest. The grid returns automatically if a guest disconnects.
+
+Opening a live tile or returning to the grid takes about 200 ms of zoom animation. Each connection keeps its own resolution across switches. Only a viewer resize changes that resolution. The primary viewer requests a matching guest display in the background. While the guest resizes, or if it ignores the request, mux fits the desktop without stretching it and maps pointer and touch input to the visible area. Once the dimensions match, the primary viewer receives the guest frame directly.
+
+For a single guest, keep using `--socket PATH` or the streamers started by `vvv up`. To leave the default ports free for mux, add `--streamers none` to `vvv up`. If existing guests already use those ports, start mux on different ones.
+
+```sh
+./target/release/vvv-vnc --mux --listen 127.0.0.1:15990 --media-port 15992
+./target/release/vvv-rdp --mux --listen 127.0.0.1:13389
+```
+
+Apple media uses UDP on the media port and that port plus two. **The mux development login grants access to all running guests in the workspace**, including those with their own VNC passwords. Binding outside loopback requires `--dev-login`. Use only on a trusted network.
+
 ## Hardware encoding inside a guest
 
 Arch GNOME applications can use the host GPU through Vulkan Video. Build the
@@ -57,6 +83,7 @@ Guest applications choose their own codecs independently of VNC and RDP.
 | `vvv-net-config`, `vvv-net-core`, `vvv-net-upstream`, `vhost-net` | Shared forwarding rules, guest Ethernet protocols and TCP endpoints, direct and SOCKS5 transports, and the Linux virtio-net adapter used by `vvv-net`. |
 | `vvv-vnc` (`crates/vnc`) | Standalone VNC / Apple Screen Sharing binary and embeddable `serve(VncConfig, shutdown)` service connected directly to `vvv-bridge` (`streamer.sock`). |
 | `vvv-rdp` (`crates/rdp`, bin `vvv-rdp`) | Standalone RDP binary, embeddable `serve(RdpConfig, shutdown)` service connected to `vvv-bridge`, and `start_on` / `start_on_with_tls` / `Receiver` / `RdpEvent` runtime API. |
+| `vvv-mux` (`crates/mux`) | Shared preview capture, grid rendering, selection, and per-viewer switching for the VNC and RDP streamers. |
 | `vvv-bridge-client` (`crates/bridge-client`) | Shared protocol-agnostic `streamer.sock` client, auto-reconnecting capture loop, cursor decoder, `VirtioInput`, `GuestDisplay`, and `ViewerSeat` cross-process seat arbitration. |
 | `apple-screen-sharing` | `Config` and `serve` provide the RFB server. Attach `HpServer` with your own `ExternalScreen` and `EncoderFactory` for High Performance. |
 | `vvv-nvenc-driver` | Shared NVENC API 13 bindings, codec/preset GUIDs, CUDA primary-context retention and safe encoder session helpers for HEVC and H.264. |

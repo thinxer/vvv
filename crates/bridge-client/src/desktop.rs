@@ -1,5 +1,6 @@
 //! Shared guest scanout, presentation and observer updates.
-use crate::{InputSender, resize};
+use crate::session::{ViewerSeat, Views};
+use crate::{InputSender, Viewport, compositor::ViewerCompositor, resize};
 use anyhow::Result;
 use cuda_scanout::buffer::DmabufBuffer;
 use std::{
@@ -10,11 +11,11 @@ use std::{
     time::{Duration, Instant},
 };
 use vvv_desktop::{CursorImage, Frame, Rect, monotonic_now};
-use crate::session::{ViewerSeat, Views};
 
 type Badge = ((&'static str, usize), Arc<cuda_scanout::overlay::Stamp>);
 
 struct Scanout {
+    viewport: Option<Viewport>,
     badge: Option<Badge>,
     seq: u64,
     captured: Duration,
@@ -30,6 +31,7 @@ impl Scanout {
 }
 
 pub struct Screen {
+    compositor: Option<Mutex<ViewerCompositor>>,
     observer_motion: Arc<tokio::sync::Notify>,
     pub views: OnceLock<tokio::sync::watch::Receiver<Views>>,
     pub seat: OnceLock<Arc<ViewerSeat>>,
@@ -50,6 +52,7 @@ pub struct Screen {
 impl Default for Screen {
     fn default() -> Self {
         Self {
+            compositor: None,
             observer_motion: Arc::new(tokio::sync::Notify::new()),
             views: OnceLock::new(),
             seat: OnceLock::new(),
@@ -76,6 +79,64 @@ impl Drop for Screen {
 }
 
 impl Screen {
+    /// Picker and transition frames are published directly. Guest scanouts
+    /// wait behind the transition and then use the local viewer's canvas.
+    pub fn for_viewer() -> Self {
+        let mut screen = Self::default();
+        screen.compositor = Some(Mutex::default());
+        screen
+    }
+
+    pub fn has_viewer_canvas(&self) -> bool {
+        self.compositor.is_some()
+    }
+
+    /// Geometry of the frame the viewer can interact with. Picker frames
+    /// and transitions deliberately have no guest input coordinates.
+    pub fn viewport(&self) -> Option<Viewport> {
+        self.latest.lock().unwrap().as_ref()?.viewport
+    }
+
+    pub fn show_guest(&self) -> Result<()> {
+        let mut compositor = self.compositor.as_ref().unwrap().lock().unwrap();
+        compositor.active = true;
+        self.compose(&mut compositor, monotonic_now())
+    }
+
+    pub fn take_guest(&self) -> Option<DmabufBuffer> {
+        let mut compositor = self.compositor.as_ref()?.lock().unwrap();
+        std::mem::take(&mut *compositor).source
+    }
+
+    fn compose(&self, compositor: &mut ViewerCompositor, captured: Duration) -> Result<()> {
+        let Some(views) = self.views.get() else {
+            return Ok(());
+        };
+        let (size, observing) = views.borrow().local_view();
+        let cursor = self
+            .seat
+            .get()
+            .filter(|_| observing)
+            .and_then(|seat| seat.observer_cursor.lock().unwrap().clone());
+        if let Some((buffer, view)) = compositor.compose(size, observing, cursor.as_ref())? {
+            self.present(buffer, captured, Some(view));
+        }
+        Ok(())
+    }
+
+    /// Called after the previous capture has stopped. Keep frame sequence
+    /// numbers monotonic across all sources on the same viewer connection.
+    pub fn reset_source(&self, cursor: CursorImage) {
+        self.reset_scanouts();
+        self.audio.silence();
+        *self.pointer_position.lock().unwrap() = None;
+        let cursor = Arc::new(cursor);
+        *self.cursor.lock().unwrap() = Some(cursor.clone());
+        if let Some(output) = self.output.get().and_then(|r| r.upgrade()) {
+            output.publish_cursor(Some(&cursor));
+        }
+    }
+
     /// Update pointer position from a local primary viewer and notify sibling streamers if observing.
     pub fn set_pointer_local(&self, pos: (i32, i32), bridge: &InputSender) {
         let changed = self.pointer_position.lock().unwrap().replace(pos) != Some(pos);
@@ -131,11 +192,22 @@ impl Screen {
         if !handoff.accepts(id) {
             return;
         }
-        let prev_size = self.size();
         let new_size = (buffer.width as u16, buffer.height as u16);
         *self.configured_size.lock().unwrap() = new_size;
-        self.publish(buffer, captured);
-        if handoff.active != Some(id) || new_size != prev_size {
+        let resized = if let Some(canvas) = &self.compositor {
+            let mut compositor = canvas.lock().unwrap();
+            let old = compositor.source.replace(buffer);
+            let resized = old.is_none_or(|b| (b.width as u16, b.height as u16) != new_size);
+            if let Err(e) = self.compose(&mut compositor, captured) {
+                tracing::warn!("guest composition failed: {e:#}");
+            }
+            resized
+        } else {
+            let resized = self.size() != new_size;
+            self.publish(buffer, captured);
+            resized
+        };
+        if handoff.active != Some(id) || resized {
             handoff.active = Some(id);
             self.display_changed.notify_all();
         }
@@ -153,28 +225,39 @@ impl Screen {
     }
 
     pub fn publish(&self, buffer: DmabufBuffer, captured: Duration) {
+        self.present(buffer, captured, None)
+    }
+
+    fn present(&self, buffer: DmabufBuffer, captured: Duration, viewport: Option<Viewport>) {
         let mut latest = self.latest.lock().unwrap();
         let (buffer, badge) = {
-            let desired = self.views.get().and_then(|r| r.borrow().status());
+            let desired = self
+                .views
+                .get()
+                .filter(|_| self.compositor.is_none() || viewport.is_some())
+                .and_then(|r| {
+                    let views = r.borrow();
+                    Some((views.status()?, viewport.is_some() && views.local_view().1))
+                });
             let previous = latest.as_ref().and_then(|f| f.badge.as_ref());
-            let badge = desired.map(|key| {
+            let badge = desired.map(|(key, observer)| {
                 let stamp = previous
                     .filter(|(old, _)| *old == key)
                     .map(|(_, s)| s.clone())
                     .unwrap_or_else(|| {
                         Arc::new(cuda_scanout::overlay::Stamp::status(key.0, key.1))
                     });
-                let pointer = *self.pointer_position.lock().unwrap();
-                let stamp = if stamp.avoids(buffer.width as usize, buffer.height as usize, pointer)
-                {
-                    stamp
-                } else {
-                    Arc::new(stamp.next_clear_corner(
-                        buffer.width as usize,
-                        buffer.height as usize,
-                        pointer,
-                    ))
-                };
+                let pointer = self
+                    .pointer_position
+                    .lock()
+                    .unwrap()
+                    .map(|p| viewport.map_or(p, |v| v.to_canvas(p)));
+                let stamp = stamp.place_status(
+                    buffer.width as usize,
+                    buffer.height as usize,
+                    pointer,
+                    observer,
+                );
                 (key, stamp)
             });
             let buffer = Arc::new(buffer.with_badge(badge.as_ref().map(|(_, s)| s.clone())));
@@ -185,6 +268,7 @@ impl Screen {
         };
         let seq = latest.as_ref().map_or(1, |s| s.seq + 1);
         *latest = Some(Scanout {
+            viewport,
             seq,
             captured,
             buffer,
@@ -319,7 +403,8 @@ pub fn start_view_updates(screen: &Arc<Screen>, seat: &Arc<ViewerSeat>) -> Resul
             let views = updates.borrow().clone();
             let desired = views.status();
             let position = *screen.pointer_position.lock().unwrap();
-            let near = last.badge_near(position);
+            let near =
+                last.badge_near(position.map(|p| last.viewport.map_or(p, |v| v.to_canvas(p))));
             let changed = {
                 let shape = screen.cursor.lock().unwrap();
                 let mut current = cursor_seat.observer_cursor.lock().unwrap();
@@ -343,6 +428,15 @@ pub fn start_view_updates(screen: &Arc<Screen>, seat: &Arc<ViewerSeat>) -> Resul
                 }
                 previous != current.as_ref().map(|c| c.key())
             };
+            if let Some(canvas) = &screen.compositor {
+                drop(latest);
+                if (roles_changed || near || (changed && views.local_view().1))
+                    && let Err(e) = screen.compose(&mut canvas.lock().unwrap(), monotonic_now())
+                {
+                    tracing::warn!("refreshing viewer canvas: {e:#}");
+                }
+                continue;
+            }
             if !roles_changed && !near {
                 if changed {
                     last.seq += 1;

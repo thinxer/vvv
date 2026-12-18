@@ -25,7 +25,7 @@ async fn main() -> Result<()> {
     }
     let config = cli
         .server
-        .ok_or_else(|| anyhow::anyhow!("missing server options; supply --socket PATH"))?;
+        .ok_or_else(|| anyhow::anyhow!("supply --socket PATH or --mux"))?;
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),

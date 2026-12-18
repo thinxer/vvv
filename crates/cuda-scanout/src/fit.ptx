@@ -1007,4 +1007,75 @@ $L__BB1_16:
 	ret;
 
 }
+	// .globl	fade_grid
+.visible .entry fade_grid(
+	.param .u64 fade_grid_param_0,
+	.param .u32 fade_grid_param_1,
+	.param .u64 fade_grid_param_2,
+	.param .u32 fade_grid_param_3,
+	.param .u32 fade_grid_param_4,
+	.param .u32 fade_grid_param_5,
+	.param .u32 fade_grid_param_6
+)
+{
+	.reg .pred 	%p<4>;
+	.reg .b16 	%rs<9>;
+	.reg .b32 	%r<31>;
+	.reg .b64 	%rd<9>;
+
+
+	ld.param.u64 	%rd1, [fade_grid_param_0];
+	ld.param.u32 	%r3, [fade_grid_param_1];
+	ld.param.u64 	%rd2, [fade_grid_param_2];
+	ld.param.u32 	%r4, [fade_grid_param_3];
+	ld.param.u32 	%r6, [fade_grid_param_4];
+	ld.param.u32 	%r7, [fade_grid_param_5];
+	ld.param.u32 	%r5, [fade_grid_param_6];
+	mov.u32 	%r8, %ctaid.x;
+	mov.u32 	%r9, %ntid.x;
+	mov.u32 	%r10, %tid.x;
+	mad.lo.s32 	%r1, %r8, %r9, %r10;
+	mov.u32 	%r11, %ntid.y;
+	mov.u32 	%r12, %ctaid.y;
+	mov.u32 	%r13, %tid.y;
+	mad.lo.s32 	%r2, %r12, %r11, %r13;
+	setp.ge.s32 	%p1, %r1, %r6;
+	setp.ge.s32 	%p2, %r2, %r7;
+	or.pred  	%p3, %p1, %p2;
+	@%p3 bra 	$L__BB2_2;
+
+	cvta.to.global.u64 	%rd3, %rd1;
+	mad.lo.s32 	%r14, %r2, %r3, %r1;
+	mul.wide.s32 	%rd4, %r14, 4;
+	add.s64 	%rd5, %rd3, %rd4;
+	ld.global.v4.u8 	{%rs1, %rs2, %rs3, %rs4}, [%rd5];
+	cvt.u32.u16 	%r15, %rs1;
+	mov.u32 	%r16, 256;
+	sub.s32 	%r17, %r16, %r5;
+	shl.b32 	%r18, %r5, 4;
+	add.s32 	%r19, %r18, 128;
+	mad.lo.s32 	%r20, %r17, %r15, %r19;
+	shr.u32 	%r21, %r20, 8;
+	cvt.u32.u16 	%r22, %rs2;
+	mad.lo.s32 	%r23, %r5, 3, %r19;
+	mad.lo.s32 	%r24, %r17, %r22, %r23;
+	shr.u32 	%r25, %r24, 8;
+	cvt.u32.u16 	%r26, %rs3;
+	mad.lo.s32 	%r27, %r5, 5, %r23;
+	mad.lo.s32 	%r28, %r17, %r26, %r27;
+	shr.u32 	%r29, %r28, 8;
+	mad.lo.s32 	%r30, %r2, %r4, %r1;
+	cvta.to.global.u64 	%rd6, %rd2;
+	mul.wide.s32 	%rd7, %r30, 4;
+	add.s64 	%rd8, %rd6, %rd7;
+	cvt.u16.u32 	%rs5, %r29;
+	cvt.u16.u32 	%rs6, %r25;
+	cvt.u16.u32 	%rs7, %r21;
+	mov.u16 	%rs8, 255;
+	st.global.v4.u8 	[%rd8], {%rs7, %rs6, %rs5, %rs8};
+
+$L__BB2_2:
+	ret;
+
+}
 
