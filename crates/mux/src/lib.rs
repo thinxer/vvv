@@ -11,7 +11,7 @@ pub const DEV_PASSWORD: &str = "pass";
 use anyhow::Result;
 use cuda_scanout::{buffer::DmabufBuffer, overlay::CanvasPool};
 use grid::{PAGE, Renderer, Zoom};
-pub use input::Controls;
+pub use input::{Controls, TouchUpdate};
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -20,7 +20,7 @@ use std::{
     time::{Duration, Instant},
 };
 use vvv_bridge_client::{
-    Capture, GuestDisplay, InputSender, Screen, ViewerSeat, start_view_updates,
+    Capture, GuestDisplay, InputSender, Screen, TouchDevice, ViewerSeat, start_view_updates,
 };
 use vvv_desktop::monotonic_now;
 
@@ -75,6 +75,7 @@ pub struct Desktop {
     pub screen: Arc<Screen>,
     pub seat: Arc<ViewerSeat>,
     pub input: InputSender,
+    pub touch: Arc<TouchDevice>,
     pub display: Arc<GuestDisplay>,
     pub controls: Arc<Controls>,
     mux: Arc<Mux>,
@@ -93,6 +94,7 @@ impl Desktop {
         Self {
             screen,
             seat: Arc::default(),
+            touch: Arc::new(TouchDevice::new(input.clone())),
             input,
             display,
             controls: Arc::default(),
@@ -158,8 +160,8 @@ impl Worker {
             // Discard any scanout received between stopping presentation and EOF.
             self.screen.take_guest();
             // Capture has joined its receive thread and detached clipboard, seat and input.
-            self.controls.reset();
             let mut state = self.controls.state.lock().unwrap();
+            state.reset_after_guest();
             state.active = false;
             state.transitioning = true;
             state.layout = self.seat.local_layout().or(state.layout);

@@ -1134,6 +1134,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ironrdp-rdpei"
+version = "0.1.0"
+source = "git+https://github.com/Devolutions/IronRDP?rev=e0727394c0c5ef172a13617594e1b2db90e006f7#e0727394c0c5ef172a13617594e1b2db90e006f7"
+dependencies = [
+ "bitflags 2.13.1",
+ "ironrdp-core",
+ "ironrdp-dvc",
+ "ironrdp-pdu",
+ "ironrdp-svc",
+ "tracing",
+]
+
+[[package]]
 name = "ironrdp-svc"
 version = "0.8.0"
 source = "git+https://github.com/Devolutions/IronRDP?rev=e0727394c0c5ef172a13617594e1b2db90e006f7#e0727394c0c5ef172a13617594e1b2db90e006f7"
@@ -2589,6 +2602,7 @@ dependencies = [
  "ironrdp-egfx",
  "ironrdp-graphics",
  "ironrdp-pdu",
+ "ironrdp-rdpei",
  "libc",
  "p256",
  "rand_core 0.6.4",

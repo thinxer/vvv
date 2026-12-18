@@ -75,9 +75,13 @@ impl Viewport {
             }
             let relative = i64::from(v) * i64::from(extent - 1) - i64::from(start) * 65535;
             let max = i64::from(len - 1);
-            (0..=max * 65535)
-                .contains(&relative)
-                .then(|| ((relative + max / 2) / max.max(1)) as u16)
+            // A pixel converted to normalized coordinates can round just
+            // outside the fitted area. Preserve both edge pixels.
+            let rounding = i64::from(extent - 1) / 2;
+            if !(-rounding..=max * 65535 + rounding).contains(&relative) {
+                return None;
+            }
+            Some(((relative.clamp(0, max * 65535) + max / 2) / max.max(1)) as u16)
         };
         Some((
             map(x, self.canvas.0, r.x, r.width)?,

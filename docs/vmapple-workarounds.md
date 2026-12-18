@@ -57,7 +57,8 @@ confirm that the separate Swift memory change succeeded.
   (`PciDevice` on crosvm's `PciRoot` with `MsixConfig` `irqfd`s) because
   Darwin 27.2's `AppleVirtIOInputKeyboard` omits `"HIDDefaultBehavior"`,
   preventing `AppleUserHIDDrivers.dext` from binding an event service.
-  Native AppKit multitouch and RDP touch remain unsupported.
+  Native AppKit multitouch remains unsupported. The RDP mux accepts taps on
+  the session grid and forwards contacts to guests with a virtual touchscreen.
 * **Optional guest integration.** The [clipboard agent](../tools/vmapple/install-clipboard)
   installs a persistent per-login helper for UTF-8 text. Installation uses
   the test guest's root serial shell. Audio supports 48 kHz stereo playback only.

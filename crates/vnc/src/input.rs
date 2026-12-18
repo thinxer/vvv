@@ -7,8 +7,7 @@ use apple_screen_sharing::input::{
 };
 use std::sync::Arc;
 use vvv_bridge_client::{
-    ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_SLOT, ABS_MT_TRACKING_ID, ABS_X, ABS_Y,
-    BTN_TOUCH, InputSender, Screen, VirtioInput, VirtioInputEvent,
+    ABS_X, ABS_Y, InputSender, Screen, TouchContact, TouchDevice, VirtioInput, VirtioInputEvent,
 };
 
 #[derive(Default)]
@@ -116,140 +115,14 @@ fn send_pointer_actions(
 }
 
 const MAGNIFY_STEP: f64 = 0.08;
-const MT_SLOTS: usize = 11;
 
 #[derive(Default)]
 struct GestureState {
     magnify_accum: f64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct ActiveTouch {
-    contact_id: u8,
-    tracking_id: usize,
-    x: u16,
-    y: u16,
-}
-
-#[derive(Default)]
-struct TouchState {
-    slots: [Option<ActiveTouch>; MT_SLOTS],
-    primary_slot: Option<usize>,
-    last_st_pos: Option<(u16, u16)>,
-    btn_touch: bool,
-    next_tracking_id: usize,
-}
-
-impl TouchState {
-    fn update(&mut self, report: &TouchReport) -> Vec<VirtioInputEvent> {
-        let mut active = Vec::with_capacity(5);
-        for c in report.touching() {
-            if !active.iter().any(|existing: &apple_screen_sharing::input::TouchContact| existing.id == c.id) {
-                active.push(c);
-            }
-        }
-        let mut events = Vec::new();
-
-        // Reserve IDs for the entire report, including contacts retired below.
-        // Five previous and five new contacts fit in the 11 crosvm tracking IDs.
-        let mut reserved_ids = [false; MT_SLOTS];
-        for touch in self.slots.iter().flatten() {
-            reserved_ids[touch.tracking_id] = true;
-        }
-
-        for (s, entry) in self.slots.iter_mut().enumerate() {
-            if let Some(cur) = *entry
-                && !active.iter().any(|c| c.id == cur.contact_id)
-            {
-                *entry = None;
-                events.push(VirtioInputEvent::abs(ABS_MT_SLOT, s as i32));
-                events.push(VirtioInputEvent::abs(ABS_MT_TRACKING_ID, -1));
-            }
-        }
-
-        for c in active {
-            if let Some(s) = self
-                .slots
-                .iter()
-                .position(|e| e.is_some_and(|cur| cur.contact_id == c.id))
-            {
-                let cur = self.slots[s].as_mut().unwrap();
-                if (cur.x, cur.y) != (c.x, c.y) {
-                    cur.x = c.x;
-                    cur.y = c.y;
-                    events.push(VirtioInputEvent::abs(ABS_MT_SLOT, s as i32));
-                    events.push(VirtioInputEvent::abs(ABS_MT_POSITION_X, i32::from(c.x)));
-                    events.push(VirtioInputEvent::abs(ABS_MT_POSITION_Y, i32::from(c.y)));
-                }
-            } else {
-                let preferred = usize::from(c.id);
-                let slot = if preferred < MT_SLOTS && self.slots[preferred].is_none() {
-                    Some(preferred)
-                } else {
-                    self.slots.iter().position(Option::is_none)
-                };
-                if let Some(s) = slot {
-                    let Some(tid) = (0..MT_SLOTS)
-                        .map(|offset| (self.next_tracking_id + offset) % MT_SLOTS)
-                        .find(|&id| !reserved_ids[id])
-                    else {
-                        continue;
-                    };
-                    reserved_ids[tid] = true;
-                    self.next_tracking_id = (tid + 1) % MT_SLOTS;
-                    self.slots[s] = Some(ActiveTouch {
-                        contact_id: c.id,
-                        tracking_id: tid,
-                        x: c.x,
-                        y: c.y,
-                    });
-                    events.push(VirtioInputEvent::abs(ABS_MT_SLOT, s as i32));
-                    events.push(VirtioInputEvent::abs(ABS_MT_TRACKING_ID, tid as i32));
-                    events.push(VirtioInputEvent::abs(ABS_MT_POSITION_X, i32::from(c.x)));
-                    events.push(VirtioInputEvent::abs(ABS_MT_POSITION_Y, i32::from(c.y)));
-                }
-            }
-        }
-
-        if self.primary_slot.is_none_or(|p| self.slots[p].is_none()) {
-            self.primary_slot = self.slots.iter().position(Option::is_some);
-        }
-        let now_touching = self.primary_slot.is_some();
-        if now_touching != self.btn_touch {
-            self.btn_touch = now_touching;
-            events.push(VirtioInputEvent::key(BTN_TOUCH, now_touching));
-        }
-        if let Some(p) = self.primary_slot
-            && let Some(cur) = self.slots[p]
-            && self.last_st_pos != Some((cur.x, cur.y))
-        {
-            self.last_st_pos = Some((cur.x, cur.y));
-            events.push(VirtioInputEvent::abs(ABS_X, i32::from(cur.x)));
-            events.push(VirtioInputEvent::abs(ABS_Y, i32::from(cur.y)));
-        }
-        if !now_touching {
-            self.last_st_pos = None;
-        }
-
-        events
-    }
-
-    fn release_all(&mut self) -> Vec<VirtioInputEvent> {
-        let mut events = Vec::new();
-        for (s, entry) in self.slots.iter_mut().enumerate() {
-            if entry.take().is_some() {
-                events.push(VirtioInputEvent::abs(ABS_MT_SLOT, s as i32));
-                events.push(VirtioInputEvent::abs(ABS_MT_TRACKING_ID, -1));
-            }
-        }
-        if self.btn_touch {
-            self.btn_touch = false;
-            events.push(VirtioInputEvent::key(BTN_TOUCH, false));
-        }
-        self.primary_slot = None;
-        self.last_st_pos = None;
-        events
-    }
+pub(super) fn contacts(report: &TouchReport) -> impl Iterator<Item = TouchContact> + '_ {
+    report.touching().map(|c| TouchContact { id: c.id, x: c.x, y: c.y })
 }
 
 pub struct GuestInput {
@@ -264,9 +137,8 @@ pub struct GuestInput {
     suppressed_buttons: u8,
     wheel: vvv_desktop::wheel::Wheel,
     tablet: Arc<VirtioInput>,
-    touch: Arc<VirtioInput>,
+    touch: Arc<TouchDevice>,
     gesture: GestureState,
-    touch_state: TouchState,
 }
 
 impl GuestInput {
@@ -275,7 +147,7 @@ impl GuestInput {
         bridge: InputSender,
         keys: Arc<VirtioInput>,
         tablet: Arc<VirtioInput>,
-        touch: Arc<VirtioInput>,
+        touch: Arc<TouchDevice>,
         w: u32,
         h: u32,
     ) -> Self {
@@ -300,7 +172,6 @@ impl GuestInput {
             held_buttons: 0,
             suppressed_buttons: 0,
             gesture: GestureState::default(),
-            touch_state: TouchState::default(),
         }
     }
 
@@ -434,23 +305,7 @@ impl InputSink for GuestInput {
     }
 
     fn touch(&mut self, report: &TouchReport) -> Result<()> {
-        let mut mapped = *report;
-        if self.screen.has_viewer_canvas() {
-            let Some(view) = self.screen.viewport() else {
-                return Ok(());
-            };
-            for contact in &mut mapped.slots {
-                match view.touch(contact.x, contact.y) {
-                    Some((x, y)) => (contact.x, contact.y) = (x, y),
-                    None => contact.touching = false,
-                }
-            }
-        }
-        let events = self.touch_state.update(&mapped);
-        if events.is_empty() {
-            return Ok(());
-        }
-        self.touch.report_events(&events)
+        self.touch.report(&self.screen, contacts(report))
     }
 
     fn release_all(&mut self) -> Result<()> {
@@ -458,10 +313,7 @@ impl InputSink for GuestInput {
         self.suppressed_buttons = 0;
         self.wheel = Default::default();
         self.gesture.magnify_accum = 0.0;
-        let touch_release = self.touch_state.release_all();
-        if !touch_release.is_empty() {
-            let _ = self.touch.report_events(&touch_release);
-        }
+        let _ = self.touch.release_all();
         let actions = self.keyboard.release_all();
         self.shift.apply(actions, |c, d| self.keys.key(c, d))?;
         send_pointer_actions(&self.tablet, &mut self.wheel, self.pointer.release_all())
@@ -566,147 +418,4 @@ mod tests {
         Ok(())
     }
 
-    fn make_report(contacts: &[(u8, bool, u16, u16)]) -> TouchReport {
-        let mut slots = [apple_screen_sharing::input::TouchContact::default(); 5];
-        for (i, &(id, touching, x, y)) in contacts.iter().enumerate() {
-            slots[i] = apple_screen_sharing::input::TouchContact {
-                id,
-                resting: false,
-                touching,
-                in_range: touching,
-                x,
-                y,
-            };
-        }
-        TouchReport {
-            display: 1,
-            count: contacts.len() as u8,
-            max_contacts: 5,
-            slots,
-        }
-    }
-
-    #[test]
-    fn multitouch_tracking_id_wrap_skips_a_held_contact() {
-        let mut st = TouchState::default();
-        let held = [(0, true, 1000, 2000)];
-        let held_and_tap = [(0, true, 1000, 2000), (1, true, 3000, 4000)];
-        let first = st.update(&make_report(&held));
-        assert_eq!(first[1], VirtioInputEvent::abs(ABS_MT_TRACKING_ID, 0));
-
-        for tap in 1..=MT_SLOTS {
-            let down = st.update(&make_report(&held_and_tap));
-            assert_eq!(down[0], VirtioInputEvent::abs(ABS_MT_SLOT, 1));
-            let tracking = down[1];
-            assert_eq!(
-                tracking,
-                VirtioInputEvent::abs(ABS_MT_TRACKING_ID, tracking.value)
-            );
-            assert!(
-                (1..MT_SLOTS as i32).contains(&tracking.value),
-                "tap {tap} assigned tracking ID {}, held contact has 0",
-                tracking.value,
-            );
-            assert_eq!(
-                st.update(&make_report(&held)),
-                vec![
-                    VirtioInputEvent::abs(ABS_MT_SLOT, 1),
-                    VirtioInputEvent::abs(ABS_MT_TRACKING_ID, -1),
-                ]
-            );
-        }
-    }
-
-    #[test]
-    fn multitouch_replacement_does_not_reuse_an_id_in_the_same_report() {
-        let mut st = TouchState::default();
-        // Both contact IDs fall back to slot 0.
-        let first = st.update(&make_report(&[(15, true, 1000, 2000)]));
-        assert_eq!(first[1], VirtioInputEvent::abs(ABS_MT_TRACKING_ID, 0));
-        // Make the ID about to be retired the allocator's next candidate.
-        st.next_tracking_id = 0;
-
-        let replacement = st.update(&make_report(&[(16, true, 3000, 4000)]));
-        assert_eq!(
-            &replacement[..3],
-            &[
-                VirtioInputEvent::abs(ABS_MT_SLOT, 0),
-                VirtioInputEvent::abs(ABS_MT_TRACKING_ID, -1),
-                VirtioInputEvent::abs(ABS_MT_SLOT, 0),
-            ]
-        );
-        let tracking = replacement[3];
-        assert_eq!(
-            tracking,
-            VirtioInputEvent::abs(ABS_MT_TRACKING_ID, tracking.value)
-        );
-        assert!((1..MT_SLOTS as i32).contains(&tracking.value));
-    }
-
-    #[test]
-    fn multitouch_protocol_b_tracks_packed_contacts_and_lifts() {
-        let mut st = TouchState::default();
-
-        // Finger 0 and Finger 1 touch down.
-        let ev1 = st.update(&make_report(&[
-            (0, true, 1000, 2000),
-            (1, true, 3000, 4000),
-        ]));
-        assert_eq!(
-            ev1,
-            vec![
-                VirtioInputEvent::abs(ABS_MT_SLOT, 0),
-                VirtioInputEvent::abs(ABS_MT_TRACKING_ID, 0),
-                VirtioInputEvent::abs(ABS_MT_POSITION_X, 1000),
-                VirtioInputEvent::abs(ABS_MT_POSITION_Y, 2000),
-                VirtioInputEvent::abs(ABS_MT_SLOT, 1),
-                VirtioInputEvent::abs(ABS_MT_TRACKING_ID, 1),
-                VirtioInputEvent::abs(ABS_MT_POSITION_X, 3000),
-                VirtioInputEvent::abs(ABS_MT_POSITION_Y, 4000),
-                VirtioInputEvent::key(BTN_TOUCH, true),
-                VirtioInputEvent::abs(ABS_X, 1000),
-                VirtioInputEvent::abs(ABS_Y, 2000),
-            ]
-        );
-
-        // Finger 0 lifts while Finger 1 stays down (and moves on the next packed report).
-        let ev2 = st.update(&make_report(&[
-            (0, false, 1000, 2000),
-            (1, true, 3000, 4000),
-        ]));
-        assert_eq!(
-            ev2,
-            vec![
-                VirtioInputEvent::abs(ABS_MT_SLOT, 0),
-                VirtioInputEvent::abs(ABS_MT_TRACKING_ID, -1),
-                VirtioInputEvent::abs(ABS_X, 3000),
-                VirtioInputEvent::abs(ABS_Y, 4000),
-            ]
-        );
-
-        // Next report packs Finger 1 into array index 0; slot 1 must update without reopening slot 0.
-        let ev3 = st.update(&make_report(&[(1, true, 3500, 4500)]));
-        assert_eq!(
-            ev3,
-            vec![
-                VirtioInputEvent::abs(ABS_MT_SLOT, 1),
-                VirtioInputEvent::abs(ABS_MT_POSITION_X, 3500),
-                VirtioInputEvent::abs(ABS_MT_POSITION_Y, 4500),
-                VirtioInputEvent::abs(ABS_X, 3500),
-                VirtioInputEvent::abs(ABS_Y, 4500),
-            ]
-        );
-
-        // Release all lifts slot 1 and clears BTN_TOUCH.
-        let rel = st.release_all();
-        assert_eq!(
-            rel,
-            vec![
-                VirtioInputEvent::abs(ABS_MT_SLOT, 1),
-                VirtioInputEvent::abs(ABS_MT_TRACKING_ID, -1),
-                VirtioInputEvent::key(BTN_TOUCH, false),
-            ]
-        );
-        assert!(st.release_all().is_empty());
-    }
 }

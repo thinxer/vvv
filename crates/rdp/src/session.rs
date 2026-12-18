@@ -168,10 +168,16 @@ impl Session {
             if let Some(handler) = handler {
                 self.viewer.get_or_init(|| {
                     let release = handler.clone();
+                    let touch = self.mux.as_ref().map(|d| d.touch.clone());
                     let resize = handler;
                     seat.join(
                         "RDP",
-                        move || release(RdpEvent::Reset),
+                        move || {
+                            if let Some(touch) = &touch {
+                                let _ = touch.release_all();
+                            }
+                            release(RdpEvent::Reset);
+                        },
                         move |layout| resize(RdpEvent::Resize(layout)),
                     )
                 });

@@ -12,6 +12,7 @@ mod rdpsnd;
 mod session;
 mod streamer;
 mod tls;
+mod touch;
 
 pub use streamer::{DEFAULT_RDP_LISTEN, RdpConfig, serve};
 
@@ -132,6 +133,9 @@ async fn serve_peer<S>(
             gfx.attach(ctx.channels);
             registry.add_static_channel(rdpsnd::RdpsndServer::new(snd_channels, audio));
             registry.add_static_channel(cliprdr::CliprdrServer::new(clip_channels, clip_session));
+            if let Some(channel) = touch::TouchChannel::server(&session) {
+                registry.add_dynamic_channel(channel);
+            }
             registry.add_dynamic_channel(gfx.dvc_bridge());
             registry.add_dynamic_channel(DisplayControlServer::new(Box::new(display_control)));
         }) => if let Err(error) = res {

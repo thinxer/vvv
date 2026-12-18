@@ -7,6 +7,7 @@ pub mod cursor;
 pub mod desktop;
 pub mod resize;
 pub mod session;
+mod touch;
 pub mod virtio_input;
 
 pub use capture::Capture;
@@ -16,6 +17,7 @@ pub use compositor::Viewport;
 pub use desktop::{DesktopOutput, Screen, start_view_updates};
 pub use resize::GuestDisplay;
 pub use session::{Viewer, ViewerSeat, Views};
+pub use touch::{TouchContact, TouchDevice};
 pub use virtio_input::VirtioInput;
 pub use vvv_bridge_proto::{
     ClipboardFormat, InputDevice, MAX_CLIPBOARD_PAYLOAD, VirtioInputEvent,

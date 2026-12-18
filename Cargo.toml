@@ -36,6 +36,7 @@ ironrdp-dvc = { git = "https://github.com/Devolutions/IronRDP", rev = "e0727394c
 ironrdp-egfx = { git = "https://github.com/Devolutions/IronRDP", rev = "e0727394c0c5ef172a13617594e1b2db90e006f7" }
 ironrdp-graphics = { git = "https://github.com/Devolutions/IronRDP", rev = "e0727394c0c5ef172a13617594e1b2db90e006f7" }
 ironrdp-pdu = { git = "https://github.com/Devolutions/IronRDP", rev = "e0727394c0c5ef172a13617594e1b2db90e006f7" }
+ironrdp-rdpei = { git = "https://github.com/Devolutions/IronRDP", rev = "e0727394c0c5ef172a13617594e1b2db90e006f7" }
 ironrdp-svc = { git = "https://github.com/Devolutions/IronRDP", rev = "e0727394c0c5ef172a13617594e1b2db90e006f7" }
 
 [profile.dev.package.yuv]

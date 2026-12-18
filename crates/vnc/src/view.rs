@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 #[cfg(test)]
 use vvv_bridge_client::ViewerSeat;
-use vvv_bridge_client::{InputDevice, Screen, Viewer, VirtioInput};
+use vvv_bridge_client::{InputDevice, Screen, TouchDevice, Viewer, VirtioInput};
 use vvv_desktop::DisplayLayout;
 
 #[derive(Default)]
@@ -97,7 +97,10 @@ pub(super) fn configure_apple_seat(
             target.bridge.clone(),
             device(InputDevice::Keyboard),
             device(InputDevice::Tablet),
-            device(InputDevice::Touch),
+            target.mux.as_ref().map_or_else(
+                || Arc::new(TouchDevice::new(target.bridge.clone())),
+                |m| m.touch.clone(),
+            ),
             w,
             h,
         );
@@ -218,7 +221,12 @@ impl InputSink for AppleInput {
     }
 
     fn touch(&mut self, report: &TouchReport) -> Result<()> {
-        if self.controls.as_ref().is_some_and(|m| m.interrupt()) {
+        if let Some(m) = &self.controls
+            && m.touch(
+                crate::input::contacts(report),
+                vvv_mux::TouchUpdate::Snapshot,
+            )
+        {
             return Ok(());
         }
         let first = report.touching().next();
