@@ -315,8 +315,13 @@ pub fn start_session_service(
     spec.save(&session_dir.join("session.conf"))?;
     write_session_env_file(session_dir)?;
     ensure_user_unit(workspace, vvv_exe)?;
+    start_session_unit(session_dir, &spec.name)
+}
 
-    let unit = unit_name(&spec.name);
+/// Start a prepared unit without replacing its saved configuration or environment.
+pub fn start_session_unit(session_dir: &Path, name: &str) -> Result<String> {
+    validate_session_name(name)?;
+    let unit = unit_name(name);
     let _ = Command::new("systemctl")
         .args(["--user", "reset-failed", &unit])
         .output();

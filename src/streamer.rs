@@ -278,14 +278,7 @@ impl Targets {
                 eprintln!("{name}: {err:#}");
             }
         }
-        let widths: [usize; 6] =
-            std::array::from_fn(|i| rows.iter().map(|r| r[i].len()).max().unwrap());
-        for row in rows {
-            for (field, width) in row.iter().zip(widths).take(5) {
-                print!("{field:<width$}  ");
-            }
-            println!("{}", row[5]);
-        }
+        super::print_table(&rows);
         Ok(())
     }
 }

@@ -17,13 +17,17 @@ use std::{
 use vvv::{
     AutoBool, ControlCommand, DiskSpec, ProfileKind, SessionSpec, StreamerSelection,
     cleanup_session_unit,
-    control::probe_locked_supervisor_pid,
+    control::{format_ports_summary, probe_locked_supervisor_pid},
     disable_session_service, enable_session_service, find_workspace, is_linger_enabled,
     list_sessions,
     provision::{ensure_private_dir, find_vnc},
-    remove_session, reboot_session, run_supervisor, send_control, session_dir_for,
-    start_session_service, stop_session, unit_name, unit_state_summary,
+    reboot_session, remove_session, run_supervisor, send_control, session_dir_for,
+    start_session_service, stop_session,
+    systemd::{ensure_user_unit, start_session_unit},
+    unit_name, unit_state_summary,
 };
+
+const DEFAULT_STOP_TIMEOUT: u64 = 25;
 
 #[derive(Parser)]
 #[command(name = "vvv", about = "Rootless VMM and streamer supervisor")]
@@ -36,7 +40,7 @@ struct Cli {
 enum Commands {
     /// Provision and run a VM session alongside its supervised `vvv-vnc` and `vvv-rdp` streamers.
     Up(UpArgs),
-    /// List sessions in a compact status table.
+    /// List guest state, resources, uptime and SSH endpoints. See `vvv streamer` for listeners.
     Ps {
         /// Show only running sessions.
         #[arg(long)]
@@ -87,12 +91,18 @@ enum Commands {
         #[arg(long)]
         iterations: Option<u32>,
     },
+    /// Start saved sessions in the background without changing autostart.
+    Start {
+        /// Session name(s) to start.
+        #[arg(required = true, num_args = 1..)]
+        sessions: Vec<String>,
+    },
     /// Gracefully shut down one or more running sessions (VM + streamers + bridge).
     Stop {
         /// Session name(s) to stop.
         #[arg(required = true, num_args = 1..)]
         sessions: Vec<String>,
-        #[arg(short = 't', long, default_value_t = 25)]
+        #[arg(short = 't', long, default_value_t = DEFAULT_STOP_TIMEOUT)]
         timeout: u64,
     },
     /// Gracefully reboot one or more running guest VMs in-place without disconnecting viewers.
@@ -116,12 +126,18 @@ enum Commands {
         /// Session name(s) to enable.
         #[arg(required = true, num_args = 1..)]
         sessions: Vec<String>,
+        /// Also start stopped sessions in the background.
+        #[arg(long)]
+        now: bool,
     },
     /// Disable autostart via `systemctl --user disable vvv@<session>.service`.
     Disable {
         /// Session name(s) to disable.
         #[arg(required = true, num_args = 1..)]
         sessions: Vec<String>,
+        /// Also shut down running sessions gracefully.
+        #[arg(long)]
+        now: bool,
     },
     /// Remove one or more session directories (pass `-f` to stop running sessions first).
     Rm {
@@ -382,17 +398,6 @@ impl NetworkArgs {
     }
 }
 
-fn find_ssh_endpoint(spec: &SessionSpec) -> Option<(String, u16)> {
-    let tcp = spec.net.tcp_ports.as_deref()?;
-    let (addr, _) = vvv_net_config::forwards(tcp).ok()?.into_iter().find(|&(_, guest)| guest == 22)?;
-    let host = match addr.ip() {
-        IpAddr::V4(ip) if ip.is_unspecified() => std::net::Ipv4Addr::LOCALHOST.into(),
-        IpAddr::V6(ip) if ip.is_unspecified() => std::net::Ipv6Addr::LOCALHOST.into(),
-        ip => ip,
-    };
-    Some((host.to_string(), addr.port()))
-}
-
 fn build_session_spec(session_dir: &Path, args: &UpArgs) -> Result<SessionSpec> {
     ensure!(
         !(args.profile.is_some() && (args.kernel.is_some() || args.disk.is_some())),
@@ -516,20 +521,58 @@ fn build_session_spec(session_dir: &Path, args: &UpArgs) -> Result<SessionSpec> 
     Ok(spec)
 }
 
-fn start_systemd_session(
-    workspace: &Path,
-    session_dir: &Path,
-    spec: &SessionSpec,
-) -> Result<()> {
-    let exe = env::current_exe().context("resolving current vvv executable")?;
-    let unit = start_session_service(workspace, session_dir, spec, &exe)?;
-    let sup_pid = probe_locked_supervisor_pid(session_dir)?
-        .map_or_else(|| "-".into(), |p| p.to_string());
+fn load_saved_session(session_dir: &Path, session: &str) -> Result<SessionSpec> {
+    let conf = session_dir.join("session.conf");
+    ensure!(
+        conf.is_file(),
+        "session {session:?} has no saved configuration. Run `vvv up {session} ...` first"
+    );
+    let spec = SessionSpec::load(&conf).with_context(|| format!("loading session {session:?}"))?;
+    ensure!(
+        spec.name == session,
+        "expected session {session:?} in {}, found {:?}",
+        conf.display(),
+        spec.name
+    );
+    Ok(spec)
+}
+
+fn report_started(session_dir: &Path, unit: &str) -> Result<()> {
+    let sup_pid =
+        probe_locked_supervisor_pid(session_dir)?.map_or_else(|| "-".into(), |p| p.to_string());
     println!("Started {unit} (supervisor pid {sup_pid})");
     if let Ok(rep) = send_control(session_dir, &ControlCommand::Status, Duration::from_secs(2)) {
         for line in rep.lines {
             println!("  {line}");
         }
+    }
+    Ok(())
+}
+
+fn start_saved_session(workspace: &Path, session: &str, exe: &Path, enable: bool) -> Result<()> {
+    let dir = session_dir_for(workspace, session)?;
+    load_saved_session(&dir, session)?;
+    let running = probe_locked_supervisor_pid(&dir)?;
+    if enable {
+        let unit = enable_session_service(workspace, &dir, session, exe)?;
+        println!("enabled {unit}");
+    } else if running.is_none() {
+        ensure_user_unit(workspace, exe)?;
+    }
+    if let Some(pid) = running {
+        println!("{session}: already running (supervisor pid {pid})");
+        return Ok(());
+    }
+    let unit = start_session_unit(&dir, session)?;
+    report_started(&dir, &unit)
+}
+
+fn stop_named_session(workspace: &Path, session: &str, timeout: u64) -> Result<()> {
+    let dir = session_dir_for(workspace, session)?;
+    if stop_session(&dir, session, timeout)? {
+        println!("stopped {session}");
+    } else {
+        println!("{session}: not running");
     }
     Ok(())
 }
@@ -561,57 +604,41 @@ fn tail_file(path: &Path, last_lines: usize, follow: bool) -> Result<()> {
     }
 }
 
-fn print_ps_table(rows: &[vvv::SessionSummary]) {
-    let headers = ["NAME", "STATE", "PROFILE", "UPTIME", "VNC", "RDP", "PORTS"];
-    let mut widths = headers.map(str::len);
-    for r in rows {
-        let cols = [
-            r.name.as_str(),
-            r.state.as_str(),
-            r.profile.as_str(),
-            r.uptime.as_str(),
-            r.vnc.as_str(),
-            r.rdp.as_str(),
-            r.ports.as_str(),
-        ];
-        for (w, c) in widths.iter_mut().zip(cols) {
-            *w = (*w).max(c.len());
+fn print_table<const N: usize>(rows: &[[String; N]]) {
+    let widths: [usize; N] =
+        std::array::from_fn(|i| rows.iter().map(|row| row[i].len()).max().unwrap_or(0));
+    for row in rows {
+        for (field, width) in row.iter().zip(widths).take(N - 1) {
+            print!("{field:<width$}  ");
         }
+        println!("{}", row[N - 1]);
     }
-    println!(
-        "{:<w0$}  {:<w1$}  {:<w2$}  {:<w3$}  {:<w4$}  {:<w5$}  {}",
-        headers[0],
-        headers[1],
-        headers[2],
-        headers[3],
-        headers[4],
-        headers[5],
-        headers[6],
-        w0 = widths[0],
-        w1 = widths[1],
-        w2 = widths[2],
-        w3 = widths[3],
-        w4 = widths[4],
-        w5 = widths[5],
-    );
-    for r in rows {
-        println!(
-            "{:<w0$}  {:<w1$}  {:<w2$}  {:<w3$}  {:<w4$}  {:<w5$}  {}",
-            r.name,
-            r.state,
-            r.profile,
-            r.uptime,
-            r.vnc,
-            r.rdp,
-            r.ports,
-            w0 = widths[0],
-            w1 = widths[1],
-            w2 = widths[2],
-            w3 = widths[3],
-            w4 = widths[4],
-            w5 = widths[5],
-        );
+}
+
+fn print_ps_table(sessions: Vec<vvv::SessionSummary>) {
+    let mut rows = vec![
+        [
+            "NAME", "STATE", "PROFILE", "CPUS", "MEMORY", "UPTIME", "SSH",
+        ]
+        .map(String::from),
+    ];
+    for s in sessions {
+        let memory = match s.mem_mib {
+            Some(mib) if mib % 1024 == 0 => format!("{}GiB", mib / 1024),
+            Some(mib) => format!("{mib}MiB"),
+            None => "-".into(),
+        };
+        rows.push([
+            s.name,
+            s.state,
+            s.profile,
+            s.cpus.map_or_else(|| "-".into(), |n| n.to_string()),
+            memory,
+            s.uptime,
+            s.ssh.map_or_else(|| "-".into(), |addr| addr.to_string()),
+        ]);
     }
+    print_table(&rows);
 }
 
 #[tokio::main]
@@ -630,7 +657,9 @@ async fn main() -> Result<()> {
             let session_dir = session_dir_for(&workspace, &args.session)?;
             let spec = build_session_spec(&session_dir, &args)?;
             if args.detach {
-                start_systemd_session(&workspace, &session_dir, &spec)
+                let exe = env::current_exe()?;
+                let unit = start_session_service(&workspace, &session_dir, &spec, &exe)?;
+                report_started(&session_dir, &unit)
             } else {
                 run_supervisor(&workspace, &session_dir, spec).await
             }
@@ -647,12 +676,17 @@ async fn main() -> Result<()> {
                 );
                 return Ok(());
             }
-            print_ps_table(&sessions);
+            print_ps_table(sessions);
             Ok(())
         }
         Commands::Status { session } => {
             let session_dir = session_dir_for(&workspace, &session)?;
             let unit_info = unit_state_summary(&session);
+            let show_ports = || {
+                if let Ok(spec) = SessionSpec::load(&session_dir.join("session.conf")) {
+                    println!("configured_ports={}", format_ports_summary(&spec));
+                }
+            };
             let Some(sup_pid) = probe_locked_supervisor_pid(&session_dir)? else {
                 match unit_info {
                     Some((active, enabled)) => {
@@ -663,6 +697,7 @@ async fn main() -> Result<()> {
                     }
                     None => println!("session {session}: stopped"),
                 }
+                show_ports();
                 return Ok(());
             };
             match unit_info {
@@ -682,6 +717,7 @@ async fn main() -> Result<()> {
             for line in reply.lines {
                 println!("{line}");
             }
+            show_ports();
             Ok(())
         }
         Commands::Logs(args) => {
@@ -714,18 +750,19 @@ async fn main() -> Result<()> {
                 "session {session:?} is not running"
             );
             let spec = SessionSpec::load(&session_dir.join("session.conf"))?;
-            let (host, port) = find_ssh_endpoint(&spec).with_context(|| {
+            let endpoint = spec.net.ssh_endpoint().with_context(|| {
                 format!(
                     "session {session:?} has no TCP port forwarded to guest :22 (start with `-p 2222:22`)"
                 )
             })?;
+            let host = endpoint.ip();
             let dest = match user_opt {
                 Some(u) => format!("{u}@{host}"),
-                None => host,
+                None => host.to_string(),
             };
             let err = StdCommand::new("ssh")
                 .arg("-p")
-                .arg(port.to_string())
+                .arg(endpoint.port().to_string())
                 .arg(dest)
                 .args(ssh_args)
                 .exec();
@@ -759,14 +796,16 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
+        Commands::Start { sessions } => {
+            let exe = env::current_exe()?;
+            for session in sessions {
+                start_saved_session(&workspace, &session, &exe, false)?;
+            }
+            Ok(())
+        }
         Commands::Stop { sessions, timeout } => {
             for session in sessions {
-                let session_dir = session_dir_for(&workspace, &session)?;
-                if stop_session(&session_dir, &session, timeout)? {
-                    println!("stopped {session}");
-                } else {
-                    println!("{session}: not running");
-                }
+                stop_named_session(&workspace, &session, timeout)?;
             }
             Ok(())
         }
@@ -783,27 +822,28 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Commands::Restart { sessions, timeout } => {
+            let exe = env::current_exe()?;
             for session in sessions {
                 let session_dir = session_dir_for(&workspace, &session)?;
-                let conf = session_dir.join("session.conf");
-                let spec = SessionSpec::load(&conf).with_context(|| {
-                    format!(
-                        "session {session:?} has no saved configuration; run `vvv up {session} ...` first"
-                    )
-                })?;
+                let spec = load_saved_session(&session_dir, &session)?;
                 if stop_session(&session_dir, &session, timeout)? {
                     println!("stopped {session}");
                 }
-                start_systemd_session(&workspace, &session_dir, &spec)?;
+                let unit = start_session_service(&workspace, &session_dir, &spec, &exe)?;
+                report_started(&session_dir, &unit)?;
             }
             Ok(())
         }
-        Commands::Enable { sessions } => {
+        Commands::Enable { sessions, now } => {
             let exe = env::current_exe().context("resolving current vvv executable")?;
             for session in sessions {
-                let session_dir = session_dir_for(&workspace, &session)?;
-                let unit = enable_session_service(&workspace, &session_dir, &session, &exe)?;
-                println!("enabled {unit}");
+                if now {
+                    start_saved_session(&workspace, &session, &exe, true)?;
+                } else {
+                    let dir = session_dir_for(&workspace, &session)?;
+                    let unit = enable_session_service(&workspace, &dir, &session, &exe)?;
+                    println!("enabled {unit}");
+                }
             }
             if is_linger_enabled() == Some(false) {
                 println!(
@@ -812,10 +852,21 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
-        Commands::Disable { sessions } => {
+        Commands::Disable { sessions, now } => {
             for session in sessions {
+                if now {
+                    let dir = session_dir_for(&workspace, &session)?;
+                    ensure!(
+                        dir.join("session.conf").is_file()
+                            || probe_locked_supervisor_pid(&dir)?.is_some(),
+                        "no saved or running session {session:?} in this workspace"
+                    );
+                }
                 let unit = disable_session_service(&session)?;
                 println!("disabled {unit}");
+                if now {
+                    stop_named_session(&workspace, &session, DEFAULT_STOP_TIMEOUT)?;
+                }
             }
             Ok(())
         }
@@ -928,9 +979,14 @@ mod tests {
     fn ssh_finds_guest_port_in_ranges_and_identity_rules() {
         let mut spec = SessionSpec::for_profile("demo", ProfileKind::Kde);
         spec.net.tcp_ports = Some("8080:80,::/2220-2223:20-23".into());
-        assert_eq!(find_ssh_endpoint(&spec), Some(("::1".into(), 2222)));
+        assert_eq!(spec.net.ssh_endpoint(), Some("[::1]:2222".parse().unwrap()));
         spec.net.tcp_ports = Some("22".into());
-        assert_eq!(find_ssh_endpoint(&spec), Some(("127.0.0.1".into(), 22)));
+        assert_eq!(
+            spec.net.ssh_endpoint(),
+            Some("127.0.0.1:22".parse().unwrap())
+        );
+        spec.net.enabled = false;
+        assert_eq!(spec.net.ssh_endpoint(), None);
     }
 
     #[test]
@@ -973,10 +1029,7 @@ mod tests {
             Some("2222:22,127.0.0.1/8080:80")
         );
         assert_eq!(spec.net.udp_ports.as_deref(), Some("5353:53"));
-        assert_eq!(
-            find_ssh_endpoint(&spec),
-            Some(("127.0.0.1".to_owned(), 2222))
-        );
+        assert_eq!(spec.net.ssh_endpoint(), Some("127.0.0.1:2222".parse()?));
         Ok(())
     }
 

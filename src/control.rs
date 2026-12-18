@@ -7,6 +7,7 @@ use anyhow::{Context, Result, bail, ensure};
 use std::{
     fs::{self, OpenOptions, TryLockError},
     io::{self, BufRead, BufReader, Write},
+    net::SocketAddr,
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
     str::FromStr,
@@ -226,7 +227,10 @@ pub struct SessionSummary {
     pub supervisor_pid: Option<i32>,
     pub state: String,
     pub profile: String,
+    pub cpus: Option<u32>,
+    pub mem_mib: Option<u32>,
     pub uptime: String,
+    pub ssh: Option<SocketAddr>,
     pub vnc: String,
     pub rdp: String,
     pub ports: String,
@@ -250,13 +254,15 @@ fn infer_profile_label(session_dir: &Path, spec: Option<&SessionSpec>) -> String
     }
 }
 
-fn format_ports_summary(spec: Option<&SessionSpec>) -> String {
-    let Some(spec) = spec else {
+pub fn format_ports_summary(spec: &SessionSpec) -> String {
+    if !spec.net.enabled {
         return "-".into();
-    };
+    }
     let mut parts = Vec::new();
     for (proto, list) in [("tcp", &spec.net.tcp_ports), ("udp", &spec.net.udp_ports)] {
-        let Some(list) = list.as_deref().filter(|s| *s != "none") else { continue };
+        let Some(list) = list.as_deref().filter(|s| *s != "none") else {
+            continue;
+        };
         for item in list.split(',').filter(|s| !s.is_empty()) {
             // Only the port separator becomes an arrow. Keep IPv6 addresses intact.
             let (bind, ports) = item.split_at(item.find('/').map_or(0, |i| i + 1));
@@ -318,76 +324,58 @@ pub fn list_sessions(workspace: &Path) -> Result<Vec<SessionSummary>> {
             continue;
         }
         let spec = SessionSpec::load(&session_dir.join("session.conf")).ok();
-        let profile = infer_profile_label(&session_dir, spec.as_ref());
-        let ports = format_ports_summary(spec.as_ref());
-
-        if running {
-            let mut state = "running".to_owned();
-            let mut uptime = "-".to_owned();
-            let mut vnc = "-".to_owned();
-            let mut rdp = "-".to_owned();
-            if let Ok(rep) = send_control(
-                &session_dir,
+        let live_spec = spec.as_ref().filter(|_| running);
+        let mut row = SessionSummary {
+            name,
+            profile: infer_profile_label(&session_dir, spec.as_ref()),
+            session_dir,
+            running,
+            supervisor_pid: pid,
+            state: if running { "running" } else { "stopped" }.into(),
+            cpus: spec.as_ref().map(|s| s.cpus),
+            mem_mib: spec.as_ref().map(|s| s.mem_mib),
+            uptime: "-".into(),
+            ssh: live_spec.and_then(|s| s.net.ssh_endpoint()),
+            vnc: "-".into(),
+            rdp: "-".into(),
+            ports: live_spec.map_or_else(|| "-".into(), format_ports_summary),
+        };
+        if running
+            && let Ok(rep) = send_control(
+                &row.session_dir,
                 &ControlCommand::Status,
                 Duration::from_secs(2),
-            ) && rep.ok
-            {
-                for line in &rep.lines {
-                    if let Some(st) = parse_kv(line, "state") {
-                        state = st.to_owned();
-                    }
-                    if let Some(up) = parse_kv(line, "uptime") {
-                        if let Some(secs) = up.strip_suffix('s').and_then(|n| n.parse::<u64>().ok())
-                        {
-                            uptime = format_human_duration(secs);
-                        } else {
-                            uptime = up.to_owned();
+            )
+            && rep.ok
+        {
+            for line in &rep.lines {
+                if let Some(st) = parse_kv(line, "state") {
+                    row.state = st.to_owned();
+                }
+                if let Some(up) = parse_kv(line, "uptime") {
+                    row.uptime = up
+                        .strip_suffix('s')
+                        .and_then(|n| n.parse().ok())
+                        .map_or_else(|| up.to_owned(), format_human_duration);
+                }
+                if let Some(cpus) = parse_kv(line, "cpus").and_then(|n| n.parse().ok()) {
+                    row.cpus = Some(cpus);
+                }
+                if let Some(mem) = parse_kv(line, "mem_mib").and_then(|n| n.parse().ok()) {
+                    row.mem_mib = Some(mem);
+                }
+                for (key, field) in [("vnc", &mut row.vnc), ("rdp", &mut row.rdp)] {
+                    if let Some(state) = parse_kv(line, key) {
+                        *field = match state {
+                            "running" => parse_kv(line, "listen").unwrap_or("-"),
+                            other => other,
                         }
-                    }
-                    if let Some(vst) = parse_kv(line, "vnc") {
-                        let listen = parse_kv(line, "listen").unwrap_or("-");
-                        vnc = if vst == "running" {
-                            listen.to_owned()
-                        } else {
-                            vst.to_owned()
-                        };
-                    }
-                    if let Some(rst) = parse_kv(line, "rdp") {
-                        let listen = parse_kv(line, "listen").unwrap_or("-");
-                        rdp = if rst == "running" {
-                            listen.to_owned()
-                        } else {
-                            rst.to_owned()
-                        };
+                        .to_owned();
                     }
                 }
             }
-            items.push(SessionSummary {
-                name,
-                session_dir,
-                running: true,
-                supervisor_pid: pid,
-                state,
-                profile,
-                uptime,
-                vnc,
-                rdp,
-                ports,
-            });
-        } else {
-            items.push(SessionSummary {
-                name,
-                session_dir,
-                running: false,
-                supervisor_pid: None,
-                state: "stopped".to_owned(),
-                profile,
-                uptime: "-".to_owned(),
-                vnc: "-".to_owned(),
-                rdp: "-".to_owned(),
-                ports: "-".to_owned(),
-            });
         }
+        items.push(row);
     }
     items.sort_by(|a, b| b.running.cmp(&a.running).then_with(|| a.name.cmp(&b.name)));
     Ok(items)
@@ -420,7 +408,7 @@ mod tests {
         let mut spec = SessionSpec::for_profile("demo", crate::spec::ProfileKind::Kde);
         spec.net.tcp_ports = Some("::1/2222:22".into());
         spec.net.udp_ports = Some("5353:53".into());
-        assert_eq!(format_ports_summary(Some(&spec)), "::1/2222->22/tcp,5353->53/udp");
+        assert_eq!(format_ports_summary(&spec), "::1/2222->22/tcp,5353->53/udp");
     }
 
     #[test]

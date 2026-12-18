@@ -1,92 +1,18 @@
-//! Run the real CLI with an isolated workspace and a recording user manager.
+mod common;
+
 use anyhow::Result;
+use common::Fixture;
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
-    os::unix::{fs::PermissionsExt, net::UnixListener},
-    path::PathBuf,
-    process::{Command, Output},
+    os::unix::net::UnixListener,
     thread,
 };
-use vvv::{ProfileKind, SessionSpec};
-
-struct Fixture(PathBuf);
-
-impl Fixture {
-    fn new(case: &str) -> Result<Self> {
-        let root =
-            std::env::current_dir()?.join(format!("target/streamer-{}-{case}", std::process::id()));
-        fs::create_dir_all(root.join(".local"))?;
-        let f = Self(root);
-        for exe in ["systemctl", "journalctl", "loginctl", "vvv-vnc", "vvv-rdp"] {
-            let path = f.0.join(exe);
-            fs::write(
-                &path,
-                r#"#!/bin/sh
-echo "${0##*/} $*" >> "$VVV_ROOT/calls"
-if [ "$2" = show ]; then
-    echo 'LoadState=loaded
-ActiveState=active
-SubState=running
-MainPID=1234
-UnitFileState=enabled
-StatusText=Listening on 127.0.0.1:4567'
-fi
-"#,
-            )?;
-            fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
-        }
-        Ok(f)
-    }
-
-    fn session(&self, name: &str) -> Result<PathBuf> {
-        let dir = self.0.join(".local/sessions").join(name);
-        fs::create_dir_all(dir.join("logs"))?;
-        SessionSpec::for_profile(name, ProfileKind::Kde).save(&dir.join("session.conf"))?;
-        Ok(dir)
-    }
-
-    fn invoke(&self, args: &[&str]) -> Result<Output> {
-        Ok(Command::new(env!("CARGO_BIN_EXE_vvv"))
-            .env_clear()
-            .current_dir(&self.0)
-            .env("VVV_ROOT", &self.0)
-            .env("XDG_CONFIG_HOME", self.0.join("config"))
-            .env("VVV_VNC_BIN", self.0.join("vvv-vnc"))
-            .env("VVV_RDP_BIN", self.0.join("vvv-rdp"))
-            .env(
-                "PATH",
-                std::env::join_paths([self.0.as_path(), "/usr/bin".as_ref()])?,
-            )
-            .arg("streamer")
-            .args(args)
-            .output()?)
-    }
-
-    fn run(&self, args: &[&str]) -> Result<String> {
-        let output = self.invoke(args)?;
-        assert!(
-            output.status.success(),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        Ok(String::from_utf8(output.stdout)?)
-    }
-
-    fn calls(&self) -> Result<String> {
-        Ok(fs::read_to_string(self.0.join("calls"))?)
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+use vvv::SessionSpec;
 
 #[test]
 fn mux_is_default_and_installs_only_selected_units() -> Result<()> {
-    let f = Fixture::new("mux")?;
+    let f = Fixture::new("mux", Some("streamer"))?;
     let units = f.0.join("config/systemd/user");
     let vnc = units.join("vvv-mux-vnc.service");
     let rdp = units.join("vvv-mux-rdp.service");
@@ -138,7 +64,7 @@ fn mux_is_default_and_installs_only_selected_units() -> Result<()> {
 
 #[test]
 fn overview_and_offline_direct_autostart_are_independent_of_mux() -> Result<()> {
-    let f = Fixture::new("offline")?;
+    let f = Fixture::new("offline", Some("streamer"))?;
     let first = f.session("one")?;
     let second = f.session("two")?;
     let overview = f.run(&[])?;
@@ -165,7 +91,7 @@ fn overview_and_offline_direct_autostart_are_independent_of_mux() -> Result<()> 
 
 #[test]
 fn overview_keeps_available_rows_when_one_target_fails() -> Result<()> {
-    let f = Fixture::new("partial")?;
+    let f = Fixture::new("partial", Some("streamer"))?;
     f.session("ok")?;
     let broken = f.session("broken")?;
     fs::write(broken.join("session.conf"), "not a session")?;
@@ -185,7 +111,7 @@ fn overview_keeps_available_rows_when_one_target_fails() -> Result<()> {
 
 #[test]
 fn live_direct_actions_reuse_supervisor_protocol() -> Result<()> {
-    let f = Fixture::new("live")?;
+    let f = Fixture::new("live", Some("streamer"))?;
     let dir = f.session("arch-gnome")?;
     let conf = dir.join("session.conf");
     let saved = fs::read(&conf)?;
@@ -226,7 +152,7 @@ fn live_direct_actions_reuse_supervisor_protocol() -> Result<()> {
 
 #[test]
 fn reject_old_order_conflicting_protocols_and_misplaced_now() -> Result<()> {
-    let f = Fixture::new("syntax")?;
+    let f = Fixture::new("syntax", Some("streamer"))?;
     for args in [
         &["one", "restart", "rdp"][..],
         &["one"],

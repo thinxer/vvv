@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use std::{
     fmt::Write as _,
     fs,
-    net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4},
     path::{Path, PathBuf},
     str::FromStr,
 };
@@ -111,6 +111,23 @@ pub struct NetSpec {
 }
 
 impl NetSpec {
+    /// Local endpoint of the first TCP forward to the guest's SSH port.
+    pub fn ssh_endpoint(&self) -> Option<SocketAddr> {
+        if !self.enabled {
+            return None;
+        }
+        let (addr, _) = vvv_net_config::forwards(self.tcp_ports.as_deref()?)
+            .ok()?
+            .into_iter()
+            .find(|&(_, guest)| guest == 22)?;
+        let host = match addr.ip() {
+            IpAddr::V4(ip) if ip.is_unspecified() => Ipv4Addr::LOCALHOST.into(),
+            IpAddr::V6(ip) if ip.is_unspecified() => Ipv6Addr::LOCALHOST.into(),
+            ip => ip,
+        };
+        Some(SocketAddr::new(host, addr.port()))
+    }
+
     // Validate after CLI overrides so a user can repair old rules on startup.
     pub(crate) fn validate_forwards(&self) -> Result<()> {
         for (flag, rules) in [("--tcp-ports", &self.tcp_ports), ("--udp-ports", &self.udp_ports)] {

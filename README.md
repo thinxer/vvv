@@ -20,7 +20,9 @@ Launch a complete session (guest VM, `vvv-bridge`, `vvv-net` network backend, `v
   --dev-login -d
 ```
 
-Inspect and manage running sessions, boot persistence (`loginctl enable-linger`), supervised streamers, and in-place guest reboots (both guest-initiated resets and `vvv reboot` keep `vvv-bridge`, `vvv-vnc`, `vvv-rdp`, and connected viewers attached):
+## Manage sessions
+
+`vvv ps` shows each guest's state, profile, vCPUs, memory, uptime and SSH endpoint. Add `--running` to hide stopped guests. The SSH column shows the local address that `vvv ssh` uses. Use `vvv status demo` for all configured port forwards and running process details, or `vvv streamer` for VNC and RDP listeners.
 
 ```sh
 ./target/debug/vvv ps
@@ -30,10 +32,22 @@ Inspect and manage running sessions, boot persistence (`loginctl enable-linger`)
 ./target/debug/vvv logs -f demo vnc
 ./target/debug/vvv console -f demo
 ./target/debug/vvv ssh demo
-./target/debug/vvv enable demo
 ./target/debug/vvv stop demo
-./target/debug/vvv rm -f demo
+./target/debug/vvv start demo
 ```
+
+`vvv start` launches one or more saved sessions in the background via `systemd --user`. It reuses the settings and environment saved by `vvv up -d` and leaves running sessions alone. Use `vvv up` to provision a new guest or change settings. Use `vvv reboot` to reboot the guest while keeping viewers connected, or `vvv restart` to restart the whole session.
+
+`vvv enable` and `vvv disable` change autostart at login. With user lingering, enabled sessions start at boot. Add `--now` to start stopped guests or gracefully shut down running guests in the same command.
+
+```sh
+./target/debug/vvv enable --now demo
+./target/debug/vvv disable --now demo
+```
+
+Use `vvv rm demo` to delete the session directory and any guest disks stored inside it. Pass `-f` to stop the session first.
+
+## Configure guests
 
 `vvv up` accepts `-c`/`--cpus`, `-m`/`--mem` (e.g. `-m 16G` or `-m 8192M`), `--streamers both|vnc|rdp|none`, `--max-fps HZ` (`24–120`, default `120`), and `--shm` (CPU SHM capture). Omit `--initrd` for a kernel that can boot the disk directly, and pass `--cmdline` to override the default `console=ttyS0 root=/dev/vda rw` command line. Desktop-specific provisioning and DPI automation live in the built-in [KDE profile](examples/kde/README.md) and [Debian GNOME profile](examples/debian/README.md).
 
