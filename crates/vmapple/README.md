@@ -165,11 +165,33 @@ VVV_VMAPPLE_VIDEO=0 target/release/vvv up macos --vmapple .local/guests/macos
 The supervisor forwards the setting to detached sessions. It does
 not affect viewer stream encoding.
 
-The device exposes the Reims VideoToolbox backend, including supported
-encoding operations. Use it with trusted guests. On GB10 the tested path
-uses NVDEC. Driver capabilities and application choices determine which
-streams use hardware. Software decoding remains possible. Hardware decoding
+The device exposes the Reims VideoToolbox backend. Use it with trusted
+guests. On GB10 it uses NVDEC for decoding and NVENC for encoding.
+Driver capabilities and application choices determine which streams use
+hardware. Software decoding remains possible. Hardware decoding
 alone did not resolve the Safari timeline jumps observed on macOS 27.2.
+
+#### Hardware encoding
+
+Applications can request a hardware compression session for H.264 or HEVC
+with the default PVG worker. To verify both codecs, copy
+[`check-encode.c`](../../tools/vmapple/check-encode.c) into an isolated
+macOS test guest with Command Line Tools. Compile and run it there.
+
+```sh
+xcrun clang -Wall -O2 check-encode.c -framework VideoToolbox -framework CoreVideo \
+    -framework CoreMedia -framework CoreFoundation -o check-encode
+./check-encode
+```
+
+The probe requires hardware, checks the selected encoder, and submits
+60 textured 1080p NV12 IOSurfaces per codec. It decodes each sample and
+checks the timestamp and position of a moving stripe. Expect 60 encoded
+and 60 verified for each codec. In the host session's `logs/gpu.log`,
+look for `NVIDIA encoder closed: 60 frames encoded, 0 failed` twice.
+This passed on an isolated macOS 27.2 guest on GB10.
+
+#### Hardware decoding
 
 To check capabilities in the guest, copy
 [`check-videotoolbox.js`](../../tools/vmapple/check-videotoolbox.js) there
