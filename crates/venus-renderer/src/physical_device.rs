@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::device::VenusDevice;
 use crate::device_pool::SharedHostInstance;
-use crate::generated::info::{is_vvv_video_extension, vkr_extension_get_spec_version};
+use crate::generated::info::vkr_extension_get_spec_version;
 use crate::generated::vk_sys::*;
 use crate::generated::wire_commands::*;
 use crate::instance::{api_version_cap_minor, VenusInstance, VKR_MAX_API_VERSION};
@@ -126,7 +126,7 @@ impl VenusPhysicalDevice {
                         }
                         let spec = vkr_extension_get_spec_version(name);
                         if spec != 0 {
-                            if is_vvv_video_extension(name) && !inst.video_decode_enabled {
+                            if !inst.allows_extension(name) {
                                 continue;
                             }
                             if prop.specVersion > spec {

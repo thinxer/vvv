@@ -1,0 +1,335 @@
+Subject: [PATCH] venus: negotiate Vulkan Video H.264 and H.265 encoding
+
+Reuse the private video session protocol and generated video headers.
+Encode feedback queries need their requested fields and optional status
+returned by the renderer without recording a copy on a video queue.
+
+Target-Mesa: 26.2.7
+Upstream-Status: Private (gated behind VK_VVV_venus_video_encode)
+Drop-When: upstream Venus adds Vulkan Video encode
+
+diff --git a/src/virtio/venus-protocol/vn_protocol_driver_defines.h b/src/virtio/venus-protocol/vn_protocol_driver_defines.h
+--- a/src/virtio/venus-protocol/vn_protocol_driver_defines.h
++++ b/src/virtio/venus-protocol/vn_protocol_driver_defines.h
+@@ -489,6 +489,9 @@
+     VK_COMMAND_TYPE_vkCmdEndVideoCodingKHR_EXT = 10010,
+     VK_COMMAND_TYPE_vkCmdControlVideoCodingKHR_EXT = 10011,
+     VK_COMMAND_TYPE_vkCmdDecodeVideoKHR_EXT = 10012,
++    VK_COMMAND_TYPE_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR_EXT = 10013,
++    VK_COMMAND_TYPE_vkGetEncodedVideoSessionParametersKHR_EXT = 10014,
++    VK_COMMAND_TYPE_vkCmdEncodeVideoKHR_EXT = 10015,
+ } VkCommandTypeEXT;
+
+ typedef enum VkCommandFlagBitsEXT {
+diff --git a/src/virtio/venus-protocol/vn_protocol_driver_info.h b/src/virtio/venus-protocol/vn_protocol_driver_info.h
+--- a/src/virtio/venus-protocol/vn_protocol_driver_info.h
++++ b/src/virtio/venus-protocol/vn_protocol_driver_info.h
+@@ -19,8 +19,8 @@
+ };
+
+ /* sorted by extension names for bsearch */
+-static const uint32_t _vn_info_extension_count = 193;
+-static const struct vn_info_extension _vn_info_extensions[193] = {
++static const uint32_t _vn_info_extension_count = 196;
++static const struct vn_info_extension _vn_info_extensions[196] = {
+    { "VK_ARM_rasterization_order_attachment_access", 343, 1 },
+    { "VK_EXT_4444_formats", 341, 1 },
+    { "VK_EXT_attachment_feedback_loop_dynamic_state", 525, 1 },
+@@ -206,6 +206,9 @@
+    { "VK_KHR_video_decode_h264", 41, 9 },
+    { "VK_KHR_video_decode_h265", 188, 8 },
+    { "VK_KHR_video_decode_queue", 25, 8 },
++   { "VK_KHR_video_encode_h264", 39, 14 },
++   { "VK_KHR_video_encode_h265", 40, 14 },
++   { "VK_KHR_video_encode_queue", 300, 12 },
+    { "VK_KHR_video_maintenance1", 516, 1 },
+    { "VK_KHR_video_queue", 24, 8 },
+    { "VK_KHR_vulkan_memory_model", 212, 3 },
+diff --git a/src/virtio/venus-protocol/vn_protocol_driver_query_pool.h b/src/virtio/venus-protocol/vn_protocol_driver_query_pool.h
+--- a/src/virtio/venus-protocol/vn_protocol_driver_query_pool.h
++++ b/src/virtio/venus-protocol/vn_protocol_driver_query_pool.h
+@@ -60,6 +60,38 @@
+             size += vn_sizeof_VkStructureType(&pnext->sType);
+             size += vn_sizeof_VkQueryPoolCreateInfo_pnext(((const VkVideoDecodeAV1ProfileInfoKHR *)pnext)->pNext);
+             size += vn_sizeof_VkVideoDecodeAV1ProfileInfoKHR_self((const VkVideoDecodeAV1ProfileInfoKHR *)pnext);
++            return size;
++        case VK_STRUCTURE_TYPE_QUERY_POOL_VIDEO_ENCODE_FEEDBACK_CREATE_INFO_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(300))
++                break;
++            size += vn_sizeof_simple_pointer(pnext);
++            size += vn_sizeof_VkStructureType(&pnext->sType);
++            size += vn_sizeof_VkQueryPoolCreateInfo_pnext(((const VkQueryPoolVideoEncodeFeedbackCreateInfoKHR *)pnext)->pNext);
++            size += vn_sizeof_VkQueryPoolVideoEncodeFeedbackCreateInfoKHR_self((const VkQueryPoolVideoEncodeFeedbackCreateInfoKHR *)pnext);
++            return size;
++        case VK_STRUCTURE_TYPE_VIDEO_ENCODE_USAGE_INFO_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(300))
++                break;
++            size += vn_sizeof_simple_pointer(pnext);
++            size += vn_sizeof_VkStructureType(&pnext->sType);
++            size += vn_sizeof_VkQueryPoolCreateInfo_pnext(((const VkVideoEncodeUsageInfoKHR *)pnext)->pNext);
++            size += vn_sizeof_VkVideoEncodeUsageInfoKHR_self((const VkVideoEncodeUsageInfoKHR *)pnext);
++            return size;
++        case VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_PROFILE_INFO_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(39))
++                break;
++            size += vn_sizeof_simple_pointer(pnext);
++            size += vn_sizeof_VkStructureType(&pnext->sType);
++            size += vn_sizeof_VkQueryPoolCreateInfo_pnext(((const VkVideoEncodeH264ProfileInfoKHR *)pnext)->pNext);
++            size += vn_sizeof_VkVideoEncodeH264ProfileInfoKHR_self((const VkVideoEncodeH264ProfileInfoKHR *)pnext);
++            return size;
++        case VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_PROFILE_INFO_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(40))
++                break;
++            size += vn_sizeof_simple_pointer(pnext);
++            size += vn_sizeof_VkStructureType(&pnext->sType);
++            size += vn_sizeof_VkQueryPoolCreateInfo_pnext(((const VkVideoEncodeH265ProfileInfoKHR *)pnext)->pNext);
++            size += vn_sizeof_VkVideoEncodeH265ProfileInfoKHR_self((const VkVideoEncodeH265ProfileInfoKHR *)pnext);
+             return size;
+         default:
+             break;
+@@ -140,6 +172,38 @@
+             vn_encode_VkStructureType(enc, &pnext->sType);
+             vn_encode_VkQueryPoolCreateInfo_pnext(enc, ((const VkVideoDecodeAV1ProfileInfoKHR *)pnext)->pNext);
+             vn_encode_VkVideoDecodeAV1ProfileInfoKHR_self(enc, (const VkVideoDecodeAV1ProfileInfoKHR *)pnext);
++            return;
++        case VK_STRUCTURE_TYPE_QUERY_POOL_VIDEO_ENCODE_FEEDBACK_CREATE_INFO_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(300))
++                break;
++            vn_encode_simple_pointer(enc, pnext);
++            vn_encode_VkStructureType(enc, &pnext->sType);
++            vn_encode_VkQueryPoolCreateInfo_pnext(enc, ((const VkQueryPoolVideoEncodeFeedbackCreateInfoKHR *)pnext)->pNext);
++            vn_encode_VkQueryPoolVideoEncodeFeedbackCreateInfoKHR_self(enc, (const VkQueryPoolVideoEncodeFeedbackCreateInfoKHR *)pnext);
++            return;
++        case VK_STRUCTURE_TYPE_VIDEO_ENCODE_USAGE_INFO_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(300))
++                break;
++            vn_encode_simple_pointer(enc, pnext);
++            vn_encode_VkStructureType(enc, &pnext->sType);
++            vn_encode_VkQueryPoolCreateInfo_pnext(enc, ((const VkVideoEncodeUsageInfoKHR *)pnext)->pNext);
++            vn_encode_VkVideoEncodeUsageInfoKHR_self(enc, (const VkVideoEncodeUsageInfoKHR *)pnext);
++            return;
++        case VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_PROFILE_INFO_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(39))
++                break;
++            vn_encode_simple_pointer(enc, pnext);
++            vn_encode_VkStructureType(enc, &pnext->sType);
++            vn_encode_VkQueryPoolCreateInfo_pnext(enc, ((const VkVideoEncodeH264ProfileInfoKHR *)pnext)->pNext);
++            vn_encode_VkVideoEncodeH264ProfileInfoKHR_self(enc, (const VkVideoEncodeH264ProfileInfoKHR *)pnext);
++            return;
++        case VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_PROFILE_INFO_KHR:
++            if (!vn_cs_renderer_protocol_has_extension(40))
++                break;
++            vn_encode_simple_pointer(enc, pnext);
++            vn_encode_VkStructureType(enc, &pnext->sType);
++            vn_encode_VkQueryPoolCreateInfo_pnext(enc, ((const VkVideoEncodeH265ProfileInfoKHR *)pnext)->pNext);
++            vn_encode_VkVideoEncodeH265ProfileInfoKHR_self(enc, (const VkVideoEncodeH265ProfileInfoKHR *)pnext);
+             return;
+         default:
+             break;
+diff --git a/src/virtio/vulkan/vn_instance.c b/src/virtio/vulkan/vn_instance.c
+--- a/src/virtio/vulkan/vn_instance.c
++++ b/src/virtio/vulkan/vn_instance.c
+@@ -325,8 +325,9 @@
+    if (result != VK_SUCCESS)
+       goto out_ring_fini;
+
+-   /* Probe host renderer for VVV private Vulkan Video decode opt-in. */
+-   static const char *const vvv_video_ext_name = "VK_VVV_venus_video_decode";
++   /* Negotiate encode separately so a decode-only renderer still works. */
++   const char *decode = "VK_VVV_venus_video_decode";
++   const char *encode = "VK_VVV_venus_video_encode";
+    uint32_t inst_ext_count = 0;
+    if (vn_call_vkEnumerateInstanceExtensionProperties(
+           instance->ring.ring, NULL, &inst_ext_count, NULL) == VK_SUCCESS &&
+@@ -339,12 +340,12 @@
+                 instance->ring.ring, NULL, &inst_ext_count, inst_exts) >=
+              VK_SUCCESS) {
+             for (uint32_t i = 0; i < inst_ext_count; i++) {
+-               if (strcmp(inst_exts[i].extensionName, vvv_video_ext_name) ==
+-                      0 &&
+-                   inst_exts[i].specVersion == 1) {
++               if (inst_exts[i].specVersion != 1)
++                  continue;
++               if (!strcmp(inst_exts[i].extensionName, decode))
+                   instance->vvv_video_decode = true;
+-                  break;
+-               }
++               if (!strcmp(inst_exts[i].extensionName, encode))
++                  instance->vvv_video_encode = true;
+             }
+          }
+          vk_free(alloc, inst_exts);
+@@ -352,13 +353,14 @@
+    }
+
+    VkInstanceCreateInfo local_create_info = *pCreateInfo;
+-   if (instance->vvv_video_decode) {
+-      local_create_info.ppEnabledExtensionNames = &vvv_video_ext_name;
+-      local_create_info.enabledExtensionCount = 1;
+-   } else {
+-      local_create_info.ppEnabledExtensionNames = NULL;
+-      local_create_info.enabledExtensionCount = 0;
+-   }
++   const char *extensions[2];
++   local_create_info.enabledExtensionCount = 0;
++   if (instance->vvv_video_decode)
++      extensions[local_create_info.enabledExtensionCount++] = decode;
++   if (instance->vvv_video_encode)
++      extensions[local_create_info.enabledExtensionCount++] = encode;
++   local_create_info.ppEnabledExtensionNames =
++      local_create_info.enabledExtensionCount ? extensions : NULL;
+    pCreateInfo = &local_create_info;
+
+    VkApplicationInfo local_app_info;
+diff --git a/src/virtio/vulkan/vn_instance.h b/src/virtio/vulkan/vn_instance.h
+--- a/src/virtio/vulkan/vn_instance.h
++++ b/src/virtio/vulkan/vn_instance.h
+@@ -63,6 +63,7 @@
+    uint32_t renderer_api_version;
+    uint32_t renderer_version;
+    bool vvv_video_decode;
++   bool vvv_video_encode;
+
+    struct {
+       mtx_t mutex;
+diff --git a/src/virtio/vulkan/vn_physical_device.c b/src/virtio/vulkan/vn_physical_device.c
+--- a/src/virtio/vulkan/vn_physical_device.c
++++ b/src/virtio/vulkan/vn_physical_device.c
+@@ -960,6 +960,30 @@
+    vn_call_vkGetPhysicalDeviceQueueFamilyProperties2(
+       ring, vn_physical_device_to_handle(physical_dev), &count, props);
+
++   /* A host queue may also support codecs missing from the wire protocol. */
++   if (can_query_video) {
++      const struct vk_device_extension_table *ext =
++         &physical_dev->base.vk.supported_extensions;
++      VkVideoCodecOperationFlagsKHR decode = 0, encode = 0;
++      if (ext->KHR_video_decode_h264)
++         decode |= VK_VIDEO_CODEC_OPERATION_DECODE_H264_BIT_KHR;
++      if (ext->KHR_video_decode_h265)
++         decode |= VK_VIDEO_CODEC_OPERATION_DECODE_H265_BIT_KHR;
++      if (ext->KHR_video_decode_av1)
++         decode |= VK_VIDEO_CODEC_OPERATION_DECODE_AV1_BIT_KHR;
++      if (ext->KHR_video_encode_h264)
++         encode |= VK_VIDEO_CODEC_OPERATION_ENCODE_H264_BIT_KHR;
++      if (ext->KHR_video_encode_h265)
++         encode |= VK_VIDEO_CODEC_OPERATION_ENCODE_H265_BIT_KHR;
++      for (uint32_t i = 0; i < count; i++) {
++         video_props[i].videoCodecOperations &= decode | encode;
++         if (!(video_props[i].videoCodecOperations & decode))
++            props[i].queueFamilyProperties.queueFlags &= ~VK_QUEUE_VIDEO_DECODE_BIT_KHR;
++         if (!(video_props[i].videoCodecOperations & encode))
++            props[i].queueFamilyProperties.queueFlags &= ~VK_QUEUE_VIDEO_ENCODE_BIT_KHR;
++      }
++   }
++
+ #if defined(VK_USE_PLATFORM_ANDROID_KHR) && ANDROID_API_LEVEL >= 34
+    /* Starting from Android 14 (Android U), framework HWUI has required a
+     * second graphics queue to avoid racing between webview and skiavk.
+@@ -1333,8 +1357,13 @@
+       .KHR_video_decode_h264 = physical_dev->instance->vvv_video_decode,
+       .KHR_video_decode_h265 = physical_dev->instance->vvv_video_decode,
+       .KHR_video_decode_queue = physical_dev->instance->vvv_video_decode,
+-      .KHR_video_maintenance1 = physical_dev->instance->vvv_video_decode,
+-      .KHR_video_queue = physical_dev->instance->vvv_video_decode,
++      .KHR_video_encode_h264 = physical_dev->instance->vvv_video_encode,
++      .KHR_video_encode_h265 = physical_dev->instance->vvv_video_encode,
++      .KHR_video_encode_queue = physical_dev->instance->vvv_video_encode,
++      .KHR_video_maintenance1 = physical_dev->instance->vvv_video_decode ||
++                                physical_dev->instance->vvv_video_encode,
++      .KHR_video_queue = physical_dev->instance->vvv_video_decode ||
++                         physical_dev->instance->vvv_video_encode,
+       .KHR_workgroup_memory_explicit_layout = true,
+
+       /* EXT */
+@@ -2197,7 +2226,9 @@
+       VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_MINMAX_BIT |
+       VK_FORMAT_FEATURE_DISJOINT_BIT |
+       VK_FORMAT_FEATURE_2_VIDEO_DECODE_OUTPUT_BIT_KHR |
+-      VK_FORMAT_FEATURE_2_VIDEO_DECODE_DPB_BIT_KHR;
++      VK_FORMAT_FEATURE_2_VIDEO_DECODE_DPB_BIT_KHR |
++      VK_FORMAT_FEATURE_2_VIDEO_ENCODE_INPUT_BIT_KHR |
++      VK_FORMAT_FEATURE_2_VIDEO_ENCODE_DPB_BIT_KHR;
+
+    /* TODO drop rgba10x6 after supporting VK_EXT_rgba10x6_formats */
+    switch (format) {
+diff --git a/src/virtio/vulkan/vn_command_buffer.c b/src/virtio/vulkan/vn_command_buffer.c
+--- a/src/virtio/vulkan/vn_command_buffer.c
++++ b/src/virtio/vulkan/vn_command_buffer.c
+@@ -2879,3 +2879,10 @@
+ {
+    VN_CMD_ENQUEUE(vkCmdDecodeVideoKHR, commandBuffer, pDecodeInfo);
+ }
++
++VKAPI_ATTR void VKAPI_CALL
++vn_CmdEncodeVideoKHR(VkCommandBuffer commandBuffer,
++                     const VkVideoEncodeInfoKHR *pEncodeInfo)
++{
++   VN_CMD_ENQUEUE(vkCmdEncodeVideoKHR, commandBuffer, pEncodeInfo);
++}
+diff --git a/src/virtio/vulkan/vn_video.c b/src/virtio/vulkan/vn_video.c
+--- a/src/virtio/vulkan/vn_video.c
++++ b/src/virtio/vulkan/vn_video.c
+@@ -194,3 +194,32 @@
+    vn_object_base_fini(&params->base);
+    vk_free(alloc, params);
+ }
++
++VKAPI_ATTR VkResult VKAPI_CALL
++vn_GetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR(
++   VkPhysicalDevice physicalDevice,
++   const VkPhysicalDeviceVideoEncodeQualityLevelInfoKHR *pQualityLevelInfo,
++   VkVideoEncodeQualityLevelPropertiesKHR *pQualityLevelProperties)
++{
++   struct vn_physical_device *physical_dev =
++      vn_physical_device_from_handle(physicalDevice);
++   VkResult result = vn_call_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR(
++      physical_dev->instance->ring.ring, physicalDevice, pQualityLevelInfo,
++      pQualityLevelProperties);
++   return vn_result(physical_dev->instance, result);
++}
++
++VKAPI_ATTR VkResult VKAPI_CALL
++vn_GetEncodedVideoSessionParametersKHR(
++   VkDevice device,
++   const VkVideoEncodeSessionParametersGetInfoKHR *pVideoSessionParametersInfo,
++   VkVideoEncodeSessionParametersFeedbackInfoKHR *pFeedbackInfo,
++   size_t *pDataSize,
++   void *pData)
++{
++   struct vn_device *dev = vn_device_from_handle(device);
++   VkResult result = vn_call_vkGetEncodedVideoSessionParametersKHR(
++      dev->primary_ring, device, pVideoSessionParametersInfo, pFeedbackInfo,
++      pDataSize, pData);
++   return vn_result(dev->instance, result);
++}
+diff --git a/src/virtio/vulkan/vn_query_pool.c b/src/virtio/vulkan/vn_query_pool.c
+--- a/src/virtio/vulkan/vn_query_pool.c
++++ b/src/virtio/vulkan/vn_query_pool.c
+@@ -114,8 +114,8 @@
+        */
+       pool->result_array_size = 1;
+       break;
++   case VK_QUERY_TYPE_VIDEO_ENCODE_FEEDBACK_KHR:
+    case VK_QUERY_TYPE_RESULT_STATUS_ONLY_KHR:
+-      pool->result_array_size = 1;
+       /* Video queues do not support vkCmdCopyQueryPoolResults for query feedback. */
+       pool->no_feedback = true;
+       break;
+@@ -441,7 +441,15 @@
+    /* Get results from feedback buffers
+     * Not possible for VK_QUERY_RESULT_PARTIAL_BIT
+     */
+-   if (pool->fb_buf) {
++   if (pool->no_feedback) {
++      /* Video queries may request several feedback values plus status.
++       * Preserve their exact stride and flags. The normal packing path
++       * can add an availability flag, which conflicts with status.
++       */
++      result = vn_call_vkGetQueryPoolResults(dev->primary_ring, device,
++                                             queryPool, firstQuery, queryCount,
++                                             dataSize, pData, stride, flags);
++   } else if (pool->fb_buf) {
+       result = vn_get_query_pool_feedback(device, queryPool, firstQuery,
+                                           queryCount, pData, stride, flags);
+    } else {

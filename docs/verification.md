@@ -53,3 +53,59 @@ tools/smoke/run .local/sessions/smoke/logs/session.log
 ```
 
 For SDR 4:4:4 (default), run the probe with `VVV_SMOKE_APPLE_FORMAT=yuv444p` (or launch `vvv up` with `--apple-420` and leave `VVV_SMOKE_APPLE_FORMAT` unset for 4:2:0). For the HDR variant, pass `--apple-hdr` to `vvv up` and run the probe with `VVV_SMOKE_APPLE_FORMAT=yuv444p10le`.
+
+## Arch GNOME video encoding
+
+Build the Rust renderer and the paired standalone Mesa driver on the
+AArch64 host. The Arch build omits the optional Debian `libdisplay-info`
+dependency and writes a relocatable manifest alongside the library.
+
+```sh
+cargo build --locked --release -p vvv-gpu
+tools/build-guest-venus-icd.sh --arch
+```
+
+Start an isolated Arch GNOME session using this build of `vvv-gpu` and a
+private copy of the base disk. The custom `--disk` option writes directly
+to its argument. For example, on a checkout with the Arch images and
+the other release binaries built, use an unused session and loopback port.
+
+```sh
+test_dir=$(mktemp -d "$PWD/.local/encode-test.XXXXXX")
+cp --reflink=auto --sparse=always guest/arch-gnome-arm64.img "$test_dir/disk"
+target/release/vvv up encode-test --kernel guest/vmlinux-virt.elf \
+    --initrd guest/arch-gnome-initramfs.img --disk "$test_dir/disk" \
+    --cpus 6 --mem 6G --streamers none -p 127.0.0.1:45231:22
+```
+
+In another terminal, copy the bundle and [smoke test](../tools/smoke/guest-encode)
+to the guest. This example assumes SSH access as `arch` and guest FFmpeg
+with `h264_vulkan` and `hevc_vulkan`.
+
+```sh
+tar -C .local/guest/arch-gnome -cf - libvulkan_virtio.so virtio_icd.json \
+    -C "$PWD/tools/smoke" guest-encode | \
+    target/release/vvv ssh arch@encode-test -- 'mkdir -p ~/venus && tar -C ~/venus -xf -'
+target/release/vvv ssh arch@encode-test -- '~/venus/guest-encode ~/venus/virtio_icd.json'
+```
+
+The probe uploads NV12 frames to Vulkan and encodes 60 frames per codec
+at 1920×1080. It decodes both clips in software and checks the frame count
+and changing content. For a single application, run inside the guest with
+the manifest selected only for that process.
+
+```sh
+VK_DRIVER_FILES="$HOME/venus/virtio_icd.json" ffmpeg -init_hw_device vulkan=vk:0 \
+    -i input.mp4 -vf format=nv12,hwupload -c:v hevc_vulkan -b:v 8M output.mkv
+```
+
+The stock GNOME driver stays installed. `vulkaninfo` under the same
+environment should report `VK_KHR_video_encode_queue` and the supported
+codec extensions. The ICD negotiates `VK_VVV_venus_video_encode` independently
+of decode, so it can still use a decode-only renderer. The protocol supports
+H.264 and HEVC encoding. Applications must use Vulkan Video.
+
+On GB10 with Arch FFmpeg 9.1, isolated checks also decoded 30 frames of
+3840×2160 H.264 and HEVC and 60 frames of 1080p HEVC Main 10. For the
+[macOS hardware check](../crates/vmapple/README.md#hardware-encoding), use a
+separate prepared copy of the macOS disk and auxiliary storage.

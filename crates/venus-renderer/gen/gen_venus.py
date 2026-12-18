@@ -147,6 +147,9 @@ VK_XML_EXTENSION_LIST = [
     'VK_KHR_video_decode_h264',
     'VK_KHR_video_decode_h265',
     'VK_KHR_video_decode_queue',
+    'VK_KHR_video_encode_h264',
+    'VK_KHR_video_encode_h265',
+    'VK_KHR_video_encode_queue',
     'VK_KHR_video_maintenance1',
     'VK_KHR_video_queue',
     'VK_KHR_workgroup_memory_explicit_layout',
@@ -232,27 +235,24 @@ VK_XML_EXTENSION_LIST = [
     'VK_VALVE_mutable_descriptor_type',
 ]
 
-# VVV private opt-in Vulkan Video decode extensions (gated behind instance opt-in
-# `VK_VVV_venus_video_decode` so vanilla guests remain 100% upstream-compatible).
-VVV_VIDEO_DECODE_EXTENSIONS = {
-    'VK_KHR_video_queue',
-    'VK_KHR_video_decode_queue',
-    'VK_KHR_video_decode_h264',
-    'VK_KHR_video_decode_h265',
-    'VK_KHR_video_decode_av1',
-    'VK_KHR_video_maintenance1',
-}
+# Video extensions require a private instance opt-in for the corresponding wire commands.
+VVV_VIDEO_EXTENSIONS = {name for name in VK_XML_EXTENSION_LIST if name.startswith('VK_KHR_video_')}
 
-STD_VIDEO_DECODE_HEADERS = [
+STD_VIDEO_HEADERS = [
     'vulkan_video_codec_h264std.h',
     'vulkan_video_codec_h264std_decode.h',
+    'vulkan_video_codec_h264std_encode.h',
     'vulkan_video_codec_h265std.h',
     'vulkan_video_codec_h265std_decode.h',
+    'vulkan_video_codec_h265std_encode.h',
     'vulkan_video_codec_av1std.h',
     'vulkan_video_codec_av1std_decode.h',
 ]
 
 STD_VIDEO_PTR_LEN = {
+    ('StdVideoEncodeH264ReferenceListsInfo', 'pRefList0ModOperations'): 'refList0ModOpCount',
+    ('StdVideoEncodeH264ReferenceListsInfo', 'pRefList1ModOperations'): 'refList1ModOpCount',
+    ('StdVideoEncodeH264ReferenceListsInfo', 'pRefPicMarkingOperations'): 'refPicMarkingOpCount',
     ('StdVideoH264SequenceParameterSet', 'pOffsetForRefFrame'): 'num_ref_frames_in_pic_order_cnt_cycle',
     ('StdVideoH265SequenceParameterSet', 'pShortTermRefPicSet'): 'num_short_term_ref_pic_sets',
     ('StdVideoAV1TileInfo', 'pMiColStarts'): 'TileCols',
@@ -423,9 +423,11 @@ TRIVIAL_PASSTHROUGH_NON_CMD = {
     'vkGetAccelerationStructureBuildSizesKHR',
     'vkGetAccelerationStructureDeviceAddressKHR',
     'vkGetDeviceAccelerationStructureCompatibilityKHR',
-    # vkr_video (VVV Vulkan Video decode)
+    # vkr_video (VVV Vulkan Video)
     'vkGetPhysicalDeviceVideoCapabilitiesKHR',
     'vkGetPhysicalDeviceVideoFormatPropertiesKHR',
+    'vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR',
+    'vkGetEncodedVideoSessionParametersKHR',
     'vkBindVideoSessionMemoryKHR',
     'vkUpdateVideoSessionParametersKHR',
 }
@@ -579,7 +581,7 @@ def compute_vk_xml_version(reg) -> int:
 
 
 def parse_std_video_headers(vk_video_dir: Path, reg, vkxml_mod) -> tuple[list[tuple[str, str]], list]:
-    """Parse vendored Khronos vk_video C headers for H.264/H.265/AV1 decode into VkRegistry."""
+    """Parse vendored Khronos vk_video C headers for H.264/H.265/AV1 into VkRegistry."""
     VkType = vkxml_mod.VkType
     VkVariable = vkxml_mod.VkVariable
     VkDecl = vkxml_mod.VkDecl
@@ -600,7 +602,7 @@ def parse_std_video_headers(vk_video_dir: Path, reg, vkxml_mod) -> tuple[list[tu
             pty.init(prim, VkType.DEFAULT)
             pty.base = pty
 
-    for hdr in STD_VIDEO_DECODE_HEADERS:
+    for hdr in STD_VIDEO_HEADERS:
         raw = strip_comments((vk_video_dir / hdr).read_text(encoding='utf-8'))
 
         # Numeric #define STD_VIDEO_* constants (used as static array dimensions)
@@ -793,7 +795,10 @@ class VenusGen:
             if 'var_out' in var.attrs:
                 var.ty.set_attribute('need_partial', True)
                 var.ty.set_attribute('need_encode', True)
-                if var.is_blob():
+                # Direct writes to the reply need a fixed offset. With optional
+                # codec feedback before pData, stage the parameter blob in the
+                # decoder pool and copy it after serializing the feedback chain.
+                if var.is_blob() and ty.name != 'vkGetEncodedVideoSessionParametersKHR':
                     ty.set_attribute('need_blob_encode', True)
             key = (ty.name, var.name)
             if key in IGNORABLE_LIST:
@@ -1383,7 +1388,7 @@ class VenusGen:
         lines.append('pub fn is_vvv_video_extension(name: &str) -> bool {')
         lines.append('    matches!(')
         lines.append('        name,')
-        vvv_video_pats = ' | '.join(f'"{e}"' for e in sorted(VVV_VIDEO_DECODE_EXTENSIONS))
+        vvv_video_pats = ' | '.join(f'"{e}"' for e in sorted(VVV_VIDEO_EXTENSIONS))
         lines.append(f'        {vvv_video_pats}')
         lines.append('    )')
         lines.append('}')
@@ -1589,10 +1594,6 @@ class VenusGen:
                 raise AssertionError(f'unhandled base category {base.name}')
             return out
 
-        def emit_offset_update(var_out_expr: str, pad_indent: str):
-            # In need_blob_encode, only preceding scalar/simple-ptr var_out params exist
-            pass
-
         # Pointer wrapping
         if var.is_dynamic_array():
             # C-string special fast path when depth==1 & unrolled null-terminated
@@ -1674,8 +1675,7 @@ class VenusGen:
                 # 1-level unrolled scalar/blob dynamic array
                 lines.append(f'{ind}let array_size = dec.read_array_size(({exp0_rs}) as u64) as usize;')
                 if var.is_blob():
-                    if 'var_out' in var.attrs and alloc_storage:
-                        assert blob_offset_mode
+                    if 'var_out' in var.attrs and alloc_storage and blob_offset_mode:
                         lines.append(f'{ind}let ptr_0 = match enc.as_mut() {{')
                         lines.append(f'{ind}    Some(g) => g.get_blob_storage(offset, array_size),')
                         lines.append(f'{ind}    None => {{ dec.set_fatal(); core::ptr::null_mut() }}')
@@ -2203,7 +2203,7 @@ class VenusGen:
                     lines.append(f'            let p = dec.alloc::<{nt.name}>();')
                     lines.append('            if p.is_null() { return core::ptr::null_mut(); }')
                     lines.append('            (*p).sType = stype;')
-                    lines.append(f'            (*p).pNext = vn_decode_{ty.name}_pnext{sfx}_temp(dec, lookup) as _; ')
+                    lines.append(f'            (*p).pNext = vn_decode_{ty.name}_pnext{sfx}_temp(dec, lookup) as _;')
                     lines.append(f'            vn_decode_{nt.name}_self{sfx}_temp(dec, lookup, p);')
                     lines.append('            p as *mut c_void')
                     lines.append('        }')
@@ -2339,6 +2339,7 @@ class VenusGen:
             'vkCmdBeginVideoCodingKHR',
             'vkCmdControlVideoCodingKHR',
             'vkCmdDecodeVideoKHR',
+            'vkCmdEncodeVideoKHR',
             'vkCmdEndVideoCodingKHR',
         }
         lines.append('pub trait VenusDispatch {')
@@ -2763,7 +2764,7 @@ class VenusGen:
             unrolled_expr = loop_exprs.pop()
 
         base = var.ty.base
-        cname = self._c_type_codec_name(base)
+        cname = 'blob' if var.is_blob() else self._c_type_codec_name(base)
 
         def emit_leaf(ptr_expr: str, count_expr: str | None, pad: str) -> list[str]:
             if validity == 1:
@@ -2876,7 +2877,7 @@ class VenusGen:
 
     def _collect_video_types(self):
         VkType = self.vkxml.VkType
-        video_exts = [e for e in self.reg.extensions if e.name in VVV_VIDEO_DECODE_EXTENSIONS]
+        video_exts = [e for e in self.reg.extensions if e.name in VVV_VIDEO_EXTENSIONS]
         video_cmds = []
         seed_types = []
         for ext in video_exts:
@@ -3024,6 +3025,24 @@ class VenusGen:
                 for v in st.variables:
                     lines.extend(self._c_emit_var('encode', st, v, 'val->', 0, '    '))
                 lines.append('}')
+                # Quality-level replies include inline QP structs without sType.
+                if 'need_partial' in st.attrs:
+                    lines.append(f'static inline size_t vn_sizeof_{st.name}_partial(const {st.name} *val) {{')
+                    lines.append('    size_t size = 0;')
+                    for v in st.variables:
+                        vm = self._get_variable_validity(st, v, False)
+                        lines.extend(self._c_emit_var('sizeof', st, v, 'val->', vm, '    '))
+                    lines.append('    return size;')
+                    lines.append('}')
+                    lines.append(f'static inline void vn_encode_{st.name}_partial(struct vn_cs_encoder *enc, const {st.name} *val) {{')
+                    for v in st.variables:
+                        vm = self._get_variable_validity(st, v, False)
+                        lines.extend(self._c_emit_var('encode', st, v, 'val->', vm, '    '))
+                    lines.append('}')
+                    lines.append(f'static inline void vn_decode_{st.name}(struct vn_cs_decoder *dec, {st.name} *val) {{')
+                    for v in st.variables:
+                        lines.extend(self._c_emit_var('decode', st, v, 'val->', 0, '    '))
+                    lines.append('}')
                 lines.append('')
                 continue
 

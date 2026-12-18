@@ -11663,6 +11663,54 @@ pub unsafe fn vn_encode_vkGetPhysicalDeviceVideoFormatPropertiesKHR_reply(enc: &
 
 #[repr(C)]
 #[derive(Copy, Clone)]
+pub struct Cmd_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR {
+    pub physicalDevice: VkPhysicalDevice,
+    pub pQualityLevelInfo: *const VkPhysicalDeviceVideoEncodeQualityLevelInfoKHR,
+    pub pQualityLevelProperties: *mut VkVideoEncodeQualityLevelPropertiesKHR,
+    pub ret: VkResult,
+}
+impl Default for Cmd_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR { fn default() -> Self { unsafe { core::mem::zeroed() } } }
+pub unsafe fn vn_decode_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR_args_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, args: &mut Cmd_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR) {
+    unsafe {
+    *(&mut (args.physicalDevice)) = (dec.read_handle_lookup(lookup, VK_OBJECT_TYPE_PHYSICAL_DEVICE) as usize) as *mut c_void;
+    if dec.read_simple_pointer() {
+        let ptr_0 = dec.alloc::<VkPhysicalDeviceVideoEncodeQualityLevelInfoKHR>();
+        if ptr_0.is_null() { return; }
+        args.pQualityLevelInfo = ptr_0 as _;
+        vn_decode_VkPhysicalDeviceVideoEncodeQualityLevelInfoKHR_temp(dec, lookup, ptr_0 as *mut VkPhysicalDeviceVideoEncodeQualityLevelInfoKHR);
+    } else {
+        args.pQualityLevelInfo = core::ptr::null_mut() as _;
+        dec.set_fatal();
+    }
+    if dec.read_simple_pointer() {
+        let ptr_0 = dec.alloc::<VkVideoEncodeQualityLevelPropertiesKHR>();
+        if ptr_0.is_null() { return; }
+        args.pQualityLevelProperties = ptr_0 as _;
+        vn_decode_VkVideoEncodeQualityLevelPropertiesKHR_partial_temp(dec, lookup, ptr_0 as *mut VkVideoEncodeQualityLevelPropertiesKHR);
+    } else {
+        args.pQualityLevelProperties = core::ptr::null_mut() as _;
+        dec.set_fatal();
+    }
+    }
+}
+pub unsafe fn vn_replace_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR_args_handle(args: &mut Cmd_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    vn_replace_VkPhysicalDevice_handle(&mut (args.physicalDevice) as *mut _, lookup);
+    if !(args.pQualityLevelInfo).is_null() { vn_replace_VkPhysicalDeviceVideoEncodeQualityLevelInfoKHR_handle(args.pQualityLevelInfo as *mut _, lookup); }
+    }
+}
+pub unsafe fn vn_encode_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR_reply(enc: &mut CsEncoderGuard<'_>, args: &Cmd_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR) {
+    unsafe {
+    enc.write_i32(VK_COMMAND_TYPE_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR_EXT);
+    enc.write_i32(*(&(args.ret)) as i32);
+    if enc.write_simple_pointer(!(args.pQualityLevelProperties).is_null()) {
+        vn_encode_VkVideoEncodeQualityLevelPropertiesKHR(enc, args.pQualityLevelProperties);
+    }
+    }
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
 pub struct Cmd_vkCreateVideoSessionKHR {
     pub device: VkDevice,
     pub pCreateInfo: *const VkVideoSessionCreateInfoKHR,
@@ -11826,6 +11874,83 @@ pub unsafe fn vn_encode_vkUpdateVideoSessionParametersKHR_reply(enc: &mut CsEnco
     unsafe {
     enc.write_i32(VK_COMMAND_TYPE_vkUpdateVideoSessionParametersKHR_EXT);
     enc.write_i32(*(&(args.ret)) as i32);
+    }
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct Cmd_vkGetEncodedVideoSessionParametersKHR {
+    pub device: VkDevice,
+    pub pVideoSessionParametersInfo: *const VkVideoEncodeSessionParametersGetInfoKHR,
+    pub pFeedbackInfo: *mut VkVideoEncodeSessionParametersFeedbackInfoKHR,
+    pub pDataSize: *mut usize,
+    pub pData: *mut core::ffi::c_void,
+    pub ret: VkResult,
+}
+impl Default for Cmd_vkGetEncodedVideoSessionParametersKHR { fn default() -> Self { unsafe { core::mem::zeroed() } } }
+pub unsafe fn vn_decode_vkGetEncodedVideoSessionParametersKHR_args_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, args: &mut Cmd_vkGetEncodedVideoSessionParametersKHR) {
+    unsafe {
+    *(&mut (args.device)) = (dec.read_handle_lookup(lookup, VK_OBJECT_TYPE_DEVICE) as usize) as *mut c_void;
+    if dec.read_simple_pointer() {
+        let ptr_0 = dec.alloc::<VkVideoEncodeSessionParametersGetInfoKHR>();
+        if ptr_0.is_null() { return; }
+        args.pVideoSessionParametersInfo = ptr_0 as _;
+        vn_decode_VkVideoEncodeSessionParametersGetInfoKHR_temp(dec, lookup, ptr_0 as *mut VkVideoEncodeSessionParametersGetInfoKHR);
+    } else {
+        args.pVideoSessionParametersInfo = core::ptr::null_mut() as _;
+        dec.set_fatal();
+    }
+    if dec.read_simple_pointer() {
+        let ptr_0 = dec.alloc::<VkVideoEncodeSessionParametersFeedbackInfoKHR>();
+        if ptr_0.is_null() { return; }
+        args.pFeedbackInfo = ptr_0 as _;
+        vn_decode_VkVideoEncodeSessionParametersFeedbackInfoKHR_partial_temp(dec, lookup, ptr_0 as *mut VkVideoEncodeSessionParametersFeedbackInfoKHR);
+    } else {
+        args.pFeedbackInfo = core::ptr::null_mut() as _;
+    }
+    if dec.read_simple_pointer() {
+        let ptr_0 = dec.alloc::<usize>();
+        if ptr_0.is_null() { return; }
+        args.pDataSize = ptr_0 as _;
+        *(ptr_0) = dec.read_u64() as usize;
+    } else {
+        args.pDataSize = core::ptr::null_mut() as _;
+        dec.set_fatal();
+    }
+    if dec.peek_array_size() != 0 {
+        let array_size = dec.read_array_size(((if !(args.pDataSize).is_null() { *(args.pDataSize) as usize } else { 0 })) as u64) as usize;
+        let ptr_0 = dec.alloc_blob(array_size);
+        if ptr_0.is_null() { return; }
+        args.pData = ptr_0 as _;
+    } else {
+        dec.read_array_size_unchecked();
+        args.pData = core::ptr::null_mut() as _;
+    }
+    }
+}
+pub unsafe fn vn_replace_vkGetEncodedVideoSessionParametersKHR_args_handle(args: &mut Cmd_vkGetEncodedVideoSessionParametersKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    vn_replace_VkDevice_handle(&mut (args.device) as *mut _, lookup);
+    if !(args.pVideoSessionParametersInfo).is_null() { vn_replace_VkVideoEncodeSessionParametersGetInfoKHR_handle(args.pVideoSessionParametersInfo as *mut _, lookup); }
+    }
+}
+pub unsafe fn vn_encode_vkGetEncodedVideoSessionParametersKHR_reply(enc: &mut CsEncoderGuard<'_>, args: &Cmd_vkGetEncodedVideoSessionParametersKHR) {
+    unsafe {
+    enc.write_i32(VK_COMMAND_TYPE_vkGetEncodedVideoSessionParametersKHR_EXT);
+    enc.write_i32(*(&(args.ret)) as i32);
+    if enc.write_simple_pointer(!(args.pFeedbackInfo).is_null()) {
+        vn_encode_VkVideoEncodeSessionParametersFeedbackInfoKHR(enc, args.pFeedbackInfo);
+    }
+    if enc.write_simple_pointer(!(args.pDataSize).is_null()) {
+        enc.write_u64(*(args.pDataSize) as u64);
+    }
+    if !(args.pData).is_null() {
+        let n0 = ((if !(args.pDataSize).is_null() { *(args.pDataSize) as usize } else { 0 })) as usize;
+        enc.write_array_size(n0 as u64);
+        enc.write_blob_array(args.pData as *const u8, n0);
+    } else {
+        enc.write_array_size(0);
+    }
     }
 }
 
@@ -12095,6 +12220,39 @@ pub unsafe fn vn_replace_vkCmdEndVideoCodingKHR_args_handle(args: &mut Cmd_vkCmd
 pub unsafe fn vn_encode_vkCmdEndVideoCodingKHR_reply(enc: &mut CsEncoderGuard<'_>, args: &Cmd_vkCmdEndVideoCodingKHR) {
     unsafe {
     enc.write_i32(VK_COMMAND_TYPE_vkCmdEndVideoCodingKHR_EXT);
+    }
+}
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct Cmd_vkCmdEncodeVideoKHR {
+    pub commandBuffer: VkCommandBuffer,
+    pub pEncodeInfo: *const VkVideoEncodeInfoKHR,
+}
+impl Default for Cmd_vkCmdEncodeVideoKHR { fn default() -> Self { unsafe { core::mem::zeroed() } } }
+pub unsafe fn vn_decode_vkCmdEncodeVideoKHR_args_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, args: &mut Cmd_vkCmdEncodeVideoKHR) {
+    unsafe {
+    *(&mut (args.commandBuffer)) = (dec.read_handle_lookup(lookup, VK_OBJECT_TYPE_COMMAND_BUFFER) as usize) as *mut c_void;
+    if dec.read_simple_pointer() {
+        let ptr_0 = dec.alloc::<VkVideoEncodeInfoKHR>();
+        if ptr_0.is_null() { return; }
+        args.pEncodeInfo = ptr_0 as _;
+        vn_decode_VkVideoEncodeInfoKHR_temp(dec, lookup, ptr_0 as *mut VkVideoEncodeInfoKHR);
+    } else {
+        args.pEncodeInfo = core::ptr::null_mut() as _;
+        dec.set_fatal();
+    }
+    }
+}
+pub unsafe fn vn_replace_vkCmdEncodeVideoKHR_args_handle(args: &mut Cmd_vkCmdEncodeVideoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    vn_replace_VkCommandBuffer_handle(&mut (args.commandBuffer) as *mut _, lookup);
+    if !(args.pEncodeInfo).is_null() { vn_replace_VkVideoEncodeInfoKHR_handle(args.pEncodeInfo as *mut _, lookup); }
+    }
+}
+pub unsafe fn vn_encode_vkCmdEncodeVideoKHR_reply(enc: &mut CsEncoderGuard<'_>, args: &Cmd_vkCmdEncodeVideoKHR) {
+    unsafe {
+    enc.write_i32(VK_COMMAND_TYPE_vkCmdEncodeVideoKHR_EXT);
     }
 }
 
@@ -13799,10 +13957,12 @@ pub trait VenusDispatch {
     fn dispatch_vkTransitionImageLayout(&mut self, args: &mut Cmd_vkTransitionImageLayout);
     fn dispatch_vkGetPhysicalDeviceVideoCapabilitiesKHR(&mut self, args: &mut Cmd_vkGetPhysicalDeviceVideoCapabilitiesKHR);
     fn dispatch_vkGetPhysicalDeviceVideoFormatPropertiesKHR(&mut self, args: &mut Cmd_vkGetPhysicalDeviceVideoFormatPropertiesKHR);
+    fn dispatch_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR(&mut self, args: &mut Cmd_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR);
     fn dispatch_vkCreateVideoSessionKHR(&mut self, dec: &mut CsDecoder, args: &mut Cmd_vkCreateVideoSessionKHR);
     fn dispatch_vkDestroyVideoSessionKHR(&mut self, args: &mut Cmd_vkDestroyVideoSessionKHR);
     fn dispatch_vkCreateVideoSessionParametersKHR(&mut self, dec: &mut CsDecoder, args: &mut Cmd_vkCreateVideoSessionParametersKHR);
     fn dispatch_vkUpdateVideoSessionParametersKHR(&mut self, dec: &mut CsDecoder, args: &mut Cmd_vkUpdateVideoSessionParametersKHR);
+    fn dispatch_vkGetEncodedVideoSessionParametersKHR(&mut self, args: &mut Cmd_vkGetEncodedVideoSessionParametersKHR);
     fn dispatch_vkDestroyVideoSessionParametersKHR(&mut self, args: &mut Cmd_vkDestroyVideoSessionParametersKHR);
     fn dispatch_vkGetVideoSessionMemoryRequirementsKHR(&mut self, args: &mut Cmd_vkGetVideoSessionMemoryRequirementsKHR);
     fn dispatch_vkBindVideoSessionMemoryKHR(&mut self, args: &mut Cmd_vkBindVideoSessionMemoryKHR);
@@ -13810,6 +13970,7 @@ pub trait VenusDispatch {
     fn dispatch_vkCmdBeginVideoCodingKHR(&mut self, dec: &mut CsDecoder, args: &mut Cmd_vkCmdBeginVideoCodingKHR);
     fn dispatch_vkCmdControlVideoCodingKHR(&mut self, dec: &mut CsDecoder, args: &mut Cmd_vkCmdControlVideoCodingKHR);
     fn dispatch_vkCmdEndVideoCodingKHR(&mut self, dec: &mut CsDecoder, args: &mut Cmd_vkCmdEndVideoCodingKHR);
+    fn dispatch_vkCmdEncodeVideoKHR(&mut self, dec: &mut CsDecoder, args: &mut Cmd_vkCmdEncodeVideoKHR);
     fn dispatch_vkCmdBeginRendering(&mut self, args: &mut Cmd_vkCmdBeginRendering);
     fn dispatch_vkCmdEndRendering(&mut self, args: &mut Cmd_vkCmdEndRendering);
     fn dispatch_vkCmdEndRendering2KHR(&mut self, args: &mut Cmd_vkCmdEndRendering2KHR);
@@ -14148,10 +14309,12 @@ pub trait PartialVenusDispatch {
     fn dispatch_vkTransitionImageLayout(&mut self, args: &mut Cmd_vkTransitionImageLayout) { let _ = args; self.set_fatal(); }
     fn dispatch_vkGetPhysicalDeviceVideoCapabilitiesKHR(&mut self, args: &mut Cmd_vkGetPhysicalDeviceVideoCapabilitiesKHR) { let _ = args; self.set_fatal(); }
     fn dispatch_vkGetPhysicalDeviceVideoFormatPropertiesKHR(&mut self, args: &mut Cmd_vkGetPhysicalDeviceVideoFormatPropertiesKHR) { let _ = args; self.set_fatal(); }
+    fn dispatch_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR(&mut self, args: &mut Cmd_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR) { let _ = args; self.set_fatal(); }
     fn dispatch_vkCreateVideoSessionKHR(&mut self, dec: &mut CsDecoder, args: &mut Cmd_vkCreateVideoSessionKHR) { let _ = (dec, args); self.set_fatal(); }
     fn dispatch_vkDestroyVideoSessionKHR(&mut self, args: &mut Cmd_vkDestroyVideoSessionKHR) { let _ = args; self.set_fatal(); }
     fn dispatch_vkCreateVideoSessionParametersKHR(&mut self, dec: &mut CsDecoder, args: &mut Cmd_vkCreateVideoSessionParametersKHR) { let _ = (dec, args); self.set_fatal(); }
     fn dispatch_vkUpdateVideoSessionParametersKHR(&mut self, dec: &mut CsDecoder, args: &mut Cmd_vkUpdateVideoSessionParametersKHR) { let _ = (dec, args); self.set_fatal(); }
+    fn dispatch_vkGetEncodedVideoSessionParametersKHR(&mut self, args: &mut Cmd_vkGetEncodedVideoSessionParametersKHR) { let _ = args; self.set_fatal(); }
     fn dispatch_vkDestroyVideoSessionParametersKHR(&mut self, args: &mut Cmd_vkDestroyVideoSessionParametersKHR) { let _ = args; self.set_fatal(); }
     fn dispatch_vkGetVideoSessionMemoryRequirementsKHR(&mut self, args: &mut Cmd_vkGetVideoSessionMemoryRequirementsKHR) { let _ = args; self.set_fatal(); }
     fn dispatch_vkBindVideoSessionMemoryKHR(&mut self, args: &mut Cmd_vkBindVideoSessionMemoryKHR) { let _ = args; self.set_fatal(); }
@@ -14159,6 +14322,7 @@ pub trait PartialVenusDispatch {
     fn dispatch_vkCmdBeginVideoCodingKHR(&mut self, dec: &mut CsDecoder, args: &mut Cmd_vkCmdBeginVideoCodingKHR) { let _ = (dec, args); self.set_fatal(); }
     fn dispatch_vkCmdControlVideoCodingKHR(&mut self, dec: &mut CsDecoder, args: &mut Cmd_vkCmdControlVideoCodingKHR) { let _ = (dec, args); self.set_fatal(); }
     fn dispatch_vkCmdEndVideoCodingKHR(&mut self, dec: &mut CsDecoder, args: &mut Cmd_vkCmdEndVideoCodingKHR) { let _ = (dec, args); self.set_fatal(); }
+    fn dispatch_vkCmdEncodeVideoKHR(&mut self, dec: &mut CsDecoder, args: &mut Cmd_vkCmdEncodeVideoKHR) { let _ = (dec, args); self.set_fatal(); }
     fn dispatch_vkCmdBeginRendering(&mut self, args: &mut Cmd_vkCmdBeginRendering) { let _ = args; self.set_fatal(); }
     fn dispatch_vkCmdEndRendering(&mut self, args: &mut Cmd_vkCmdEndRendering) { let _ = args; self.set_fatal(); }
     fn dispatch_vkCmdEndRendering2KHR(&mut self, args: &mut Cmd_vkCmdEndRendering2KHR) { let _ = args; self.set_fatal(); }
@@ -14497,10 +14661,12 @@ impl<T: PartialVenusDispatch> VenusDispatch for PartialDispatchAdapter<'_, T> {
     fn dispatch_vkTransitionImageLayout(&mut self, args: &mut Cmd_vkTransitionImageLayout) { self.0.dispatch_vkTransitionImageLayout(args); }
     fn dispatch_vkGetPhysicalDeviceVideoCapabilitiesKHR(&mut self, args: &mut Cmd_vkGetPhysicalDeviceVideoCapabilitiesKHR) { self.0.dispatch_vkGetPhysicalDeviceVideoCapabilitiesKHR(args); }
     fn dispatch_vkGetPhysicalDeviceVideoFormatPropertiesKHR(&mut self, args: &mut Cmd_vkGetPhysicalDeviceVideoFormatPropertiesKHR) { self.0.dispatch_vkGetPhysicalDeviceVideoFormatPropertiesKHR(args); }
+    fn dispatch_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR(&mut self, args: &mut Cmd_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR) { self.0.dispatch_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR(args); }
     fn dispatch_vkCreateVideoSessionKHR(&mut self, dec: &mut CsDecoder, args: &mut Cmd_vkCreateVideoSessionKHR) { self.0.dispatch_vkCreateVideoSessionKHR(dec, args); }
     fn dispatch_vkDestroyVideoSessionKHR(&mut self, args: &mut Cmd_vkDestroyVideoSessionKHR) { self.0.dispatch_vkDestroyVideoSessionKHR(args); }
     fn dispatch_vkCreateVideoSessionParametersKHR(&mut self, dec: &mut CsDecoder, args: &mut Cmd_vkCreateVideoSessionParametersKHR) { self.0.dispatch_vkCreateVideoSessionParametersKHR(dec, args); }
     fn dispatch_vkUpdateVideoSessionParametersKHR(&mut self, dec: &mut CsDecoder, args: &mut Cmd_vkUpdateVideoSessionParametersKHR) { self.0.dispatch_vkUpdateVideoSessionParametersKHR(dec, args); }
+    fn dispatch_vkGetEncodedVideoSessionParametersKHR(&mut self, args: &mut Cmd_vkGetEncodedVideoSessionParametersKHR) { self.0.dispatch_vkGetEncodedVideoSessionParametersKHR(args); }
     fn dispatch_vkDestroyVideoSessionParametersKHR(&mut self, args: &mut Cmd_vkDestroyVideoSessionParametersKHR) { self.0.dispatch_vkDestroyVideoSessionParametersKHR(args); }
     fn dispatch_vkGetVideoSessionMemoryRequirementsKHR(&mut self, args: &mut Cmd_vkGetVideoSessionMemoryRequirementsKHR) { self.0.dispatch_vkGetVideoSessionMemoryRequirementsKHR(args); }
     fn dispatch_vkBindVideoSessionMemoryKHR(&mut self, args: &mut Cmd_vkBindVideoSessionMemoryKHR) { self.0.dispatch_vkBindVideoSessionMemoryKHR(args); }
@@ -14508,6 +14674,7 @@ impl<T: PartialVenusDispatch> VenusDispatch for PartialDispatchAdapter<'_, T> {
     fn dispatch_vkCmdBeginVideoCodingKHR(&mut self, dec: &mut CsDecoder, args: &mut Cmd_vkCmdBeginVideoCodingKHR) { self.0.dispatch_vkCmdBeginVideoCodingKHR(dec, args); }
     fn dispatch_vkCmdControlVideoCodingKHR(&mut self, dec: &mut CsDecoder, args: &mut Cmd_vkCmdControlVideoCodingKHR) { self.0.dispatch_vkCmdControlVideoCodingKHR(dec, args); }
     fn dispatch_vkCmdEndVideoCodingKHR(&mut self, dec: &mut CsDecoder, args: &mut Cmd_vkCmdEndVideoCodingKHR) { self.0.dispatch_vkCmdEndVideoCodingKHR(dec, args); }
+    fn dispatch_vkCmdEncodeVideoKHR(&mut self, dec: &mut CsDecoder, args: &mut Cmd_vkCmdEncodeVideoKHR) { self.0.dispatch_vkCmdEncodeVideoKHR(dec, args); }
     fn dispatch_vkCmdBeginRendering(&mut self, args: &mut Cmd_vkCmdBeginRendering) { self.0.dispatch_vkCmdBeginRendering(args); }
     fn dispatch_vkCmdEndRendering(&mut self, args: &mut Cmd_vkCmdEndRendering) { self.0.dispatch_vkCmdEndRendering(args); }
     fn dispatch_vkCmdEndRendering2KHR(&mut self, args: &mut Cmd_vkCmdEndRendering2KHR) { self.0.dispatch_vkCmdEndRendering2KHR(args); }
@@ -14859,10 +15026,12 @@ pub fn vn_dispatch_command_name(cmd_type: i32) -> &'static str {
         VK_COMMAND_TYPE_vkTransitionImageLayout_EXT => "vkTransitionImageLayout",
         VK_COMMAND_TYPE_vkGetPhysicalDeviceVideoCapabilitiesKHR_EXT => "vkGetPhysicalDeviceVideoCapabilitiesKHR",
         VK_COMMAND_TYPE_vkGetPhysicalDeviceVideoFormatPropertiesKHR_EXT => "vkGetPhysicalDeviceVideoFormatPropertiesKHR",
+        VK_COMMAND_TYPE_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR_EXT => "vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR",
         VK_COMMAND_TYPE_vkCreateVideoSessionKHR_EXT => "vkCreateVideoSessionKHR",
         VK_COMMAND_TYPE_vkDestroyVideoSessionKHR_EXT => "vkDestroyVideoSessionKHR",
         VK_COMMAND_TYPE_vkCreateVideoSessionParametersKHR_EXT => "vkCreateVideoSessionParametersKHR",
         VK_COMMAND_TYPE_vkUpdateVideoSessionParametersKHR_EXT => "vkUpdateVideoSessionParametersKHR",
+        VK_COMMAND_TYPE_vkGetEncodedVideoSessionParametersKHR_EXT => "vkGetEncodedVideoSessionParametersKHR",
         VK_COMMAND_TYPE_vkDestroyVideoSessionParametersKHR_EXT => "vkDestroyVideoSessionParametersKHR",
         VK_COMMAND_TYPE_vkGetVideoSessionMemoryRequirementsKHR_EXT => "vkGetVideoSessionMemoryRequirementsKHR",
         VK_COMMAND_TYPE_vkBindVideoSessionMemoryKHR_EXT => "vkBindVideoSessionMemoryKHR",
@@ -14870,6 +15039,7 @@ pub fn vn_dispatch_command_name(cmd_type: i32) -> &'static str {
         VK_COMMAND_TYPE_vkCmdBeginVideoCodingKHR_EXT => "vkCmdBeginVideoCodingKHR",
         VK_COMMAND_TYPE_vkCmdControlVideoCodingKHR_EXT => "vkCmdControlVideoCodingKHR",
         VK_COMMAND_TYPE_vkCmdEndVideoCodingKHR_EXT => "vkCmdEndVideoCodingKHR",
+        VK_COMMAND_TYPE_vkCmdEncodeVideoKHR_EXT => "vkCmdEncodeVideoKHR",
         VK_COMMAND_TYPE_vkCmdBeginRendering_EXT => "vkCmdBeginRendering",
         VK_COMMAND_TYPE_vkCmdEndRendering_EXT => "vkCmdEndRendering",
         VK_COMMAND_TYPE_vkCmdEndRendering2KHR_EXT => "vkCmdEndRendering2KHR",
@@ -21516,6 +21686,32 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
             }
             dec.reset_temp_pool();
         }
+        VK_COMMAND_TYPE_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR_EXT => {
+            let mut args = Cmd_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR::default();
+            unsafe { vn_decode_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
+            if args.physicalDevice.is_null() {
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
+                return;
+            }
+            if !dec.get_fatal() {
+                ctx.dispatch_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR(&mut args);
+            }
+            if (cmd_flags & VK_COMMAND_GENERATE_REPLY_BIT_EXT) != 0 {
+                if !dec.get_fatal() {
+                    if let Some(mut g) = enc.acquire() {
+                        unsafe { vn_encode_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR_reply(&mut g, &args); }
+                    }
+                }
+            }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
+            dec.reset_temp_pool();
+        }
         VK_COMMAND_TYPE_vkCreateVideoSessionKHR_EXT => {
             let mut args = Cmd_vkCreateVideoSessionKHR::default();
             unsafe { vn_decode_vkCreateVideoSessionKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
@@ -21605,6 +21801,32 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                 if !dec.get_fatal() {
                     if let Some(mut g) = enc.acquire() {
                         unsafe { vn_encode_vkUpdateVideoSessionParametersKHR_reply(&mut g, &args); }
+                    }
+                }
+            }
+            else {
+                if !dec.get_fatal() && args.ret < 0 {
+                    eprintln!("venus: async {} failed on host ret={}", vn_dispatch_command_name(cmd_type), args.ret);
+                }
+            }
+            dec.reset_temp_pool();
+        }
+        VK_COMMAND_TYPE_vkGetEncodedVideoSessionParametersKHR_EXT => {
+            let mut args = Cmd_vkGetEncodedVideoSessionParametersKHR::default();
+            unsafe { vn_decode_vkGetEncodedVideoSessionParametersKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
+            if args.device.is_null() {
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
+                return;
+            }
+            if !dec.get_fatal() {
+                ctx.dispatch_vkGetEncodedVideoSessionParametersKHR(&mut args);
+            }
+            if (cmd_flags & VK_COMMAND_GENERATE_REPLY_BIT_EXT) != 0 {
+                if !dec.get_fatal() {
+                    if let Some(mut g) = enc.acquire() {
+                        unsafe { vn_encode_vkGetEncodedVideoSessionParametersKHR_reply(&mut g, &args); }
                     }
                 }
             }
@@ -21767,6 +21989,27 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
                 if !dec.get_fatal() {
                     if let Some(mut g) = enc.acquire() {
                         unsafe { vn_encode_vkCmdEndVideoCodingKHR_reply(&mut g, &args); }
+                    }
+                }
+            }
+            dec.reset_temp_pool();
+        }
+        VK_COMMAND_TYPE_vkCmdEncodeVideoKHR_EXT => {
+            let mut args = Cmd_vkCmdEncodeVideoKHR::default();
+            unsafe { vn_decode_vkCmdEncodeVideoKHR_args_temp(dec, ctx.handle_lookup(), &mut args); }
+            if args.commandBuffer.is_null() {
+                dec.fail_reason("null dispatchable handle");
+                eprintln!("venus: {} resulted in CS error", vn_dispatch_command_name(cmd_type));
+                dec.reset_temp_pool();
+                return;
+            }
+            if !dec.get_fatal() {
+                ctx.dispatch_vkCmdEncodeVideoKHR(dec, &mut args);
+            }
+            if (cmd_flags & VK_COMMAND_GENERATE_REPLY_BIT_EXT) != 0 {
+                if !dec.get_fatal() {
+                    if let Some(mut g) = enc.acquire() {
+                        unsafe { vn_encode_vkCmdEncodeVideoKHR_reply(&mut g, &args); }
                     }
                 }
             }
@@ -22598,4 +22841,4 @@ pub unsafe fn vn_dispatch_command(ctx: &mut impl VenusDispatch, dec: &mut CsDeco
     }
 }
 
-pub const COMMAND_TABLE_SIZE: usize = 10013;
+pub const COMMAND_TABLE_SIZE: usize = 10016;

@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Run inside an isolated Linux guest with FFmpeg's Vulkan Video encoders.
+set -euo pipefail
+if [[ $# != 1 ]]; then
+    echo "usage: $0 /path/to/virtio_icd.json" >&2
+    exit 2
+fi
+VK_DRIVER_FILES=$(realpath -e "$1")
+export VK_DRIVER_FILES
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+
+for codec in h264 hevc; do
+    clip="$tmp/$codec.mkv"
+    ffmpeg -v error -xerror -init_hw_device vulkan=vk:0 \
+        -f lavfi -i testsrc2=size=1920x1080:rate=30 -frames:v 60 \
+        -vf format=nv12,hwupload -c:v "${codec}_vulkan" -b:v 8M -g 30 "$clip"
+
+    # An independent software decode catches missing headers and damaged frames.
+    ffmpeg -v error -xerror -hwaccel none -i "$clip" -f framehash - |
+        awk -F, -v codec="$codec" '
+            /^0,/ { frames++; seen[$NF] = 1 }
+            END {
+                if (frames != 60 || length(seen) < 2) {
+                    print codec ": missing or frozen frames" > "/dev/stderr"
+                    exit 1
+                }
+                print codec "_vulkan: " frames " frames decoded at 1920x1080"
+            }'
+done

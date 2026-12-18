@@ -14,7 +14,7 @@ pub struct ExtensionInfo {
     pub spec_version: u32,
 }
 
-pub static VN_INFO_EXTENSIONS: [ExtensionInfo; 206] = [
+pub static VN_INFO_EXTENSIONS: [ExtensionInfo; 209] = [
     ExtensionInfo { name: "VK_ARM_rasterization_order_attachment_access", number: 343, spec_version: 1 },
     ExtensionInfo { name: "VK_EXT_4444_formats", number: 341, spec_version: 1 },
     ExtensionInfo { name: "VK_EXT_attachment_feedback_loop_dynamic_state", number: 525, spec_version: 1 },
@@ -213,6 +213,9 @@ pub static VN_INFO_EXTENSIONS: [ExtensionInfo; 206] = [
     ExtensionInfo { name: "VK_KHR_video_decode_h264", number: 41, spec_version: 9 },
     ExtensionInfo { name: "VK_KHR_video_decode_h265", number: 188, spec_version: 8 },
     ExtensionInfo { name: "VK_KHR_video_decode_queue", number: 25, spec_version: 8 },
+    ExtensionInfo { name: "VK_KHR_video_encode_h264", number: 39, spec_version: 14 },
+    ExtensionInfo { name: "VK_KHR_video_encode_h265", number: 40, spec_version: 14 },
+    ExtensionInfo { name: "VK_KHR_video_encode_queue", number: 300, spec_version: 12 },
     ExtensionInfo { name: "VK_KHR_video_maintenance1", number: 516, spec_version: 1 },
     ExtensionInfo { name: "VK_KHR_video_queue", number: 24, spec_version: 8 },
     ExtensionInfo { name: "VK_KHR_vulkan_memory_model", number: 212, spec_version: 3 },
@@ -223,7 +226,7 @@ pub static VN_INFO_EXTENSIONS: [ExtensionInfo; 206] = [
     ExtensionInfo { name: "VK_VALVE_mutable_descriptor_type", number: 352, spec_version: 1 },
 ];
 
-pub static VKR_SUPPORTED_EXTENSIONS: [bool; 206] = [
+pub static VKR_SUPPORTED_EXTENSIONS: [bool; 209] = [
     true, // VK_ARM_rasterization_order_attachment_access
     true, // VK_EXT_4444_formats
     true, // VK_EXT_attachment_feedback_loop_dynamic_state
@@ -422,6 +425,9 @@ pub static VKR_SUPPORTED_EXTENSIONS: [bool; 206] = [
     true, // VK_KHR_video_decode_h264
     true, // VK_KHR_video_decode_h265
     true, // VK_KHR_video_decode_queue
+    true, // VK_KHR_video_encode_h264
+    true, // VK_KHR_video_encode_h265
+    true, // VK_KHR_video_encode_queue
     true, // VK_KHR_video_maintenance1
     true, // VK_KHR_video_queue
     true, // VK_KHR_vulkan_memory_model
@@ -434,12 +440,12 @@ pub static VKR_SUPPORTED_EXTENSIONS: [bool; 206] = [
 
 #[derive(Clone)]
 pub struct ExtensionTable {
-    pub enabled: [bool; 206],
+    pub enabled: [bool; 209],
 }
 
 impl Default for ExtensionTable {
     fn default() -> Self {
-        Self { enabled: [false; 206] }
+        Self { enabled: [false; 209] }
     }
 }
 
@@ -481,6 +487,6 @@ pub fn vn_info_extension_mask_init(out_mask: &mut [u32]) {
 pub fn is_vvv_video_extension(name: &str) -> bool {
     matches!(
         name,
-        "VK_KHR_video_decode_av1" | "VK_KHR_video_decode_h264" | "VK_KHR_video_decode_h265" | "VK_KHR_video_decode_queue" | "VK_KHR_video_maintenance1" | "VK_KHR_video_queue"
+        "VK_KHR_video_decode_av1" | "VK_KHR_video_decode_h264" | "VK_KHR_video_decode_h265" | "VK_KHR_video_decode_queue" | "VK_KHR_video_encode_h264" | "VK_KHR_video_encode_h265" | "VK_KHR_video_encode_queue" | "VK_KHR_video_maintenance1" | "VK_KHR_video_queue"
     )
 }

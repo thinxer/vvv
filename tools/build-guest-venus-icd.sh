@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Reproducibly build the patched guest Mesa Venus Vulkan ICD (libvulkan_virtio.so)
-# with Vulkan Video decode (VK_VVV_venus_video_decode) in a Podman container.
+# with Vulkan Video decode and encode in a workspace Podman container.
 #
 # Uses the pinned Mesa tarball, generates vn_protocol_driver_video{,_structs}.h
 # directly from crates/venus-renderer/gen/gen_venus.py so host and guest wire
@@ -8,7 +8,9 @@
 # and builds only the standalone virtio Vulkan ICD (zero coupling to distro libgallium).
 #
 # Usage:
-#   tools/build-guest-venus-icd.sh [--out PATH] [--image IMAGE] [--check-patches]
+#   tools/build-guest-venus-icd.sh [--arch] [--out PATH] [--image IMAGE] [--check-patches]
+# --arch also writes a relocatable ICD manifest next to the library. Copy
+# both files to the guest and set VK_DRIVER_FILES to that manifest.
 
 set -euo pipefail
 
@@ -17,12 +19,17 @@ MESA_SHA256="04294f75d22e9f61cd1e050206bc48b3d39366e788f1803a3368e3d5a872ce18"
 MESA_URL="https://archive.mesa3d.org/mesa-${MESA_VERSION}.tar.xz"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-OUT="${ROOT}/.local/guest/libvulkan_virtio-debian13.so"
+OUT=
+ARCH=0
 IMAGE="docker.io/library/debian:trixie-slim"
 CHECK_PATCHES=0
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --arch)
+            ARCH=1
+            shift
+            ;;
         --out)
             OUT="$2"
             shift 2
@@ -46,12 +53,21 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
+DISPLAY_INFO=auto
+if (( ARCH )); then
+    # Arch ships a different libdisplay-info SONAME than Debian 13.
+    DISPLAY_INFO=disabled
+    OUT=${OUT:-"$ROOT/.local/guest/arch-gnome/libvulkan_virtio.so"}
+else
+    OUT=${OUT:-"$ROOT/.local/guest/libvulkan_virtio-debian13.so"}
+fi
+
 TARBALL="${ROOT}/.local/src/mesa-${MESA_VERSION}.tar.xz"
 PATCH_DIR="${ROOT}/patches/mesa/venus-26.2.7"
 SERIES_FILE="${PATCH_DIR}/series"
 GEN="${ROOT}/crates/venus-renderer/gen/gen_venus.py"
 
-mkdir -p "$(dirname "$TARBALL")" "$(dirname "$OUT")"
+mkdir -p "$ROOT/.local/build" "$(dirname "$TARBALL")" "$(dirname "$OUT")"
 
 if [[ ! -f "$TARBALL" ]]; then
     echo "Downloading ${MESA_URL}..."
@@ -69,7 +85,7 @@ tar -xf "$TARBALL" -C "$WORKDIR"
 SRC="${WORKDIR}/mesa-${MESA_VERSION}"
 
 echo "Generating Venus video protocol headers via gen_venus.py..."
-python3 "$GEN" --emit-mesa-video-dir "${SRC}/src/virtio/venus-protocol"
+python3 -B "$GEN" --emit-mesa-video-dir "${SRC}/src/virtio/venus-protocol"
 
 while IFS= read -r rel || [[ -n "$rel" ]]; do
     rel="${rel%%#*}"
@@ -88,25 +104,29 @@ fi
 mkdir -p "${WORKDIR}/out"
 
 echo "Building libvulkan_virtio.so in ${IMAGE}..."
-podman run --rm \
+"${VVV_PODMAN:-$ROOT/tools/podman}" run --rm -e DISPLAY_INFO="$DISPLAY_INFO" \
     -v "${SRC}:/src/mesa:ro" \
     -v "${WORKDIR}/out:/out" \
     "$IMAGE" bash -euo pipefail -c '
-        export DEBIAN_FRONTEND=noninteractive
-        apt-get update -qq
-        apt-get install -y -qq --no-install-recommends \
-            build-essential meson ninja-build pkg-config python3-mako python3-yaml \
-            bison flex glslang-tools \
-            libdrm-dev libexpat1-dev zlib1g-dev libzstd-dev \
-            libwayland-dev wayland-protocols libwayland-egl-backend-dev \
-            libx11-dev libx11-xcb-dev libxcb-dri3-dev libxcb-present-dev \
-            libxcb-randr0-dev libxcb-shm0-dev libxcb-sync-dev libxcb-xfixes0-dev \
-            libxcb-keysyms1-dev libxshmfence-dev libxrandr-dev \
-            libdisplay-info-dev libudev-dev
+        # A prepared Mesa build image works offline.
+        if ! command -v meson >/dev/null; then
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update -qq
+            apt-get install -y -qq --no-install-recommends \
+                build-essential meson ninja-build pkg-config python3-mako python3-yaml \
+                bison flex glslang-tools \
+                libdrm-dev libexpat1-dev zlib1g-dev libzstd-dev \
+                libwayland-dev wayland-protocols libwayland-egl-backend-dev \
+                libx11-dev libx11-xcb-dev libxcb-dri3-dev libxcb-present-dev \
+                libxcb-randr0-dev libxcb-shm0-dev libxcb-sync-dev libxcb-xfixes0-dev \
+                libxcb-keysyms1-dev libxshmfence-dev libxrandr-dev \
+                libdisplay-info-dev libudev-dev
+        fi
         meson setup /tmp/obj /src/mesa \
             --buildtype=release \
             --prefix=/usr \
             --libdir=lib/aarch64-linux-gnu \
+            -Ddisplay-info="$DISPLAY_INFO" \
             -Dplatforms=x11,wayland \
             -Dvulkan-drivers=virtio \
             -Dgallium-drivers= \
@@ -126,7 +146,14 @@ podman run --rm \
     '
 
 install -m 0644 "${WORKDIR}/out/libvulkan_virtio.so" "$OUT"
+if (( ARCH )); then
+    manifest="$(dirname "$OUT")/virtio_icd.json"
+    python3 "$SRC/src/vulkan/util/vk_icd_gen.py" --api-version 1.4 \
+        --xml "$SRC/src/vulkan/registry/vk.xml" --icd-lib-path . \
+        --icd-filename "./$(basename "$OUT")" --out "$manifest"
+    echo "Guest manifest: $manifest"
+fi
 echo "Built ${OUT}:"
 ls -lh "$OUT"
 sha256sum "$OUT"
-strings "$OUT" | grep -E '^VK_(VVV_venus_video_decode|KHR_video_decode_)' | sort -u
+strings "$OUT" | grep -E '^VK_VVV_venus_video_(encode|decode)$' | sort -u

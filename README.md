@@ -39,6 +39,16 @@ Inspect and manage running sessions, boot persistence (`loginctl enable-linger`)
 
 [Guest networking](docs/networking.md) uses `vvv-net` to provide an isolated dual-stack Ethernet link over vhost-user. Networking is enabled by default and requires the `vvv-net` binary. Use `--no-net` to boot offline and `--net` to re-enable it. Use `-p 127.0.0.1:2222:22` for local SSH access or `--net-proxy socks5://127.0.0.1:1080` for proxied TCP and UDP. Guest access to host loopback through the gateway requires `--net-host-loopback`. [Full-cone UDP mappings](docs/networking.md#udp-reachability) allow unsolicited packets to active guest endpoints. Use the guest firewall to restrict them.
 
+## Hardware encoding inside a guest
+
+Arch GNOME applications can use the host GPU through Vulkan Video. Build the
+[guest Venus driver and run the FFmpeg checks](docs/verification.md#arch-gnome-video-encoding)
+for H.264 and HEVC. The driver can be selected per process.
+
+macOS guests with PVG already expose H.264 and HEVC through
+[VideoToolbox](crates/vmapple/README.md#hardware-encoding).
+Guest applications choose their own codecs independently of VNC and RDP.
+
 ## Integrate as Rust components
 
 | Cargo package | Integration point |

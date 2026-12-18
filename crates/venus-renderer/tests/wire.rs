@@ -955,3 +955,89 @@ fn video_decode_std_structs_and_nested_handle_translation() {
         assert_eq!(out_iq.queryPool, 0x3700);
     }
 }
+
+#[test]
+fn encoded_parameters_follow_optional_codec_feedback() {
+    use venus_renderer::generated::wire_commands::{
+        Cmd_vkGetEncodedVideoSessionParametersKHR,
+        vn_decode_vkGetEncodedVideoSessionParametersKHR_args_temp,
+        vn_encode_vkGetEncodedVideoSessionParametersKHR_reply,
+    };
+
+    const DATA: &[u8] = &[0, 0, 0, 1, 0x40, 1, 0x0c];
+    const INFO: i32 = VK_STRUCTURE_TYPE_VIDEO_ENCODE_SESSION_PARAMETERS_FEEDBACK_INFO_KHR;
+    const HEVC: i32 = VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_SESSION_PARAMETERS_FEEDBACK_INFO_KHR;
+    for (feedback, fetch) in [(false, false), (false, true), (true, true)] {
+        let (_, enc, mut dec) = make_encoder_decoder();
+        let mut request = [0u8; 128];
+        let mut reply = [0u8; 128];
+        unsafe { enc.set_stream(1, request.as_mut_ptr(), request.len(), 0, request.len()) };
+        {
+            let mut g = enc.acquire().unwrap();
+            g.write_u64(20); // device
+            g.write_simple_pointer(true);
+            g.write_i32(VK_STRUCTURE_TYPE_VIDEO_ENCODE_SESSION_PARAMETERS_GET_INFO_KHR);
+            g.write_simple_pointer(false);
+            g.write_u64(30); // session parameters
+            if g.write_simple_pointer(feedback) {
+                g.write_i32(INFO);
+                g.write_simple_pointer(true);
+                g.write_i32(HEVC);
+                g.write_simple_pointer(false);
+            }
+            g.write_simple_pointer(true);
+            let capacity = if fetch { 32 } else { 0 };
+            g.write_u64(capacity);
+            g.write_array_size(capacity);
+            g.write_u32(0xfeed_beef); // next command must remain unread
+        }
+        let mut args = Cmd_vkGetEncodedVideoSessionParametersKHR::default();
+        // SAFETY: request and reply are disjoint and live throughout this iteration.
+        // The decoder owns the output pointers until the reply is serialized.
+        unsafe {
+            dec.set_stream(request.as_ptr(), request.len());
+            vn_decode_vkGetEncodedVideoSessionParametersKHR_args_temp(&mut dec, &MockLookup, &mut args);
+            assert!(!dec.get_fatal());
+            assert_eq!(dec.read_u32(), 0xfeed_beef);
+            assert_eq!((*args.pVideoSessionParametersInfo).videoSessionParameters, 30);
+            assert_eq!(args.pFeedbackInfo.is_null(), !feedback);
+            if feedback {
+                let out = &mut *args.pFeedbackInfo;
+                out.hasOverrides = 1;
+                let codec = &mut *out.pNext.cast::<VkVideoEncodeH265SessionParametersFeedbackInfoKHR>();
+                codec.hasStdPPSOverrides = 1;
+            }
+            assert_eq!(args.pData.is_null(), !fetch);
+            if fetch {
+                assert_eq!(*args.pDataSize, 32);
+                ptr::copy_nonoverlapping(DATA.as_ptr(), args.pData.cast(), DATA.len());
+            }
+            *args.pDataSize = DATA.len();
+            args.ret = VK_SUCCESS;
+            enc.set_stream(2, reply.as_mut_ptr(), reply.len(), 0, reply.len());
+            vn_encode_vkGetEncodedVideoSessionParametersKHR_reply(&mut enc.acquire().unwrap(), &args);
+            dec.set_stream(reply.as_ptr(), reply.len());
+        }
+        assert_eq!(dec.read_i32(), VK_COMMAND_TYPE_vkGetEncodedVideoSessionParametersKHR_EXT);
+        assert_eq!(dec.read_i32(), VK_SUCCESS);
+        assert_eq!(dec.read_simple_pointer(), feedback);
+        if feedback {
+            assert_eq!(dec.read_i32(), INFO);
+            assert!(dec.read_simple_pointer());
+            assert_eq!(dec.read_i32(), HEVC);
+            assert!(!dec.read_simple_pointer());
+            assert_eq!([dec.read_u32(), dec.read_u32(), dec.read_u32()], [0, 0, 1]);
+            assert_eq!(dec.read_u32(), 1);
+        }
+        assert!(dec.read_simple_pointer());
+        assert_eq!(dec.read_u64(), DATA.len() as u64);
+        if fetch {
+            assert_eq!(dec.read_array_size_unchecked(), DATA.len() as u64);
+            let offset = reply.len() - dec.remaining();
+            assert_eq!(&reply[offset..offset + DATA.len()], DATA);
+        } else {
+            assert_eq!(dec.read_array_size_unchecked(), 0);
+        }
+        assert!(!dec.get_fatal());
+    }
+}

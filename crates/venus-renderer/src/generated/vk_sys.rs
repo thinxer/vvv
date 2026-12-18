@@ -267,8 +267,23 @@ pub type VkVideoDecodeUsageFlagsKHR = VkFlags;
 pub type VkVideoDecodeCapabilityFlagsKHR = VkFlags;
 pub type VkVideoDecodeFlagsKHR = VkFlags;
 pub type VkVideoDecodeH264PictureLayoutFlagsKHR = VkFlags;
+pub type VkVideoEncodeFlagsKHR = VkFlags;
+pub type VkVideoEncodeUsageFlagsKHR = VkFlags;
+pub type VkVideoEncodeContentFlagsKHR = VkFlags;
+pub type VkVideoEncodeCapabilityFlagsKHR = VkFlags;
+pub type VkVideoEncodeFeedbackFlagsKHR = VkFlags;
+pub type VkVideoEncodeRateControlFlagsKHR = VkFlags;
+pub type VkVideoEncodeRateControlModeFlagsKHR = VkFlags;
 pub type VkVideoChromaSubsamplingFlagsKHR = VkFlags;
 pub type VkVideoComponentBitDepthFlagsKHR = VkFlags;
+pub type VkVideoEncodeH264CapabilityFlagsKHR = VkFlags;
+pub type VkVideoEncodeH264StdFlagsKHR = VkFlags;
+pub type VkVideoEncodeH264RateControlFlagsKHR = VkFlags;
+pub type VkVideoEncodeH265CapabilityFlagsKHR = VkFlags;
+pub type VkVideoEncodeH265StdFlagsKHR = VkFlags;
+pub type VkVideoEncodeH265RateControlFlagsKHR = VkFlags;
+pub type VkVideoEncodeH265CtbSizeFlagsKHR = VkFlags;
+pub type VkVideoEncodeH265TransformBlockSizeFlagsKHR = VkFlags;
 pub type VkAccessFlags3KHR = VkFlags64;
 pub type VkInstance = *mut c_void;
 pub type VkPhysicalDevice = *mut c_void;
@@ -1710,6 +1725,42 @@ pub type VkVideoDecodeH264PictureLayoutFlagBitsKHR = i32;
 pub const VK_VIDEO_DECODE_H264_PICTURE_LAYOUT_PROGRESSIVE_KHR: VkVideoDecodeH264PictureLayoutFlagBitsKHR = 0;
 pub const VK_VIDEO_DECODE_H264_PICTURE_LAYOUT_INTERLACED_INTERLEAVED_LINES_BIT_KHR: VkVideoDecodeH264PictureLayoutFlagBitsKHR = 0x00000001;
 pub const VK_VIDEO_DECODE_H264_PICTURE_LAYOUT_INTERLACED_SEPARATE_PLANES_BIT_KHR: VkVideoDecodeH264PictureLayoutFlagBitsKHR = 0x00000002;
+pub type VkVideoEncodeFlagBitsKHR = i32;
+pub const VK_VIDEO_ENCODE_INTRA_REFRESH_BIT_KHR: VkVideoEncodeFlagBitsKHR = 0x00000004;
+pub const VK_VIDEO_ENCODE_WITH_QUANTIZATION_DELTA_MAP_BIT_KHR: VkVideoEncodeFlagBitsKHR = 0x00000001;
+pub const VK_VIDEO_ENCODE_WITH_EMPHASIS_MAP_BIT_KHR: VkVideoEncodeFlagBitsKHR = 0x00000002;
+pub type VkVideoEncodeUsageFlagBitsKHR = i32;
+pub const VK_VIDEO_ENCODE_USAGE_DEFAULT_KHR: VkVideoEncodeUsageFlagBitsKHR = 0;
+pub const VK_VIDEO_ENCODE_USAGE_TRANSCODING_BIT_KHR: VkVideoEncodeUsageFlagBitsKHR = 0x00000001;
+pub const VK_VIDEO_ENCODE_USAGE_STREAMING_BIT_KHR: VkVideoEncodeUsageFlagBitsKHR = 0x00000002;
+pub const VK_VIDEO_ENCODE_USAGE_RECORDING_BIT_KHR: VkVideoEncodeUsageFlagBitsKHR = 0x00000004;
+pub const VK_VIDEO_ENCODE_USAGE_CONFERENCING_BIT_KHR: VkVideoEncodeUsageFlagBitsKHR = 0x00000008;
+pub type VkVideoEncodeContentFlagBitsKHR = i32;
+pub const VK_VIDEO_ENCODE_CONTENT_DEFAULT_KHR: VkVideoEncodeContentFlagBitsKHR = 0;
+pub const VK_VIDEO_ENCODE_CONTENT_CAMERA_BIT_KHR: VkVideoEncodeContentFlagBitsKHR = 0x00000001;
+pub const VK_VIDEO_ENCODE_CONTENT_DESKTOP_BIT_KHR: VkVideoEncodeContentFlagBitsKHR = 0x00000002;
+pub const VK_VIDEO_ENCODE_CONTENT_RENDERED_BIT_KHR: VkVideoEncodeContentFlagBitsKHR = 0x00000004;
+pub type VkVideoEncodeCapabilityFlagBitsKHR = i32;
+pub const VK_VIDEO_ENCODE_CAPABILITY_PRECEDING_EXTERNALLY_ENCODED_BYTES_BIT_KHR: VkVideoEncodeCapabilityFlagBitsKHR = 0x00000001;
+pub const VK_VIDEO_ENCODE_CAPABILITY_INSUFFICIENT_BITSTREAM_BUFFER_RANGE_DETECTION_BIT_KHR: VkVideoEncodeCapabilityFlagBitsKHR = 0x00000002;
+pub const VK_VIDEO_ENCODE_CAPABILITY_QUANTIZATION_DELTA_MAP_BIT_KHR: VkVideoEncodeCapabilityFlagBitsKHR = 0x00000004;
+pub const VK_VIDEO_ENCODE_CAPABILITY_EMPHASIS_MAP_BIT_KHR: VkVideoEncodeCapabilityFlagBitsKHR = 0x00000008;
+pub type VkVideoEncodeFeedbackFlagBitsKHR = i32;
+pub const VK_VIDEO_ENCODE_FEEDBACK_BITSTREAM_BUFFER_OFFSET_BIT_KHR: VkVideoEncodeFeedbackFlagBitsKHR = 0x00000001;
+pub const VK_VIDEO_ENCODE_FEEDBACK_BITSTREAM_BYTES_WRITTEN_BIT_KHR: VkVideoEncodeFeedbackFlagBitsKHR = 0x00000002;
+pub const VK_VIDEO_ENCODE_FEEDBACK_BITSTREAM_HAS_OVERRIDES_BIT_KHR: VkVideoEncodeFeedbackFlagBitsKHR = 0x00000004;
+pub const VK_VIDEO_ENCODE_FEEDBACK_AVERAGE_QUANTIZATION_BIT_KHR: VkVideoEncodeFeedbackFlagBitsKHR = 0x00000008;
+pub const VK_VIDEO_ENCODE_FEEDBACK_MIN_QUANTIZATION_BIT_KHR: VkVideoEncodeFeedbackFlagBitsKHR = 0x00000010;
+pub const VK_VIDEO_ENCODE_FEEDBACK_MAX_QUANTIZATION_BIT_KHR: VkVideoEncodeFeedbackFlagBitsKHR = 0x00000020;
+pub const VK_VIDEO_ENCODE_FEEDBACK_INTRA_PIXELS_BIT_KHR: VkVideoEncodeFeedbackFlagBitsKHR = 0x00000040;
+pub const VK_VIDEO_ENCODE_FEEDBACK_INTER_PIXELS_BIT_KHR: VkVideoEncodeFeedbackFlagBitsKHR = 0x00000080;
+pub const VK_VIDEO_ENCODE_FEEDBACK_SKIPPED_PIXELS_BIT_KHR: VkVideoEncodeFeedbackFlagBitsKHR = 0x00000100;
+pub const VK_VIDEO_ENCODE_FEEDBACK_PICTURE_PARTITION_COUNT_BIT_KHR: VkVideoEncodeFeedbackFlagBitsKHR = 0x00000200;
+pub type VkVideoEncodeRateControlModeFlagBitsKHR = i32;
+pub const VK_VIDEO_ENCODE_RATE_CONTROL_MODE_DEFAULT_KHR: VkVideoEncodeRateControlModeFlagBitsKHR = 0;
+pub const VK_VIDEO_ENCODE_RATE_CONTROL_MODE_DISABLED_BIT_KHR: VkVideoEncodeRateControlModeFlagBitsKHR = 0x00000001;
+pub const VK_VIDEO_ENCODE_RATE_CONTROL_MODE_CBR_BIT_KHR: VkVideoEncodeRateControlModeFlagBitsKHR = 0x00000002;
+pub const VK_VIDEO_ENCODE_RATE_CONTROL_MODE_VBR_BIT_KHR: VkVideoEncodeRateControlModeFlagBitsKHR = 0x00000004;
 pub type VkVideoChromaSubsamplingFlagBitsKHR = i32;
 pub const VK_VIDEO_CHROMA_SUBSAMPLING_INVALID_KHR: VkVideoChromaSubsamplingFlagBitsKHR = 0;
 pub const VK_VIDEO_CHROMA_SUBSAMPLING_MONOCHROME_BIT_KHR: VkVideoChromaSubsamplingFlagBitsKHR = 0x00000001;
@@ -1721,6 +1772,95 @@ pub const VK_VIDEO_COMPONENT_BIT_DEPTH_INVALID_KHR: VkVideoComponentBitDepthFlag
 pub const VK_VIDEO_COMPONENT_BIT_DEPTH_8_BIT_KHR: VkVideoComponentBitDepthFlagBitsKHR = 0x00000001;
 pub const VK_VIDEO_COMPONENT_BIT_DEPTH_10_BIT_KHR: VkVideoComponentBitDepthFlagBitsKHR = 0x00000004;
 pub const VK_VIDEO_COMPONENT_BIT_DEPTH_12_BIT_KHR: VkVideoComponentBitDepthFlagBitsKHR = 0x00000010;
+pub type VkVideoEncodeH264CapabilityFlagBitsKHR = i32;
+pub const VK_VIDEO_ENCODE_H264_CAPABILITY_HRD_COMPLIANCE_BIT_KHR: VkVideoEncodeH264CapabilityFlagBitsKHR = 0x00000001;
+pub const VK_VIDEO_ENCODE_H264_CAPABILITY_PREDICTION_WEIGHT_TABLE_GENERATED_BIT_KHR: VkVideoEncodeH264CapabilityFlagBitsKHR = 0x00000002;
+pub const VK_VIDEO_ENCODE_H264_CAPABILITY_ROW_UNALIGNED_SLICE_BIT_KHR: VkVideoEncodeH264CapabilityFlagBitsKHR = 0x00000004;
+pub const VK_VIDEO_ENCODE_H264_CAPABILITY_DIFFERENT_SLICE_TYPE_BIT_KHR: VkVideoEncodeH264CapabilityFlagBitsKHR = 0x00000008;
+pub const VK_VIDEO_ENCODE_H264_CAPABILITY_B_FRAME_IN_L0_LIST_BIT_KHR: VkVideoEncodeH264CapabilityFlagBitsKHR = 0x00000010;
+pub const VK_VIDEO_ENCODE_H264_CAPABILITY_B_FRAME_IN_L1_LIST_BIT_KHR: VkVideoEncodeH264CapabilityFlagBitsKHR = 0x00000020;
+pub const VK_VIDEO_ENCODE_H264_CAPABILITY_PER_PICTURE_TYPE_MIN_MAX_QP_BIT_KHR: VkVideoEncodeH264CapabilityFlagBitsKHR = 0x00000040;
+pub const VK_VIDEO_ENCODE_H264_CAPABILITY_PER_SLICE_CONSTANT_QP_BIT_KHR: VkVideoEncodeH264CapabilityFlagBitsKHR = 0x00000080;
+pub const VK_VIDEO_ENCODE_H264_CAPABILITY_GENERATE_PREFIX_NALU_BIT_KHR: VkVideoEncodeH264CapabilityFlagBitsKHR = 0x00000100;
+pub const VK_VIDEO_ENCODE_H264_CAPABILITY_B_PICTURE_INTRA_REFRESH_BIT_KHR: VkVideoEncodeH264CapabilityFlagBitsKHR = 0x00000400;
+pub const VK_VIDEO_ENCODE_H264_CAPABILITY_MB_QP_DIFF_WRAPAROUND_BIT_KHR: VkVideoEncodeH264CapabilityFlagBitsKHR = 0x00000200;
+pub type VkVideoEncodeH264StdFlagBitsKHR = i32;
+pub const VK_VIDEO_ENCODE_H264_STD_SEPARATE_COLOR_PLANE_FLAG_SET_BIT_KHR: VkVideoEncodeH264StdFlagBitsKHR = 0x00000001;
+pub const VK_VIDEO_ENCODE_H264_STD_QPPRIME_Y_ZERO_TRANSFORM_BYPASS_FLAG_SET_BIT_KHR: VkVideoEncodeH264StdFlagBitsKHR = 0x00000002;
+pub const VK_VIDEO_ENCODE_H264_STD_SCALING_MATRIX_PRESENT_FLAG_SET_BIT_KHR: VkVideoEncodeH264StdFlagBitsKHR = 0x00000004;
+pub const VK_VIDEO_ENCODE_H264_STD_CHROMA_QP_INDEX_OFFSET_BIT_KHR: VkVideoEncodeH264StdFlagBitsKHR = 0x00000008;
+pub const VK_VIDEO_ENCODE_H264_STD_SECOND_CHROMA_QP_INDEX_OFFSET_BIT_KHR: VkVideoEncodeH264StdFlagBitsKHR = 0x00000010;
+pub const VK_VIDEO_ENCODE_H264_STD_PIC_INIT_QP_MINUS26_BIT_KHR: VkVideoEncodeH264StdFlagBitsKHR = 0x00000020;
+pub const VK_VIDEO_ENCODE_H264_STD_WEIGHTED_PRED_FLAG_SET_BIT_KHR: VkVideoEncodeH264StdFlagBitsKHR = 0x00000040;
+pub const VK_VIDEO_ENCODE_H264_STD_WEIGHTED_BIPRED_IDC_EXPLICIT_BIT_KHR: VkVideoEncodeH264StdFlagBitsKHR = 0x00000080;
+pub const VK_VIDEO_ENCODE_H264_STD_WEIGHTED_BIPRED_IDC_IMPLICIT_BIT_KHR: VkVideoEncodeH264StdFlagBitsKHR = 0x00000100;
+pub const VK_VIDEO_ENCODE_H264_STD_TRANSFORM_8X8_MODE_FLAG_SET_BIT_KHR: VkVideoEncodeH264StdFlagBitsKHR = 0x00000200;
+pub const VK_VIDEO_ENCODE_H264_STD_DIRECT_SPATIAL_MV_PRED_FLAG_UNSET_BIT_KHR: VkVideoEncodeH264StdFlagBitsKHR = 0x00000400;
+pub const VK_VIDEO_ENCODE_H264_STD_ENTROPY_CODING_MODE_FLAG_UNSET_BIT_KHR: VkVideoEncodeH264StdFlagBitsKHR = 0x00000800;
+pub const VK_VIDEO_ENCODE_H264_STD_ENTROPY_CODING_MODE_FLAG_SET_BIT_KHR: VkVideoEncodeH264StdFlagBitsKHR = 0x00001000;
+pub const VK_VIDEO_ENCODE_H264_STD_DIRECT_8X8_INFERENCE_FLAG_UNSET_BIT_KHR: VkVideoEncodeH264StdFlagBitsKHR = 0x00002000;
+pub const VK_VIDEO_ENCODE_H264_STD_CONSTRAINED_INTRA_PRED_FLAG_SET_BIT_KHR: VkVideoEncodeH264StdFlagBitsKHR = 0x00004000;
+pub const VK_VIDEO_ENCODE_H264_STD_DEBLOCKING_FILTER_DISABLED_BIT_KHR: VkVideoEncodeH264StdFlagBitsKHR = 0x00008000;
+pub const VK_VIDEO_ENCODE_H264_STD_DEBLOCKING_FILTER_ENABLED_BIT_KHR: VkVideoEncodeH264StdFlagBitsKHR = 0x00010000;
+pub const VK_VIDEO_ENCODE_H264_STD_DEBLOCKING_FILTER_PARTIAL_BIT_KHR: VkVideoEncodeH264StdFlagBitsKHR = 0x00020000;
+pub const VK_VIDEO_ENCODE_H264_STD_SLICE_QP_DELTA_BIT_KHR: VkVideoEncodeH264StdFlagBitsKHR = 0x00080000;
+pub const VK_VIDEO_ENCODE_H264_STD_DIFFERENT_SLICE_QP_DELTA_BIT_KHR: VkVideoEncodeH264StdFlagBitsKHR = 0x00100000;
+pub type VkVideoEncodeH264RateControlFlagBitsKHR = i32;
+pub const VK_VIDEO_ENCODE_H264_RATE_CONTROL_ATTEMPT_HRD_COMPLIANCE_BIT_KHR: VkVideoEncodeH264RateControlFlagBitsKHR = 0x00000001;
+pub const VK_VIDEO_ENCODE_H264_RATE_CONTROL_REGULAR_GOP_BIT_KHR: VkVideoEncodeH264RateControlFlagBitsKHR = 0x00000002;
+pub const VK_VIDEO_ENCODE_H264_RATE_CONTROL_REFERENCE_PATTERN_FLAT_BIT_KHR: VkVideoEncodeH264RateControlFlagBitsKHR = 0x00000004;
+pub const VK_VIDEO_ENCODE_H264_RATE_CONTROL_REFERENCE_PATTERN_DYADIC_BIT_KHR: VkVideoEncodeH264RateControlFlagBitsKHR = 0x00000008;
+pub const VK_VIDEO_ENCODE_H264_RATE_CONTROL_TEMPORAL_LAYER_PATTERN_DYADIC_BIT_KHR: VkVideoEncodeH264RateControlFlagBitsKHR = 0x00000010;
+pub type VkVideoEncodeH265CapabilityFlagBitsKHR = i32;
+pub const VK_VIDEO_ENCODE_H265_CAPABILITY_HRD_COMPLIANCE_BIT_KHR: VkVideoEncodeH265CapabilityFlagBitsKHR = 0x00000001;
+pub const VK_VIDEO_ENCODE_H265_CAPABILITY_PREDICTION_WEIGHT_TABLE_GENERATED_BIT_KHR: VkVideoEncodeH265CapabilityFlagBitsKHR = 0x00000002;
+pub const VK_VIDEO_ENCODE_H265_CAPABILITY_ROW_UNALIGNED_SLICE_SEGMENT_BIT_KHR: VkVideoEncodeH265CapabilityFlagBitsKHR = 0x00000004;
+pub const VK_VIDEO_ENCODE_H265_CAPABILITY_DIFFERENT_SLICE_SEGMENT_TYPE_BIT_KHR: VkVideoEncodeH265CapabilityFlagBitsKHR = 0x00000008;
+pub const VK_VIDEO_ENCODE_H265_CAPABILITY_B_FRAME_IN_L0_LIST_BIT_KHR: VkVideoEncodeH265CapabilityFlagBitsKHR = 0x00000010;
+pub const VK_VIDEO_ENCODE_H265_CAPABILITY_B_FRAME_IN_L1_LIST_BIT_KHR: VkVideoEncodeH265CapabilityFlagBitsKHR = 0x00000020;
+pub const VK_VIDEO_ENCODE_H265_CAPABILITY_PER_PICTURE_TYPE_MIN_MAX_QP_BIT_KHR: VkVideoEncodeH265CapabilityFlagBitsKHR = 0x00000040;
+pub const VK_VIDEO_ENCODE_H265_CAPABILITY_PER_SLICE_SEGMENT_CONSTANT_QP_BIT_KHR: VkVideoEncodeH265CapabilityFlagBitsKHR = 0x00000080;
+pub const VK_VIDEO_ENCODE_H265_CAPABILITY_MULTIPLE_TILES_PER_SLICE_SEGMENT_BIT_KHR: VkVideoEncodeH265CapabilityFlagBitsKHR = 0x00000100;
+pub const VK_VIDEO_ENCODE_H265_CAPABILITY_MULTIPLE_SLICE_SEGMENTS_PER_TILE_BIT_KHR: VkVideoEncodeH265CapabilityFlagBitsKHR = 0x00000200;
+pub const VK_VIDEO_ENCODE_H265_CAPABILITY_B_PICTURE_INTRA_REFRESH_BIT_KHR: VkVideoEncodeH265CapabilityFlagBitsKHR = 0x00000800;
+pub const VK_VIDEO_ENCODE_H265_CAPABILITY_CU_QP_DIFF_WRAPAROUND_BIT_KHR: VkVideoEncodeH265CapabilityFlagBitsKHR = 0x00000400;
+pub type VkVideoEncodeH265StdFlagBitsKHR = i32;
+pub const VK_VIDEO_ENCODE_H265_STD_SEPARATE_COLOR_PLANE_FLAG_SET_BIT_KHR: VkVideoEncodeH265StdFlagBitsKHR = 0x00000001;
+pub const VK_VIDEO_ENCODE_H265_STD_SAMPLE_ADAPTIVE_OFFSET_ENABLED_FLAG_SET_BIT_KHR: VkVideoEncodeH265StdFlagBitsKHR = 0x00000002;
+pub const VK_VIDEO_ENCODE_H265_STD_SCALING_LIST_DATA_PRESENT_FLAG_SET_BIT_KHR: VkVideoEncodeH265StdFlagBitsKHR = 0x00000004;
+pub const VK_VIDEO_ENCODE_H265_STD_PCM_ENABLED_FLAG_SET_BIT_KHR: VkVideoEncodeH265StdFlagBitsKHR = 0x00000008;
+pub const VK_VIDEO_ENCODE_H265_STD_SPS_TEMPORAL_MVP_ENABLED_FLAG_SET_BIT_KHR: VkVideoEncodeH265StdFlagBitsKHR = 0x00000010;
+pub const VK_VIDEO_ENCODE_H265_STD_INIT_QP_MINUS26_BIT_KHR: VkVideoEncodeH265StdFlagBitsKHR = 0x00000020;
+pub const VK_VIDEO_ENCODE_H265_STD_WEIGHTED_PRED_FLAG_SET_BIT_KHR: VkVideoEncodeH265StdFlagBitsKHR = 0x00000040;
+pub const VK_VIDEO_ENCODE_H265_STD_WEIGHTED_BIPRED_FLAG_SET_BIT_KHR: VkVideoEncodeH265StdFlagBitsKHR = 0x00000080;
+pub const VK_VIDEO_ENCODE_H265_STD_LOG2_PARALLEL_MERGE_LEVEL_MINUS2_BIT_KHR: VkVideoEncodeH265StdFlagBitsKHR = 0x00000100;
+pub const VK_VIDEO_ENCODE_H265_STD_SIGN_DATA_HIDING_ENABLED_FLAG_SET_BIT_KHR: VkVideoEncodeH265StdFlagBitsKHR = 0x00000200;
+pub const VK_VIDEO_ENCODE_H265_STD_TRANSFORM_SKIP_ENABLED_FLAG_SET_BIT_KHR: VkVideoEncodeH265StdFlagBitsKHR = 0x00000400;
+pub const VK_VIDEO_ENCODE_H265_STD_TRANSFORM_SKIP_ENABLED_FLAG_UNSET_BIT_KHR: VkVideoEncodeH265StdFlagBitsKHR = 0x00000800;
+pub const VK_VIDEO_ENCODE_H265_STD_PPS_SLICE_CHROMA_QP_OFFSETS_PRESENT_FLAG_SET_BIT_KHR: VkVideoEncodeH265StdFlagBitsKHR = 0x00001000;
+pub const VK_VIDEO_ENCODE_H265_STD_TRANSQUANT_BYPASS_ENABLED_FLAG_SET_BIT_KHR: VkVideoEncodeH265StdFlagBitsKHR = 0x00002000;
+pub const VK_VIDEO_ENCODE_H265_STD_CONSTRAINED_INTRA_PRED_FLAG_SET_BIT_KHR: VkVideoEncodeH265StdFlagBitsKHR = 0x00004000;
+pub const VK_VIDEO_ENCODE_H265_STD_ENTROPY_CODING_SYNC_ENABLED_FLAG_SET_BIT_KHR: VkVideoEncodeH265StdFlagBitsKHR = 0x00008000;
+pub const VK_VIDEO_ENCODE_H265_STD_DEBLOCKING_FILTER_OVERRIDE_ENABLED_FLAG_SET_BIT_KHR: VkVideoEncodeH265StdFlagBitsKHR = 0x00010000;
+pub const VK_VIDEO_ENCODE_H265_STD_DEPENDENT_SLICE_SEGMENTS_ENABLED_FLAG_SET_BIT_KHR: VkVideoEncodeH265StdFlagBitsKHR = 0x00020000;
+pub const VK_VIDEO_ENCODE_H265_STD_DEPENDENT_SLICE_SEGMENT_FLAG_SET_BIT_KHR: VkVideoEncodeH265StdFlagBitsKHR = 0x00040000;
+pub const VK_VIDEO_ENCODE_H265_STD_SLICE_QP_DELTA_BIT_KHR: VkVideoEncodeH265StdFlagBitsKHR = 0x00080000;
+pub const VK_VIDEO_ENCODE_H265_STD_DIFFERENT_SLICE_QP_DELTA_BIT_KHR: VkVideoEncodeH265StdFlagBitsKHR = 0x00100000;
+pub type VkVideoEncodeH265RateControlFlagBitsKHR = i32;
+pub const VK_VIDEO_ENCODE_H265_RATE_CONTROL_ATTEMPT_HRD_COMPLIANCE_BIT_KHR: VkVideoEncodeH265RateControlFlagBitsKHR = 0x00000001;
+pub const VK_VIDEO_ENCODE_H265_RATE_CONTROL_REGULAR_GOP_BIT_KHR: VkVideoEncodeH265RateControlFlagBitsKHR = 0x00000002;
+pub const VK_VIDEO_ENCODE_H265_RATE_CONTROL_REFERENCE_PATTERN_FLAT_BIT_KHR: VkVideoEncodeH265RateControlFlagBitsKHR = 0x00000004;
+pub const VK_VIDEO_ENCODE_H265_RATE_CONTROL_REFERENCE_PATTERN_DYADIC_BIT_KHR: VkVideoEncodeH265RateControlFlagBitsKHR = 0x00000008;
+pub const VK_VIDEO_ENCODE_H265_RATE_CONTROL_TEMPORAL_SUB_LAYER_PATTERN_DYADIC_BIT_KHR: VkVideoEncodeH265RateControlFlagBitsKHR = 0x00000010;
+pub type VkVideoEncodeH265CtbSizeFlagBitsKHR = i32;
+pub const VK_VIDEO_ENCODE_H265_CTB_SIZE_16_BIT_KHR: VkVideoEncodeH265CtbSizeFlagBitsKHR = 0x00000001;
+pub const VK_VIDEO_ENCODE_H265_CTB_SIZE_32_BIT_KHR: VkVideoEncodeH265CtbSizeFlagBitsKHR = 0x00000002;
+pub const VK_VIDEO_ENCODE_H265_CTB_SIZE_64_BIT_KHR: VkVideoEncodeH265CtbSizeFlagBitsKHR = 0x00000004;
+pub type VkVideoEncodeH265TransformBlockSizeFlagBitsKHR = i32;
+pub const VK_VIDEO_ENCODE_H265_TRANSFORM_BLOCK_SIZE_4_BIT_KHR: VkVideoEncodeH265TransformBlockSizeFlagBitsKHR = 0x00000001;
+pub const VK_VIDEO_ENCODE_H265_TRANSFORM_BLOCK_SIZE_8_BIT_KHR: VkVideoEncodeH265TransformBlockSizeFlagBitsKHR = 0x00000002;
+pub const VK_VIDEO_ENCODE_H265_TRANSFORM_BLOCK_SIZE_16_BIT_KHR: VkVideoEncodeH265TransformBlockSizeFlagBitsKHR = 0x00000004;
+pub const VK_VIDEO_ENCODE_H265_TRANSFORM_BLOCK_SIZE_32_BIT_KHR: VkVideoEncodeH265TransformBlockSizeFlagBitsKHR = 0x00000008;
 pub type VkAccessFlagBits3KHR = u64;
 pub const VK_ACCESS_3_NONE_KHR: VkAccessFlagBits3KHR = 0;
 pub type VkAttachmentLoadOp = i32;
@@ -4196,6 +4336,12 @@ pub const VK_QUERY_RESULT_STATUS_ERROR_KHR: VkQueryResultStatusKHR = -1;
 pub const VK_QUERY_RESULT_STATUS_NOT_READY_KHR: VkQueryResultStatusKHR = 0;
 pub const VK_QUERY_RESULT_STATUS_COMPLETE_KHR: VkQueryResultStatusKHR = 1;
 pub const VK_QUERY_RESULT_STATUS_INSUFFICIENT_BITSTREAM_BUFFER_RANGE_KHR: VkQueryResultStatusKHR = -1000299000;
+pub type VkVideoEncodeTuningModeKHR = i32;
+pub const VK_VIDEO_ENCODE_TUNING_MODE_DEFAULT_KHR: VkVideoEncodeTuningModeKHR = 0;
+pub const VK_VIDEO_ENCODE_TUNING_MODE_HIGH_QUALITY_KHR: VkVideoEncodeTuningModeKHR = 1;
+pub const VK_VIDEO_ENCODE_TUNING_MODE_LOW_LATENCY_KHR: VkVideoEncodeTuningModeKHR = 2;
+pub const VK_VIDEO_ENCODE_TUNING_MODE_ULTRA_LOW_LATENCY_KHR: VkVideoEncodeTuningModeKHR = 3;
+pub const VK_VIDEO_ENCODE_TUNING_MODE_LOSSLESS_KHR: VkVideoEncodeTuningModeKHR = 4;
 pub type VkDefaultVertexAttributeValueKHR = i32;
 pub const VK_DEFAULT_VERTEX_ATTRIBUTE_VALUE_ZERO_ZERO_ZERO_ZERO_KHR: VkDefaultVertexAttributeValueKHR = 0;
 pub const VK_DEFAULT_VERTEX_ATTRIBUTE_VALUE_ZERO_ZERO_ZERO_ONE_KHR: VkDefaultVertexAttributeValueKHR = 1;
@@ -4756,6 +4902,9 @@ pub const VK_COMMAND_TYPE_vkCmdBeginVideoCodingKHR_EXT: VkCommandTypeEXT = 10009
 pub const VK_COMMAND_TYPE_vkCmdEndVideoCodingKHR_EXT: VkCommandTypeEXT = 10010;
 pub const VK_COMMAND_TYPE_vkCmdControlVideoCodingKHR_EXT: VkCommandTypeEXT = 10011;
 pub const VK_COMMAND_TYPE_vkCmdDecodeVideoKHR_EXT: VkCommandTypeEXT = 10012;
+pub const VK_COMMAND_TYPE_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR_EXT: VkCommandTypeEXT = 10013;
+pub const VK_COMMAND_TYPE_vkGetEncodedVideoSessionParametersKHR_EXT: VkCommandTypeEXT = 10014;
+pub const VK_COMMAND_TYPE_vkCmdEncodeVideoKHR_EXT: VkCommandTypeEXT = 10015;
 pub type VkCommandStreamExecutionFlagBitsMESA = i32;
 pub type VkRingCreateFlagBitsMESA = i32;
 pub type VkRingNotifyFlagBitsMESA = i32;
@@ -4804,6 +4953,48 @@ pub const STD_VIDEO_H264_WEIGHTED_BIPRED_IDC_EXPLICIT: StdVideoH264WeightedBipre
 pub const STD_VIDEO_H264_WEIGHTED_BIPRED_IDC_IMPLICIT: StdVideoH264WeightedBipredIdc = 2;
 pub const STD_VIDEO_H264_WEIGHTED_BIPRED_IDC_INVALID: StdVideoH264WeightedBipredIdc = 0x7FFFFFFF;
 pub const STD_VIDEO_H264_WEIGHTED_BIPRED_IDC_MAX_ENUM: StdVideoH264WeightedBipredIdc = 0x7FFFFFFF;
+pub type StdVideoH264ModificationOfPicNumsIdc = i32;
+pub const STD_VIDEO_H264_MODIFICATION_OF_PIC_NUMS_IDC_SHORT_TERM_SUBTRACT: StdVideoH264ModificationOfPicNumsIdc = 0;
+pub const STD_VIDEO_H264_MODIFICATION_OF_PIC_NUMS_IDC_SHORT_TERM_ADD: StdVideoH264ModificationOfPicNumsIdc = 1;
+pub const STD_VIDEO_H264_MODIFICATION_OF_PIC_NUMS_IDC_LONG_TERM: StdVideoH264ModificationOfPicNumsIdc = 2;
+pub const STD_VIDEO_H264_MODIFICATION_OF_PIC_NUMS_IDC_END: StdVideoH264ModificationOfPicNumsIdc = 3;
+pub const STD_VIDEO_H264_MODIFICATION_OF_PIC_NUMS_IDC_INVALID: StdVideoH264ModificationOfPicNumsIdc = 0x7FFFFFFF;
+pub const STD_VIDEO_H264_MODIFICATION_OF_PIC_NUMS_IDC_MAX_ENUM: StdVideoH264ModificationOfPicNumsIdc = 0x7FFFFFFF;
+pub type StdVideoH264MemMgmtControlOp = i32;
+pub const STD_VIDEO_H264_MEM_MGMT_CONTROL_OP_END: StdVideoH264MemMgmtControlOp = 0;
+pub const STD_VIDEO_H264_MEM_MGMT_CONTROL_OP_UNMARK_SHORT_TERM: StdVideoH264MemMgmtControlOp = 1;
+pub const STD_VIDEO_H264_MEM_MGMT_CONTROL_OP_UNMARK_LONG_TERM: StdVideoH264MemMgmtControlOp = 2;
+pub const STD_VIDEO_H264_MEM_MGMT_CONTROL_OP_MARK_LONG_TERM: StdVideoH264MemMgmtControlOp = 3;
+pub const STD_VIDEO_H264_MEM_MGMT_CONTROL_OP_SET_MAX_LONG_TERM_INDEX: StdVideoH264MemMgmtControlOp = 4;
+pub const STD_VIDEO_H264_MEM_MGMT_CONTROL_OP_UNMARK_ALL: StdVideoH264MemMgmtControlOp = 5;
+pub const STD_VIDEO_H264_MEM_MGMT_CONTROL_OP_MARK_CURRENT_AS_LONG_TERM: StdVideoH264MemMgmtControlOp = 6;
+pub const STD_VIDEO_H264_MEM_MGMT_CONTROL_OP_INVALID: StdVideoH264MemMgmtControlOp = 0x7FFFFFFF;
+pub const STD_VIDEO_H264_MEM_MGMT_CONTROL_OP_MAX_ENUM: StdVideoH264MemMgmtControlOp = 0x7FFFFFFF;
+pub type StdVideoH264CabacInitIdc = i32;
+pub const STD_VIDEO_H264_CABAC_INIT_IDC_0: StdVideoH264CabacInitIdc = 0;
+pub const STD_VIDEO_H264_CABAC_INIT_IDC_1: StdVideoH264CabacInitIdc = 1;
+pub const STD_VIDEO_H264_CABAC_INIT_IDC_2: StdVideoH264CabacInitIdc = 2;
+pub const STD_VIDEO_H264_CABAC_INIT_IDC_INVALID: StdVideoH264CabacInitIdc = 0x7FFFFFFF;
+pub const STD_VIDEO_H264_CABAC_INIT_IDC_MAX_ENUM: StdVideoH264CabacInitIdc = 0x7FFFFFFF;
+pub type StdVideoH264DisableDeblockingFilterIdc = i32;
+pub const STD_VIDEO_H264_DISABLE_DEBLOCKING_FILTER_IDC_DISABLED: StdVideoH264DisableDeblockingFilterIdc = 0;
+pub const STD_VIDEO_H264_DISABLE_DEBLOCKING_FILTER_IDC_ENABLED: StdVideoH264DisableDeblockingFilterIdc = 1;
+pub const STD_VIDEO_H264_DISABLE_DEBLOCKING_FILTER_IDC_PARTIAL: StdVideoH264DisableDeblockingFilterIdc = 2;
+pub const STD_VIDEO_H264_DISABLE_DEBLOCKING_FILTER_IDC_INVALID: StdVideoH264DisableDeblockingFilterIdc = 0x7FFFFFFF;
+pub const STD_VIDEO_H264_DISABLE_DEBLOCKING_FILTER_IDC_MAX_ENUM: StdVideoH264DisableDeblockingFilterIdc = 0x7FFFFFFF;
+pub type StdVideoH264SliceType = i32;
+pub const STD_VIDEO_H264_SLICE_TYPE_P: StdVideoH264SliceType = 0;
+pub const STD_VIDEO_H264_SLICE_TYPE_B: StdVideoH264SliceType = 1;
+pub const STD_VIDEO_H264_SLICE_TYPE_I: StdVideoH264SliceType = 2;
+pub const STD_VIDEO_H264_SLICE_TYPE_INVALID: StdVideoH264SliceType = 0x7FFFFFFF;
+pub const STD_VIDEO_H264_SLICE_TYPE_MAX_ENUM: StdVideoH264SliceType = 0x7FFFFFFF;
+pub type StdVideoH264PictureType = i32;
+pub const STD_VIDEO_H264_PICTURE_TYPE_P: StdVideoH264PictureType = 0;
+pub const STD_VIDEO_H264_PICTURE_TYPE_B: StdVideoH264PictureType = 1;
+pub const STD_VIDEO_H264_PICTURE_TYPE_I: StdVideoH264PictureType = 2;
+pub const STD_VIDEO_H264_PICTURE_TYPE_IDR: StdVideoH264PictureType = 5;
+pub const STD_VIDEO_H264_PICTURE_TYPE_INVALID: StdVideoH264PictureType = 0x7FFFFFFF;
+pub const STD_VIDEO_H264_PICTURE_TYPE_MAX_ENUM: StdVideoH264PictureType = 0x7FFFFFFF;
 pub type StdVideoH265ChromaFormatIdc = i32;
 pub const STD_VIDEO_H265_CHROMA_FORMAT_IDC_MONOCHROME: StdVideoH265ChromaFormatIdc = 0;
 pub const STD_VIDEO_H265_CHROMA_FORMAT_IDC_420: StdVideoH265ChromaFormatIdc = 1;
@@ -4811,6 +5002,19 @@ pub const STD_VIDEO_H265_CHROMA_FORMAT_IDC_422: StdVideoH265ChromaFormatIdc = 2;
 pub const STD_VIDEO_H265_CHROMA_FORMAT_IDC_444: StdVideoH265ChromaFormatIdc = 3;
 pub const STD_VIDEO_H265_CHROMA_FORMAT_IDC_INVALID: StdVideoH265ChromaFormatIdc = 0x7FFFFFFF;
 pub const STD_VIDEO_H265_CHROMA_FORMAT_IDC_MAX_ENUM: StdVideoH265ChromaFormatIdc = 0x7FFFFFFF;
+pub type StdVideoH265SliceType = i32;
+pub const STD_VIDEO_H265_SLICE_TYPE_B: StdVideoH265SliceType = 0;
+pub const STD_VIDEO_H265_SLICE_TYPE_P: StdVideoH265SliceType = 1;
+pub const STD_VIDEO_H265_SLICE_TYPE_I: StdVideoH265SliceType = 2;
+pub const STD_VIDEO_H265_SLICE_TYPE_INVALID: StdVideoH265SliceType = 0x7FFFFFFF;
+pub const STD_VIDEO_H265_SLICE_TYPE_MAX_ENUM: StdVideoH265SliceType = 0x7FFFFFFF;
+pub type StdVideoH265PictureType = i32;
+pub const STD_VIDEO_H265_PICTURE_TYPE_P: StdVideoH265PictureType = 0;
+pub const STD_VIDEO_H265_PICTURE_TYPE_B: StdVideoH265PictureType = 1;
+pub const STD_VIDEO_H265_PICTURE_TYPE_I: StdVideoH265PictureType = 2;
+pub const STD_VIDEO_H265_PICTURE_TYPE_IDR: StdVideoH265PictureType = 3;
+pub const STD_VIDEO_H265_PICTURE_TYPE_INVALID: StdVideoH265PictureType = 0x7FFFFFFF;
+pub const STD_VIDEO_H265_PICTURE_TYPE_MAX_ENUM: StdVideoH265PictureType = 0x7FFFFFFF;
 pub type StdVideoH265AspectRatioIdc = i32;
 pub const STD_VIDEO_H265_ASPECT_RATIO_IDC_UNSPECIFIED: StdVideoH265AspectRatioIdc = 0;
 pub const STD_VIDEO_H265_ASPECT_RATIO_IDC_SQUARE: StdVideoH265AspectRatioIdc = 1;
@@ -12283,6 +12487,26 @@ impl Default for VkVideoSessionParametersUpdateInfoKHR {
 }
 #[repr(C)]
 #[derive(Copy, Clone)]
+pub struct VkVideoEncodeSessionParametersGetInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const core::ffi::c_void,
+    pub videoSessionParameters: VkVideoSessionParametersKHR,
+}
+impl Default for VkVideoEncodeSessionParametersGetInfoKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeSessionParametersFeedbackInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *mut core::ffi::c_void,
+    pub hasOverrides: VkBool32,
+}
+impl Default for VkVideoEncodeSessionParametersFeedbackInfoKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
 pub struct VkVideoBeginCodingInfoKHR {
     pub sType: VkStructureType,
     pub pNext: *const core::ffi::c_void,
@@ -12313,6 +12537,641 @@ pub struct VkVideoCodingControlInfoKHR {
     pub flags: VkVideoCodingControlFlagsKHR,
 }
 impl Default for VkVideoCodingControlInfoKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeUsageInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const core::ffi::c_void,
+    pub videoUsageHints: VkVideoEncodeUsageFlagsKHR,
+    pub videoContentHints: VkVideoEncodeContentFlagsKHR,
+    pub tuningMode: VkVideoEncodeTuningModeKHR,
+}
+impl Default for VkVideoEncodeUsageInfoKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const core::ffi::c_void,
+    pub flags: VkVideoEncodeFlagsKHR,
+    pub dstBuffer: VkBuffer,
+    pub dstBufferOffset: VkDeviceSize,
+    pub dstBufferRange: VkDeviceSize,
+    pub srcPictureResource: VkVideoPictureResourceInfoKHR,
+    pub pSetupReferenceSlot: *const VkVideoReferenceSlotInfoKHR,
+    pub referenceSlotCount: u32,
+    pub pReferenceSlots: *const VkVideoReferenceSlotInfoKHR,
+    pub precedingExternallyEncodedBytes: u32,
+}
+impl Default for VkVideoEncodeInfoKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkQueryPoolVideoEncodeFeedbackCreateInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const core::ffi::c_void,
+    pub encodeFeedbackFlags: VkVideoEncodeFeedbackFlagsKHR,
+}
+impl Default for VkQueryPoolVideoEncodeFeedbackCreateInfoKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeQualityLevelInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const core::ffi::c_void,
+    pub qualityLevel: u32,
+}
+impl Default for VkVideoEncodeQualityLevelInfoKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkPhysicalDeviceVideoEncodeQualityLevelInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const core::ffi::c_void,
+    pub pVideoProfile: *const VkVideoProfileInfoKHR,
+    pub qualityLevel: u32,
+}
+impl Default for VkPhysicalDeviceVideoEncodeQualityLevelInfoKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeQualityLevelPropertiesKHR {
+    pub sType: VkStructureType,
+    pub pNext: *mut core::ffi::c_void,
+    pub preferredRateControlMode: VkVideoEncodeRateControlModeFlagBitsKHR,
+    pub preferredRateControlLayerCount: u32,
+}
+impl Default for VkVideoEncodeQualityLevelPropertiesKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeRateControlInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const core::ffi::c_void,
+    pub flags: VkVideoEncodeRateControlFlagsKHR,
+    pub rateControlMode: VkVideoEncodeRateControlModeFlagBitsKHR,
+    pub layerCount: u32,
+    pub pLayers: *const VkVideoEncodeRateControlLayerInfoKHR,
+    pub virtualBufferSizeInMs: u32,
+    pub initialVirtualBufferSizeInMs: u32,
+}
+impl Default for VkVideoEncodeRateControlInfoKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeRateControlLayerInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const core::ffi::c_void,
+    pub averageBitrate: u64,
+    pub maxBitrate: u64,
+    pub frameRateNumerator: u32,
+    pub frameRateDenominator: u32,
+}
+impl Default for VkVideoEncodeRateControlLayerInfoKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeCapabilitiesKHR {
+    pub sType: VkStructureType,
+    pub pNext: *mut core::ffi::c_void,
+    pub flags: VkVideoEncodeCapabilityFlagsKHR,
+    pub rateControlModes: VkVideoEncodeRateControlModeFlagsKHR,
+    pub maxRateControlLayers: u32,
+    pub maxBitrate: u64,
+    pub maxQualityLevels: u32,
+    pub encodeInputPictureGranularity: VkExtent2D,
+    pub supportedEncodeFeedbackFlags: VkVideoEncodeFeedbackFlagsKHR,
+}
+impl Default for VkVideoEncodeCapabilitiesKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeH264CapabilitiesKHR {
+    pub sType: VkStructureType,
+    pub pNext: *mut core::ffi::c_void,
+    pub flags: VkVideoEncodeH264CapabilityFlagsKHR,
+    pub maxLevelIdc: StdVideoH264LevelIdc,
+    pub maxSliceCount: u32,
+    pub maxPPictureL0ReferenceCount: u32,
+    pub maxBPictureL0ReferenceCount: u32,
+    pub maxL1ReferenceCount: u32,
+    pub maxTemporalLayerCount: u32,
+    pub expectDyadicTemporalLayerPattern: VkBool32,
+    pub minQp: i32,
+    pub maxQp: i32,
+    pub prefersGopRemainingFrames: VkBool32,
+    pub requiresGopRemainingFrames: VkBool32,
+    pub stdSyntaxFlags: VkVideoEncodeH264StdFlagsKHR,
+}
+impl Default for VkVideoEncodeH264CapabilitiesKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeH264QualityLevelPropertiesKHR {
+    pub sType: VkStructureType,
+    pub pNext: *mut core::ffi::c_void,
+    pub preferredRateControlFlags: VkVideoEncodeH264RateControlFlagsKHR,
+    pub preferredGopFrameCount: u32,
+    pub preferredIdrPeriod: u32,
+    pub preferredConsecutiveBFrameCount: u32,
+    pub preferredTemporalLayerCount: u32,
+    pub preferredConstantQp: VkVideoEncodeH264QpKHR,
+    pub preferredMaxL0ReferenceCount: u32,
+    pub preferredMaxL1ReferenceCount: u32,
+    pub preferredStdEntropyCodingModeFlag: VkBool32,
+}
+impl Default for VkVideoEncodeH264QualityLevelPropertiesKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeH264QpKHR {
+    pub qpI: i32,
+    pub qpP: i32,
+    pub qpB: i32,
+}
+impl Default for VkVideoEncodeH264QpKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct StdVideoEncodeH264SliceHeader {
+    pub flags: StdVideoEncodeH264SliceHeaderFlags,
+    pub first_mb_in_slice: u32,
+    pub slice_type: StdVideoH264SliceType,
+    pub slice_alpha_c0_offset_div2: i8,
+    pub slice_beta_offset_div2: i8,
+    pub slice_qp_delta: i8,
+    pub reserved1: u8,
+    pub cabac_init_idc: StdVideoH264CabacInitIdc,
+    pub disable_deblocking_filter_idc: StdVideoH264DisableDeblockingFilterIdc,
+    pub pWeightTable: *const StdVideoEncodeH264WeightTable,
+}
+impl Default for StdVideoEncodeH264SliceHeader {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct StdVideoEncodeH264PictureInfo {
+    pub flags: StdVideoEncodeH264PictureInfoFlags,
+    pub seq_parameter_set_id: u8,
+    pub pic_parameter_set_id: u8,
+    pub idr_pic_id: u16,
+    pub primary_pic_type: StdVideoH264PictureType,
+    pub frame_num: u32,
+    pub PicOrderCnt: i32,
+    pub temporal_id: u8,
+    pub reserved1: [u8; 3],
+    pub pRefLists: *const StdVideoEncodeH264ReferenceListsInfo,
+}
+impl Default for StdVideoEncodeH264PictureInfo {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct StdVideoEncodeH264ReferenceInfo {
+    pub flags: StdVideoEncodeH264ReferenceInfoFlags,
+    pub primary_pic_type: StdVideoH264PictureType,
+    pub FrameNum: u32,
+    pub PicOrderCnt: i32,
+    pub long_term_pic_num: u16,
+    pub long_term_frame_idx: u16,
+    pub temporal_id: u8,
+}
+impl Default for StdVideoEncodeH264ReferenceInfo {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeH264SessionCreateInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const core::ffi::c_void,
+    pub useMaxLevelIdc: VkBool32,
+    pub maxLevelIdc: StdVideoH264LevelIdc,
+}
+impl Default for VkVideoEncodeH264SessionCreateInfoKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeH264SessionParametersAddInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const core::ffi::c_void,
+    pub stdSPSCount: u32,
+    pub pStdSPSs: *const StdVideoH264SequenceParameterSet,
+    pub stdPPSCount: u32,
+    pub pStdPPSs: *const StdVideoH264PictureParameterSet,
+}
+impl Default for VkVideoEncodeH264SessionParametersAddInfoKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeH264SessionParametersCreateInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const core::ffi::c_void,
+    pub maxStdSPSCount: u32,
+    pub maxStdPPSCount: u32,
+    pub pParametersAddInfo: *const VkVideoEncodeH264SessionParametersAddInfoKHR,
+}
+impl Default for VkVideoEncodeH264SessionParametersCreateInfoKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeH264SessionParametersGetInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const core::ffi::c_void,
+    pub writeStdSPS: VkBool32,
+    pub writeStdPPS: VkBool32,
+    pub stdSPSId: u32,
+    pub stdPPSId: u32,
+}
+impl Default for VkVideoEncodeH264SessionParametersGetInfoKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeH264SessionParametersFeedbackInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *mut core::ffi::c_void,
+    pub hasStdSPSOverrides: VkBool32,
+    pub hasStdPPSOverrides: VkBool32,
+}
+impl Default for VkVideoEncodeH264SessionParametersFeedbackInfoKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeH264DpbSlotInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const core::ffi::c_void,
+    pub pStdReferenceInfo: *const StdVideoEncodeH264ReferenceInfo,
+}
+impl Default for VkVideoEncodeH264DpbSlotInfoKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeH264PictureInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const core::ffi::c_void,
+    pub naluSliceEntryCount: u32,
+    pub pNaluSliceEntries: *const VkVideoEncodeH264NaluSliceInfoKHR,
+    pub pStdPictureInfo: *const StdVideoEncodeH264PictureInfo,
+    pub generatePrefixNalu: VkBool32,
+}
+impl Default for VkVideoEncodeH264PictureInfoKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeH264NaluSliceInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const core::ffi::c_void,
+    pub constantQp: i32,
+    pub pStdSliceHeader: *const StdVideoEncodeH264SliceHeader,
+}
+impl Default for VkVideoEncodeH264NaluSliceInfoKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeH264ProfileInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const core::ffi::c_void,
+    pub stdProfileIdc: StdVideoH264ProfileIdc,
+}
+impl Default for VkVideoEncodeH264ProfileInfoKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeH264RateControlInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const core::ffi::c_void,
+    pub flags: VkVideoEncodeH264RateControlFlagsKHR,
+    pub gopFrameCount: u32,
+    pub idrPeriod: u32,
+    pub consecutiveBFrameCount: u32,
+    pub temporalLayerCount: u32,
+}
+impl Default for VkVideoEncodeH264RateControlInfoKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeH264FrameSizeKHR {
+    pub frameISize: u32,
+    pub framePSize: u32,
+    pub frameBSize: u32,
+}
+impl Default for VkVideoEncodeH264FrameSizeKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeH264GopRemainingFrameInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const core::ffi::c_void,
+    pub useGopRemainingFrames: VkBool32,
+    pub gopRemainingI: u32,
+    pub gopRemainingP: u32,
+    pub gopRemainingB: u32,
+}
+impl Default for VkVideoEncodeH264GopRemainingFrameInfoKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeH264RateControlLayerInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const core::ffi::c_void,
+    pub useMinQp: VkBool32,
+    pub minQp: VkVideoEncodeH264QpKHR,
+    pub useMaxQp: VkBool32,
+    pub maxQp: VkVideoEncodeH264QpKHR,
+    pub useMaxFrameSize: VkBool32,
+    pub maxFrameSize: VkVideoEncodeH264FrameSizeKHR,
+}
+impl Default for VkVideoEncodeH264RateControlLayerInfoKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeH265CapabilitiesKHR {
+    pub sType: VkStructureType,
+    pub pNext: *mut core::ffi::c_void,
+    pub flags: VkVideoEncodeH265CapabilityFlagsKHR,
+    pub maxLevelIdc: StdVideoH265LevelIdc,
+    pub maxSliceSegmentCount: u32,
+    pub maxTiles: VkExtent2D,
+    pub ctbSizes: VkVideoEncodeH265CtbSizeFlagsKHR,
+    pub transformBlockSizes: VkVideoEncodeH265TransformBlockSizeFlagsKHR,
+    pub maxPPictureL0ReferenceCount: u32,
+    pub maxBPictureL0ReferenceCount: u32,
+    pub maxL1ReferenceCount: u32,
+    pub maxSubLayerCount: u32,
+    pub expectDyadicTemporalSubLayerPattern: VkBool32,
+    pub minQp: i32,
+    pub maxQp: i32,
+    pub prefersGopRemainingFrames: VkBool32,
+    pub requiresGopRemainingFrames: VkBool32,
+    pub stdSyntaxFlags: VkVideoEncodeH265StdFlagsKHR,
+}
+impl Default for VkVideoEncodeH265CapabilitiesKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeH265QualityLevelPropertiesKHR {
+    pub sType: VkStructureType,
+    pub pNext: *mut core::ffi::c_void,
+    pub preferredRateControlFlags: VkVideoEncodeH265RateControlFlagsKHR,
+    pub preferredGopFrameCount: u32,
+    pub preferredIdrPeriod: u32,
+    pub preferredConsecutiveBFrameCount: u32,
+    pub preferredSubLayerCount: u32,
+    pub preferredConstantQp: VkVideoEncodeH265QpKHR,
+    pub preferredMaxL0ReferenceCount: u32,
+    pub preferredMaxL1ReferenceCount: u32,
+}
+impl Default for VkVideoEncodeH265QualityLevelPropertiesKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeH265QpKHR {
+    pub qpI: i32,
+    pub qpP: i32,
+    pub qpB: i32,
+}
+impl Default for VkVideoEncodeH265QpKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct StdVideoEncodeH265PictureInfo {
+    pub flags: StdVideoEncodeH265PictureInfoFlags,
+    pub pic_type: StdVideoH265PictureType,
+    pub sps_video_parameter_set_id: u8,
+    pub pps_seq_parameter_set_id: u8,
+    pub pps_pic_parameter_set_id: u8,
+    pub short_term_ref_pic_set_idx: u8,
+    pub PicOrderCntVal: i32,
+    pub TemporalId: u8,
+    pub reserved1: [u8; 7],
+    pub pRefLists: *const StdVideoEncodeH265ReferenceListsInfo,
+    pub pShortTermRefPicSet: *const StdVideoH265ShortTermRefPicSet,
+    pub pLongTermRefPics: *const StdVideoEncodeH265LongTermRefPics,
+}
+impl Default for StdVideoEncodeH265PictureInfo {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct StdVideoEncodeH265SliceSegmentHeader {
+    pub flags: StdVideoEncodeH265SliceSegmentHeaderFlags,
+    pub slice_type: StdVideoH265SliceType,
+    pub slice_segment_address: u32,
+    pub collocated_ref_idx: u8,
+    pub MaxNumMergeCand: u8,
+    pub slice_cb_qp_offset: i8,
+    pub slice_cr_qp_offset: i8,
+    pub slice_beta_offset_div2: i8,
+    pub slice_tc_offset_div2: i8,
+    pub slice_act_y_qp_offset: i8,
+    pub slice_act_cb_qp_offset: i8,
+    pub slice_act_cr_qp_offset: i8,
+    pub slice_qp_delta: i8,
+    pub reserved1: u16,
+    pub pWeightTable: *const StdVideoEncodeH265WeightTable,
+}
+impl Default for StdVideoEncodeH265SliceSegmentHeader {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct StdVideoEncodeH265ReferenceInfo {
+    pub flags: StdVideoEncodeH265ReferenceInfoFlags,
+    pub pic_type: StdVideoH265PictureType,
+    pub PicOrderCntVal: i32,
+    pub TemporalId: u8,
+}
+impl Default for StdVideoEncodeH265ReferenceInfo {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeH265SessionCreateInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const core::ffi::c_void,
+    pub useMaxLevelIdc: VkBool32,
+    pub maxLevelIdc: StdVideoH265LevelIdc,
+}
+impl Default for VkVideoEncodeH265SessionCreateInfoKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeH265SessionParametersAddInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const core::ffi::c_void,
+    pub stdVPSCount: u32,
+    pub pStdVPSs: *const StdVideoH265VideoParameterSet,
+    pub stdSPSCount: u32,
+    pub pStdSPSs: *const StdVideoH265SequenceParameterSet,
+    pub stdPPSCount: u32,
+    pub pStdPPSs: *const StdVideoH265PictureParameterSet,
+}
+impl Default for VkVideoEncodeH265SessionParametersAddInfoKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeH265SessionParametersCreateInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const core::ffi::c_void,
+    pub maxStdVPSCount: u32,
+    pub maxStdSPSCount: u32,
+    pub maxStdPPSCount: u32,
+    pub pParametersAddInfo: *const VkVideoEncodeH265SessionParametersAddInfoKHR,
+}
+impl Default for VkVideoEncodeH265SessionParametersCreateInfoKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeH265SessionParametersGetInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const core::ffi::c_void,
+    pub writeStdVPS: VkBool32,
+    pub writeStdSPS: VkBool32,
+    pub writeStdPPS: VkBool32,
+    pub stdVPSId: u32,
+    pub stdSPSId: u32,
+    pub stdPPSId: u32,
+}
+impl Default for VkVideoEncodeH265SessionParametersGetInfoKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeH265SessionParametersFeedbackInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *mut core::ffi::c_void,
+    pub hasStdVPSOverrides: VkBool32,
+    pub hasStdSPSOverrides: VkBool32,
+    pub hasStdPPSOverrides: VkBool32,
+}
+impl Default for VkVideoEncodeH265SessionParametersFeedbackInfoKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeH265PictureInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const core::ffi::c_void,
+    pub naluSliceSegmentEntryCount: u32,
+    pub pNaluSliceSegmentEntries: *const VkVideoEncodeH265NaluSliceSegmentInfoKHR,
+    pub pStdPictureInfo: *const StdVideoEncodeH265PictureInfo,
+}
+impl Default for VkVideoEncodeH265PictureInfoKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeH265NaluSliceSegmentInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const core::ffi::c_void,
+    pub constantQp: i32,
+    pub pStdSliceSegmentHeader: *const StdVideoEncodeH265SliceSegmentHeader,
+}
+impl Default for VkVideoEncodeH265NaluSliceSegmentInfoKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeH265RateControlInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const core::ffi::c_void,
+    pub flags: VkVideoEncodeH265RateControlFlagsKHR,
+    pub gopFrameCount: u32,
+    pub idrPeriod: u32,
+    pub consecutiveBFrameCount: u32,
+    pub subLayerCount: u32,
+}
+impl Default for VkVideoEncodeH265RateControlInfoKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeH265FrameSizeKHR {
+    pub frameISize: u32,
+    pub framePSize: u32,
+    pub frameBSize: u32,
+}
+impl Default for VkVideoEncodeH265FrameSizeKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeH265GopRemainingFrameInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const core::ffi::c_void,
+    pub useGopRemainingFrames: VkBool32,
+    pub gopRemainingI: u32,
+    pub gopRemainingP: u32,
+    pub gopRemainingB: u32,
+}
+impl Default for VkVideoEncodeH265GopRemainingFrameInfoKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeH265RateControlLayerInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const core::ffi::c_void,
+    pub useMinQp: VkBool32,
+    pub minQp: VkVideoEncodeH265QpKHR,
+    pub useMaxQp: VkBool32,
+    pub maxQp: VkVideoEncodeH265QpKHR,
+    pub useMaxFrameSize: VkBool32,
+    pub maxFrameSize: VkVideoEncodeH265FrameSizeKHR,
+}
+impl Default for VkVideoEncodeH265RateControlLayerInfoKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeH265ProfileInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const core::ffi::c_void,
+    pub stdProfileIdc: StdVideoH265ProfileIdc,
+}
+impl Default for VkVideoEncodeH265ProfileInfoKHR {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct VkVideoEncodeH265DpbSlotInfoKHR {
+    pub sType: VkStructureType,
+    pub pNext: *const core::ffi::c_void,
+    pub pStdReferenceInfo: *const StdVideoEncodeH265ReferenceInfo,
+}
+impl Default for VkVideoEncodeH265DpbSlotInfoKHR {
     fn default() -> Self { unsafe { core::mem::zeroed() } }
 }
 #[repr(C)]
@@ -13382,6 +14241,108 @@ impl Default for StdVideoDecodeH264ReferenceInfoFlags {
 }
 #[repr(C)]
 #[derive(Copy, Clone)]
+pub struct StdVideoEncodeH264WeightTableFlags {
+    pub luma_weight_l0_flag: u32,
+    pub chroma_weight_l0_flag: u32,
+    pub luma_weight_l1_flag: u32,
+    pub chroma_weight_l1_flag: u32,
+}
+impl Default for StdVideoEncodeH264WeightTableFlags {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct StdVideoEncodeH264WeightTable {
+    pub flags: StdVideoEncodeH264WeightTableFlags,
+    pub luma_log2_weight_denom: u8,
+    pub chroma_log2_weight_denom: u8,
+    pub luma_weight_l0: [i8; (STD_VIDEO_H264_MAX_NUM_LIST_REF as usize)],
+    pub luma_offset_l0: [i8; (STD_VIDEO_H264_MAX_NUM_LIST_REF as usize)],
+    pub chroma_weight_l0: [[i8; (STD_VIDEO_H264_MAX_CHROMA_PLANES as usize)]; (STD_VIDEO_H264_MAX_NUM_LIST_REF as usize)],
+    pub chroma_offset_l0: [[i8; (STD_VIDEO_H264_MAX_CHROMA_PLANES as usize)]; (STD_VIDEO_H264_MAX_NUM_LIST_REF as usize)],
+    pub luma_weight_l1: [i8; (STD_VIDEO_H264_MAX_NUM_LIST_REF as usize)],
+    pub luma_offset_l1: [i8; (STD_VIDEO_H264_MAX_NUM_LIST_REF as usize)],
+    pub chroma_weight_l1: [[i8; (STD_VIDEO_H264_MAX_CHROMA_PLANES as usize)]; (STD_VIDEO_H264_MAX_NUM_LIST_REF as usize)],
+    pub chroma_offset_l1: [[i8; (STD_VIDEO_H264_MAX_CHROMA_PLANES as usize)]; (STD_VIDEO_H264_MAX_NUM_LIST_REF as usize)],
+}
+impl Default for StdVideoEncodeH264WeightTable {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct StdVideoEncodeH264SliceHeaderFlags {
+    pub _bitfield_0: u32,
+}
+impl Default for StdVideoEncodeH264SliceHeaderFlags {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct StdVideoEncodeH264PictureInfoFlags {
+    pub _bitfield_0: u32,
+}
+impl Default for StdVideoEncodeH264PictureInfoFlags {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct StdVideoEncodeH264ReferenceInfoFlags {
+    pub _bitfield_0: u32,
+}
+impl Default for StdVideoEncodeH264ReferenceInfoFlags {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct StdVideoEncodeH264ReferenceListsInfoFlags {
+    pub _bitfield_0: u32,
+}
+impl Default for StdVideoEncodeH264ReferenceListsInfoFlags {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct StdVideoEncodeH264RefListModEntry {
+    pub modification_of_pic_nums_idc: StdVideoH264ModificationOfPicNumsIdc,
+    pub abs_diff_pic_num_minus1: u16,
+    pub long_term_pic_num: u16,
+}
+impl Default for StdVideoEncodeH264RefListModEntry {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct StdVideoEncodeH264RefPicMarkingEntry {
+    pub memory_management_control_operation: StdVideoH264MemMgmtControlOp,
+    pub difference_of_pic_nums_minus1: u16,
+    pub long_term_pic_num: u16,
+    pub long_term_frame_idx: u16,
+    pub max_long_term_frame_idx_plus1: u16,
+}
+impl Default for StdVideoEncodeH264RefPicMarkingEntry {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct StdVideoEncodeH264ReferenceListsInfo {
+    pub flags: StdVideoEncodeH264ReferenceListsInfoFlags,
+    pub num_ref_idx_l0_active_minus1: u8,
+    pub num_ref_idx_l1_active_minus1: u8,
+    pub RefPicList0: [u8; (STD_VIDEO_H264_MAX_NUM_LIST_REF as usize)],
+    pub RefPicList1: [u8; (STD_VIDEO_H264_MAX_NUM_LIST_REF as usize)],
+    pub refList0ModOpCount: u8,
+    pub refList1ModOpCount: u8,
+    pub refPicMarkingOpCount: u8,
+    pub reserved1: [u8; 7],
+    pub pRefList0ModOperations: *const StdVideoEncodeH264RefListModEntry,
+    pub pRefList1ModOperations: *const StdVideoEncodeH264RefListModEntry,
+    pub pRefPicMarkingOperations: *const StdVideoEncodeH264RefPicMarkingEntry,
+}
+impl Default for StdVideoEncodeH264ReferenceListsInfo {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
 pub struct StdVideoH265DecPicBufMgr {
     pub max_latency_increase_plus1: [u32; (STD_VIDEO_H265_SUBLAYERS_LIST_SIZE as usize)],
     pub max_dec_pic_buffering_minus1: [u8; (STD_VIDEO_H265_SUBLAYERS_LIST_SIZE as usize)],
@@ -13588,6 +14549,95 @@ pub struct StdVideoDecodeH265ReferenceInfoFlags {
     pub _bitfield_0: u32,
 }
 impl Default for StdVideoDecodeH265ReferenceInfoFlags {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct StdVideoEncodeH265WeightTableFlags {
+    pub luma_weight_l0_flag: u16,
+    pub chroma_weight_l0_flag: u16,
+    pub luma_weight_l1_flag: u16,
+    pub chroma_weight_l1_flag: u16,
+}
+impl Default for StdVideoEncodeH265WeightTableFlags {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct StdVideoEncodeH265WeightTable {
+    pub flags: StdVideoEncodeH265WeightTableFlags,
+    pub luma_log2_weight_denom: u8,
+    pub delta_chroma_log2_weight_denom: i8,
+    pub delta_luma_weight_l0: [i8; (STD_VIDEO_H265_MAX_NUM_LIST_REF as usize)],
+    pub luma_offset_l0: [i8; (STD_VIDEO_H265_MAX_NUM_LIST_REF as usize)],
+    pub delta_chroma_weight_l0: [[i8; (STD_VIDEO_H265_MAX_CHROMA_PLANES as usize)]; (STD_VIDEO_H265_MAX_NUM_LIST_REF as usize)],
+    pub delta_chroma_offset_l0: [[i8; (STD_VIDEO_H265_MAX_CHROMA_PLANES as usize)]; (STD_VIDEO_H265_MAX_NUM_LIST_REF as usize)],
+    pub delta_luma_weight_l1: [i8; (STD_VIDEO_H265_MAX_NUM_LIST_REF as usize)],
+    pub luma_offset_l1: [i8; (STD_VIDEO_H265_MAX_NUM_LIST_REF as usize)],
+    pub delta_chroma_weight_l1: [[i8; (STD_VIDEO_H265_MAX_CHROMA_PLANES as usize)]; (STD_VIDEO_H265_MAX_NUM_LIST_REF as usize)],
+    pub delta_chroma_offset_l1: [[i8; (STD_VIDEO_H265_MAX_CHROMA_PLANES as usize)]; (STD_VIDEO_H265_MAX_NUM_LIST_REF as usize)],
+}
+impl Default for StdVideoEncodeH265WeightTable {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct StdVideoEncodeH265SliceSegmentHeaderFlags {
+    pub _bitfield_0: u32,
+}
+impl Default for StdVideoEncodeH265SliceSegmentHeaderFlags {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct StdVideoEncodeH265ReferenceListsInfoFlags {
+    pub _bitfield_0: u32,
+}
+impl Default for StdVideoEncodeH265ReferenceListsInfoFlags {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct StdVideoEncodeH265ReferenceListsInfo {
+    pub flags: StdVideoEncodeH265ReferenceListsInfoFlags,
+    pub num_ref_idx_l0_active_minus1: u8,
+    pub num_ref_idx_l1_active_minus1: u8,
+    pub RefPicList0: [u8; (STD_VIDEO_H265_MAX_NUM_LIST_REF as usize)],
+    pub RefPicList1: [u8; (STD_VIDEO_H265_MAX_NUM_LIST_REF as usize)],
+    pub list_entry_l0: [u8; (STD_VIDEO_H265_MAX_NUM_LIST_REF as usize)],
+    pub list_entry_l1: [u8; (STD_VIDEO_H265_MAX_NUM_LIST_REF as usize)],
+}
+impl Default for StdVideoEncodeH265ReferenceListsInfo {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct StdVideoEncodeH265PictureInfoFlags {
+    pub _bitfield_0: u32,
+}
+impl Default for StdVideoEncodeH265PictureInfoFlags {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct StdVideoEncodeH265LongTermRefPics {
+    pub num_long_term_sps: u8,
+    pub num_long_term_pics: u8,
+    pub lt_idx_sps: [u8; (STD_VIDEO_H265_MAX_LONG_TERM_REF_PICS_SPS as usize)],
+    pub poc_lsb_lt: [u8; (STD_VIDEO_H265_MAX_LONG_TERM_PICS as usize)],
+    pub used_by_curr_pic_lt_flag: u16,
+    pub delta_poc_msb_present_flag: [u8; (STD_VIDEO_H265_MAX_DELTA_POC as usize)],
+    pub delta_poc_msb_cycle_lt: [u8; (STD_VIDEO_H265_MAX_DELTA_POC as usize)],
+}
+impl Default for StdVideoEncodeH265LongTermRefPics {
+    fn default() -> Self { unsafe { core::mem::zeroed() } }
+}
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub struct StdVideoEncodeH265ReferenceInfoFlags {
+    pub _bitfield_0: u32,
+}
+impl Default for StdVideoEncodeH265ReferenceInfoFlags {
     fn default() -> Self { unsafe { core::mem::zeroed() } }
 }
 #[repr(C)]
@@ -13845,6 +14895,7 @@ pub type PFN_vkGetPhysicalDeviceSparseImageFormatProperties = Option<unsafe exte
 pub type PFN_vkGetPhysicalDeviceSparseImageFormatProperties2 = Option<unsafe extern "C" fn(physicalDevice: VkPhysicalDevice, pFormatInfo: *const VkPhysicalDeviceSparseImageFormatInfo2, pPropertyCount: *mut u32, pProperties: *mut VkSparseImageFormatProperties2)>;
 pub type PFN_vkGetPhysicalDeviceToolProperties = Option<unsafe extern "C" fn(physicalDevice: VkPhysicalDevice, pToolCount: *mut u32, pToolProperties: *mut VkPhysicalDeviceToolProperties) -> VkResult>;
 pub type PFN_vkGetPhysicalDeviceVideoCapabilitiesKHR = Option<unsafe extern "C" fn(physicalDevice: VkPhysicalDevice, pVideoProfile: *const VkVideoProfileInfoKHR, pCapabilities: *mut VkVideoCapabilitiesKHR) -> VkResult>;
+pub type PFN_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR = Option<unsafe extern "C" fn(physicalDevice: VkPhysicalDevice, pQualityLevelInfo: *const VkPhysicalDeviceVideoEncodeQualityLevelInfoKHR, pQualityLevelProperties: *mut VkVideoEncodeQualityLevelPropertiesKHR) -> VkResult>;
 pub type PFN_vkGetPhysicalDeviceVideoFormatPropertiesKHR = Option<unsafe extern "C" fn(physicalDevice: VkPhysicalDevice, pVideoFormatInfo: *const VkPhysicalDeviceVideoFormatInfoKHR, pVideoFormatPropertyCount: *mut u32, pVideoFormatProperties: *mut VkVideoFormatPropertiesKHR) -> VkResult>;
 pub type PFN_vkAllocateCommandBuffers = Option<unsafe extern "C" fn(device: VkDevice, pAllocateInfo: *const VkCommandBufferAllocateInfo, pCommandBuffers: *mut VkCommandBuffer) -> VkResult>;
 pub type PFN_vkAllocateDescriptorSets = Option<unsafe extern "C" fn(device: VkDevice, pAllocateInfo: *const VkDescriptorSetAllocateInfo, pDescriptorSets: *mut VkDescriptorSet) -> VkResult>;
@@ -13912,6 +14963,7 @@ pub type PFN_vkCmdDrawMeshTasksIndirectCountEXT = Option<unsafe extern "C" fn(co
 pub type PFN_vkCmdDrawMeshTasksIndirectEXT = Option<unsafe extern "C" fn(commandBuffer: VkCommandBuffer, buffer: VkBuffer, offset: VkDeviceSize, drawCount: u32, stride: u32)>;
 pub type PFN_vkCmdDrawMultiEXT = Option<unsafe extern "C" fn(commandBuffer: VkCommandBuffer, drawCount: u32, pVertexInfo: *const VkMultiDrawInfoEXT, instanceCount: u32, firstInstance: u32, stride: u32)>;
 pub type PFN_vkCmdDrawMultiIndexedEXT = Option<unsafe extern "C" fn(commandBuffer: VkCommandBuffer, drawCount: u32, pIndexInfo: *const VkMultiDrawIndexedInfoEXT, instanceCount: u32, firstInstance: u32, stride: u32, pVertexOffset: *const i32)>;
+pub type PFN_vkCmdEncodeVideoKHR = Option<unsafe extern "C" fn(commandBuffer: VkCommandBuffer, pEncodeInfo: *const VkVideoEncodeInfoKHR)>;
 pub type PFN_vkCmdEndConditionalRenderingEXT = Option<unsafe extern "C" fn(commandBuffer: VkCommandBuffer)>;
 pub type PFN_vkCmdEndQuery = Option<unsafe extern "C" fn(commandBuffer: VkCommandBuffer, queryPool: VkQueryPool, query: u32)>;
 pub type PFN_vkCmdEndQueryIndexedEXT = Option<unsafe extern "C" fn(commandBuffer: VkCommandBuffer, queryPool: VkQueryPool, query: u32, index: u32)>;
@@ -14096,6 +15148,7 @@ pub type PFN_vkGetDeviceMemoryCommitment = Option<unsafe extern "C" fn(device: V
 pub type PFN_vkGetDeviceMemoryOpaqueCaptureAddress = Option<unsafe extern "C" fn(device: VkDevice, pInfo: *const VkDeviceMemoryOpaqueCaptureAddressInfo) -> u64>;
 pub type PFN_vkGetDeviceQueue = Option<unsafe extern "C" fn(device: VkDevice, queueFamilyIndex: u32, queueIndex: u32, pQueue: *mut VkQueue)>;
 pub type PFN_vkGetDeviceQueue2 = Option<unsafe extern "C" fn(device: VkDevice, pQueueInfo: *const VkDeviceQueueInfo2, pQueue: *mut VkQueue)>;
+pub type PFN_vkGetEncodedVideoSessionParametersKHR = Option<unsafe extern "C" fn(device: VkDevice, pVideoSessionParametersInfo: *const VkVideoEncodeSessionParametersGetInfoKHR, pFeedbackInfo: *mut VkVideoEncodeSessionParametersFeedbackInfoKHR, pDataSize: *mut usize, pData: *mut core::ffi::c_void) -> VkResult>;
 pub type PFN_vkGetEventStatus = Option<unsafe extern "C" fn(device: VkDevice, event: VkEvent) -> VkResult>;
 pub type PFN_vkGetFenceFdKHR = Option<unsafe extern "C" fn(device: VkDevice, pGetFdInfo: *const VkFenceGetFdInfoKHR, pFd: *mut libc::c_int) -> VkResult>;
 pub type PFN_vkGetFenceStatus = Option<unsafe extern "C" fn(device: VkDevice, fence: VkFence) -> VkResult>;
@@ -14201,6 +15254,7 @@ pub struct PhysicalDeviceProcTable {
     pub GetPhysicalDeviceSparseImageFormatProperties2: PFN_vkGetPhysicalDeviceSparseImageFormatProperties2,
     pub GetPhysicalDeviceToolProperties: PFN_vkGetPhysicalDeviceToolProperties,
     pub GetPhysicalDeviceVideoCapabilitiesKHR: PFN_vkGetPhysicalDeviceVideoCapabilitiesKHR,
+    pub GetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR: PFN_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR,
     pub GetPhysicalDeviceVideoFormatPropertiesKHR: PFN_vkGetPhysicalDeviceVideoFormatPropertiesKHR,
 }
 
@@ -14272,6 +15326,7 @@ pub struct DeviceProcTable {
     pub CmdDrawMeshTasksIndirectEXT: PFN_vkCmdDrawMeshTasksIndirectEXT,
     pub CmdDrawMultiEXT: PFN_vkCmdDrawMultiEXT,
     pub CmdDrawMultiIndexedEXT: PFN_vkCmdDrawMultiIndexedEXT,
+    pub CmdEncodeVideoKHR: PFN_vkCmdEncodeVideoKHR,
     pub CmdEndConditionalRenderingEXT: PFN_vkCmdEndConditionalRenderingEXT,
     pub CmdEndQuery: PFN_vkCmdEndQuery,
     pub CmdEndQueryIndexedEXT: PFN_vkCmdEndQueryIndexedEXT,
@@ -14456,6 +15511,7 @@ pub struct DeviceProcTable {
     pub GetDeviceMemoryOpaqueCaptureAddress: PFN_vkGetDeviceMemoryOpaqueCaptureAddress,
     pub GetDeviceQueue: PFN_vkGetDeviceQueue,
     pub GetDeviceQueue2: PFN_vkGetDeviceQueue2,
+    pub GetEncodedVideoSessionParametersKHR: PFN_vkGetEncodedVideoSessionParametersKHR,
     pub GetEventStatus: PFN_vkGetEventStatus,
     pub GetFenceFdKHR: PFN_vkGetFenceFdKHR,
     pub GetFenceStatus: PFN_vkGetFenceStatus,
@@ -14581,6 +15637,7 @@ pub unsafe fn init_physical_device_proc_table(handle: VkInstance, gipa: PFN_vkGe
         t.GetPhysicalDeviceToolProperties = unsafe { core::mem::transmute(f(handle, c"vkGetPhysicalDeviceToolProperties".as_ptr())) };
         if t.GetPhysicalDeviceToolProperties.is_none() { t.GetPhysicalDeviceToolProperties = unsafe { core::mem::transmute(f(handle, c"vkGetPhysicalDeviceToolPropertiesEXT".as_ptr())) }; }
         t.GetPhysicalDeviceVideoCapabilitiesKHR = unsafe { core::mem::transmute(f(handle, c"vkGetPhysicalDeviceVideoCapabilitiesKHR".as_ptr())) };
+        t.GetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR = unsafe { core::mem::transmute(f(handle, c"vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR".as_ptr())) };
         t.GetPhysicalDeviceVideoFormatPropertiesKHR = unsafe { core::mem::transmute(f(handle, c"vkGetPhysicalDeviceVideoFormatPropertiesKHR".as_ptr())) };
     }
     t
@@ -14614,7 +15671,7 @@ pub unsafe fn init_device_proc_table(
     };
     t.BindVideoSessionMemoryKHR = {
         let mut p = None;
-        if p.is_none() && ext_table.enabled[199] { p = unsafe { core::mem::transmute(f(dev, c"vkBindVideoSessionMemoryKHR".as_ptr())) }; }
+        if p.is_none() && ext_table.enabled[202] { p = unsafe { core::mem::transmute(f(dev, c"vkBindVideoSessionMemoryKHR".as_ptr())) }; }
         p
     };
     t.BuildAccelerationStructuresKHR = {
@@ -14653,7 +15710,7 @@ pub unsafe fn init_device_proc_table(
     };
     t.CmdBeginVideoCodingKHR = {
         let mut p = None;
-        if p.is_none() && ext_table.enabled[199] { p = unsafe { core::mem::transmute(f(dev, c"vkCmdBeginVideoCodingKHR".as_ptr())) }; }
+        if p.is_none() && ext_table.enabled[202] { p = unsafe { core::mem::transmute(f(dev, c"vkCmdBeginVideoCodingKHR".as_ptr())) }; }
         p
     };
     t.CmdBindDescriptorSets = unsafe { core::mem::transmute(f(dev, c"vkCmdBindDescriptorSets".as_ptr())) };
@@ -14715,7 +15772,7 @@ pub unsafe fn init_device_proc_table(
     t.CmdClearDepthStencilImage = unsafe { core::mem::transmute(f(dev, c"vkCmdClearDepthStencilImage".as_ptr())) };
     t.CmdControlVideoCodingKHR = {
         let mut p = None;
-        if p.is_none() && ext_table.enabled[199] { p = unsafe { core::mem::transmute(f(dev, c"vkCmdControlVideoCodingKHR".as_ptr())) }; }
+        if p.is_none() && ext_table.enabled[202] { p = unsafe { core::mem::transmute(f(dev, c"vkCmdControlVideoCodingKHR".as_ptr())) }; }
         p
     };
     t.CmdCopyAccelerationStructureKHR = {
@@ -14831,6 +15888,11 @@ pub unsafe fn init_device_proc_table(
         if p.is_none() && ext_table.enabled[47] { p = unsafe { core::mem::transmute(f(dev, c"vkCmdDrawMultiIndexedEXT".as_ptr())) }; }
         p
     };
+    t.CmdEncodeVideoKHR = {
+        let mut p = None;
+        if p.is_none() && ext_table.enabled[200] { p = unsafe { core::mem::transmute(f(dev, c"vkCmdEncodeVideoKHR".as_ptr())) }; }
+        p
+    };
     t.CmdEndConditionalRenderingEXT = {
         let mut p = None;
         if p.is_none() && ext_table.enabled[10] { p = unsafe { core::mem::transmute(f(dev, c"vkCmdEndConditionalRenderingEXT".as_ptr())) }; }
@@ -14867,7 +15929,7 @@ pub unsafe fn init_device_proc_table(
     };
     t.CmdEndVideoCodingKHR = {
         let mut p = None;
-        if p.is_none() && ext_table.enabled[199] { p = unsafe { core::mem::transmute(f(dev, c"vkCmdEndVideoCodingKHR".as_ptr())) }; }
+        if p.is_none() && ext_table.enabled[202] { p = unsafe { core::mem::transmute(f(dev, c"vkCmdEndVideoCodingKHR".as_ptr())) }; }
         p
     };
     t.CmdExecuteCommands = unsafe { core::mem::transmute(f(dev, c"vkCmdExecuteCommands".as_ptr())) };
@@ -15351,12 +16413,12 @@ pub unsafe fn init_device_proc_table(
     t.CreateShaderModule = unsafe { core::mem::transmute(f(dev, c"vkCreateShaderModule".as_ptr())) };
     t.CreateVideoSessionKHR = {
         let mut p = None;
-        if p.is_none() && ext_table.enabled[199] { p = unsafe { core::mem::transmute(f(dev, c"vkCreateVideoSessionKHR".as_ptr())) }; }
+        if p.is_none() && ext_table.enabled[202] { p = unsafe { core::mem::transmute(f(dev, c"vkCreateVideoSessionKHR".as_ptr())) }; }
         p
     };
     t.CreateVideoSessionParametersKHR = {
         let mut p = None;
-        if p.is_none() && ext_table.enabled[199] { p = unsafe { core::mem::transmute(f(dev, c"vkCreateVideoSessionParametersKHR".as_ptr())) }; }
+        if p.is_none() && ext_table.enabled[202] { p = unsafe { core::mem::transmute(f(dev, c"vkCreateVideoSessionParametersKHR".as_ptr())) }; }
         p
     };
     t.DeferredOperationJoinKHR = {
@@ -15413,12 +16475,12 @@ pub unsafe fn init_device_proc_table(
     t.DestroyShaderModule = unsafe { core::mem::transmute(f(dev, c"vkDestroyShaderModule".as_ptr())) };
     t.DestroyVideoSessionKHR = {
         let mut p = None;
-        if p.is_none() && ext_table.enabled[199] { p = unsafe { core::mem::transmute(f(dev, c"vkDestroyVideoSessionKHR".as_ptr())) }; }
+        if p.is_none() && ext_table.enabled[202] { p = unsafe { core::mem::transmute(f(dev, c"vkDestroyVideoSessionKHR".as_ptr())) }; }
         p
     };
     t.DestroyVideoSessionParametersKHR = {
         let mut p = None;
-        if p.is_none() && ext_table.enabled[199] { p = unsafe { core::mem::transmute(f(dev, c"vkDestroyVideoSessionParametersKHR".as_ptr())) }; }
+        if p.is_none() && ext_table.enabled[202] { p = unsafe { core::mem::transmute(f(dev, c"vkDestroyVideoSessionParametersKHR".as_ptr())) }; }
         p
     };
     t.DeviceWaitIdle = unsafe { core::mem::transmute(f(dev, c"vkDeviceWaitIdle".as_ptr())) };
@@ -15527,6 +16589,11 @@ pub unsafe fn init_device_proc_table(
         if p.is_none() && api_version >= VK_MAKE_API_VERSION(0, 1, 1, 0) { p = unsafe { core::mem::transmute(f(dev, c"vkGetDeviceQueue2".as_ptr())) }; }
         p
     };
+    t.GetEncodedVideoSessionParametersKHR = {
+        let mut p = None;
+        if p.is_none() && ext_table.enabled[200] { p = unsafe { core::mem::transmute(f(dev, c"vkGetEncodedVideoSessionParametersKHR".as_ptr())) }; }
+        p
+    };
     t.GetEventStatus = unsafe { core::mem::transmute(f(dev, c"vkGetEventStatus".as_ptr())) };
     t.GetFenceFdKHR = {
         let mut p = None;
@@ -15620,7 +16687,7 @@ pub unsafe fn init_device_proc_table(
     };
     t.GetVideoSessionMemoryRequirementsKHR = {
         let mut p = None;
-        if p.is_none() && ext_table.enabled[199] { p = unsafe { core::mem::transmute(f(dev, c"vkGetVideoSessionMemoryRequirementsKHR".as_ptr())) }; }
+        if p.is_none() && ext_table.enabled[202] { p = unsafe { core::mem::transmute(f(dev, c"vkGetVideoSessionMemoryRequirementsKHR".as_ptr())) }; }
         p
     };
     t.ImportFenceFdKHR = {
@@ -15713,7 +16780,7 @@ pub unsafe fn init_device_proc_table(
     t.UpdateDescriptorSets = unsafe { core::mem::transmute(f(dev, c"vkUpdateDescriptorSets".as_ptr())) };
     t.UpdateVideoSessionParametersKHR = {
         let mut p = None;
-        if p.is_none() && ext_table.enabled[199] { p = unsafe { core::mem::transmute(f(dev, c"vkUpdateVideoSessionParametersKHR".as_ptr())) }; }
+        if p.is_none() && ext_table.enabled[202] { p = unsafe { core::mem::transmute(f(dev, c"vkUpdateVideoSessionParametersKHR".as_ptr())) }; }
         p
     };
     t.WaitForFences = unsafe { core::mem::transmute(f(dev, c"vkWaitForFences".as_ptr())) };

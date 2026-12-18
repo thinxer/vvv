@@ -1,2 +1,3 @@
 upstream/0001-venus-wsi-drain-async-present-before-retiring-old-swapchain.patch
 private/0001-venus-vulkan-video-decode.patch
+private/0002-venus-vulkan-video-encode.patch

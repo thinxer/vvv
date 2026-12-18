@@ -583,6 +583,10 @@ virtualization or remoting, and are not exposed to applications.
         <enum value="10010" name="VK_COMMAND_TYPE_vkCmdEndVideoCodingKHR_EXT"/>
         <enum value="10011" name="VK_COMMAND_TYPE_vkCmdControlVideoCodingKHR_EXT"/>
         <enum value="10012" name="VK_COMMAND_TYPE_vkCmdDecodeVideoKHR_EXT"/>
+        <comment>VVV private Vulkan Video Encode</comment>
+        <enum value="10013" name="VK_COMMAND_TYPE_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR_EXT"/>
+        <enum value="10014" name="VK_COMMAND_TYPE_vkGetEncodedVideoSessionParametersKHR_EXT"/>
+        <enum value="10015" name="VK_COMMAND_TYPE_vkCmdEncodeVideoKHR_EXT"/>
     </enums>
 
     <enums name="VkCommandFlagBitsEXT" type="bitmask">

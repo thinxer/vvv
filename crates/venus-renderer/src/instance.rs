@@ -4,7 +4,7 @@ use core::ffi::{c_char, CStr};
 use std::sync::{Arc, Mutex};
 
 use crate::device_pool::{HostDevicePool, SharedHostInstance};
-use crate::generated::info::vkr_extension_get_spec_version;
+use crate::generated::info::{is_vvv_video_extension, vkr_extension_get_spec_version};
 use crate::generated::vk_sys::*;
 use crate::generated::wire_commands::*;
 use crate::object::{ObjectPayload, ObjectTable};
@@ -15,6 +15,8 @@ use crate::vulkan::VulkanLibrary;
 pub const VKR_MAX_API_VERSION: u32 = VK_API_VERSION_1_4;
 pub const VK_VVV_VENUS_VIDEO_DECODE_EXTENSION_NAME: &CStr = c"VK_VVV_venus_video_decode";
 pub const VK_VVV_VENUS_VIDEO_DECODE_SPEC_VERSION: u32 = 1;
+pub const VK_VVV_VENUS_VIDEO_ENCODE_SPEC_VERSION: u32 = 1;
+pub const VK_VVV_VENUS_VIDEO_ENCODE_EXTENSION_NAME: &CStr = c"VK_VVV_venus_video_encode";
 
 #[inline]
 pub fn api_version_cap_minor(version: u32, cap: u32) -> u32 {
@@ -33,6 +35,7 @@ pub struct VenusInstance {
     pub handle: VkInstance,
     pub api_version: u32,
     pub video_decode_enabled: bool,
+    pub video_encode_enabled: bool,
     pub gipa: PFN_vkGetInstanceProcAddr,
     pub proc_table: InstanceProcTable,
     pub phys_devs: Mutex<Vec<Option<Arc<VenusPhysicalDevice>>>>,
@@ -42,6 +45,20 @@ unsafe impl Send for VenusInstance {}
 unsafe impl Sync for VenusInstance {}
 
 impl VenusInstance {
+    /// Apply the protocol opt-ins to the renderer/driver extension intersection.
+    pub(crate) fn allows_extension(&self, name: &str) -> bool {
+        if !is_vvv_video_extension(name) {
+            return true;
+        }
+        if name.starts_with("VK_KHR_video_encode_") {
+            self.video_encode_enabled
+        } else if name.starts_with("VK_KHR_video_decode_") {
+            self.video_decode_enabled
+        } else {
+            self.video_decode_enabled || self.video_encode_enabled
+        }
+    }
+
     pub fn enumerate_physical_devices(&self) -> VkResult {
         let ret = self.shared.enumerate_physical_devices();
         if ret != VK_SUCCESS {
@@ -105,6 +122,7 @@ pub fn dispatch_enumerate_instance_extension_properties(
         c"VK_EXT_command_serialization",
         c"VK_MESA_venus_protocol",
         VK_VVV_VENUS_VIDEO_DECODE_EXTENSION_NAME,
+        VK_VVV_VENUS_VIDEO_ENCODE_EXTENSION_NAME,
     ];
     let count_ref = unsafe { &mut *args.pPropertyCount };
     if args.pProperties.is_null() {
@@ -121,6 +139,8 @@ pub fn dispatch_enumerate_instance_extension_properties(
         }
         prop.specVersion = if *c_name == VK_VVV_VENUS_VIDEO_DECODE_EXTENSION_NAME {
             VK_VVV_VENUS_VIDEO_DECODE_SPEC_VERSION
+        } else if *c_name == VK_VVV_VENUS_VIDEO_ENCODE_EXTENSION_NAME {
+            VK_VVV_VENUS_VIDEO_ENCODE_SPEC_VERSION
         } else {
             let name_str = c_name.to_str().unwrap_or("");
             vkr_extension_get_spec_version(name_str)
@@ -152,6 +172,7 @@ pub fn dispatch_create_instance(
         return Ok(());
     }
     let mut video_decode_enabled = false;
+    let mut video_encode_enabled = false;
     if orig_ci.enabledExtensionCount != 0 {
         if orig_ci.ppEnabledExtensionNames.is_null() {
             args.ret = VK_ERROR_EXTENSION_NOT_PRESENT;
@@ -166,6 +187,8 @@ pub fn dispatch_create_instance(
             let ext_cstr = unsafe { CStr::from_ptr(ext_ptr) };
             if ext_cstr == VK_VVV_VENUS_VIDEO_DECODE_EXTENSION_NAME {
                 video_decode_enabled = true;
+            } else if ext_cstr == VK_VVV_VENUS_VIDEO_ENCODE_EXTENSION_NAME {
+                video_encode_enabled = true;
             } else {
                 args.ret = VK_ERROR_EXTENSION_NOT_PRESENT;
                 return Ok(());
@@ -202,6 +225,7 @@ pub fn dispatch_create_instance(
         handle: shared.handle,
         api_version: requested_api_version,
         video_decode_enabled,
+        video_encode_enabled,
         gipa: shared.gipa,
         proc_table: shared.proc_table,
         shared,

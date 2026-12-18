@@ -437,6 +437,13 @@ pub fn pass_vkCmdDrawMultiIndexedEXT(host: &impl PassthroughHost, lookup: &dyn H
     unsafe { vn_replace_vkCmdDrawMultiIndexedEXT_args_handle(args, lookup); }
     unsafe { f(args.commandBuffer, args.drawCount, args.pIndexInfo, args.instanceCount, args.firstInstance, args.stride, args.pVertexOffset); }
 }
+pub fn pass_vkCmdEncodeVideoKHR(host: &impl PassthroughHost, lookup: &dyn HandleLookup, args: &mut Cmd_vkCmdEncodeVideoKHR) {
+    let id = args.commandBuffer as usize as u64;
+    let Some(vk) = host.dev_procs_for_cmdbuf_id(id) else { host.set_fatal(); return; };
+    let Some(f) = vk.CmdEncodeVideoKHR else { host.set_fatal(); return; };
+    unsafe { vn_replace_vkCmdEncodeVideoKHR_args_handle(args, lookup); }
+    unsafe { f(args.commandBuffer, args.pEncodeInfo); }
+}
 pub fn pass_vkCmdEndConditionalRenderingEXT(host: &impl PassthroughHost, lookup: &dyn HandleLookup, args: &mut Cmd_vkCmdEndConditionalRenderingEXT) {
     let id = args.commandBuffer as usize as u64;
     let Some(vk) = host.dev_procs_for_cmdbuf_id(id) else { host.set_fatal(); return; };
@@ -1186,6 +1193,13 @@ pub fn pass_vkGetDeviceMemoryOpaqueCaptureAddress(host: &impl PassthroughHost, l
     unsafe { vn_replace_vkGetDeviceMemoryOpaqueCaptureAddress_args_handle(args, lookup); }
     args.ret = unsafe { f(args.device, args.pInfo) };
 }
+pub fn pass_vkGetEncodedVideoSessionParametersKHR(host: &impl PassthroughHost, lookup: &dyn HandleLookup, args: &mut Cmd_vkGetEncodedVideoSessionParametersKHR) {
+    let id = args.device as usize as u64;
+    let Some((_, vk)) = host.dev_procs_for_device_id(id) else { host.set_fatal(); return; };
+    let Some(f) = vk.GetEncodedVideoSessionParametersKHR else { host.set_fatal(); return; };
+    unsafe { vn_replace_vkGetEncodedVideoSessionParametersKHR_args_handle(args, lookup); }
+    args.ret = unsafe { f(args.device, args.pVideoSessionParametersInfo, args.pFeedbackInfo, args.pDataSize, args.pData) };
+}
 pub fn pass_vkGetEventStatus(host: &impl PassthroughHost, lookup: &dyn HandleLookup, args: &mut Cmd_vkGetEventStatus) {
     let id = args.device as usize as u64;
     let Some((_, vk)) = host.dev_procs_for_device_id(id) else { host.set_fatal(); return; };
@@ -1346,6 +1360,13 @@ pub fn pass_vkGetPhysicalDeviceVideoCapabilitiesKHR(host: &impl PassthroughHost,
     let Some(f) = vk.GetPhysicalDeviceVideoCapabilitiesKHR else { host.set_fatal(); return; };
     unsafe { vn_replace_vkGetPhysicalDeviceVideoCapabilitiesKHR_args_handle(args, lookup); }
     args.ret = unsafe { f(args.physicalDevice, args.pVideoProfile, args.pCapabilities) };
+}
+pub fn pass_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR(host: &impl PassthroughHost, lookup: &dyn HandleLookup, args: &mut Cmd_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR) {
+    let id = args.physicalDevice as usize as u64;
+    let Some(vk) = host.phys_procs_for_id(id) else { host.set_fatal(); return; };
+    let Some(f) = vk.GetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR else { host.set_fatal(); return; };
+    unsafe { vn_replace_vkGetPhysicalDeviceVideoEncodeQualityLevelPropertiesKHR_args_handle(args, lookup); }
+    args.ret = unsafe { f(args.physicalDevice, args.pQualityLevelInfo, args.pQualityLevelProperties) };
 }
 pub fn pass_vkGetPhysicalDeviceVideoFormatPropertiesKHR(host: &impl PassthroughHost, lookup: &dyn HandleLookup, args: &mut Cmd_vkGetPhysicalDeviceVideoFormatPropertiesKHR) {
     let id = args.physicalDevice as usize as u64;

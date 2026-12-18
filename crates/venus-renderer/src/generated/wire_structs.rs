@@ -1446,7 +1446,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDevicePrivateDataFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDevicePrivateDataFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1454,7 +1454,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceVariablePointersFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceVariablePointersFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1462,7 +1462,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceMultiviewFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMultiviewFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1470,7 +1470,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDevice16BitStorageFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDevice16BitStorageFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1478,7 +1478,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceShaderSubgroupExtendedTypesFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderSubgroupExtendedTypesFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1486,7 +1486,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceSamplerYcbcrConversionFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceSamplerYcbcrConversionFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1494,7 +1494,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceInlineUniformBlockFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceInlineUniformBlockFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1502,7 +1502,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceMaintenance4Features>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMaintenance4Features_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1510,7 +1510,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceMaintenance5Features>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMaintenance5Features_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1518,7 +1518,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceMaintenance6Features>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMaintenance6Features_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1526,7 +1526,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceShaderDrawParametersFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderDrawParametersFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1534,7 +1534,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceShaderFloat16Int8Features>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderFloat16Int8Features_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1542,7 +1542,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceHostQueryResetFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceHostQueryResetFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1550,7 +1550,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceGlobalPriorityQueryFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceGlobalPriorityQueryFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1558,7 +1558,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceDescriptorIndexingFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceDescriptorIndexingFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1566,7 +1566,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceTimelineSemaphoreFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceTimelineSemaphoreFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1574,7 +1574,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDevice8BitStorageFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDevice8BitStorageFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1582,7 +1582,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceVulkanMemoryModelFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceVulkanMemoryModelFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1590,7 +1590,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceShaderAtomicInt64Features>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderAtomicInt64Features_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1598,7 +1598,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceVertexAttributeDivisorFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceVertexAttributeDivisorFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1606,7 +1606,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1614,7 +1614,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1622,7 +1622,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceScalarBlockLayoutFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceScalarBlockLayoutFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1630,7 +1630,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceUniformBufferStandardLayoutFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceUniformBufferStandardLayoutFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1638,7 +1638,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceBufferDeviceAddressFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceBufferDeviceAddressFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1646,7 +1646,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceBufferDeviceAddressFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceBufferDeviceAddressFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1654,7 +1654,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceImagelessFramebufferFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceImagelessFramebufferFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1662,7 +1662,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceTextureCompressionASTCHDRFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceTextureCompressionASTCHDRFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1670,7 +1670,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceIndexTypeUint8Features>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceIndexTypeUint8Features_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1678,7 +1678,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceSeparateDepthStencilLayoutsFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceSeparateDepthStencilLayoutsFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1686,7 +1686,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceShaderDemoteToHelperInvocationFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderDemoteToHelperInvocationFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1694,7 +1694,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceSubgroupSizeControlFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceSubgroupSizeControlFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1702,7 +1702,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceLineRasterizationFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceLineRasterizationFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1710,7 +1710,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDevicePipelineCreationCacheControlFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDevicePipelineCreationCacheControlFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1718,7 +1718,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceZeroInitializeWorkgroupMemoryFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceZeroInitializeWorkgroupMemoryFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1726,7 +1726,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceRobustness2FeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceRobustness2FeaturesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1734,7 +1734,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceImageRobustnessFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceImageRobustnessFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1742,7 +1742,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceShaderTerminateInvocationFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderTerminateInvocationFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1750,7 +1750,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1758,7 +1758,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceSynchronization2Features>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceSynchronization2Features_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1766,7 +1766,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceHostImageCopyFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceHostImageCopyFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1774,7 +1774,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDevicePipelineProtectedAccessFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDevicePipelineProtectedAccessFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1782,7 +1782,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceShaderIntegerDotProductFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderIntegerDotProductFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1790,7 +1790,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceDynamicRenderingFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceDynamicRenderingFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1798,7 +1798,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1806,7 +1806,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDevicePipelineRobustnessFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDevicePipelineRobustnessFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1814,7 +1814,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceDepthClampZeroOneFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceDepthClampZeroOneFeaturesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1822,7 +1822,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceShaderSubgroupRotateFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderSubgroupRotateFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1830,7 +1830,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceShaderExpectAssumeFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderExpectAssumeFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1838,7 +1838,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceShaderFloatControls2Features>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderFloatControls2Features_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1846,7 +1846,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceDynamicRenderingLocalReadFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceDynamicRenderingLocalReadFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1854,7 +1854,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceProtectedMemoryFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceProtectedMemoryFeatures_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1862,7 +1862,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceBlendOperationAdvancedFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceBlendOperationAdvancedFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1870,7 +1870,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceMultiDrawFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMultiDrawFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1878,7 +1878,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceMaintenance7FeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMaintenance7FeaturesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1886,7 +1886,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceMaintenance8FeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMaintenance8FeaturesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1894,7 +1894,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceMaintenance9FeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMaintenance9FeaturesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1902,7 +1902,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceMaintenance11FeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMaintenance11FeaturesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1910,7 +1910,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceMaintenance10FeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMaintenance10FeaturesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1918,7 +1918,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceConditionalRenderingFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceConditionalRenderingFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1926,7 +1926,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceShaderAtomicFloatFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderAtomicFloatFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1934,7 +1934,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceShaderAtomicFloat2FeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderAtomicFloat2FeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1942,7 +1942,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceTransformFeedbackFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceTransformFeedbackFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1950,7 +1950,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceCopyMemoryIndirectFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceCopyMemoryIndirectFeaturesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1958,7 +1958,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceMeshShaderFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMeshShaderFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1966,7 +1966,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceAccelerationStructureFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceAccelerationStructureFeaturesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1974,7 +1974,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceRayTracingPipelineFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceRayTracingPipelineFeaturesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1982,7 +1982,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceRayQueryFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceRayQueryFeaturesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1990,7 +1990,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceRayTracingMaintenance1FeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceRayTracingMaintenance1FeaturesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -1998,7 +1998,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceDepthClipEnableFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceDepthClipEnableFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2006,7 +2006,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceYcbcrImageArraysFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceYcbcrImageArraysFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2014,7 +2014,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceShaderClockFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderClockFeaturesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2022,7 +2022,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2030,7 +2030,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDevicePrimitiveTopologyListRestartFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDevicePrimitiveTopologyListRestartFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2038,7 +2038,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceTexelBufferAlignmentFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceTexelBufferAlignmentFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2046,7 +2046,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceVulkan11Features>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceVulkan11Features_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2054,7 +2054,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceVulkan12Features>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceVulkan12Features_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2062,7 +2062,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceVulkan13Features>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceVulkan13Features_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2070,7 +2070,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceVulkan14Features>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceVulkan14Features_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2078,7 +2078,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceCustomBorderColorFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceCustomBorderColorFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2086,7 +2086,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceBorderColorSwizzleFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceBorderColorSwizzleFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2094,7 +2094,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceExtendedDynamicStateFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceExtendedDynamicStateFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2102,7 +2102,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceExtendedDynamicState2FeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceExtendedDynamicState2FeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2110,7 +2110,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceExtendedDynamicState3FeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceExtendedDynamicState3FeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2118,7 +2118,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceShaderSubgroupUniformControlFlowFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderSubgroupUniformControlFlowFeaturesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2126,7 +2126,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceWorkgroupMemoryExplicitLayoutFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceWorkgroupMemoryExplicitLayoutFeaturesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2134,7 +2134,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDevice4444FormatsFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDevice4444FormatsFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2142,7 +2142,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2150,7 +2150,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceFragmentShadingRateFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceFragmentShadingRateFeaturesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2158,7 +2158,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceImage2DViewOf3DFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceImage2DViewOf3DFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2166,7 +2166,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceImageSlicedViewOf3DFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceImageSlicedViewOf3DFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2174,7 +2174,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceAttachmentFeedbackLoopDynamicStateFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceAttachmentFeedbackLoopDynamicStateFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2182,7 +2182,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2190,7 +2190,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceDepthClipControlFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceDepthClipControlFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2198,7 +2198,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceZeroInitializeDeviceMemoryFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceZeroInitializeDeviceMemoryFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2206,7 +2206,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceDepthClampControlFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceDepthClampControlFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2214,7 +2214,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2222,7 +2222,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceShaderRelaxedExtendedInstructionFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderRelaxedExtendedInstructionFeaturesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2230,7 +2230,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceColorWriteEnableFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceColorWriteEnableFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2238,7 +2238,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceUnifiedImageLayoutsFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceUnifiedImageLayoutsFeaturesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2246,7 +2246,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDevicePrimitivesGeneratedQueryFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDevicePrimitivesGeneratedQueryFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2254,7 +2254,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceLegacyDitheringFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceLegacyDitheringFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2262,7 +2262,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceMultisampledRenderToSingleSampledFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMultisampledRenderToSingleSampledFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2270,7 +2270,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceVideoMaintenance1FeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceVideoMaintenance1FeaturesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2278,7 +2278,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceYcbcr2Plane444FormatsFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceYcbcr2Plane444FormatsFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2286,7 +2286,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceProvokingVertexFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceProvokingVertexFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2294,7 +2294,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceShaderFmaFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderFmaFeaturesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2302,7 +2302,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceRGBA10X6FormatsFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceRGBA10X6FormatsFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2310,7 +2310,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceImageViewMinLodFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceImageViewMinLodFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2318,7 +2318,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2326,7 +2326,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceNestedCommandBufferFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceNestedCommandBufferFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2334,7 +2334,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceNonSeamlessCubeMapFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceNonSeamlessCubeMapFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2342,7 +2342,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2350,7 +2350,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDevicePipelineLibraryGroupHandlesFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDevicePipelineLibraryGroupHandlesFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2358,7 +2358,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceDynamicRenderingUnusedAttachmentsFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceDynamicRenderingUnusedAttachmentsFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2366,7 +2366,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceDepthBiasControlFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceDepthBiasControlFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2374,7 +2374,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceRayTracingPositionFetchFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceRayTracingPositionFetchFeaturesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2382,7 +2382,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceShaderTileImageFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderTileImageFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2390,7 +2390,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceCooperativeMatrixFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceCooperativeMatrixFeaturesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2398,7 +2398,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceShaderMaximalReconvergenceFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderMaximalReconvergenceFeaturesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2406,7 +2406,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceShaderQuadControlFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderQuadControlFeaturesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2414,7 +2414,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceShaderBfloat16FeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderBfloat16FeaturesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2422,7 +2422,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceShaderReplicatedCompositesFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderReplicatedCompositesFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2430,7 +2430,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceVertexAttributeRobustnessFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceVertexAttributeRobustnessFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2438,7 +2438,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceShaderUniformBufferUnsizedArrayFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderUniformBufferUnsizedArrayFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2446,7 +2446,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDevicePrimitiveRestartIndexFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDevicePrimitiveRestartIndexFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2454,7 +2454,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceShaderFloat8FeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderFloat8FeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2462,7 +2462,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceShaderUntypedPointersFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderUntypedPointersFeaturesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2470,7 +2470,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceShaderSplitBarrierFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderSplitBarrierFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2478,7 +2478,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceDescriptorHeapFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceDescriptorHeapFeaturesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2486,7 +2486,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec: &mut C
             let p = dec.alloc::<VkPhysicalDeviceShaderConstantDataFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceFeatures2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderConstantDataFeaturesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -2995,7 +2995,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDevicePushDescriptorProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDevicePushDescriptorProperties_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3003,7 +3003,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceDriverProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceDriverProperties_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3011,7 +3011,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceIDProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceIDProperties_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3019,7 +3019,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceMultiviewProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMultiviewProperties_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3027,7 +3027,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDevicePointClippingProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDevicePointClippingProperties_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3035,7 +3035,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceSamplerFilterMinmaxProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceSamplerFilterMinmaxProperties_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3043,7 +3043,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceInlineUniformBlockProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceInlineUniformBlockProperties_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3051,7 +3051,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceMaintenance3Properties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMaintenance3Properties_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3059,7 +3059,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceMaintenance4Properties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMaintenance4Properties_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3067,7 +3067,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceMaintenance5Properties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMaintenance5Properties_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3075,7 +3075,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceMaintenance6Properties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMaintenance6Properties_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3083,7 +3083,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceFloatControlsProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceFloatControlsProperties_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3091,7 +3091,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceDescriptorIndexingProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceDescriptorIndexingProperties_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3099,7 +3099,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceTimelineSemaphoreProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceTimelineSemaphoreProperties_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3107,7 +3107,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceVertexAttributeDivisorProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceVertexAttributeDivisorProperties_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3115,7 +3115,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceDepthStencilResolveProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceDepthStencilResolveProperties_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3123,7 +3123,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceCopyMemoryIndirectPropertiesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceCopyMemoryIndirectPropertiesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3131,7 +3131,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceTexelBufferAlignmentProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceTexelBufferAlignmentProperties_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3139,7 +3139,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceSubgroupSizeControlProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceSubgroupSizeControlProperties_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3147,7 +3147,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceLineRasterizationProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceLineRasterizationProperties_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3155,7 +3155,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceRobustness2PropertiesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceRobustness2PropertiesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3163,7 +3163,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceHostImageCopyProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceHostImageCopyProperties_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3171,7 +3171,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceShaderIntegerDotProductProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderIntegerDotProductProperties_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3179,7 +3179,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDevicePipelineRobustnessProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDevicePipelineRobustnessProperties_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3187,7 +3187,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceMultiDrawPropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMultiDrawPropertiesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3195,7 +3195,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceSubgroupProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceSubgroupProperties_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3203,7 +3203,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceProtectedMemoryProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceProtectedMemoryProperties_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3211,7 +3211,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceSampleLocationsPropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceSampleLocationsPropertiesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3219,7 +3219,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceBlendOperationAdvancedPropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceBlendOperationAdvancedPropertiesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3227,7 +3227,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceMaintenance7PropertiesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMaintenance7PropertiesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3235,7 +3235,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceMaintenance9PropertiesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMaintenance9PropertiesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3243,7 +3243,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceMaintenance10PropertiesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMaintenance10PropertiesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3251,7 +3251,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceConservativeRasterizationPropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceConservativeRasterizationPropertiesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3259,7 +3259,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3267,7 +3267,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDevicePCIBusInfoPropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDevicePCIBusInfoPropertiesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3275,7 +3275,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceTransformFeedbackPropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceTransformFeedbackPropertiesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3283,7 +3283,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceComputeShaderDerivativesPropertiesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceComputeShaderDerivativesPropertiesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3291,7 +3291,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceMeshShaderPropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMeshShaderPropertiesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3299,7 +3299,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceAccelerationStructurePropertiesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceAccelerationStructurePropertiesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3307,7 +3307,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceRayTracingPipelinePropertiesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceRayTracingPipelinePropertiesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3315,7 +3315,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceVulkan11Properties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceVulkan11Properties_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3323,7 +3323,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceVulkan12Properties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceVulkan12Properties_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3331,7 +3331,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceVulkan13Properties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceVulkan13Properties_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3339,7 +3339,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceVulkan14Properties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceVulkan14Properties_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3347,7 +3347,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceCustomBorderColorPropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceCustomBorderColorPropertiesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3355,7 +3355,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceExtendedDynamicState3PropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceExtendedDynamicState3PropertiesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3363,7 +3363,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceFragmentShadingRatePropertiesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceFragmentShadingRatePropertiesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3371,7 +3371,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceLegacyVertexAttributesPropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceLegacyVertexAttributesPropertiesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3379,7 +3379,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceProvokingVertexPropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceProvokingVertexPropertiesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3387,7 +3387,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceFragmentShaderBarycentricPropertiesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceFragmentShaderBarycentricPropertiesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3395,7 +3395,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3403,7 +3403,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceNestedCommandBufferPropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceNestedCommandBufferPropertiesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3411,7 +3411,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceShaderTileImagePropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderTileImagePropertiesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3419,7 +3419,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceCooperativeMatrixPropertiesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceCooperativeMatrixPropertiesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3427,7 +3427,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceShaderSplitBarrierPropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderSplitBarrierPropertiesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3435,7 +3435,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPhysicalDeviceDescriptorHeapPropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceDescriptorHeapPropertiesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3466,7 +3466,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDevicePushDescriptorProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDevicePushDescriptorProperties_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3474,7 +3474,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceDriverProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceDriverProperties_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3482,7 +3482,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceIDProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceIDProperties_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3490,7 +3490,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceMultiviewProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMultiviewProperties_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3498,7 +3498,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDevicePointClippingProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDevicePointClippingProperties_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3506,7 +3506,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceSamplerFilterMinmaxProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceSamplerFilterMinmaxProperties_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3514,7 +3514,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceInlineUniformBlockProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceInlineUniformBlockProperties_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3522,7 +3522,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceMaintenance3Properties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMaintenance3Properties_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3530,7 +3530,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceMaintenance4Properties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMaintenance4Properties_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3538,7 +3538,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceMaintenance5Properties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMaintenance5Properties_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3546,7 +3546,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceMaintenance6Properties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMaintenance6Properties_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3554,7 +3554,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceFloatControlsProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceFloatControlsProperties_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3562,7 +3562,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceDescriptorIndexingProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceDescriptorIndexingProperties_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3570,7 +3570,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceTimelineSemaphoreProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceTimelineSemaphoreProperties_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3578,7 +3578,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceVertexAttributeDivisorProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceVertexAttributeDivisorProperties_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3586,7 +3586,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceDepthStencilResolveProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceDepthStencilResolveProperties_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3594,7 +3594,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceCopyMemoryIndirectPropertiesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceCopyMemoryIndirectPropertiesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3602,7 +3602,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceTexelBufferAlignmentProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceTexelBufferAlignmentProperties_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3610,7 +3610,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceSubgroupSizeControlProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceSubgroupSizeControlProperties_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3618,7 +3618,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceLineRasterizationProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceLineRasterizationProperties_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3626,7 +3626,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceRobustness2PropertiesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceRobustness2PropertiesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3634,7 +3634,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceHostImageCopyProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceHostImageCopyProperties_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3642,7 +3642,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceShaderIntegerDotProductProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderIntegerDotProductProperties_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3650,7 +3650,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDevicePipelineRobustnessProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDevicePipelineRobustnessProperties_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3658,7 +3658,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceMultiDrawPropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMultiDrawPropertiesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3666,7 +3666,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceSubgroupProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceSubgroupProperties_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3674,7 +3674,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceProtectedMemoryProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceProtectedMemoryProperties_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3682,7 +3682,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceSampleLocationsPropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceSampleLocationsPropertiesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3690,7 +3690,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceBlendOperationAdvancedPropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceBlendOperationAdvancedPropertiesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3698,7 +3698,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceMaintenance7PropertiesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMaintenance7PropertiesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3706,7 +3706,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceMaintenance9PropertiesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMaintenance9PropertiesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3714,7 +3714,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceMaintenance10PropertiesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMaintenance10PropertiesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3722,7 +3722,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceConservativeRasterizationPropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceConservativeRasterizationPropertiesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3730,7 +3730,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceVertexAttributeDivisorPropertiesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3738,7 +3738,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDevicePCIBusInfoPropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDevicePCIBusInfoPropertiesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3746,7 +3746,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceTransformFeedbackPropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceTransformFeedbackPropertiesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3754,7 +3754,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceComputeShaderDerivativesPropertiesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceComputeShaderDerivativesPropertiesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3762,7 +3762,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceMeshShaderPropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMeshShaderPropertiesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3770,7 +3770,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceAccelerationStructurePropertiesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceAccelerationStructurePropertiesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3778,7 +3778,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceRayTracingPipelinePropertiesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceRayTracingPipelinePropertiesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3786,7 +3786,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceVulkan11Properties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceVulkan11Properties_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3794,7 +3794,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceVulkan12Properties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceVulkan12Properties_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3802,7 +3802,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceVulkan13Properties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceVulkan13Properties_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3810,7 +3810,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceVulkan14Properties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceVulkan14Properties_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3818,7 +3818,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceCustomBorderColorPropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceCustomBorderColorPropertiesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3826,7 +3826,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceExtendedDynamicState3PropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceExtendedDynamicState3PropertiesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3834,7 +3834,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceFragmentShadingRatePropertiesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceFragmentShadingRatePropertiesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3842,7 +3842,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceLegacyVertexAttributesPropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceLegacyVertexAttributesPropertiesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3850,7 +3850,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceProvokingVertexPropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceProvokingVertexPropertiesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3858,7 +3858,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceFragmentShaderBarycentricPropertiesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceFragmentShaderBarycentricPropertiesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3866,7 +3866,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceGraphicsPipelineLibraryPropertiesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3874,7 +3874,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceNestedCommandBufferPropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceNestedCommandBufferPropertiesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3882,7 +3882,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceShaderTileImagePropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderTileImagePropertiesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3890,7 +3890,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceCooperativeMatrixPropertiesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceCooperativeMatrixPropertiesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3898,7 +3898,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceShaderSplitBarrierPropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderSplitBarrierPropertiesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3906,7 +3906,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec: &mut
             let p = dec.alloc::<VkPhysicalDeviceDescriptorHeapPropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceDescriptorHeapPropertiesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -3994,7 +3994,7 @@ pub unsafe fn vn_decode_VkFormatProperties2_pnext_partial_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkFormatProperties3>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkFormatProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkFormatProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkFormatProperties3_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -4002,7 +4002,7 @@ pub unsafe fn vn_decode_VkFormatProperties2_pnext_partial_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkDrmFormatModifierPropertiesListEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkFormatProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkFormatProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkDrmFormatModifierPropertiesListEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -4010,7 +4010,7 @@ pub unsafe fn vn_decode_VkFormatProperties2_pnext_partial_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkSubpassResolvePerformanceQueryEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkFormatProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkFormatProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkSubpassResolvePerformanceQueryEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -4018,7 +4018,7 @@ pub unsafe fn vn_decode_VkFormatProperties2_pnext_partial_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkDrmFormatModifierPropertiesList2EXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkFormatProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkFormatProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkDrmFormatModifierPropertiesList2EXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -4106,7 +4106,7 @@ pub unsafe fn vn_decode_VkImageFormatProperties2_pnext_partial_temp(dec: &mut Cs
             let p = dec.alloc::<VkExternalImageFormatProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkImageFormatProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkImageFormatProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkExternalImageFormatProperties_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -4114,7 +4114,7 @@ pub unsafe fn vn_decode_VkImageFormatProperties2_pnext_partial_temp(dec: &mut Cs
             let p = dec.alloc::<VkSamplerYcbcrConversionImageFormatProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkImageFormatProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkImageFormatProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkSamplerYcbcrConversionImageFormatProperties_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -4122,7 +4122,7 @@ pub unsafe fn vn_decode_VkImageFormatProperties2_pnext_partial_temp(dec: &mut Cs
             let p = dec.alloc::<VkHostImageCopyDevicePerformanceQuery>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkImageFormatProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkImageFormatProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkHostImageCopyDevicePerformanceQuery_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -4130,7 +4130,7 @@ pub unsafe fn vn_decode_VkImageFormatProperties2_pnext_partial_temp(dec: &mut Cs
             let p = dec.alloc::<VkFilterCubicImageViewImageFormatPropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkImageFormatProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkImageFormatProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkFilterCubicImageViewImageFormatPropertiesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -4161,7 +4161,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceImageFormatInfo2_pnext_temp(dec: &mut Cs
             let p = dec.alloc::<VkPhysicalDeviceExternalImageFormatInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceImageFormatInfo2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceImageFormatInfo2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceExternalImageFormatInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -4169,7 +4169,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceImageFormatInfo2_pnext_temp(dec: &mut Cs
             let p = dec.alloc::<VkImageFormatListCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceImageFormatInfo2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceImageFormatInfo2_pnext_temp(dec, lookup) as _;
             vn_decode_VkImageFormatListCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -4177,7 +4177,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceImageFormatInfo2_pnext_temp(dec: &mut Cs
             let p = dec.alloc::<VkImageStencilUsageCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceImageFormatInfo2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceImageFormatInfo2_pnext_temp(dec, lookup) as _;
             vn_decode_VkImageStencilUsageCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -4185,7 +4185,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceImageFormatInfo2_pnext_temp(dec: &mut Cs
             let p = dec.alloc::<VkPhysicalDeviceImageDrmFormatModifierInfoEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceImageFormatInfo2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceImageFormatInfo2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceImageDrmFormatModifierInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -4193,7 +4193,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceImageFormatInfo2_pnext_temp(dec: &mut Cs
             let p = dec.alloc::<VkPhysicalDeviceImageViewImageFormatInfoEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceImageFormatInfo2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceImageFormatInfo2_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceImageViewImageFormatInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -4201,7 +4201,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceImageFormatInfo2_pnext_temp(dec: &mut Cs
             let p = dec.alloc::<VkVideoProfileListInfoKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceImageFormatInfo2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceImageFormatInfo2_pnext_temp(dec, lookup) as _;
             vn_decode_VkVideoProfileListInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -4324,7 +4324,7 @@ pub unsafe fn vn_decode_VkQueueFamilyProperties2_pnext_partial_temp(dec: &mut Cs
             let p = dec.alloc::<VkQueueFamilyGlobalPriorityProperties>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkQueueFamilyProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkQueueFamilyProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkQueueFamilyGlobalPriorityProperties_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -4332,7 +4332,7 @@ pub unsafe fn vn_decode_VkQueueFamilyProperties2_pnext_partial_temp(dec: &mut Cs
             let p = dec.alloc::<VkQueueFamilyOwnershipTransferPropertiesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkQueueFamilyProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkQueueFamilyProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkQueueFamilyOwnershipTransferPropertiesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -4340,7 +4340,7 @@ pub unsafe fn vn_decode_VkQueueFamilyProperties2_pnext_partial_temp(dec: &mut Cs
             let p = dec.alloc::<VkQueueFamilyOptimalImageTransferGranularityPropertiesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkQueueFamilyProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkQueueFamilyProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkQueueFamilyOptimalImageTransferGranularityPropertiesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -4348,7 +4348,7 @@ pub unsafe fn vn_decode_VkQueueFamilyProperties2_pnext_partial_temp(dec: &mut Cs
             let p = dec.alloc::<VkQueueFamilyVideoPropertiesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkQueueFamilyProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkQueueFamilyProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkQueueFamilyVideoPropertiesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -4356,7 +4356,7 @@ pub unsafe fn vn_decode_VkQueueFamilyProperties2_pnext_partial_temp(dec: &mut Cs
             let p = dec.alloc::<VkQueueFamilyQueryResultStatusPropertiesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkQueueFamilyProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkQueueFamilyProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkQueueFamilyQueryResultStatusPropertiesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -4420,7 +4420,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceMemoryProperties2_pnext_partial_temp(dec
             let p = dec.alloc::<VkPhysicalDeviceMemoryBudgetPropertiesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceMemoryProperties2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceMemoryProperties2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMemoryBudgetPropertiesEXT_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -4649,7 +4649,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceExternalBufferInfo_pnext_temp(dec: &mut 
             let p = dec.alloc::<VkBufferUsageFlags2CreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceExternalBufferInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceExternalBufferInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkBufferUsageFlags2CreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -4795,7 +4795,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceExternalSemaphoreInfo_pnext_temp(dec: &m
             let p = dec.alloc::<VkSemaphoreTypeCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceExternalSemaphoreInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceExternalSemaphoreInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkSemaphoreTypeCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -5116,7 +5116,7 @@ pub unsafe fn vn_decode_VkBindBufferMemoryInfo_pnext_temp(dec: &mut CsDecoder, l
             let p = dec.alloc::<VkBindBufferMemoryDeviceGroupInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkBindBufferMemoryInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkBindBufferMemoryInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkBindBufferMemoryDeviceGroupInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -5124,7 +5124,7 @@ pub unsafe fn vn_decode_VkBindBufferMemoryInfo_pnext_temp(dec: &mut CsDecoder, l
             let p = dec.alloc::<VkBindMemoryStatus>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkBindBufferMemoryInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkBindBufferMemoryInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkBindMemoryStatus_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -5197,7 +5197,7 @@ pub unsafe fn vn_decode_VkBindImageMemoryInfo_pnext_temp(dec: &mut CsDecoder, lo
             let p = dec.alloc::<VkBindImageMemoryDeviceGroupInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkBindImageMemoryInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkBindImageMemoryInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkBindImageMemoryDeviceGroupInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -5205,7 +5205,7 @@ pub unsafe fn vn_decode_VkBindImageMemoryInfo_pnext_temp(dec: &mut CsDecoder, lo
             let p = dec.alloc::<VkBindImagePlaneMemoryInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkBindImageMemoryInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkBindImageMemoryInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkBindImagePlaneMemoryInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -5213,7 +5213,7 @@ pub unsafe fn vn_decode_VkBindImageMemoryInfo_pnext_temp(dec: &mut CsDecoder, lo
             let p = dec.alloc::<VkBindMemoryStatus>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkBindImageMemoryInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkBindImageMemoryInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkBindMemoryStatus_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -5664,7 +5664,7 @@ pub unsafe fn vn_decode_VkImageMemoryRequirementsInfo2_pnext_temp(dec: &mut CsDe
             let p = dec.alloc::<VkImagePlaneMemoryRequirementsInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkImageMemoryRequirementsInfo2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkImageMemoryRequirementsInfo2_pnext_temp(dec, lookup) as _;
             vn_decode_VkImagePlaneMemoryRequirementsInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -5832,7 +5832,7 @@ pub unsafe fn vn_decode_VkMemoryRequirements2_pnext_partial_temp(dec: &mut CsDec
             let p = dec.alloc::<VkMemoryDedicatedRequirements>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkMemoryRequirements2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkMemoryRequirements2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkMemoryDedicatedRequirements_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -6404,7 +6404,7 @@ pub unsafe fn vn_decode_VkDescriptorSetLayoutSupport_pnext_partial_temp(dec: &mu
             let p = dec.alloc::<VkDescriptorSetVariableDescriptorCountLayoutSupport>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDescriptorSetLayoutSupport_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDescriptorSetLayoutSupport_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkDescriptorSetVariableDescriptorCountLayoutSupport_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -6843,7 +6843,7 @@ pub unsafe fn vn_decode_VkAttachmentDescription2_pnext_temp(dec: &mut CsDecoder,
             let p = dec.alloc::<VkAttachmentDescriptionStencilLayout>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkAttachmentDescription2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkAttachmentDescription2_pnext_temp(dec, lookup) as _;
             vn_decode_VkAttachmentDescriptionStencilLayout_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -6900,7 +6900,7 @@ pub unsafe fn vn_decode_VkAttachmentReference2_pnext_temp(dec: &mut CsDecoder, l
             let p = dec.alloc::<VkAttachmentReferenceStencilLayout>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkAttachmentReference2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkAttachmentReference2_pnext_temp(dec, lookup) as _;
             vn_decode_VkAttachmentReferenceStencilLayout_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -6951,7 +6951,7 @@ pub unsafe fn vn_decode_VkSubpassDescription2_pnext_temp(dec: &mut CsDecoder, lo
             let p = dec.alloc::<VkSubpassDescriptionDepthStencilResolve>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkSubpassDescription2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkSubpassDescription2_pnext_temp(dec, lookup) as _;
             vn_decode_VkSubpassDescriptionDepthStencilResolve_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -6959,7 +6959,7 @@ pub unsafe fn vn_decode_VkSubpassDescription2_pnext_temp(dec: &mut CsDecoder, lo
             let p = dec.alloc::<VkFragmentShadingRateAttachmentInfoKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkSubpassDescription2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkSubpassDescription2_pnext_temp(dec, lookup) as _;
             vn_decode_VkFragmentShadingRateAttachmentInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -6967,7 +6967,7 @@ pub unsafe fn vn_decode_VkSubpassDescription2_pnext_temp(dec: &mut CsDecoder, lo
             let p = dec.alloc::<VkMultisampledRenderToSingleSampledInfoEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkSubpassDescription2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkSubpassDescription2_pnext_temp(dec, lookup) as _;
             vn_decode_VkMultisampledRenderToSingleSampledInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -7093,7 +7093,7 @@ pub unsafe fn vn_decode_VkSubpassDependency2_pnext_temp(dec: &mut CsDecoder, loo
             let p = dec.alloc::<VkMemoryBarrier2>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkSubpassDependency2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkSubpassDependency2_pnext_temp(dec, lookup) as _;
             vn_decode_VkMemoryBarrier2_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -7101,7 +7101,7 @@ pub unsafe fn vn_decode_VkSubpassDependency2_pnext_temp(dec: &mut CsDecoder, loo
             let p = dec.alloc::<VkMemoryBarrierAccessFlags3KHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkSubpassDependency2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkSubpassDependency2_pnext_temp(dec, lookup) as _;
             vn_decode_VkMemoryBarrierAccessFlags3KHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -9025,7 +9025,7 @@ pub unsafe fn vn_decode_VkResolveImageInfo2_pnext_temp(dec: &mut CsDecoder, look
             let p = dec.alloc::<VkResolveImageModeInfoKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkResolveImageInfo2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkResolveImageInfo2_pnext_temp(dec, lookup) as _;
             vn_decode_VkResolveImageModeInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -9221,7 +9221,7 @@ pub unsafe fn vn_decode_VkImageMemoryBarrier2_pnext_temp(dec: &mut CsDecoder, lo
             let p = dec.alloc::<VkSampleLocationsInfoEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkImageMemoryBarrier2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkImageMemoryBarrier2_pnext_temp(dec, lookup) as _;
             vn_decode_VkSampleLocationsInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -9229,7 +9229,7 @@ pub unsafe fn vn_decode_VkImageMemoryBarrier2_pnext_temp(dec: &mut CsDecoder, lo
             let p = dec.alloc::<VkMemoryBarrierAccessFlags3KHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkImageMemoryBarrier2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkImageMemoryBarrier2_pnext_temp(dec, lookup) as _;
             vn_decode_VkMemoryBarrierAccessFlags3KHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -9237,7 +9237,7 @@ pub unsafe fn vn_decode_VkImageMemoryBarrier2_pnext_temp(dec: &mut CsDecoder, lo
             let p = dec.alloc::<VkExternalMemoryAcquireUnmodifiedEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkImageMemoryBarrier2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkImageMemoryBarrier2_pnext_temp(dec, lookup) as _;
             vn_decode_VkExternalMemoryAcquireUnmodifiedEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -9299,7 +9299,7 @@ pub unsafe fn vn_decode_VkBufferMemoryBarrier2_pnext_temp(dec: &mut CsDecoder, l
             let p = dec.alloc::<VkMemoryBarrierAccessFlags3KHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkBufferMemoryBarrier2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkBufferMemoryBarrier2_pnext_temp(dec, lookup) as _;
             vn_decode_VkMemoryBarrierAccessFlags3KHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -9307,7 +9307,7 @@ pub unsafe fn vn_decode_VkBufferMemoryBarrier2_pnext_temp(dec: &mut CsDecoder, l
             let p = dec.alloc::<VkExternalMemoryAcquireUnmodifiedEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkBufferMemoryBarrier2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkBufferMemoryBarrier2_pnext_temp(dec, lookup) as _;
             vn_decode_VkExternalMemoryAcquireUnmodifiedEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -10045,7 +10045,7 @@ pub unsafe fn vn_decode_VkRenderingInfo_pnext_temp(dec: &mut CsDecoder, lookup: 
             let p = dec.alloc::<VkDeviceGroupRenderPassBeginInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkRenderingInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkRenderingInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkDeviceGroupRenderPassBeginInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -10053,7 +10053,7 @@ pub unsafe fn vn_decode_VkRenderingInfo_pnext_temp(dec: &mut CsDecoder, lookup: 
             let p = dec.alloc::<VkMultisampledRenderToSingleSampledInfoEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkRenderingInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkRenderingInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkMultisampledRenderToSingleSampledInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -10061,7 +10061,7 @@ pub unsafe fn vn_decode_VkRenderingInfo_pnext_temp(dec: &mut CsDecoder, lookup: 
             let p = dec.alloc::<VkRenderingFragmentShadingRateAttachmentInfoKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkRenderingInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkRenderingInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkRenderingFragmentShadingRateAttachmentInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -10188,7 +10188,7 @@ pub unsafe fn vn_decode_VkRenderingAttachmentInfo_pnext_temp(dec: &mut CsDecoder
             let p = dec.alloc::<VkAttachmentFeedbackLoopInfoEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkRenderingAttachmentInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkRenderingAttachmentInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkAttachmentFeedbackLoopInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -10196,7 +10196,7 @@ pub unsafe fn vn_decode_VkRenderingAttachmentInfo_pnext_temp(dec: &mut CsDecoder
             let p = dec.alloc::<VkRenderingAttachmentFlagsInfoKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkRenderingAttachmentInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkRenderingAttachmentInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkRenderingAttachmentFlagsInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -10394,7 +10394,7 @@ pub unsafe fn vn_decode_VkSubresourceLayout2_pnext_partial_temp(dec: &mut CsDeco
             let p = dec.alloc::<VkSubresourceHostMemcpySize>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkSubresourceLayout2_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkSubresourceLayout2_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkSubresourceHostMemcpySize_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -10611,7 +10611,7 @@ pub unsafe fn vn_decode_VkBindDescriptorSetsInfo_pnext_temp(dec: &mut CsDecoder,
             let p = dec.alloc::<VkPipelineLayoutCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkBindDescriptorSetsInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkBindDescriptorSetsInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPipelineLayoutCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -10692,7 +10692,7 @@ pub unsafe fn vn_decode_VkPushConstantsInfo_pnext_temp(dec: &mut CsDecoder, look
             let p = dec.alloc::<VkPipelineLayoutCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPushConstantsInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPushConstantsInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPipelineLayoutCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -10755,7 +10755,7 @@ pub unsafe fn vn_decode_VkPushDescriptorSetInfo_pnext_temp(dec: &mut CsDecoder, 
             let p = dec.alloc::<VkPipelineLayoutCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPushDescriptorSetInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPushDescriptorSetInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPipelineLayoutCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -11716,7 +11716,7 @@ pub unsafe fn vn_decode_VkDeviceQueueCreateInfo_pnext_temp(dec: &mut CsDecoder, 
             let p = dec.alloc::<VkDeviceQueueGlobalPriorityCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceQueueCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceQueueCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkDeviceQueueGlobalPriorityCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -11777,7 +11777,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkDevicePrivateDataCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkDevicePrivateDataCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -11785,7 +11785,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDevicePrivateDataFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDevicePrivateDataFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -11793,7 +11793,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceFeatures2>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceFeatures2_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -11801,7 +11801,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceVariablePointersFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceVariablePointersFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -11809,7 +11809,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceMultiviewFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMultiviewFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -11817,7 +11817,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkDeviceGroupDeviceCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkDeviceGroupDeviceCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -11825,7 +11825,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDevice16BitStorageFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDevice16BitStorageFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -11833,7 +11833,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceShaderSubgroupExtendedTypesFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderSubgroupExtendedTypesFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -11841,7 +11841,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceSamplerYcbcrConversionFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceSamplerYcbcrConversionFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -11849,7 +11849,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceInlineUniformBlockFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceInlineUniformBlockFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -11857,7 +11857,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceMaintenance4Features>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMaintenance4Features_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -11865,7 +11865,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceMaintenance5Features>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMaintenance5Features_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -11873,7 +11873,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceMaintenance6Features>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMaintenance6Features_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -11881,7 +11881,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceShaderDrawParametersFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderDrawParametersFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -11889,7 +11889,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceShaderFloat16Int8Features>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderFloat16Int8Features_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -11897,7 +11897,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceHostQueryResetFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceHostQueryResetFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -11905,7 +11905,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceGlobalPriorityQueryFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceGlobalPriorityQueryFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -11913,7 +11913,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceDescriptorIndexingFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceDescriptorIndexingFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -11921,7 +11921,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceTimelineSemaphoreFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceTimelineSemaphoreFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -11929,7 +11929,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDevice8BitStorageFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDevice8BitStorageFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -11937,7 +11937,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceVulkanMemoryModelFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceVulkanMemoryModelFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -11945,7 +11945,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceShaderAtomicInt64Features>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderAtomicInt64Features_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -11953,7 +11953,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceVertexAttributeDivisorFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceVertexAttributeDivisorFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -11961,7 +11961,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -11969,7 +11969,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -11977,7 +11977,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceScalarBlockLayoutFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceScalarBlockLayoutFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -11985,7 +11985,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceUniformBufferStandardLayoutFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceUniformBufferStandardLayoutFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -11993,7 +11993,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceBufferDeviceAddressFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceBufferDeviceAddressFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12001,7 +12001,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceBufferDeviceAddressFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceBufferDeviceAddressFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12009,7 +12009,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceImagelessFramebufferFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceImagelessFramebufferFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12017,7 +12017,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceTextureCompressionASTCHDRFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceTextureCompressionASTCHDRFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12025,7 +12025,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceIndexTypeUint8Features>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceIndexTypeUint8Features_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12033,7 +12033,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceSeparateDepthStencilLayoutsFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceSeparateDepthStencilLayoutsFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12041,7 +12041,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceShaderDemoteToHelperInvocationFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderDemoteToHelperInvocationFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12049,7 +12049,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceSubgroupSizeControlFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceSubgroupSizeControlFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12057,7 +12057,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceLineRasterizationFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceLineRasterizationFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12065,7 +12065,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDevicePipelineCreationCacheControlFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDevicePipelineCreationCacheControlFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12073,7 +12073,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceZeroInitializeWorkgroupMemoryFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceZeroInitializeWorkgroupMemoryFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12081,7 +12081,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceRobustness2FeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceRobustness2FeaturesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12089,7 +12089,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceImageRobustnessFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceImageRobustnessFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12097,7 +12097,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceShaderTerminateInvocationFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderTerminateInvocationFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12105,7 +12105,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12113,7 +12113,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceSynchronization2Features>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceSynchronization2Features_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12121,7 +12121,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceHostImageCopyFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceHostImageCopyFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12129,7 +12129,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDevicePipelineProtectedAccessFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDevicePipelineProtectedAccessFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12137,7 +12137,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceShaderIntegerDotProductFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderIntegerDotProductFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12145,7 +12145,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceDynamicRenderingFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceDynamicRenderingFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12153,7 +12153,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceRasterizationOrderAttachmentAccessFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12161,7 +12161,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDevicePipelineRobustnessFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDevicePipelineRobustnessFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12169,7 +12169,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceDepthClampZeroOneFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceDepthClampZeroOneFeaturesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12177,7 +12177,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceShaderSubgroupRotateFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderSubgroupRotateFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12185,7 +12185,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceShaderExpectAssumeFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderExpectAssumeFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12193,7 +12193,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceShaderFloatControls2Features>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderFloatControls2Features_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12201,7 +12201,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceDynamicRenderingLocalReadFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceDynamicRenderingLocalReadFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12209,7 +12209,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceProtectedMemoryFeatures>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceProtectedMemoryFeatures_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12217,7 +12217,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceBlendOperationAdvancedFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceBlendOperationAdvancedFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12225,7 +12225,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceMultiDrawFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMultiDrawFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12233,7 +12233,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceMaintenance7FeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMaintenance7FeaturesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12241,7 +12241,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceMaintenance8FeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMaintenance8FeaturesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12249,7 +12249,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceMaintenance9FeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMaintenance9FeaturesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12257,7 +12257,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceMaintenance11FeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMaintenance11FeaturesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12265,7 +12265,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceMaintenance10FeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMaintenance10FeaturesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12273,7 +12273,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceConditionalRenderingFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceConditionalRenderingFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12281,7 +12281,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceShaderAtomicFloatFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderAtomicFloatFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12289,7 +12289,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceShaderAtomicFloat2FeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderAtomicFloat2FeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12297,7 +12297,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceTransformFeedbackFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceTransformFeedbackFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12305,7 +12305,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceCopyMemoryIndirectFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceCopyMemoryIndirectFeaturesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12313,7 +12313,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceMeshShaderFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMeshShaderFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12321,7 +12321,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceAccelerationStructureFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceAccelerationStructureFeaturesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12329,7 +12329,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceRayTracingPipelineFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceRayTracingPipelineFeaturesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12337,7 +12337,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceRayQueryFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceRayQueryFeaturesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12345,7 +12345,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceRayTracingMaintenance1FeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceRayTracingMaintenance1FeaturesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12353,7 +12353,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceDepthClipEnableFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceDepthClipEnableFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12361,7 +12361,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceYcbcrImageArraysFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceYcbcrImageArraysFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12369,7 +12369,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceShaderClockFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderClockFeaturesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12377,7 +12377,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12385,7 +12385,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDevicePrimitiveTopologyListRestartFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDevicePrimitiveTopologyListRestartFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12393,7 +12393,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceTexelBufferAlignmentFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceTexelBufferAlignmentFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12401,7 +12401,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceVulkan11Features>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceVulkan11Features_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12409,7 +12409,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceVulkan12Features>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceVulkan12Features_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12417,7 +12417,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceVulkan13Features>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceVulkan13Features_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12425,7 +12425,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceVulkan14Features>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceVulkan14Features_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12433,7 +12433,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceCustomBorderColorFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceCustomBorderColorFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12441,7 +12441,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceBorderColorSwizzleFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceBorderColorSwizzleFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12449,7 +12449,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceExtendedDynamicStateFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceExtendedDynamicStateFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12457,7 +12457,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceExtendedDynamicState2FeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceExtendedDynamicState2FeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12465,7 +12465,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceExtendedDynamicState3FeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceExtendedDynamicState3FeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12473,7 +12473,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceShaderSubgroupUniformControlFlowFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderSubgroupUniformControlFlowFeaturesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12481,7 +12481,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceWorkgroupMemoryExplicitLayoutFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceWorkgroupMemoryExplicitLayoutFeaturesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12489,7 +12489,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDevice4444FormatsFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDevice4444FormatsFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12497,7 +12497,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12505,7 +12505,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceFragmentShadingRateFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceFragmentShadingRateFeaturesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12513,7 +12513,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceImage2DViewOf3DFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceImage2DViewOf3DFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12521,7 +12521,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceImageSlicedViewOf3DFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceImageSlicedViewOf3DFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12529,7 +12529,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceAttachmentFeedbackLoopDynamicStateFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceAttachmentFeedbackLoopDynamicStateFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12537,7 +12537,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceLegacyVertexAttributesFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12545,7 +12545,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceDepthClipControlFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceDepthClipControlFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12553,7 +12553,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceZeroInitializeDeviceMemoryFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceZeroInitializeDeviceMemoryFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12561,7 +12561,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceDepthClampControlFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceDepthClampControlFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12569,7 +12569,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12577,7 +12577,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceShaderRelaxedExtendedInstructionFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderRelaxedExtendedInstructionFeaturesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12585,7 +12585,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceColorWriteEnableFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceColorWriteEnableFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12593,7 +12593,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceUnifiedImageLayoutsFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceUnifiedImageLayoutsFeaturesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12601,7 +12601,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDevicePrimitivesGeneratedQueryFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDevicePrimitivesGeneratedQueryFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12609,7 +12609,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceLegacyDitheringFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceLegacyDitheringFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12617,7 +12617,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceMultisampledRenderToSingleSampledFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceMultisampledRenderToSingleSampledFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12625,7 +12625,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceVideoMaintenance1FeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceVideoMaintenance1FeaturesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12633,7 +12633,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceYcbcr2Plane444FormatsFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceYcbcr2Plane444FormatsFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12641,7 +12641,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceProvokingVertexFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceProvokingVertexFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12649,7 +12649,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceShaderFmaFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderFmaFeaturesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12657,7 +12657,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceRGBA10X6FormatsFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceRGBA10X6FormatsFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12665,7 +12665,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceImageViewMinLodFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceImageViewMinLodFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12673,7 +12673,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12681,7 +12681,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceNestedCommandBufferFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceNestedCommandBufferFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12689,7 +12689,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceNonSeamlessCubeMapFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceNonSeamlessCubeMapFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12697,7 +12697,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12705,7 +12705,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDevicePipelineLibraryGroupHandlesFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDevicePipelineLibraryGroupHandlesFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12713,7 +12713,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceDynamicRenderingUnusedAttachmentsFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceDynamicRenderingUnusedAttachmentsFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12721,7 +12721,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceDepthBiasControlFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceDepthBiasControlFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12729,7 +12729,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceRayTracingPositionFetchFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceRayTracingPositionFetchFeaturesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12737,7 +12737,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceShaderTileImageFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderTileImageFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12745,7 +12745,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceCooperativeMatrixFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceCooperativeMatrixFeaturesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12753,7 +12753,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceShaderMaximalReconvergenceFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderMaximalReconvergenceFeaturesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12761,7 +12761,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceShaderQuadControlFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderQuadControlFeaturesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12769,7 +12769,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceShaderBfloat16FeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderBfloat16FeaturesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12777,7 +12777,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceShaderReplicatedCompositesFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderReplicatedCompositesFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12785,7 +12785,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceVertexAttributeRobustnessFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceVertexAttributeRobustnessFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12793,7 +12793,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceShaderUniformBufferUnsizedArrayFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderUniformBufferUnsizedArrayFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12801,7 +12801,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDevicePrimitiveRestartIndexFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDevicePrimitiveRestartIndexFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12809,7 +12809,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceShaderFloat8FeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderFloat8FeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12817,7 +12817,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceShaderUntypedPointersFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderUntypedPointersFeaturesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12825,7 +12825,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceShaderSplitBarrierFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderSplitBarrierFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12833,7 +12833,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceDescriptorHeapFeaturesEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceDescriptorHeapFeaturesEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -12841,7 +12841,7 @@ pub unsafe fn vn_decode_VkDeviceCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkPhysicalDeviceShaderConstantDataFeaturesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPhysicalDeviceShaderConstantDataFeaturesKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -13442,7 +13442,7 @@ pub unsafe fn vn_decode_VkMemoryAllocateInfo_pnext_temp(dec: &mut CsDecoder, loo
             let p = dec.alloc::<VkExportMemoryAllocateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkMemoryAllocateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkMemoryAllocateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkExportMemoryAllocateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -13450,7 +13450,7 @@ pub unsafe fn vn_decode_VkMemoryAllocateInfo_pnext_temp(dec: &mut CsDecoder, loo
             let p = dec.alloc::<VkMemoryAllocateFlagsInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkMemoryAllocateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkMemoryAllocateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkMemoryAllocateFlagsInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -13458,7 +13458,7 @@ pub unsafe fn vn_decode_VkMemoryAllocateInfo_pnext_temp(dec: &mut CsDecoder, loo
             let p = dec.alloc::<VkMemoryDedicatedAllocateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkMemoryAllocateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkMemoryAllocateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkMemoryDedicatedAllocateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -13466,7 +13466,7 @@ pub unsafe fn vn_decode_VkMemoryAllocateInfo_pnext_temp(dec: &mut CsDecoder, loo
             let p = dec.alloc::<VkMemoryOpaqueCaptureAddressAllocateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkMemoryAllocateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkMemoryAllocateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkMemoryOpaqueCaptureAddressAllocateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -13474,7 +13474,7 @@ pub unsafe fn vn_decode_VkMemoryAllocateInfo_pnext_temp(dec: &mut CsDecoder, loo
             let p = dec.alloc::<VkImportMemoryResourceInfoMESA>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkMemoryAllocateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkMemoryAllocateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkImportMemoryResourceInfoMESA_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -13673,7 +13673,7 @@ pub unsafe fn vn_decode_VkWriteDescriptorSet_pnext_temp(dec: &mut CsDecoder, loo
             let p = dec.alloc::<VkWriteDescriptorSetInlineUniformBlock>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkWriteDescriptorSet_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkWriteDescriptorSet_pnext_temp(dec, lookup) as _;
             vn_decode_VkWriteDescriptorSetInlineUniformBlock_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -13681,7 +13681,7 @@ pub unsafe fn vn_decode_VkWriteDescriptorSet_pnext_temp(dec: &mut CsDecoder, loo
             let p = dec.alloc::<VkWriteDescriptorSetAccelerationStructureKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkWriteDescriptorSet_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkWriteDescriptorSet_pnext_temp(dec, lookup) as _;
             vn_decode_VkWriteDescriptorSetAccelerationStructureKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -13832,7 +13832,7 @@ pub unsafe fn vn_decode_VkBufferCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkBufferUsageFlags2CreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkBufferCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkBufferCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkBufferUsageFlags2CreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -13840,7 +13840,7 @@ pub unsafe fn vn_decode_VkBufferCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkExternalMemoryBufferCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkBufferCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkBufferCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkExternalMemoryBufferCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -13848,7 +13848,7 @@ pub unsafe fn vn_decode_VkBufferCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkBufferOpaqueCaptureAddressCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkBufferCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkBufferCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkBufferOpaqueCaptureAddressCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -13856,7 +13856,7 @@ pub unsafe fn vn_decode_VkBufferCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkBufferDeviceAddressCreateInfoEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkBufferCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkBufferCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkBufferDeviceAddressCreateInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -13864,7 +13864,7 @@ pub unsafe fn vn_decode_VkBufferCreateInfo_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkVideoProfileListInfoKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkBufferCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkBufferCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkVideoProfileListInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -13931,7 +13931,7 @@ pub unsafe fn vn_decode_VkBufferViewCreateInfo_pnext_temp(dec: &mut CsDecoder, l
             let p = dec.alloc::<VkBufferUsageFlags2CreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkBufferViewCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkBufferViewCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkBufferUsageFlags2CreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -14062,7 +14062,7 @@ pub unsafe fn vn_decode_VkBufferMemoryBarrier_pnext_temp(dec: &mut CsDecoder, lo
             let p = dec.alloc::<VkExternalMemoryAcquireUnmodifiedEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkBufferMemoryBarrier_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkBufferMemoryBarrier_pnext_temp(dec, lookup) as _;
             vn_decode_VkExternalMemoryAcquireUnmodifiedEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -14118,7 +14118,7 @@ pub unsafe fn vn_decode_VkImageMemoryBarrier_pnext_temp(dec: &mut CsDecoder, loo
             let p = dec.alloc::<VkSampleLocationsInfoEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkImageMemoryBarrier_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkImageMemoryBarrier_pnext_temp(dec, lookup) as _;
             vn_decode_VkSampleLocationsInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -14126,7 +14126,7 @@ pub unsafe fn vn_decode_VkImageMemoryBarrier_pnext_temp(dec: &mut CsDecoder, loo
             let p = dec.alloc::<VkExternalMemoryAcquireUnmodifiedEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkImageMemoryBarrier_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkImageMemoryBarrier_pnext_temp(dec, lookup) as _;
             vn_decode_VkExternalMemoryAcquireUnmodifiedEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -14185,7 +14185,7 @@ pub unsafe fn vn_decode_VkImageCreateInfo_pnext_temp(dec: &mut CsDecoder, lookup
             let p = dec.alloc::<VkExternalMemoryImageCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkImageCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkImageCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkExternalMemoryImageCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -14193,7 +14193,7 @@ pub unsafe fn vn_decode_VkImageCreateInfo_pnext_temp(dec: &mut CsDecoder, lookup
             let p = dec.alloc::<VkImageFormatListCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkImageCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkImageCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkImageFormatListCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -14201,7 +14201,7 @@ pub unsafe fn vn_decode_VkImageCreateInfo_pnext_temp(dec: &mut CsDecoder, lookup
             let p = dec.alloc::<VkImageStencilUsageCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkImageCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkImageCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkImageStencilUsageCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -14209,7 +14209,7 @@ pub unsafe fn vn_decode_VkImageCreateInfo_pnext_temp(dec: &mut CsDecoder, lookup
             let p = dec.alloc::<VkImageDrmFormatModifierListCreateInfoEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkImageCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkImageCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkImageDrmFormatModifierListCreateInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -14217,7 +14217,7 @@ pub unsafe fn vn_decode_VkImageCreateInfo_pnext_temp(dec: &mut CsDecoder, lookup
             let p = dec.alloc::<VkImageDrmFormatModifierExplicitCreateInfoEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkImageCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkImageCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkImageDrmFormatModifierExplicitCreateInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -14225,7 +14225,7 @@ pub unsafe fn vn_decode_VkImageCreateInfo_pnext_temp(dec: &mut CsDecoder, lookup
             let p = dec.alloc::<VkVideoProfileListInfoKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkImageCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkImageCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkVideoProfileListInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -14233,7 +14233,7 @@ pub unsafe fn vn_decode_VkImageCreateInfo_pnext_temp(dec: &mut CsDecoder, lookup
             let p = dec.alloc::<VkOpaqueCaptureDataCreateInfoEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkImageCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkImageCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkOpaqueCaptureDataCreateInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -14342,7 +14342,7 @@ pub unsafe fn vn_decode_VkImageViewCreateInfo_pnext_temp(dec: &mut CsDecoder, lo
             let p = dec.alloc::<VkImageViewUsageCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkImageViewCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkImageViewCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkImageViewUsageCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -14350,7 +14350,7 @@ pub unsafe fn vn_decode_VkImageViewCreateInfo_pnext_temp(dec: &mut CsDecoder, lo
             let p = dec.alloc::<VkSamplerYcbcrConversionInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkImageViewCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkImageViewCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkSamplerYcbcrConversionInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -14358,7 +14358,7 @@ pub unsafe fn vn_decode_VkImageViewCreateInfo_pnext_temp(dec: &mut CsDecoder, lo
             let p = dec.alloc::<VkImageViewSlicedCreateInfoEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkImageViewCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkImageViewCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkImageViewSlicedCreateInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -14366,7 +14366,7 @@ pub unsafe fn vn_decode_VkImageViewCreateInfo_pnext_temp(dec: &mut CsDecoder, lo
             let p = dec.alloc::<VkImageViewMinLodCreateInfoEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkImageViewCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkImageViewCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkImageViewMinLodCreateInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -14559,7 +14559,7 @@ pub unsafe fn vn_decode_VkBindSparseInfo_pnext_temp(dec: &mut CsDecoder, lookup:
             let p = dec.alloc::<VkDeviceGroupBindSparseInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkBindSparseInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkBindSparseInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkDeviceGroupBindSparseInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -14567,7 +14567,7 @@ pub unsafe fn vn_decode_VkBindSparseInfo_pnext_temp(dec: &mut CsDecoder, lookup:
             let p = dec.alloc::<VkTimelineSemaphoreSubmitInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkBindSparseInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkBindSparseInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkTimelineSemaphoreSubmitInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -14976,7 +14976,7 @@ pub unsafe fn vn_decode_VkDescriptorSetLayoutCreateInfo_pnext_temp(dec: &mut CsD
             let p = dec.alloc::<VkDescriptorSetLayoutBindingFlagsCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDescriptorSetLayoutCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDescriptorSetLayoutCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkDescriptorSetLayoutBindingFlagsCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -14984,7 +14984,7 @@ pub unsafe fn vn_decode_VkDescriptorSetLayoutCreateInfo_pnext_temp(dec: &mut CsD
             let p = dec.alloc::<VkMutableDescriptorTypeCreateInfoEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDescriptorSetLayoutCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDescriptorSetLayoutCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkMutableDescriptorTypeCreateInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -15063,7 +15063,7 @@ pub unsafe fn vn_decode_VkDescriptorPoolCreateInfo_pnext_temp(dec: &mut CsDecode
             let p = dec.alloc::<VkDescriptorPoolInlineUniformBlockCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDescriptorPoolCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDescriptorPoolCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkDescriptorPoolInlineUniformBlockCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -15071,7 +15071,7 @@ pub unsafe fn vn_decode_VkDescriptorPoolCreateInfo_pnext_temp(dec: &mut CsDecode
             let p = dec.alloc::<VkMutableDescriptorTypeCreateInfoEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDescriptorPoolCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDescriptorPoolCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkMutableDescriptorTypeCreateInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -15140,7 +15140,7 @@ pub unsafe fn vn_decode_VkDescriptorSetAllocateInfo_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkDescriptorSetVariableDescriptorCountAllocateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDescriptorSetAllocateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDescriptorSetAllocateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkDescriptorSetVariableDescriptorCountAllocateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -15258,7 +15258,7 @@ pub unsafe fn vn_decode_VkPipelineShaderStageCreateInfo_pnext_temp(dec: &mut CsD
             let p = dec.alloc::<VkPipelineShaderStageRequiredSubgroupSizeCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPipelineShaderStageCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPipelineShaderStageCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPipelineShaderStageRequiredSubgroupSizeCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -15266,7 +15266,7 @@ pub unsafe fn vn_decode_VkPipelineShaderStageCreateInfo_pnext_temp(dec: &mut CsD
             let p = dec.alloc::<VkPipelineRobustnessCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPipelineShaderStageCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPipelineShaderStageCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPipelineRobustnessCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -15274,7 +15274,7 @@ pub unsafe fn vn_decode_VkPipelineShaderStageCreateInfo_pnext_temp(dec: &mut CsD
             let p = dec.alloc::<VkShaderModuleCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPipelineShaderStageCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPipelineShaderStageCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkShaderModuleCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -15282,7 +15282,7 @@ pub unsafe fn vn_decode_VkPipelineShaderStageCreateInfo_pnext_temp(dec: &mut CsD
             let p = dec.alloc::<VkShaderDescriptorSetAndBindingMappingInfoEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPipelineShaderStageCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPipelineShaderStageCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkShaderDescriptorSetAndBindingMappingInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -15352,7 +15352,7 @@ pub unsafe fn vn_decode_VkComputePipelineCreateInfo_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPipelineCreateFlags2CreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkComputePipelineCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkComputePipelineCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPipelineCreateFlags2CreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -15360,7 +15360,7 @@ pub unsafe fn vn_decode_VkComputePipelineCreateInfo_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPipelineCreationFeedbackCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkComputePipelineCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkComputePipelineCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPipelineCreationFeedbackCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -15368,7 +15368,7 @@ pub unsafe fn vn_decode_VkComputePipelineCreateInfo_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkPipelineRobustnessCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkComputePipelineCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkComputePipelineCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPipelineRobustnessCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -15451,7 +15451,7 @@ pub unsafe fn vn_decode_VkPipelineVertexInputStateCreateInfo_pnext_temp(dec: &mu
             let p = dec.alloc::<VkPipelineVertexInputDivisorStateCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPipelineVertexInputStateCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPipelineVertexInputStateCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPipelineVertexInputDivisorStateCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -15575,7 +15575,7 @@ pub unsafe fn vn_decode_VkPipelineTessellationStateCreateInfo_pnext_temp(dec: &m
             let p = dec.alloc::<VkPipelineTessellationDomainOriginStateCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPipelineTessellationStateCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPipelineTessellationStateCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPipelineTessellationDomainOriginStateCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -15625,7 +15625,7 @@ pub unsafe fn vn_decode_VkPipelineViewportStateCreateInfo_pnext_temp(dec: &mut C
             let p = dec.alloc::<VkPipelineViewportDepthClipControlCreateInfoEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPipelineViewportStateCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPipelineViewportStateCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPipelineViewportDepthClipControlCreateInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -15633,7 +15633,7 @@ pub unsafe fn vn_decode_VkPipelineViewportStateCreateInfo_pnext_temp(dec: &mut C
             let p = dec.alloc::<VkPipelineViewportDepthClampControlCreateInfoEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPipelineViewportStateCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPipelineViewportStateCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPipelineViewportDepthClampControlCreateInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -15719,7 +15719,7 @@ pub unsafe fn vn_decode_VkPipelineRasterizationStateCreateInfo_pnext_temp(dec: &
             let p = dec.alloc::<VkPipelineRasterizationLineStateCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPipelineRasterizationStateCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPipelineRasterizationStateCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPipelineRasterizationLineStateCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -15727,7 +15727,7 @@ pub unsafe fn vn_decode_VkPipelineRasterizationStateCreateInfo_pnext_temp(dec: &
             let p = dec.alloc::<VkPipelineRasterizationConservativeStateCreateInfoEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPipelineRasterizationStateCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPipelineRasterizationStateCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPipelineRasterizationConservativeStateCreateInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -15735,7 +15735,7 @@ pub unsafe fn vn_decode_VkPipelineRasterizationStateCreateInfo_pnext_temp(dec: &
             let p = dec.alloc::<VkPipelineRasterizationStateStreamCreateInfoEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPipelineRasterizationStateCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPipelineRasterizationStateCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPipelineRasterizationStateStreamCreateInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -15743,7 +15743,7 @@ pub unsafe fn vn_decode_VkPipelineRasterizationStateCreateInfo_pnext_temp(dec: &
             let p = dec.alloc::<VkPipelineRasterizationDepthClipStateCreateInfoEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPipelineRasterizationStateCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPipelineRasterizationStateCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPipelineRasterizationDepthClipStateCreateInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -15751,7 +15751,7 @@ pub unsafe fn vn_decode_VkPipelineRasterizationStateCreateInfo_pnext_temp(dec: &
             let p = dec.alloc::<VkPipelineRasterizationProvokingVertexStateCreateInfoEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPipelineRasterizationStateCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPipelineRasterizationStateCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPipelineRasterizationProvokingVertexStateCreateInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -15759,7 +15759,7 @@ pub unsafe fn vn_decode_VkPipelineRasterizationStateCreateInfo_pnext_temp(dec: &
             let p = dec.alloc::<VkDepthBiasRepresentationInfoEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPipelineRasterizationStateCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPipelineRasterizationStateCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkDepthBiasRepresentationInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -15823,7 +15823,7 @@ pub unsafe fn vn_decode_VkPipelineMultisampleStateCreateInfo_pnext_temp(dec: &mu
             let p = dec.alloc::<VkPipelineSampleLocationsStateCreateInfoEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPipelineMultisampleStateCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPipelineMultisampleStateCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPipelineSampleLocationsStateCreateInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -15904,7 +15904,7 @@ pub unsafe fn vn_decode_VkPipelineColorBlendStateCreateInfo_pnext_temp(dec: &mut
             let p = dec.alloc::<VkPipelineColorBlendAdvancedStateCreateInfoEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPipelineColorBlendStateCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPipelineColorBlendStateCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPipelineColorBlendAdvancedStateCreateInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -15912,7 +15912,7 @@ pub unsafe fn vn_decode_VkPipelineColorBlendStateCreateInfo_pnext_temp(dec: &mut
             let p = dec.alloc::<VkPipelineColorWriteCreateInfoEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPipelineColorBlendStateCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPipelineColorBlendStateCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPipelineColorWriteCreateInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -16096,7 +16096,7 @@ pub unsafe fn vn_decode_VkGraphicsPipelineCreateInfo_pnext_temp(dec: &mut CsDeco
             let p = dec.alloc::<VkPipelineCreateFlags2CreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkGraphicsPipelineCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkGraphicsPipelineCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPipelineCreateFlags2CreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -16104,7 +16104,7 @@ pub unsafe fn vn_decode_VkGraphicsPipelineCreateInfo_pnext_temp(dec: &mut CsDeco
             let p = dec.alloc::<VkPipelineCreationFeedbackCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkGraphicsPipelineCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkGraphicsPipelineCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPipelineCreationFeedbackCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -16112,7 +16112,7 @@ pub unsafe fn vn_decode_VkGraphicsPipelineCreateInfo_pnext_temp(dec: &mut CsDeco
             let p = dec.alloc::<VkPipelineRenderingCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkGraphicsPipelineCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkGraphicsPipelineCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPipelineRenderingCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -16120,7 +16120,7 @@ pub unsafe fn vn_decode_VkGraphicsPipelineCreateInfo_pnext_temp(dec: &mut CsDeco
             let p = dec.alloc::<VkPipelineRobustnessCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkGraphicsPipelineCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkGraphicsPipelineCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPipelineRobustnessCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -16128,7 +16128,7 @@ pub unsafe fn vn_decode_VkGraphicsPipelineCreateInfo_pnext_temp(dec: &mut CsDeco
             let p = dec.alloc::<VkRenderingAttachmentLocationInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkGraphicsPipelineCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkGraphicsPipelineCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkRenderingAttachmentLocationInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -16136,7 +16136,7 @@ pub unsafe fn vn_decode_VkGraphicsPipelineCreateInfo_pnext_temp(dec: &mut CsDeco
             let p = dec.alloc::<VkRenderingInputAttachmentIndexInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkGraphicsPipelineCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkGraphicsPipelineCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkRenderingInputAttachmentIndexInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -16144,7 +16144,7 @@ pub unsafe fn vn_decode_VkGraphicsPipelineCreateInfo_pnext_temp(dec: &mut CsDeco
             let p = dec.alloc::<VkPipelineLibraryCreateInfoKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkGraphicsPipelineCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkGraphicsPipelineCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPipelineLibraryCreateInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -16152,7 +16152,7 @@ pub unsafe fn vn_decode_VkGraphicsPipelineCreateInfo_pnext_temp(dec: &mut CsDeco
             let p = dec.alloc::<VkPipelineFragmentShadingRateStateCreateInfoKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkGraphicsPipelineCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkGraphicsPipelineCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkPipelineFragmentShadingRateStateCreateInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -16160,7 +16160,7 @@ pub unsafe fn vn_decode_VkGraphicsPipelineCreateInfo_pnext_temp(dec: &mut CsDeco
             let p = dec.alloc::<VkGraphicsPipelineLibraryCreateInfoEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkGraphicsPipelineCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkGraphicsPipelineCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkGraphicsPipelineLibraryCreateInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -16457,7 +16457,7 @@ pub unsafe fn vn_decode_VkSamplerCreateInfo_pnext_temp(dec: &mut CsDecoder, look
             let p = dec.alloc::<VkSamplerYcbcrConversionInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkSamplerCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkSamplerCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkSamplerYcbcrConversionInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -16465,7 +16465,7 @@ pub unsafe fn vn_decode_VkSamplerCreateInfo_pnext_temp(dec: &mut CsDecoder, look
             let p = dec.alloc::<VkSamplerReductionModeCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkSamplerCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkSamplerCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkSamplerReductionModeCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -16473,7 +16473,7 @@ pub unsafe fn vn_decode_VkSamplerCreateInfo_pnext_temp(dec: &mut CsDecoder, look
             let p = dec.alloc::<VkSamplerCustomBorderColorCreateInfoEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkSamplerCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkSamplerCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkSamplerCustomBorderColorCreateInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -16481,7 +16481,7 @@ pub unsafe fn vn_decode_VkSamplerCreateInfo_pnext_temp(dec: &mut CsDecoder, look
             let p = dec.alloc::<VkSamplerBorderColorComponentMappingCreateInfoEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkSamplerCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkSamplerCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkSamplerBorderColorComponentMappingCreateInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -16489,7 +16489,7 @@ pub unsafe fn vn_decode_VkSamplerCreateInfo_pnext_temp(dec: &mut CsDecoder, look
             let p = dec.alloc::<VkSamplerCustomBorderColorIndexCreateInfoEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkSamplerCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkSamplerCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkSamplerCustomBorderColorIndexCreateInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -16635,7 +16635,7 @@ pub unsafe fn vn_decode_VkCommandBufferInheritanceInfo_pnext_temp(dec: &mut CsDe
             let p = dec.alloc::<VkCommandBufferInheritanceRenderingInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkCommandBufferInheritanceInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkCommandBufferInheritanceInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkCommandBufferInheritanceRenderingInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -16643,7 +16643,7 @@ pub unsafe fn vn_decode_VkCommandBufferInheritanceInfo_pnext_temp(dec: &mut CsDe
             let p = dec.alloc::<VkRenderingAttachmentLocationInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkCommandBufferInheritanceInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkCommandBufferInheritanceInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkRenderingAttachmentLocationInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -16651,7 +16651,7 @@ pub unsafe fn vn_decode_VkCommandBufferInheritanceInfo_pnext_temp(dec: &mut CsDe
             let p = dec.alloc::<VkRenderingInputAttachmentIndexInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkCommandBufferInheritanceInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkCommandBufferInheritanceInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkRenderingInputAttachmentIndexInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -16659,7 +16659,7 @@ pub unsafe fn vn_decode_VkCommandBufferInheritanceInfo_pnext_temp(dec: &mut CsDe
             let p = dec.alloc::<VkCommandBufferInheritanceConditionalRenderingInfoEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkCommandBufferInheritanceInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkCommandBufferInheritanceInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkCommandBufferInheritanceConditionalRenderingInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -16667,7 +16667,7 @@ pub unsafe fn vn_decode_VkCommandBufferInheritanceInfo_pnext_temp(dec: &mut CsDe
             let p = dec.alloc::<VkCommandBufferInheritanceDescriptorHeapInfoEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkCommandBufferInheritanceInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkCommandBufferInheritanceInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkCommandBufferInheritanceDescriptorHeapInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -16727,7 +16727,7 @@ pub unsafe fn vn_decode_VkCommandBufferBeginInfo_pnext_temp(dec: &mut CsDecoder,
             let p = dec.alloc::<VkDeviceGroupCommandBufferBeginInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkCommandBufferBeginInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkCommandBufferBeginInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkDeviceGroupCommandBufferBeginInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -16785,7 +16785,7 @@ pub unsafe fn vn_decode_VkRenderPassBeginInfo_pnext_temp(dec: &mut CsDecoder, lo
             let p = dec.alloc::<VkDeviceGroupRenderPassBeginInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkRenderPassBeginInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkRenderPassBeginInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkDeviceGroupRenderPassBeginInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -16793,7 +16793,7 @@ pub unsafe fn vn_decode_VkRenderPassBeginInfo_pnext_temp(dec: &mut CsDecoder, lo
             let p = dec.alloc::<VkRenderPassAttachmentBeginInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkRenderPassBeginInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkRenderPassBeginInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkRenderPassAttachmentBeginInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -16801,7 +16801,7 @@ pub unsafe fn vn_decode_VkRenderPassBeginInfo_pnext_temp(dec: &mut CsDecoder, lo
             let p = dec.alloc::<VkRenderPassSampleLocationsBeginInfoEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkRenderPassBeginInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkRenderPassBeginInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkRenderPassSampleLocationsBeginInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -17028,7 +17028,7 @@ pub unsafe fn vn_decode_VkRenderPassCreateInfo_pnext_temp(dec: &mut CsDecoder, l
             let p = dec.alloc::<VkRenderPassMultiviewCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkRenderPassCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkRenderPassCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkRenderPassMultiviewCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -17036,7 +17036,7 @@ pub unsafe fn vn_decode_VkRenderPassCreateInfo_pnext_temp(dec: &mut CsDecoder, l
             let p = dec.alloc::<VkRenderPassInputAttachmentAspectCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkRenderPassCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkRenderPassCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkRenderPassInputAttachmentAspectCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -17177,7 +17177,7 @@ pub unsafe fn vn_decode_VkFenceCreateInfo_pnext_temp(dec: &mut CsDecoder, lookup
             let p = dec.alloc::<VkExportFenceCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkFenceCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkFenceCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkExportFenceCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -17226,7 +17226,7 @@ pub unsafe fn vn_decode_VkSemaphoreCreateInfo_pnext_temp(dec: &mut CsDecoder, lo
             let p = dec.alloc::<VkExportSemaphoreCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkSemaphoreCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkSemaphoreCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkExportSemaphoreCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -17234,7 +17234,7 @@ pub unsafe fn vn_decode_VkSemaphoreCreateInfo_pnext_temp(dec: &mut CsDecoder, lo
             let p = dec.alloc::<VkSemaphoreTypeCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkSemaphoreCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkSemaphoreCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkSemaphoreTypeCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -17284,7 +17284,7 @@ pub unsafe fn vn_decode_VkQueryPoolCreateInfo_pnext_temp(dec: &mut CsDecoder, lo
             let p = dec.alloc::<VkVideoProfileInfoKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkQueryPoolCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkQueryPoolCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkVideoProfileInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -17292,7 +17292,7 @@ pub unsafe fn vn_decode_VkQueryPoolCreateInfo_pnext_temp(dec: &mut CsDecoder, lo
             let p = dec.alloc::<VkVideoDecodeUsageInfoKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkQueryPoolCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkQueryPoolCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkVideoDecodeUsageInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -17300,7 +17300,7 @@ pub unsafe fn vn_decode_VkQueryPoolCreateInfo_pnext_temp(dec: &mut CsDecoder, lo
             let p = dec.alloc::<VkVideoDecodeH264ProfileInfoKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkQueryPoolCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkQueryPoolCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkVideoDecodeH264ProfileInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -17308,7 +17308,7 @@ pub unsafe fn vn_decode_VkQueryPoolCreateInfo_pnext_temp(dec: &mut CsDecoder, lo
             let p = dec.alloc::<VkVideoDecodeH265ProfileInfoKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkQueryPoolCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkQueryPoolCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkVideoDecodeH265ProfileInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -17316,8 +17316,40 @@ pub unsafe fn vn_decode_VkQueryPoolCreateInfo_pnext_temp(dec: &mut CsDecoder, lo
             let p = dec.alloc::<VkVideoDecodeAV1ProfileInfoKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkQueryPoolCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkQueryPoolCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkVideoDecodeAV1ProfileInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_USAGE_INFO_KHR => {
+            let p = dec.alloc::<VkVideoEncodeUsageInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkQueryPoolCreateInfo_pnext_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeUsageInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_QUERY_POOL_VIDEO_ENCODE_FEEDBACK_CREATE_INFO_KHR => {
+            let p = dec.alloc::<VkQueryPoolVideoEncodeFeedbackCreateInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkQueryPoolCreateInfo_pnext_temp(dec, lookup) as _;
+            vn_decode_VkQueryPoolVideoEncodeFeedbackCreateInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_PROFILE_INFO_KHR => {
+            let p = dec.alloc::<VkVideoEncodeH264ProfileInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkQueryPoolCreateInfo_pnext_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeH264ProfileInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_PROFILE_INFO_KHR => {
+            let p = dec.alloc::<VkVideoEncodeH265ProfileInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkQueryPoolCreateInfo_pnext_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeH265ProfileInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
         _ => { dec.fail_pnext("VkQueryPoolCreateInfo", stype); core::ptr::null_mut() }
@@ -17356,6 +17388,10 @@ pub unsafe fn vn_replace_VkQueryPoolCreateInfo_handle(val: *mut VkQueryPoolCreat
             VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PROFILE_INFO_KHR => vn_replace_VkVideoDecodeH264ProfileInfoKHR_handle_self(pnext as *mut VkVideoDecodeH264ProfileInfoKHR, lookup),
             VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_PROFILE_INFO_KHR => vn_replace_VkVideoDecodeH265ProfileInfoKHR_handle_self(pnext as *mut VkVideoDecodeH265ProfileInfoKHR, lookup),
             VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_PROFILE_INFO_KHR => vn_replace_VkVideoDecodeAV1ProfileInfoKHR_handle_self(pnext as *mut VkVideoDecodeAV1ProfileInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_USAGE_INFO_KHR => vn_replace_VkVideoEncodeUsageInfoKHR_handle_self(pnext as *mut VkVideoEncodeUsageInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_QUERY_POOL_VIDEO_ENCODE_FEEDBACK_CREATE_INFO_KHR => vn_replace_VkQueryPoolVideoEncodeFeedbackCreateInfoKHR_handle_self(pnext as *mut VkQueryPoolVideoEncodeFeedbackCreateInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_PROFILE_INFO_KHR => vn_replace_VkVideoEncodeH264ProfileInfoKHR_handle_self(pnext as *mut VkVideoEncodeH264ProfileInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_PROFILE_INFO_KHR => vn_replace_VkVideoEncodeH265ProfileInfoKHR_handle_self(pnext as *mut VkVideoEncodeH265ProfileInfoKHR, lookup),
             _ => {}
         }
         pnext = (*pnext).pNext;
@@ -17372,7 +17408,7 @@ pub unsafe fn vn_decode_VkFramebufferCreateInfo_pnext_temp(dec: &mut CsDecoder, 
             let p = dec.alloc::<VkFramebufferAttachmentsCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkFramebufferCreateInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkFramebufferCreateInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkFramebufferAttachmentsCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -17467,7 +17503,7 @@ pub unsafe fn vn_decode_VkSubmitInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dy
             let p = dec.alloc::<VkDeviceGroupSubmitInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkSubmitInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkSubmitInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkDeviceGroupSubmitInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -17475,7 +17511,7 @@ pub unsafe fn vn_decode_VkSubmitInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dy
             let p = dec.alloc::<VkTimelineSemaphoreSubmitInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkSubmitInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkSubmitInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkTimelineSemaphoreSubmitInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -17483,7 +17519,7 @@ pub unsafe fn vn_decode_VkSubmitInfo_pnext_temp(dec: &mut CsDecoder, lookup: &dy
             let p = dec.alloc::<VkProtectedSubmitInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkSubmitInfo_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkSubmitInfo_pnext_temp(dec, lookup) as _;
             vn_decode_VkProtectedSubmitInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -17743,7 +17779,7 @@ pub unsafe fn vn_decode_VkDeviceQueueInfo2_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkDeviceQueueTimelineInfoMESA>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDeviceQueueInfo2_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDeviceQueueInfo2_pnext_temp(dec, lookup) as _;
             vn_decode_VkDeviceQueueTimelineInfoMESA_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -18787,7 +18823,7 @@ pub unsafe fn vn_decode_VkRayTracingPipelineCreateInfoKHR_pnext_temp(dec: &mut C
             let p = dec.alloc::<VkPipelineCreateFlags2CreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkRayTracingPipelineCreateInfoKHR_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkRayTracingPipelineCreateInfoKHR_pnext_temp(dec, lookup) as _;
             vn_decode_VkPipelineCreateFlags2CreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -18795,7 +18831,7 @@ pub unsafe fn vn_decode_VkRayTracingPipelineCreateInfoKHR_pnext_temp(dec: &mut C
             let p = dec.alloc::<VkPipelineCreationFeedbackCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkRayTracingPipelineCreateInfoKHR_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkRayTracingPipelineCreateInfoKHR_pnext_temp(dec, lookup) as _;
             vn_decode_VkPipelineCreationFeedbackCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -18803,7 +18839,7 @@ pub unsafe fn vn_decode_VkRayTracingPipelineCreateInfoKHR_pnext_temp(dec: &mut C
             let p = dec.alloc::<VkPipelineRobustnessCreateInfo>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkRayTracingPipelineCreateInfoKHR_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkRayTracingPipelineCreateInfoKHR_pnext_temp(dec, lookup) as _;
             vn_decode_VkPipelineRobustnessCreateInfo_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -22065,7 +22101,7 @@ pub unsafe fn vn_decode_VkVideoProfileInfoKHR_pnext_temp(dec: &mut CsDecoder, lo
             let p = dec.alloc::<VkVideoDecodeUsageInfoKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkVideoProfileInfoKHR_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkVideoProfileInfoKHR_pnext_temp(dec, lookup) as _;
             vn_decode_VkVideoDecodeUsageInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -22073,7 +22109,7 @@ pub unsafe fn vn_decode_VkVideoProfileInfoKHR_pnext_temp(dec: &mut CsDecoder, lo
             let p = dec.alloc::<VkVideoDecodeH264ProfileInfoKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkVideoProfileInfoKHR_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkVideoProfileInfoKHR_pnext_temp(dec, lookup) as _;
             vn_decode_VkVideoDecodeH264ProfileInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -22081,7 +22117,7 @@ pub unsafe fn vn_decode_VkVideoProfileInfoKHR_pnext_temp(dec: &mut CsDecoder, lo
             let p = dec.alloc::<VkVideoDecodeH265ProfileInfoKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkVideoProfileInfoKHR_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkVideoProfileInfoKHR_pnext_temp(dec, lookup) as _;
             vn_decode_VkVideoDecodeH265ProfileInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -22089,8 +22125,32 @@ pub unsafe fn vn_decode_VkVideoProfileInfoKHR_pnext_temp(dec: &mut CsDecoder, lo
             let p = dec.alloc::<VkVideoDecodeAV1ProfileInfoKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkVideoProfileInfoKHR_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkVideoProfileInfoKHR_pnext_temp(dec, lookup) as _;
             vn_decode_VkVideoDecodeAV1ProfileInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_USAGE_INFO_KHR => {
+            let p = dec.alloc::<VkVideoEncodeUsageInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoProfileInfoKHR_pnext_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeUsageInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_PROFILE_INFO_KHR => {
+            let p = dec.alloc::<VkVideoEncodeH264ProfileInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoProfileInfoKHR_pnext_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeH264ProfileInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_PROFILE_INFO_KHR => {
+            let p = dec.alloc::<VkVideoEncodeH265ProfileInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoProfileInfoKHR_pnext_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeH265ProfileInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
         _ => { dec.fail_pnext("VkVideoProfileInfoKHR", stype); core::ptr::null_mut() }
@@ -22128,6 +22188,9 @@ pub unsafe fn vn_replace_VkVideoProfileInfoKHR_handle(val: *mut VkVideoProfileIn
             VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_PROFILE_INFO_KHR => vn_replace_VkVideoDecodeH264ProfileInfoKHR_handle_self(pnext as *mut VkVideoDecodeH264ProfileInfoKHR, lookup),
             VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_PROFILE_INFO_KHR => vn_replace_VkVideoDecodeH265ProfileInfoKHR_handle_self(pnext as *mut VkVideoDecodeH265ProfileInfoKHR, lookup),
             VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_PROFILE_INFO_KHR => vn_replace_VkVideoDecodeAV1ProfileInfoKHR_handle_self(pnext as *mut VkVideoDecodeAV1ProfileInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_USAGE_INFO_KHR => vn_replace_VkVideoEncodeUsageInfoKHR_handle_self(pnext as *mut VkVideoEncodeUsageInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_PROFILE_INFO_KHR => vn_replace_VkVideoEncodeH264ProfileInfoKHR_handle_self(pnext as *mut VkVideoEncodeH264ProfileInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_PROFILE_INFO_KHR => vn_replace_VkVideoEncodeH265ProfileInfoKHR_handle_self(pnext as *mut VkVideoEncodeH265ProfileInfoKHR, lookup),
             _ => {}
         }
         pnext = (*pnext).pNext;
@@ -22144,7 +22207,7 @@ pub unsafe fn vn_decode_VkPhysicalDeviceVideoFormatInfoKHR_pnext_temp(dec: &mut 
             let p = dec.alloc::<VkVideoProfileListInfoKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkPhysicalDeviceVideoFormatInfoKHR_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkPhysicalDeviceVideoFormatInfoKHR_pnext_temp(dec, lookup) as _;
             vn_decode_VkVideoProfileListInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -22267,6 +22330,30 @@ pub unsafe fn vn_encode_VkVideoCapabilitiesKHR_pnext(enc: &mut CsEncoderGuard<'_
                 vn_encode_VkVideoDecodeAV1CapabilitiesKHR_self(enc, node);
                 return;
             }
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_CAPABILITIES_KHR => {
+                enc.write_simple_pointer(true);
+                enc.write_i32(stype);
+                let node = pnext as *const VkVideoEncodeCapabilitiesKHR;
+                vn_encode_VkVideoCapabilitiesKHR_pnext(enc, (*node).pNext as *const c_void);
+                vn_encode_VkVideoEncodeCapabilitiesKHR_self(enc, node);
+                return;
+            }
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_CAPABILITIES_KHR => {
+                enc.write_simple_pointer(true);
+                enc.write_i32(stype);
+                let node = pnext as *const VkVideoEncodeH264CapabilitiesKHR;
+                vn_encode_VkVideoCapabilitiesKHR_pnext(enc, (*node).pNext as *const c_void);
+                vn_encode_VkVideoEncodeH264CapabilitiesKHR_self(enc, node);
+                return;
+            }
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_CAPABILITIES_KHR => {
+                enc.write_simple_pointer(true);
+                enc.write_i32(stype);
+                let node = pnext as *const VkVideoEncodeH265CapabilitiesKHR;
+                vn_encode_VkVideoCapabilitiesKHR_pnext(enc, (*node).pNext as *const c_void);
+                vn_encode_VkVideoEncodeH265CapabilitiesKHR_self(enc, node);
+                return;
+            }
             _ => {}
         }
         pnext = (*(pnext as *const VkBaseInStructure)).pNext as *const c_void;
@@ -22303,7 +22390,7 @@ pub unsafe fn vn_decode_VkVideoCapabilitiesKHR_pnext_partial_temp(dec: &mut CsDe
             let p = dec.alloc::<VkVideoDecodeCapabilitiesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkVideoCapabilitiesKHR_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkVideoCapabilitiesKHR_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkVideoDecodeCapabilitiesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -22311,7 +22398,7 @@ pub unsafe fn vn_decode_VkVideoCapabilitiesKHR_pnext_partial_temp(dec: &mut CsDe
             let p = dec.alloc::<VkVideoDecodeH264CapabilitiesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkVideoCapabilitiesKHR_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkVideoCapabilitiesKHR_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkVideoDecodeH264CapabilitiesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -22319,7 +22406,7 @@ pub unsafe fn vn_decode_VkVideoCapabilitiesKHR_pnext_partial_temp(dec: &mut CsDe
             let p = dec.alloc::<VkVideoDecodeH265CapabilitiesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkVideoCapabilitiesKHR_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkVideoCapabilitiesKHR_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkVideoDecodeH265CapabilitiesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -22327,8 +22414,32 @@ pub unsafe fn vn_decode_VkVideoCapabilitiesKHR_pnext_partial_temp(dec: &mut CsDe
             let p = dec.alloc::<VkVideoDecodeAV1CapabilitiesKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkVideoCapabilitiesKHR_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkVideoCapabilitiesKHR_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkVideoDecodeAV1CapabilitiesKHR_self_partial_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_CAPABILITIES_KHR => {
+            let p = dec.alloc::<VkVideoEncodeCapabilitiesKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoCapabilitiesKHR_pnext_partial_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeCapabilitiesKHR_self_partial_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_CAPABILITIES_KHR => {
+            let p = dec.alloc::<VkVideoEncodeH264CapabilitiesKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoCapabilitiesKHR_pnext_partial_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeH264CapabilitiesKHR_self_partial_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_CAPABILITIES_KHR => {
+            let p = dec.alloc::<VkVideoEncodeH265CapabilitiesKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoCapabilitiesKHR_pnext_partial_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeH265CapabilitiesKHR_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
         _ => { dec.fail_pnext("VkVideoCapabilitiesKHR", stype); core::ptr::null_mut() }
@@ -22526,6 +22637,22 @@ pub unsafe fn vn_encode_VkVideoReferenceSlotInfoKHR_pnext(enc: &mut CsEncoderGua
                 vn_encode_VkVideoDecodeAV1DpbSlotInfoKHR_self(enc, node);
                 return;
             }
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_DPB_SLOT_INFO_KHR => {
+                enc.write_simple_pointer(true);
+                enc.write_i32(stype);
+                let node = pnext as *const VkVideoEncodeH264DpbSlotInfoKHR;
+                vn_encode_VkVideoReferenceSlotInfoKHR_pnext(enc, (*node).pNext as *const c_void);
+                vn_encode_VkVideoEncodeH264DpbSlotInfoKHR_self(enc, node);
+                return;
+            }
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_DPB_SLOT_INFO_KHR => {
+                enc.write_simple_pointer(true);
+                enc.write_i32(stype);
+                let node = pnext as *const VkVideoEncodeH265DpbSlotInfoKHR;
+                vn_encode_VkVideoReferenceSlotInfoKHR_pnext(enc, (*node).pNext as *const c_void);
+                vn_encode_VkVideoEncodeH265DpbSlotInfoKHR_self(enc, node);
+                return;
+            }
             _ => {}
         }
         pnext = (*(pnext as *const VkBaseInStructure)).pNext as *const c_void;
@@ -22557,7 +22684,7 @@ pub unsafe fn vn_decode_VkVideoReferenceSlotInfoKHR_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkVideoDecodeH264DpbSlotInfoKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkVideoReferenceSlotInfoKHR_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkVideoReferenceSlotInfoKHR_pnext_temp(dec, lookup) as _;
             vn_decode_VkVideoDecodeH264DpbSlotInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -22565,7 +22692,7 @@ pub unsafe fn vn_decode_VkVideoReferenceSlotInfoKHR_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkVideoDecodeH265DpbSlotInfoKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkVideoReferenceSlotInfoKHR_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkVideoReferenceSlotInfoKHR_pnext_temp(dec, lookup) as _;
             vn_decode_VkVideoDecodeH265DpbSlotInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -22573,8 +22700,24 @@ pub unsafe fn vn_decode_VkVideoReferenceSlotInfoKHR_pnext_temp(dec: &mut CsDecod
             let p = dec.alloc::<VkVideoDecodeAV1DpbSlotInfoKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkVideoReferenceSlotInfoKHR_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkVideoReferenceSlotInfoKHR_pnext_temp(dec, lookup) as _;
             vn_decode_VkVideoDecodeAV1DpbSlotInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_DPB_SLOT_INFO_KHR => {
+            let p = dec.alloc::<VkVideoEncodeH264DpbSlotInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoReferenceSlotInfoKHR_pnext_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeH264DpbSlotInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_DPB_SLOT_INFO_KHR => {
+            let p = dec.alloc::<VkVideoEncodeH265DpbSlotInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoReferenceSlotInfoKHR_pnext_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeH265DpbSlotInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
         _ => { dec.fail_pnext("VkVideoReferenceSlotInfoKHR", stype); core::ptr::null_mut() }
@@ -22617,6 +22760,8 @@ pub unsafe fn vn_replace_VkVideoReferenceSlotInfoKHR_handle(val: *mut VkVideoRef
             VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_DPB_SLOT_INFO_KHR => vn_replace_VkVideoDecodeH264DpbSlotInfoKHR_handle_self(pnext as *mut VkVideoDecodeH264DpbSlotInfoKHR, lookup),
             VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_DPB_SLOT_INFO_KHR => vn_replace_VkVideoDecodeH265DpbSlotInfoKHR_handle_self(pnext as *mut VkVideoDecodeH265DpbSlotInfoKHR, lookup),
             VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_DPB_SLOT_INFO_KHR => vn_replace_VkVideoDecodeAV1DpbSlotInfoKHR_handle_self(pnext as *mut VkVideoDecodeAV1DpbSlotInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_DPB_SLOT_INFO_KHR => vn_replace_VkVideoEncodeH264DpbSlotInfoKHR_handle_self(pnext as *mut VkVideoEncodeH264DpbSlotInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_DPB_SLOT_INFO_KHR => vn_replace_VkVideoEncodeH265DpbSlotInfoKHR_handle_self(pnext as *mut VkVideoEncodeH265DpbSlotInfoKHR, lookup),
             _ => {}
         }
         pnext = (*pnext).pNext;
@@ -22726,7 +22871,7 @@ pub unsafe fn vn_decode_VkVideoDecodeInfoKHR_pnext_temp(dec: &mut CsDecoder, loo
             let p = dec.alloc::<VkVideoInlineQueryInfoKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkVideoDecodeInfoKHR_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkVideoDecodeInfoKHR_pnext_temp(dec, lookup) as _;
             vn_decode_VkVideoInlineQueryInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -22734,7 +22879,7 @@ pub unsafe fn vn_decode_VkVideoDecodeInfoKHR_pnext_temp(dec: &mut CsDecoder, loo
             let p = dec.alloc::<VkVideoDecodeH264PictureInfoKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkVideoDecodeInfoKHR_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkVideoDecodeInfoKHR_pnext_temp(dec, lookup) as _;
             vn_decode_VkVideoDecodeH264PictureInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -22742,7 +22887,7 @@ pub unsafe fn vn_decode_VkVideoDecodeInfoKHR_pnext_temp(dec: &mut CsDecoder, loo
             let p = dec.alloc::<VkVideoDecodeH265PictureInfoKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkVideoDecodeInfoKHR_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkVideoDecodeInfoKHR_pnext_temp(dec, lookup) as _;
             vn_decode_VkVideoDecodeH265PictureInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -22750,7 +22895,7 @@ pub unsafe fn vn_decode_VkVideoDecodeInfoKHR_pnext_temp(dec: &mut CsDecoder, loo
             let p = dec.alloc::<VkVideoDecodeAV1PictureInfoKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkVideoDecodeInfoKHR_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkVideoDecodeInfoKHR_pnext_temp(dec, lookup) as _;
             vn_decode_VkVideoDecodeAV1PictureInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -24339,8 +24484,27 @@ pub unsafe fn vn_replace_VkVideoDecodeAV1DpbSlotInfoKHR_handle_self(val: *mut Vk
 }
 pub unsafe fn vn_decode_VkVideoSessionCreateInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.fail_pnext("VkVideoSessionCreateInfoKHR", 0); }
-    core::ptr::null_mut()
+    if !dec.read_simple_pointer() { return core::ptr::null_mut(); }
+    let stype = dec.read_i32();
+    match stype {
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_SESSION_CREATE_INFO_KHR => {
+            let p = dec.alloc::<VkVideoEncodeH264SessionCreateInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoSessionCreateInfoKHR_pnext_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeH264SessionCreateInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_SESSION_CREATE_INFO_KHR => {
+            let p = dec.alloc::<VkVideoEncodeH265SessionCreateInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoSessionCreateInfoKHR_pnext_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeH265SessionCreateInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        _ => { dec.fail_pnext("VkVideoSessionCreateInfoKHR", stype); core::ptr::null_mut() }
+    }
     }
 }
 pub unsafe fn vn_decode_VkVideoSessionCreateInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoSessionCreateInfoKHR) {
@@ -24394,6 +24558,8 @@ pub unsafe fn vn_replace_VkVideoSessionCreateInfoKHR_handle(val: *mut VkVideoSes
     while !pnext.is_null() {
         match (*pnext).sType {
             VK_STRUCTURE_TYPE_VIDEO_SESSION_CREATE_INFO_KHR => vn_replace_VkVideoSessionCreateInfoKHR_handle_self(pnext as *mut VkVideoSessionCreateInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_SESSION_CREATE_INFO_KHR => vn_replace_VkVideoEncodeH264SessionCreateInfoKHR_handle_self(pnext as *mut VkVideoEncodeH264SessionCreateInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_SESSION_CREATE_INFO_KHR => vn_replace_VkVideoEncodeH265SessionCreateInfoKHR_handle_self(pnext as *mut VkVideoEncodeH265SessionCreateInfoKHR, lookup),
             _ => {}
         }
         pnext = (*pnext).pNext;
@@ -24431,6 +24597,30 @@ pub unsafe fn vn_encode_VkVideoSessionParametersCreateInfoKHR_pnext(enc: &mut Cs
                 vn_encode_VkVideoDecodeAV1SessionParametersCreateInfoKHR_self(enc, node);
                 return;
             }
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_QUALITY_LEVEL_INFO_KHR => {
+                enc.write_simple_pointer(true);
+                enc.write_i32(stype);
+                let node = pnext as *const VkVideoEncodeQualityLevelInfoKHR;
+                vn_encode_VkVideoSessionParametersCreateInfoKHR_pnext(enc, (*node).pNext as *const c_void);
+                vn_encode_VkVideoEncodeQualityLevelInfoKHR_self(enc, node);
+                return;
+            }
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_SESSION_PARAMETERS_CREATE_INFO_KHR => {
+                enc.write_simple_pointer(true);
+                enc.write_i32(stype);
+                let node = pnext as *const VkVideoEncodeH264SessionParametersCreateInfoKHR;
+                vn_encode_VkVideoSessionParametersCreateInfoKHR_pnext(enc, (*node).pNext as *const c_void);
+                vn_encode_VkVideoEncodeH264SessionParametersCreateInfoKHR_self(enc, node);
+                return;
+            }
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_SESSION_PARAMETERS_CREATE_INFO_KHR => {
+                enc.write_simple_pointer(true);
+                enc.write_i32(stype);
+                let node = pnext as *const VkVideoEncodeH265SessionParametersCreateInfoKHR;
+                vn_encode_VkVideoSessionParametersCreateInfoKHR_pnext(enc, (*node).pNext as *const c_void);
+                vn_encode_VkVideoEncodeH265SessionParametersCreateInfoKHR_self(enc, node);
+                return;
+            }
             _ => {}
         }
         pnext = (*(pnext as *const VkBaseInStructure)).pNext as *const c_void;
@@ -24461,7 +24651,7 @@ pub unsafe fn vn_decode_VkVideoSessionParametersCreateInfoKHR_pnext_temp(dec: &m
             let p = dec.alloc::<VkVideoDecodeH264SessionParametersCreateInfoKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkVideoSessionParametersCreateInfoKHR_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkVideoSessionParametersCreateInfoKHR_pnext_temp(dec, lookup) as _;
             vn_decode_VkVideoDecodeH264SessionParametersCreateInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -24469,7 +24659,7 @@ pub unsafe fn vn_decode_VkVideoSessionParametersCreateInfoKHR_pnext_temp(dec: &m
             let p = dec.alloc::<VkVideoDecodeH265SessionParametersCreateInfoKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkVideoSessionParametersCreateInfoKHR_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkVideoSessionParametersCreateInfoKHR_pnext_temp(dec, lookup) as _;
             vn_decode_VkVideoDecodeH265SessionParametersCreateInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -24477,8 +24667,32 @@ pub unsafe fn vn_decode_VkVideoSessionParametersCreateInfoKHR_pnext_temp(dec: &m
             let p = dec.alloc::<VkVideoDecodeAV1SessionParametersCreateInfoKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkVideoSessionParametersCreateInfoKHR_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkVideoSessionParametersCreateInfoKHR_pnext_temp(dec, lookup) as _;
             vn_decode_VkVideoDecodeAV1SessionParametersCreateInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_QUALITY_LEVEL_INFO_KHR => {
+            let p = dec.alloc::<VkVideoEncodeQualityLevelInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoSessionParametersCreateInfoKHR_pnext_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeQualityLevelInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_SESSION_PARAMETERS_CREATE_INFO_KHR => {
+            let p = dec.alloc::<VkVideoEncodeH264SessionParametersCreateInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoSessionParametersCreateInfoKHR_pnext_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeH264SessionParametersCreateInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_SESSION_PARAMETERS_CREATE_INFO_KHR => {
+            let p = dec.alloc::<VkVideoEncodeH265SessionParametersCreateInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoSessionParametersCreateInfoKHR_pnext_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeH265SessionParametersCreateInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
         _ => { dec.fail_pnext("VkVideoSessionParametersCreateInfoKHR", stype); core::ptr::null_mut() }
@@ -24516,6 +24730,9 @@ pub unsafe fn vn_replace_VkVideoSessionParametersCreateInfoKHR_handle(val: *mut 
             VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_SESSION_PARAMETERS_CREATE_INFO_KHR => vn_replace_VkVideoDecodeH264SessionParametersCreateInfoKHR_handle_self(pnext as *mut VkVideoDecodeH264SessionParametersCreateInfoKHR, lookup),
             VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_SESSION_PARAMETERS_CREATE_INFO_KHR => vn_replace_VkVideoDecodeH265SessionParametersCreateInfoKHR_handle_self(pnext as *mut VkVideoDecodeH265SessionParametersCreateInfoKHR, lookup),
             VK_STRUCTURE_TYPE_VIDEO_DECODE_AV1_SESSION_PARAMETERS_CREATE_INFO_KHR => vn_replace_VkVideoDecodeAV1SessionParametersCreateInfoKHR_handle_self(pnext as *mut VkVideoDecodeAV1SessionParametersCreateInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_QUALITY_LEVEL_INFO_KHR => vn_replace_VkVideoEncodeQualityLevelInfoKHR_handle_self(pnext as *mut VkVideoEncodeQualityLevelInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_SESSION_PARAMETERS_CREATE_INFO_KHR => vn_replace_VkVideoEncodeH264SessionParametersCreateInfoKHR_handle_self(pnext as *mut VkVideoEncodeH264SessionParametersCreateInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_SESSION_PARAMETERS_CREATE_INFO_KHR => vn_replace_VkVideoEncodeH265SessionParametersCreateInfoKHR_handle_self(pnext as *mut VkVideoEncodeH265SessionParametersCreateInfoKHR, lookup),
             _ => {}
         }
         pnext = (*pnext).pNext;
@@ -24532,7 +24749,7 @@ pub unsafe fn vn_decode_VkVideoSessionParametersUpdateInfoKHR_pnext_temp(dec: &m
             let p = dec.alloc::<VkVideoDecodeH264SessionParametersAddInfoKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkVideoSessionParametersUpdateInfoKHR_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkVideoSessionParametersUpdateInfoKHR_pnext_temp(dec, lookup) as _;
             vn_decode_VkVideoDecodeH264SessionParametersAddInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -24540,8 +24757,24 @@ pub unsafe fn vn_decode_VkVideoSessionParametersUpdateInfoKHR_pnext_temp(dec: &m
             let p = dec.alloc::<VkVideoDecodeH265SessionParametersAddInfoKHR>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkVideoSessionParametersUpdateInfoKHR_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkVideoSessionParametersUpdateInfoKHR_pnext_temp(dec, lookup) as _;
             vn_decode_VkVideoDecodeH265SessionParametersAddInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_SESSION_PARAMETERS_ADD_INFO_KHR => {
+            let p = dec.alloc::<VkVideoEncodeH264SessionParametersAddInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoSessionParametersUpdateInfoKHR_pnext_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeH264SessionParametersAddInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_SESSION_PARAMETERS_ADD_INFO_KHR => {
+            let p = dec.alloc::<VkVideoEncodeH265SessionParametersAddInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoSessionParametersUpdateInfoKHR_pnext_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeH265SessionParametersAddInfoKHR_self_temp(dec, lookup, p);
             p as *mut c_void
         }
         _ => { dec.fail_pnext("VkVideoSessionParametersUpdateInfoKHR", stype); core::ptr::null_mut() }
@@ -24574,6 +24807,8 @@ pub unsafe fn vn_replace_VkVideoSessionParametersUpdateInfoKHR_handle(val: *mut 
             VK_STRUCTURE_TYPE_VIDEO_SESSION_PARAMETERS_UPDATE_INFO_KHR => vn_replace_VkVideoSessionParametersUpdateInfoKHR_handle_self(pnext as *mut VkVideoSessionParametersUpdateInfoKHR, lookup),
             VK_STRUCTURE_TYPE_VIDEO_DECODE_H264_SESSION_PARAMETERS_ADD_INFO_KHR => vn_replace_VkVideoDecodeH264SessionParametersAddInfoKHR_handle_self(pnext as *mut VkVideoDecodeH264SessionParametersAddInfoKHR, lookup),
             VK_STRUCTURE_TYPE_VIDEO_DECODE_H265_SESSION_PARAMETERS_ADD_INFO_KHR => vn_replace_VkVideoDecodeH265SessionParametersAddInfoKHR_handle_self(pnext as *mut VkVideoDecodeH265SessionParametersAddInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_SESSION_PARAMETERS_ADD_INFO_KHR => vn_replace_VkVideoEncodeH264SessionParametersAddInfoKHR_handle_self(pnext as *mut VkVideoEncodeH264SessionParametersAddInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_SESSION_PARAMETERS_ADD_INFO_KHR => vn_replace_VkVideoEncodeH265SessionParametersAddInfoKHR_handle_self(pnext as *mut VkVideoEncodeH265SessionParametersAddInfoKHR, lookup),
             _ => {}
         }
         pnext = (*pnext).pNext;
@@ -24581,10 +24816,192 @@ pub unsafe fn vn_replace_VkVideoSessionParametersUpdateInfoKHR_handle(val: *mut 
     }
 }
 
+pub unsafe fn vn_decode_VkVideoEncodeSessionParametersGetInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
+    unsafe {
+    if !dec.read_simple_pointer() { return core::ptr::null_mut(); }
+    let stype = dec.read_i32();
+    match stype {
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_SESSION_PARAMETERS_GET_INFO_KHR => {
+            let p = dec.alloc::<VkVideoEncodeH264SessionParametersGetInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoEncodeSessionParametersGetInfoKHR_pnext_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeH264SessionParametersGetInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_SESSION_PARAMETERS_GET_INFO_KHR => {
+            let p = dec.alloc::<VkVideoEncodeH265SessionParametersGetInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoEncodeSessionParametersGetInfoKHR_pnext_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeH265SessionParametersGetInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        _ => { dec.fail_pnext("VkVideoEncodeSessionParametersGetInfoKHR", stype); core::ptr::null_mut() }
+    }
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeSessionParametersGetInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeSessionParametersGetInfoKHR) {
+    unsafe {
+        *(&mut ((*val).videoSessionParameters)) = dec.read_handle_lookup(lookup, VK_OBJECT_TYPE_VIDEO_SESSION_PARAMETERS_KHR);
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeSessionParametersGetInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeSessionParametersGetInfoKHR) {
+    unsafe {
+    let stype = dec.read_i32();
+    if stype != VK_STRUCTURE_TYPE_VIDEO_ENCODE_SESSION_PARAMETERS_GET_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_VIDEO_ENCODE_SESSION_PARAMETERS_GET_INFO_KHR, stype); }
+    (*val).sType = stype;
+    (*val).pNext = vn_decode_VkVideoEncodeSessionParametersGetInfoKHR_pnext_temp(dec, lookup) as _;
+    vn_decode_VkVideoEncodeSessionParametersGetInfoKHR_self_temp(dec, lookup, val);
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeSessionParametersGetInfoKHR_handle_self(val: *mut VkVideoEncodeSessionParametersGetInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_VkVideoSessionParametersKHR_handle(&mut ((*val).videoSessionParameters) as *mut _, lookup);
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeSessionParametersGetInfoKHR_handle(val: *mut VkVideoEncodeSessionParametersGetInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    let mut pnext = val as *mut VkBaseOutStructure;
+    while !pnext.is_null() {
+        match (*pnext).sType {
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_SESSION_PARAMETERS_GET_INFO_KHR => vn_replace_VkVideoEncodeSessionParametersGetInfoKHR_handle_self(pnext as *mut VkVideoEncodeSessionParametersGetInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_SESSION_PARAMETERS_GET_INFO_KHR => vn_replace_VkVideoEncodeH264SessionParametersGetInfoKHR_handle_self(pnext as *mut VkVideoEncodeH264SessionParametersGetInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_SESSION_PARAMETERS_GET_INFO_KHR => vn_replace_VkVideoEncodeH265SessionParametersGetInfoKHR_handle_self(pnext as *mut VkVideoEncodeH265SessionParametersGetInfoKHR, lookup),
+            _ => {}
+        }
+        pnext = (*pnext).pNext;
+    }
+    }
+}
+
+pub unsafe fn vn_encode_VkVideoEncodeSessionParametersFeedbackInfoKHR_pnext(enc: &mut CsEncoderGuard<'_>, val: *const c_void) {
+    unsafe {
+    let mut pnext = val;
+    while !pnext.is_null() {
+        let stype = (*(pnext as *const VkBaseInStructure)).sType;
+        match stype {
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_SESSION_PARAMETERS_FEEDBACK_INFO_KHR => {
+                enc.write_simple_pointer(true);
+                enc.write_i32(stype);
+                let node = pnext as *const VkVideoEncodeH264SessionParametersFeedbackInfoKHR;
+                vn_encode_VkVideoEncodeSessionParametersFeedbackInfoKHR_pnext(enc, (*node).pNext as *const c_void);
+                vn_encode_VkVideoEncodeH264SessionParametersFeedbackInfoKHR_self(enc, node);
+                return;
+            }
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_SESSION_PARAMETERS_FEEDBACK_INFO_KHR => {
+                enc.write_simple_pointer(true);
+                enc.write_i32(stype);
+                let node = pnext as *const VkVideoEncodeH265SessionParametersFeedbackInfoKHR;
+                vn_encode_VkVideoEncodeSessionParametersFeedbackInfoKHR_pnext(enc, (*node).pNext as *const c_void);
+                vn_encode_VkVideoEncodeH265SessionParametersFeedbackInfoKHR_self(enc, node);
+                return;
+            }
+            _ => {}
+        }
+        pnext = (*(pnext as *const VkBaseInStructure)).pNext as *const c_void;
+    }
+    enc.write_simple_pointer(false);
+    }
+}
+pub unsafe fn vn_encode_VkVideoEncodeSessionParametersFeedbackInfoKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoEncodeSessionParametersFeedbackInfoKHR) {
+    unsafe {
+        enc.write_u32(*(&((*val).hasOverrides)) as u32);
+    }
+}
+pub unsafe fn vn_encode_VkVideoEncodeSessionParametersFeedbackInfoKHR(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoEncodeSessionParametersFeedbackInfoKHR) {
+    unsafe {
+    enc.write_i32(VK_STRUCTURE_TYPE_VIDEO_ENCODE_SESSION_PARAMETERS_FEEDBACK_INFO_KHR);
+    vn_encode_VkVideoEncodeSessionParametersFeedbackInfoKHR_pnext(enc, (*val).pNext as *const c_void);
+    vn_encode_VkVideoEncodeSessionParametersFeedbackInfoKHR_self(enc, val);
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeSessionParametersFeedbackInfoKHR_pnext_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
+    unsafe {
+    if !dec.read_simple_pointer() { return core::ptr::null_mut(); }
+    let stype = dec.read_i32();
+    match stype {
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_SESSION_PARAMETERS_FEEDBACK_INFO_KHR => {
+            let p = dec.alloc::<VkVideoEncodeH264SessionParametersFeedbackInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoEncodeSessionParametersFeedbackInfoKHR_pnext_partial_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeH264SessionParametersFeedbackInfoKHR_self_partial_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_SESSION_PARAMETERS_FEEDBACK_INFO_KHR => {
+            let p = dec.alloc::<VkVideoEncodeH265SessionParametersFeedbackInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoEncodeSessionParametersFeedbackInfoKHR_pnext_partial_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeH265SessionParametersFeedbackInfoKHR_self_partial_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        _ => { dec.fail_pnext("VkVideoEncodeSessionParametersFeedbackInfoKHR", stype); core::ptr::null_mut() }
+    }
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeSessionParametersFeedbackInfoKHR_self_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeSessionParametersFeedbackInfoKHR) {
+    unsafe {
+        // skip INVALID scalar hasOverrides
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeSessionParametersFeedbackInfoKHR_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeSessionParametersFeedbackInfoKHR) {
+    unsafe {
+    let stype = dec.read_i32();
+    if stype != VK_STRUCTURE_TYPE_VIDEO_ENCODE_SESSION_PARAMETERS_FEEDBACK_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_VIDEO_ENCODE_SESSION_PARAMETERS_FEEDBACK_INFO_KHR, stype); }
+    (*val).sType = stype;
+    (*val).pNext = vn_decode_VkVideoEncodeSessionParametersFeedbackInfoKHR_pnext_partial_temp(dec, lookup) as _;
+    vn_decode_VkVideoEncodeSessionParametersFeedbackInfoKHR_self_partial_temp(dec, lookup, val);
+    }
+}
 pub unsafe fn vn_decode_VkVideoBeginCodingInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.fail_pnext("VkVideoBeginCodingInfoKHR", 0); }
-    core::ptr::null_mut()
+    if !dec.read_simple_pointer() { return core::ptr::null_mut(); }
+    let stype = dec.read_i32();
+    match stype {
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_RATE_CONTROL_INFO_KHR => {
+            let p = dec.alloc::<VkVideoEncodeRateControlInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoBeginCodingInfoKHR_pnext_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeRateControlInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_RATE_CONTROL_INFO_KHR => {
+            let p = dec.alloc::<VkVideoEncodeH264RateControlInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoBeginCodingInfoKHR_pnext_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeH264RateControlInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_GOP_REMAINING_FRAME_INFO_KHR => {
+            let p = dec.alloc::<VkVideoEncodeH264GopRemainingFrameInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoBeginCodingInfoKHR_pnext_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeH264GopRemainingFrameInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_RATE_CONTROL_INFO_KHR => {
+            let p = dec.alloc::<VkVideoEncodeH265RateControlInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoBeginCodingInfoKHR_pnext_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeH265RateControlInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_GOP_REMAINING_FRAME_INFO_KHR => {
+            let p = dec.alloc::<VkVideoEncodeH265GopRemainingFrameInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoBeginCodingInfoKHR_pnext_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeH265GopRemainingFrameInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        _ => { dec.fail_pnext("VkVideoBeginCodingInfoKHR", stype); core::ptr::null_mut() }
+    }
     }
 }
 pub unsafe fn vn_decode_VkVideoBeginCodingInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoBeginCodingInfoKHR) {
@@ -24633,6 +25050,11 @@ pub unsafe fn vn_replace_VkVideoBeginCodingInfoKHR_handle(val: *mut VkVideoBegin
     while !pnext.is_null() {
         match (*pnext).sType {
             VK_STRUCTURE_TYPE_VIDEO_BEGIN_CODING_INFO_KHR => vn_replace_VkVideoBeginCodingInfoKHR_handle_self(pnext as *mut VkVideoBeginCodingInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_RATE_CONTROL_INFO_KHR => vn_replace_VkVideoEncodeRateControlInfoKHR_handle_self(pnext as *mut VkVideoEncodeRateControlInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_RATE_CONTROL_INFO_KHR => vn_replace_VkVideoEncodeH264RateControlInfoKHR_handle_self(pnext as *mut VkVideoEncodeH264RateControlInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_GOP_REMAINING_FRAME_INFO_KHR => vn_replace_VkVideoEncodeH264GopRemainingFrameInfoKHR_handle_self(pnext as *mut VkVideoEncodeH264GopRemainingFrameInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_RATE_CONTROL_INFO_KHR => vn_replace_VkVideoEncodeH265RateControlInfoKHR_handle_self(pnext as *mut VkVideoEncodeH265RateControlInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_GOP_REMAINING_FRAME_INFO_KHR => vn_replace_VkVideoEncodeH265GopRemainingFrameInfoKHR_handle_self(pnext as *mut VkVideoEncodeH265GopRemainingFrameInfoKHR, lookup),
             _ => {}
         }
         pnext = (*pnext).pNext;
@@ -24679,8 +25101,43 @@ pub unsafe fn vn_replace_VkVideoEndCodingInfoKHR_handle(val: *mut VkVideoEndCodi
 
 pub unsafe fn vn_decode_VkVideoCodingControlInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
     unsafe {
-    if dec.read_simple_pointer() { dec.fail_pnext("VkVideoCodingControlInfoKHR", 0); }
-    core::ptr::null_mut()
+    if !dec.read_simple_pointer() { return core::ptr::null_mut(); }
+    let stype = dec.read_i32();
+    match stype {
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_QUALITY_LEVEL_INFO_KHR => {
+            let p = dec.alloc::<VkVideoEncodeQualityLevelInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoCodingControlInfoKHR_pnext_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeQualityLevelInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_RATE_CONTROL_INFO_KHR => {
+            let p = dec.alloc::<VkVideoEncodeRateControlInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoCodingControlInfoKHR_pnext_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeRateControlInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_RATE_CONTROL_INFO_KHR => {
+            let p = dec.alloc::<VkVideoEncodeH264RateControlInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoCodingControlInfoKHR_pnext_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeH264RateControlInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_RATE_CONTROL_INFO_KHR => {
+            let p = dec.alloc::<VkVideoEncodeH265RateControlInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoCodingControlInfoKHR_pnext_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeH265RateControlInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        _ => { dec.fail_pnext("VkVideoCodingControlInfoKHR", stype); core::ptr::null_mut() }
+    }
     }
 }
 pub unsafe fn vn_decode_VkVideoCodingControlInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoCodingControlInfoKHR) {
@@ -24707,6 +25164,10 @@ pub unsafe fn vn_replace_VkVideoCodingControlInfoKHR_handle(val: *mut VkVideoCod
     while !pnext.is_null() {
         match (*pnext).sType {
             VK_STRUCTURE_TYPE_VIDEO_CODING_CONTROL_INFO_KHR => vn_replace_VkVideoCodingControlInfoKHR_handle_self(pnext as *mut VkVideoCodingControlInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_QUALITY_LEVEL_INFO_KHR => vn_replace_VkVideoEncodeQualityLevelInfoKHR_handle_self(pnext as *mut VkVideoEncodeQualityLevelInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_RATE_CONTROL_INFO_KHR => vn_replace_VkVideoEncodeRateControlInfoKHR_handle_self(pnext as *mut VkVideoEncodeRateControlInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_RATE_CONTROL_INFO_KHR => vn_replace_VkVideoEncodeH264RateControlInfoKHR_handle_self(pnext as *mut VkVideoEncodeH264RateControlInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_RATE_CONTROL_INFO_KHR => vn_replace_VkVideoEncodeH265RateControlInfoKHR_handle_self(pnext as *mut VkVideoEncodeH265RateControlInfoKHR, lookup),
             _ => {}
         }
         pnext = (*pnext).pNext;
@@ -24714,6 +25175,1459 @@ pub unsafe fn vn_replace_VkVideoCodingControlInfoKHR_handle(val: *mut VkVideoCod
     }
 }
 
+pub unsafe fn vn_decode_VkVideoEncodeUsageInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeUsageInfoKHR) {
+    unsafe {
+        *(&mut ((*val).videoUsageHints)) = dec.read_u32() as _;
+        *(&mut ((*val).videoContentHints)) = dec.read_u32() as _;
+        *(&mut ((*val).tuningMode)) = dec.read_i32() as _;
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeUsageInfoKHR_handle_self(val: *mut VkVideoEncodeUsageInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
+    unsafe {
+    if !dec.read_simple_pointer() { return core::ptr::null_mut(); }
+    let stype = dec.read_i32();
+    match stype {
+        VK_STRUCTURE_TYPE_VIDEO_INLINE_QUERY_INFO_KHR => {
+            let p = dec.alloc::<VkVideoInlineQueryInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoEncodeInfoKHR_pnext_temp(dec, lookup) as _;
+            vn_decode_VkVideoInlineQueryInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_PICTURE_INFO_KHR => {
+            let p = dec.alloc::<VkVideoEncodeH264PictureInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoEncodeInfoKHR_pnext_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeH264PictureInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_PICTURE_INFO_KHR => {
+            let p = dec.alloc::<VkVideoEncodeH265PictureInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoEncodeInfoKHR_pnext_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeH265PictureInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        _ => { dec.fail_pnext("VkVideoEncodeInfoKHR", stype); core::ptr::null_mut() }
+    }
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeInfoKHR) {
+    unsafe {
+        *(&mut ((*val).flags)) = dec.read_u32() as _;
+        *(&mut ((*val).dstBuffer)) = dec.read_handle_lookup(lookup, VK_OBJECT_TYPE_BUFFER);
+        *(&mut ((*val).dstBufferOffset)) = dec.read_u64() as _;
+        *(&mut ((*val).dstBufferRange)) = dec.read_u64() as _;
+        vn_decode_VkVideoPictureResourceInfoKHR_temp(dec, lookup, &mut ((*val).srcPictureResource) as *mut VkVideoPictureResourceInfoKHR);
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<VkVideoReferenceSlotInfoKHR>();
+            if ptr_0.is_null() { return; }
+            (*val).pSetupReferenceSlot = ptr_0 as _;
+            vn_decode_VkVideoReferenceSlotInfoKHR_temp(dec, lookup, ptr_0 as *mut VkVideoReferenceSlotInfoKHR);
+        } else {
+            (*val).pSetupReferenceSlot = core::ptr::null_mut() as _;
+        }
+        *(&mut ((*val).referenceSlotCount)) = dec.read_u32() as _;
+        if dec.peek_array_size() != 0 {
+            let iter_count_0 = dec.read_array_size((((*val).referenceSlotCount as usize)) as u64) as usize;
+            let ptr_0 = dec.alloc_array::<VkVideoReferenceSlotInfoKHR>(iter_count_0);
+            if ptr_0.is_null() { return; }
+            (*val).pReferenceSlots = ptr_0 as _;
+            for i in 0..iter_count_0 {
+                vn_decode_VkVideoReferenceSlotInfoKHR_temp(dec, lookup, ptr_0.add(i) as *mut VkVideoReferenceSlotInfoKHR);
+            }
+        } else {
+            dec.read_array_size((((*val).referenceSlotCount as usize)) as u64);
+            (*val).pReferenceSlots = core::ptr::null_mut() as _;
+        }
+        *(&mut ((*val).precedingExternallyEncodedBytes)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeInfoKHR) {
+    unsafe {
+    let stype = dec.read_i32();
+    if stype != VK_STRUCTURE_TYPE_VIDEO_ENCODE_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_VIDEO_ENCODE_INFO_KHR, stype); }
+    (*val).sType = stype;
+    (*val).pNext = vn_decode_VkVideoEncodeInfoKHR_pnext_temp(dec, lookup) as _;
+    vn_decode_VkVideoEncodeInfoKHR_self_temp(dec, lookup, val);
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeInfoKHR_handle_self(val: *mut VkVideoEncodeInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_VkBuffer_handle(&mut ((*val).dstBuffer) as *mut _, lookup);
+        vn_replace_VkVideoPictureResourceInfoKHR_handle(&mut ((*val).srcPictureResource) as *mut _, lookup);
+        if !((*val).pSetupReferenceSlot).is_null() { vn_replace_VkVideoReferenceSlotInfoKHR_handle((*val).pSetupReferenceSlot as *mut _, lookup); }
+        if !((*val).pReferenceSlots).is_null() {
+            for i in 0..((((*val).referenceSlotCount as usize)) as usize) {
+                vn_replace_VkVideoReferenceSlotInfoKHR_handle(((*val).pReferenceSlots as *mut VkVideoReferenceSlotInfoKHR).add(i) as *mut _, lookup);
+            }
+        }
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeInfoKHR_handle(val: *mut VkVideoEncodeInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    let mut pnext = val as *mut VkBaseOutStructure;
+    while !pnext.is_null() {
+        match (*pnext).sType {
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_INFO_KHR => vn_replace_VkVideoEncodeInfoKHR_handle_self(pnext as *mut VkVideoEncodeInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_INLINE_QUERY_INFO_KHR => vn_replace_VkVideoInlineQueryInfoKHR_handle_self(pnext as *mut VkVideoInlineQueryInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_PICTURE_INFO_KHR => vn_replace_VkVideoEncodeH264PictureInfoKHR_handle_self(pnext as *mut VkVideoEncodeH264PictureInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_PICTURE_INFO_KHR => vn_replace_VkVideoEncodeH265PictureInfoKHR_handle_self(pnext as *mut VkVideoEncodeH265PictureInfoKHR, lookup),
+            _ => {}
+        }
+        pnext = (*pnext).pNext;
+    }
+    }
+}
+
+pub unsafe fn vn_decode_VkQueryPoolVideoEncodeFeedbackCreateInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkQueryPoolVideoEncodeFeedbackCreateInfoKHR) {
+    unsafe {
+        *(&mut ((*val).encodeFeedbackFlags)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_VkQueryPoolVideoEncodeFeedbackCreateInfoKHR_handle_self(val: *mut VkQueryPoolVideoEncodeFeedbackCreateInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+pub unsafe fn vn_encode_VkVideoEncodeQualityLevelInfoKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoEncodeQualityLevelInfoKHR) {
+    unsafe {
+        enc.write_u32(*(&((*val).qualityLevel)) as u32);
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeQualityLevelInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeQualityLevelInfoKHR) {
+    unsafe {
+        *(&mut ((*val).qualityLevel)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeQualityLevelInfoKHR_handle_self(val: *mut VkVideoEncodeQualityLevelInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+pub unsafe fn vn_decode_VkPhysicalDeviceVideoEncodeQualityLevelInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
+    unsafe {
+    if dec.read_simple_pointer() { dec.fail_pnext("VkPhysicalDeviceVideoEncodeQualityLevelInfoKHR", 0); }
+    core::ptr::null_mut()
+    }
+}
+pub unsafe fn vn_decode_VkPhysicalDeviceVideoEncodeQualityLevelInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPhysicalDeviceVideoEncodeQualityLevelInfoKHR) {
+    unsafe {
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<VkVideoProfileInfoKHR>();
+            if ptr_0.is_null() { return; }
+            (*val).pVideoProfile = ptr_0 as _;
+            vn_decode_VkVideoProfileInfoKHR_temp(dec, lookup, ptr_0 as *mut VkVideoProfileInfoKHR);
+        } else {
+            (*val).pVideoProfile = core::ptr::null_mut() as _;
+            dec.set_fatal();
+        }
+        *(&mut ((*val).qualityLevel)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_decode_VkPhysicalDeviceVideoEncodeQualityLevelInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkPhysicalDeviceVideoEncodeQualityLevelInfoKHR) {
+    unsafe {
+    let stype = dec.read_i32();
+    if stype != VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_ENCODE_QUALITY_LEVEL_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_ENCODE_QUALITY_LEVEL_INFO_KHR, stype); }
+    (*val).sType = stype;
+    (*val).pNext = vn_decode_VkPhysicalDeviceVideoEncodeQualityLevelInfoKHR_pnext_temp(dec, lookup) as _;
+    vn_decode_VkPhysicalDeviceVideoEncodeQualityLevelInfoKHR_self_temp(dec, lookup, val);
+    }
+}
+pub unsafe fn vn_replace_VkPhysicalDeviceVideoEncodeQualityLevelInfoKHR_handle_self(val: *mut VkPhysicalDeviceVideoEncodeQualityLevelInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        if !((*val).pVideoProfile).is_null() { vn_replace_VkVideoProfileInfoKHR_handle((*val).pVideoProfile as *mut _, lookup); }
+    }
+}
+pub unsafe fn vn_replace_VkPhysicalDeviceVideoEncodeQualityLevelInfoKHR_handle(val: *mut VkPhysicalDeviceVideoEncodeQualityLevelInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    let mut pnext = val as *mut VkBaseOutStructure;
+    while !pnext.is_null() {
+        match (*pnext).sType {
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VIDEO_ENCODE_QUALITY_LEVEL_INFO_KHR => vn_replace_VkPhysicalDeviceVideoEncodeQualityLevelInfoKHR_handle_self(pnext as *mut VkPhysicalDeviceVideoEncodeQualityLevelInfoKHR, lookup),
+            _ => {}
+        }
+        pnext = (*pnext).pNext;
+    }
+    }
+}
+
+pub unsafe fn vn_encode_VkVideoEncodeQualityLevelPropertiesKHR_pnext(enc: &mut CsEncoderGuard<'_>, val: *const c_void) {
+    unsafe {
+    let mut pnext = val;
+    while !pnext.is_null() {
+        let stype = (*(pnext as *const VkBaseInStructure)).sType;
+        match stype {
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_QUALITY_LEVEL_PROPERTIES_KHR => {
+                enc.write_simple_pointer(true);
+                enc.write_i32(stype);
+                let node = pnext as *const VkVideoEncodeH264QualityLevelPropertiesKHR;
+                vn_encode_VkVideoEncodeQualityLevelPropertiesKHR_pnext(enc, (*node).pNext as *const c_void);
+                vn_encode_VkVideoEncodeH264QualityLevelPropertiesKHR_self(enc, node);
+                return;
+            }
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_QUALITY_LEVEL_PROPERTIES_KHR => {
+                enc.write_simple_pointer(true);
+                enc.write_i32(stype);
+                let node = pnext as *const VkVideoEncodeH265QualityLevelPropertiesKHR;
+                vn_encode_VkVideoEncodeQualityLevelPropertiesKHR_pnext(enc, (*node).pNext as *const c_void);
+                vn_encode_VkVideoEncodeH265QualityLevelPropertiesKHR_self(enc, node);
+                return;
+            }
+            _ => {}
+        }
+        pnext = (*(pnext as *const VkBaseInStructure)).pNext as *const c_void;
+    }
+    enc.write_simple_pointer(false);
+    }
+}
+pub unsafe fn vn_encode_VkVideoEncodeQualityLevelPropertiesKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoEncodeQualityLevelPropertiesKHR) {
+    unsafe {
+        enc.write_i32(*(&((*val).preferredRateControlMode)) as i32);
+        enc.write_u32(*(&((*val).preferredRateControlLayerCount)) as u32);
+    }
+}
+pub unsafe fn vn_encode_VkVideoEncodeQualityLevelPropertiesKHR(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoEncodeQualityLevelPropertiesKHR) {
+    unsafe {
+    enc.write_i32(VK_STRUCTURE_TYPE_VIDEO_ENCODE_QUALITY_LEVEL_PROPERTIES_KHR);
+    vn_encode_VkVideoEncodeQualityLevelPropertiesKHR_pnext(enc, (*val).pNext as *const c_void);
+    vn_encode_VkVideoEncodeQualityLevelPropertiesKHR_self(enc, val);
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeQualityLevelPropertiesKHR_pnext_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
+    unsafe {
+    if !dec.read_simple_pointer() { return core::ptr::null_mut(); }
+    let stype = dec.read_i32();
+    match stype {
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_QUALITY_LEVEL_PROPERTIES_KHR => {
+            let p = dec.alloc::<VkVideoEncodeH264QualityLevelPropertiesKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoEncodeQualityLevelPropertiesKHR_pnext_partial_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeH264QualityLevelPropertiesKHR_self_partial_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_QUALITY_LEVEL_PROPERTIES_KHR => {
+            let p = dec.alloc::<VkVideoEncodeH265QualityLevelPropertiesKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoEncodeQualityLevelPropertiesKHR_pnext_partial_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeH265QualityLevelPropertiesKHR_self_partial_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        _ => { dec.fail_pnext("VkVideoEncodeQualityLevelPropertiesKHR", stype); core::ptr::null_mut() }
+    }
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeQualityLevelPropertiesKHR_self_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeQualityLevelPropertiesKHR) {
+    unsafe {
+        // skip INVALID scalar preferredRateControlMode
+        // skip INVALID scalar preferredRateControlLayerCount
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeQualityLevelPropertiesKHR_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeQualityLevelPropertiesKHR) {
+    unsafe {
+    let stype = dec.read_i32();
+    if stype != VK_STRUCTURE_TYPE_VIDEO_ENCODE_QUALITY_LEVEL_PROPERTIES_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_VIDEO_ENCODE_QUALITY_LEVEL_PROPERTIES_KHR, stype); }
+    (*val).sType = stype;
+    (*val).pNext = vn_decode_VkVideoEncodeQualityLevelPropertiesKHR_pnext_partial_temp(dec, lookup) as _;
+    vn_decode_VkVideoEncodeQualityLevelPropertiesKHR_self_partial_temp(dec, lookup, val);
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeRateControlInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeRateControlInfoKHR) {
+    unsafe {
+        *(&mut ((*val).flags)) = dec.read_u32() as _;
+        *(&mut ((*val).rateControlMode)) = dec.read_i32() as _;
+        *(&mut ((*val).layerCount)) = dec.read_u32() as _;
+        if dec.peek_array_size() != 0 {
+            let iter_count_0 = dec.read_array_size((((*val).layerCount as usize)) as u64) as usize;
+            let ptr_0 = dec.alloc_array::<VkVideoEncodeRateControlLayerInfoKHR>(iter_count_0);
+            if ptr_0.is_null() { return; }
+            (*val).pLayers = ptr_0 as _;
+            for i in 0..iter_count_0 {
+                vn_decode_VkVideoEncodeRateControlLayerInfoKHR_temp(dec, lookup, ptr_0.add(i) as *mut VkVideoEncodeRateControlLayerInfoKHR);
+            }
+        } else {
+            dec.read_array_size((((*val).layerCount as usize)) as u64);
+            (*val).pLayers = core::ptr::null_mut() as _;
+        }
+        *(&mut ((*val).virtualBufferSizeInMs)) = dec.read_u32() as _;
+        *(&mut ((*val).initialVirtualBufferSizeInMs)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeRateControlInfoKHR_handle_self(val: *mut VkVideoEncodeRateControlInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        if !((*val).pLayers).is_null() {
+            for i in 0..((((*val).layerCount as usize)) as usize) {
+                vn_replace_VkVideoEncodeRateControlLayerInfoKHR_handle(((*val).pLayers as *mut VkVideoEncodeRateControlLayerInfoKHR).add(i) as *mut _, lookup);
+            }
+        }
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeRateControlLayerInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
+    unsafe {
+    if !dec.read_simple_pointer() { return core::ptr::null_mut(); }
+    let stype = dec.read_i32();
+    match stype {
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_RATE_CONTROL_LAYER_INFO_KHR => {
+            let p = dec.alloc::<VkVideoEncodeH264RateControlLayerInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoEncodeRateControlLayerInfoKHR_pnext_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeH264RateControlLayerInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_RATE_CONTROL_LAYER_INFO_KHR => {
+            let p = dec.alloc::<VkVideoEncodeH265RateControlLayerInfoKHR>();
+            if p.is_null() { return core::ptr::null_mut(); }
+            (*p).sType = stype;
+            (*p).pNext = vn_decode_VkVideoEncodeRateControlLayerInfoKHR_pnext_temp(dec, lookup) as _;
+            vn_decode_VkVideoEncodeH265RateControlLayerInfoKHR_self_temp(dec, lookup, p);
+            p as *mut c_void
+        }
+        _ => { dec.fail_pnext("VkVideoEncodeRateControlLayerInfoKHR", stype); core::ptr::null_mut() }
+    }
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeRateControlLayerInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeRateControlLayerInfoKHR) {
+    unsafe {
+        *(&mut ((*val).averageBitrate)) = dec.read_u64() as _;
+        *(&mut ((*val).maxBitrate)) = dec.read_u64() as _;
+        *(&mut ((*val).frameRateNumerator)) = dec.read_u32() as _;
+        *(&mut ((*val).frameRateDenominator)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeRateControlLayerInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeRateControlLayerInfoKHR) {
+    unsafe {
+    let stype = dec.read_i32();
+    if stype != VK_STRUCTURE_TYPE_VIDEO_ENCODE_RATE_CONTROL_LAYER_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_VIDEO_ENCODE_RATE_CONTROL_LAYER_INFO_KHR, stype); }
+    (*val).sType = stype;
+    (*val).pNext = vn_decode_VkVideoEncodeRateControlLayerInfoKHR_pnext_temp(dec, lookup) as _;
+    vn_decode_VkVideoEncodeRateControlLayerInfoKHR_self_temp(dec, lookup, val);
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeRateControlLayerInfoKHR_handle_self(val: *mut VkVideoEncodeRateControlLayerInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeRateControlLayerInfoKHR_handle(val: *mut VkVideoEncodeRateControlLayerInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    let mut pnext = val as *mut VkBaseOutStructure;
+    while !pnext.is_null() {
+        match (*pnext).sType {
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_RATE_CONTROL_LAYER_INFO_KHR => vn_replace_VkVideoEncodeRateControlLayerInfoKHR_handle_self(pnext as *mut VkVideoEncodeRateControlLayerInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_RATE_CONTROL_LAYER_INFO_KHR => vn_replace_VkVideoEncodeH264RateControlLayerInfoKHR_handle_self(pnext as *mut VkVideoEncodeH264RateControlLayerInfoKHR, lookup),
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_RATE_CONTROL_LAYER_INFO_KHR => vn_replace_VkVideoEncodeH265RateControlLayerInfoKHR_handle_self(pnext as *mut VkVideoEncodeH265RateControlLayerInfoKHR, lookup),
+            _ => {}
+        }
+        pnext = (*pnext).pNext;
+    }
+    }
+}
+
+pub unsafe fn vn_encode_VkVideoEncodeCapabilitiesKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoEncodeCapabilitiesKHR) {
+    unsafe {
+        enc.write_u32(*(&((*val).flags)) as u32);
+        enc.write_u32(*(&((*val).rateControlModes)) as u32);
+        enc.write_u32(*(&((*val).maxRateControlLayers)) as u32);
+        enc.write_u64(*(&((*val).maxBitrate)) as u64);
+        enc.write_u32(*(&((*val).maxQualityLevels)) as u32);
+        vn_encode_VkExtent2D(enc, &((*val).encodeInputPictureGranularity));
+        enc.write_u32(*(&((*val).supportedEncodeFeedbackFlags)) as u32);
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeCapabilitiesKHR_self_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeCapabilitiesKHR) {
+    unsafe {
+        // skip INVALID scalar flags
+        // skip INVALID scalar rateControlModes
+        // skip INVALID scalar maxRateControlLayers
+        // skip INVALID scalar maxBitrate
+        // skip INVALID scalar maxQualityLevels
+        vn_decode_VkExtent2D_partial_temp(dec, lookup, &mut ((*val).encodeInputPictureGranularity) as *mut VkExtent2D);
+        // skip INVALID scalar supportedEncodeFeedbackFlags
+    }
+}
+pub unsafe fn vn_encode_VkVideoEncodeH264CapabilitiesKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoEncodeH264CapabilitiesKHR) {
+    unsafe {
+        enc.write_u32(*(&((*val).flags)) as u32);
+        enc.write_i32(*(&((*val).maxLevelIdc)) as i32);
+        enc.write_u32(*(&((*val).maxSliceCount)) as u32);
+        enc.write_u32(*(&((*val).maxPPictureL0ReferenceCount)) as u32);
+        enc.write_u32(*(&((*val).maxBPictureL0ReferenceCount)) as u32);
+        enc.write_u32(*(&((*val).maxL1ReferenceCount)) as u32);
+        enc.write_u32(*(&((*val).maxTemporalLayerCount)) as u32);
+        enc.write_u32(*(&((*val).expectDyadicTemporalLayerPattern)) as u32);
+        enc.write_i32(*(&((*val).minQp)) as i32);
+        enc.write_i32(*(&((*val).maxQp)) as i32);
+        enc.write_u32(*(&((*val).prefersGopRemainingFrames)) as u32);
+        enc.write_u32(*(&((*val).requiresGopRemainingFrames)) as u32);
+        enc.write_u32(*(&((*val).stdSyntaxFlags)) as u32);
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH264CapabilitiesKHR_self_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH264CapabilitiesKHR) {
+    unsafe {
+        // skip INVALID scalar flags
+        // skip INVALID scalar maxLevelIdc
+        // skip INVALID scalar maxSliceCount
+        // skip INVALID scalar maxPPictureL0ReferenceCount
+        // skip INVALID scalar maxBPictureL0ReferenceCount
+        // skip INVALID scalar maxL1ReferenceCount
+        // skip INVALID scalar maxTemporalLayerCount
+        // skip INVALID scalar expectDyadicTemporalLayerPattern
+        // skip INVALID scalar minQp
+        // skip INVALID scalar maxQp
+        // skip INVALID scalar prefersGopRemainingFrames
+        // skip INVALID scalar requiresGopRemainingFrames
+        // skip INVALID scalar stdSyntaxFlags
+    }
+}
+pub unsafe fn vn_encode_VkVideoEncodeH264QualityLevelPropertiesKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoEncodeH264QualityLevelPropertiesKHR) {
+    unsafe {
+        enc.write_u32(*(&((*val).preferredRateControlFlags)) as u32);
+        enc.write_u32(*(&((*val).preferredGopFrameCount)) as u32);
+        enc.write_u32(*(&((*val).preferredIdrPeriod)) as u32);
+        enc.write_u32(*(&((*val).preferredConsecutiveBFrameCount)) as u32);
+        enc.write_u32(*(&((*val).preferredTemporalLayerCount)) as u32);
+        vn_encode_VkVideoEncodeH264QpKHR(enc, &((*val).preferredConstantQp));
+        enc.write_u32(*(&((*val).preferredMaxL0ReferenceCount)) as u32);
+        enc.write_u32(*(&((*val).preferredMaxL1ReferenceCount)) as u32);
+        enc.write_u32(*(&((*val).preferredStdEntropyCodingModeFlag)) as u32);
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH264QualityLevelPropertiesKHR_self_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH264QualityLevelPropertiesKHR) {
+    unsafe {
+        // skip INVALID scalar preferredRateControlFlags
+        // skip INVALID scalar preferredGopFrameCount
+        // skip INVALID scalar preferredIdrPeriod
+        // skip INVALID scalar preferredConsecutiveBFrameCount
+        // skip INVALID scalar preferredTemporalLayerCount
+        vn_decode_VkVideoEncodeH264QpKHR_partial_temp(dec, lookup, &mut ((*val).preferredConstantQp) as *mut VkVideoEncodeH264QpKHR);
+        // skip INVALID scalar preferredMaxL0ReferenceCount
+        // skip INVALID scalar preferredMaxL1ReferenceCount
+        // skip INVALID scalar preferredStdEntropyCodingModeFlag
+    }
+}
+pub unsafe fn vn_encode_VkVideoEncodeH264QpKHR(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoEncodeH264QpKHR) {
+    unsafe {
+        enc.write_i32(*(&((*val).qpI)) as i32);
+        enc.write_i32(*(&((*val).qpP)) as i32);
+        enc.write_i32(*(&((*val).qpB)) as i32);
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH264QpKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH264QpKHR) {
+    unsafe {
+        *(&mut ((*val).qpI)) = dec.read_i32() as _;
+        *(&mut ((*val).qpP)) = dec.read_i32() as _;
+        *(&mut ((*val).qpB)) = dec.read_i32() as _;
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH264QpKHR_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH264QpKHR) {
+    unsafe {
+        // skip INVALID scalar qpI
+        // skip INVALID scalar qpP
+        // skip INVALID scalar qpB
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeH264QpKHR_handle(val: *mut VkVideoEncodeH264QpKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_decode_StdVideoEncodeH264SliceHeader_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoEncodeH264SliceHeader) {
+    unsafe {
+        vn_decode_StdVideoEncodeH264SliceHeaderFlags_temp(dec, lookup, &mut ((*val).flags) as *mut StdVideoEncodeH264SliceHeaderFlags);
+        *(&mut ((*val).first_mb_in_slice)) = dec.read_u32() as _;
+        *(&mut ((*val).slice_type)) = dec.read_i32() as _;
+        *(&mut ((*val).slice_alpha_c0_offset_div2)) = dec.read_i8() as _;
+        *(&mut ((*val).slice_beta_offset_div2)) = dec.read_i8() as _;
+        *(&mut ((*val).slice_qp_delta)) = dec.read_i8() as _;
+        *(&mut ((*val).reserved1)) = dec.read_u8() as _;
+        *(&mut ((*val).cabac_init_idc)) = dec.read_i32() as _;
+        *(&mut ((*val).disable_deblocking_filter_idc)) = dec.read_i32() as _;
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoEncodeH264WeightTable>();
+            if ptr_0.is_null() { return; }
+            (*val).pWeightTable = ptr_0 as _;
+            vn_decode_StdVideoEncodeH264WeightTable_temp(dec, lookup, ptr_0 as *mut StdVideoEncodeH264WeightTable);
+        } else {
+            (*val).pWeightTable = core::ptr::null_mut() as _;
+        }
+    }
+}
+pub unsafe fn vn_replace_StdVideoEncodeH264SliceHeader_handle(val: *mut StdVideoEncodeH264SliceHeader, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_StdVideoEncodeH264SliceHeaderFlags_handle(&mut ((*val).flags) as *mut _, lookup);
+        if !((*val).pWeightTable).is_null() { vn_replace_StdVideoEncodeH264WeightTable_handle((*val).pWeightTable as *mut _, lookup); }
+    }
+}
+
+pub unsafe fn vn_decode_StdVideoEncodeH264PictureInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoEncodeH264PictureInfo) {
+    unsafe {
+        vn_decode_StdVideoEncodeH264PictureInfoFlags_temp(dec, lookup, &mut ((*val).flags) as *mut StdVideoEncodeH264PictureInfoFlags);
+        *(&mut ((*val).seq_parameter_set_id)) = dec.read_u8() as _;
+        *(&mut ((*val).pic_parameter_set_id)) = dec.read_u8() as _;
+        *(&mut ((*val).idr_pic_id)) = dec.read_u16() as _;
+        *(&mut ((*val).primary_pic_type)) = dec.read_i32() as _;
+        *(&mut ((*val).frame_num)) = dec.read_u32() as _;
+        *(&mut ((*val).PicOrderCnt)) = dec.read_i32() as _;
+        *(&mut ((*val).temporal_id)) = dec.read_u8() as _;
+        let array_size = dec.read_array_size(3 as u64) as usize;
+        dec.read_u8_array((*val).reserved1.as_mut_ptr() as *mut _, array_size);
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoEncodeH264ReferenceListsInfo>();
+            if ptr_0.is_null() { return; }
+            (*val).pRefLists = ptr_0 as _;
+            vn_decode_StdVideoEncodeH264ReferenceListsInfo_temp(dec, lookup, ptr_0 as *mut StdVideoEncodeH264ReferenceListsInfo);
+        } else {
+            (*val).pRefLists = core::ptr::null_mut() as _;
+        }
+    }
+}
+pub unsafe fn vn_replace_StdVideoEncodeH264PictureInfo_handle(val: *mut StdVideoEncodeH264PictureInfo, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_StdVideoEncodeH264PictureInfoFlags_handle(&mut ((*val).flags) as *mut _, lookup);
+        if !((*val).pRefLists).is_null() { vn_replace_StdVideoEncodeH264ReferenceListsInfo_handle((*val).pRefLists as *mut _, lookup); }
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoEncodeH264ReferenceInfo(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoEncodeH264ReferenceInfo) {
+    unsafe {
+        vn_encode_StdVideoEncodeH264ReferenceInfoFlags(enc, &((*val).flags));
+        enc.write_i32(*(&((*val).primary_pic_type)) as i32);
+        enc.write_u32(*(&((*val).FrameNum)) as u32);
+        enc.write_i32(*(&((*val).PicOrderCnt)) as i32);
+        enc.write_u16(*(&((*val).long_term_pic_num)) as u16);
+        enc.write_u16(*(&((*val).long_term_frame_idx)) as u16);
+        enc.write_u8(*(&((*val).temporal_id)) as u8);
+    }
+}
+pub unsafe fn vn_decode_StdVideoEncodeH264ReferenceInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoEncodeH264ReferenceInfo) {
+    unsafe {
+        vn_decode_StdVideoEncodeH264ReferenceInfoFlags_temp(dec, lookup, &mut ((*val).flags) as *mut StdVideoEncodeH264ReferenceInfoFlags);
+        *(&mut ((*val).primary_pic_type)) = dec.read_i32() as _;
+        *(&mut ((*val).FrameNum)) = dec.read_u32() as _;
+        *(&mut ((*val).PicOrderCnt)) = dec.read_i32() as _;
+        *(&mut ((*val).long_term_pic_num)) = dec.read_u16() as _;
+        *(&mut ((*val).long_term_frame_idx)) = dec.read_u16() as _;
+        *(&mut ((*val).temporal_id)) = dec.read_u8() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoEncodeH264ReferenceInfo_handle(val: *mut StdVideoEncodeH264ReferenceInfo, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_StdVideoEncodeH264ReferenceInfoFlags_handle(&mut ((*val).flags) as *mut _, lookup);
+    }
+}
+
+pub unsafe fn vn_decode_VkVideoEncodeH264SessionCreateInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH264SessionCreateInfoKHR) {
+    unsafe {
+        *(&mut ((*val).useMaxLevelIdc)) = dec.read_u32() as _;
+        *(&mut ((*val).maxLevelIdc)) = dec.read_i32() as _;
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeH264SessionCreateInfoKHR_handle_self(val: *mut VkVideoEncodeH264SessionCreateInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+pub unsafe fn vn_encode_VkVideoEncodeH264SessionParametersAddInfoKHR_pnext(enc: &mut CsEncoderGuard<'_>, val: *const c_void) {
+    enc.write_simple_pointer(false);
+}
+pub unsafe fn vn_encode_VkVideoEncodeH264SessionParametersAddInfoKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoEncodeH264SessionParametersAddInfoKHR) {
+    unsafe {
+        enc.write_u32(*(&((*val).stdSPSCount)) as u32);
+        if !((*val).pStdSPSs).is_null() {
+            let n0 = (((*val).stdSPSCount as usize)) as usize;
+            enc.write_array_size(n0 as u64);
+            for i in 0..n0 {
+                vn_encode_StdVideoH264SequenceParameterSet(enc, ((*val).pStdSPSs).add(i));
+            }
+        } else {
+            enc.write_array_size(0);
+        }
+        enc.write_u32(*(&((*val).stdPPSCount)) as u32);
+        if !((*val).pStdPPSs).is_null() {
+            let n0 = (((*val).stdPPSCount as usize)) as usize;
+            enc.write_array_size(n0 as u64);
+            for i in 0..n0 {
+                vn_encode_StdVideoH264PictureParameterSet(enc, ((*val).pStdPPSs).add(i));
+            }
+        } else {
+            enc.write_array_size(0);
+        }
+    }
+}
+pub unsafe fn vn_encode_VkVideoEncodeH264SessionParametersAddInfoKHR(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoEncodeH264SessionParametersAddInfoKHR) {
+    unsafe {
+    enc.write_i32(VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_SESSION_PARAMETERS_ADD_INFO_KHR);
+    vn_encode_VkVideoEncodeH264SessionParametersAddInfoKHR_pnext(enc, (*val).pNext as *const c_void);
+    vn_encode_VkVideoEncodeH264SessionParametersAddInfoKHR_self(enc, val);
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH264SessionParametersAddInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
+    unsafe {
+    if dec.read_simple_pointer() { dec.fail_pnext("VkVideoEncodeH264SessionParametersAddInfoKHR", 0); }
+    core::ptr::null_mut()
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH264SessionParametersAddInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH264SessionParametersAddInfoKHR) {
+    unsafe {
+        *(&mut ((*val).stdSPSCount)) = dec.read_u32() as _;
+        if dec.peek_array_size() != 0 {
+            let iter_count_0 = dec.read_array_size((((*val).stdSPSCount as usize)) as u64) as usize;
+            let ptr_0 = dec.alloc_array::<StdVideoH264SequenceParameterSet>(iter_count_0);
+            if ptr_0.is_null() { return; }
+            (*val).pStdSPSs = ptr_0 as _;
+            for i in 0..iter_count_0 {
+                vn_decode_StdVideoH264SequenceParameterSet_temp(dec, lookup, ptr_0.add(i) as *mut StdVideoH264SequenceParameterSet);
+            }
+        } else {
+            dec.read_array_size_unchecked();
+            (*val).pStdSPSs = core::ptr::null_mut() as _;
+        }
+        *(&mut ((*val).stdPPSCount)) = dec.read_u32() as _;
+        if dec.peek_array_size() != 0 {
+            let iter_count_0 = dec.read_array_size((((*val).stdPPSCount as usize)) as u64) as usize;
+            let ptr_0 = dec.alloc_array::<StdVideoH264PictureParameterSet>(iter_count_0);
+            if ptr_0.is_null() { return; }
+            (*val).pStdPPSs = ptr_0 as _;
+            for i in 0..iter_count_0 {
+                vn_decode_StdVideoH264PictureParameterSet_temp(dec, lookup, ptr_0.add(i) as *mut StdVideoH264PictureParameterSet);
+            }
+        } else {
+            dec.read_array_size_unchecked();
+            (*val).pStdPPSs = core::ptr::null_mut() as _;
+        }
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH264SessionParametersAddInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH264SessionParametersAddInfoKHR) {
+    unsafe {
+    let stype = dec.read_i32();
+    if stype != VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_SESSION_PARAMETERS_ADD_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_SESSION_PARAMETERS_ADD_INFO_KHR, stype); }
+    (*val).sType = stype;
+    (*val).pNext = vn_decode_VkVideoEncodeH264SessionParametersAddInfoKHR_pnext_temp(dec, lookup) as _;
+    vn_decode_VkVideoEncodeH264SessionParametersAddInfoKHR_self_temp(dec, lookup, val);
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeH264SessionParametersAddInfoKHR_handle_self(val: *mut VkVideoEncodeH264SessionParametersAddInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        if !((*val).pStdSPSs).is_null() {
+            for i in 0..((((*val).stdSPSCount as usize)) as usize) {
+                vn_replace_StdVideoH264SequenceParameterSet_handle(((*val).pStdSPSs as *mut StdVideoH264SequenceParameterSet).add(i) as *mut _, lookup);
+            }
+        }
+        if !((*val).pStdPPSs).is_null() {
+            for i in 0..((((*val).stdPPSCount as usize)) as usize) {
+                vn_replace_StdVideoH264PictureParameterSet_handle(((*val).pStdPPSs as *mut StdVideoH264PictureParameterSet).add(i) as *mut _, lookup);
+            }
+        }
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeH264SessionParametersAddInfoKHR_handle(val: *mut VkVideoEncodeH264SessionParametersAddInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    let mut pnext = val as *mut VkBaseOutStructure;
+    while !pnext.is_null() {
+        match (*pnext).sType {
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_SESSION_PARAMETERS_ADD_INFO_KHR => vn_replace_VkVideoEncodeH264SessionParametersAddInfoKHR_handle_self(pnext as *mut VkVideoEncodeH264SessionParametersAddInfoKHR, lookup),
+            _ => {}
+        }
+        pnext = (*pnext).pNext;
+    }
+    }
+}
+
+pub unsafe fn vn_encode_VkVideoEncodeH264SessionParametersCreateInfoKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoEncodeH264SessionParametersCreateInfoKHR) {
+    unsafe {
+        enc.write_u32(*(&((*val).maxStdSPSCount)) as u32);
+        enc.write_u32(*(&((*val).maxStdPPSCount)) as u32);
+        if enc.write_simple_pointer(!((*val).pParametersAddInfo).is_null()) {
+            vn_encode_VkVideoEncodeH264SessionParametersAddInfoKHR(enc, (*val).pParametersAddInfo);
+        }
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH264SessionParametersCreateInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH264SessionParametersCreateInfoKHR) {
+    unsafe {
+        *(&mut ((*val).maxStdSPSCount)) = dec.read_u32() as _;
+        *(&mut ((*val).maxStdPPSCount)) = dec.read_u32() as _;
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<VkVideoEncodeH264SessionParametersAddInfoKHR>();
+            if ptr_0.is_null() { return; }
+            (*val).pParametersAddInfo = ptr_0 as _;
+            vn_decode_VkVideoEncodeH264SessionParametersAddInfoKHR_temp(dec, lookup, ptr_0 as *mut VkVideoEncodeH264SessionParametersAddInfoKHR);
+        } else {
+            (*val).pParametersAddInfo = core::ptr::null_mut() as _;
+        }
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeH264SessionParametersCreateInfoKHR_handle_self(val: *mut VkVideoEncodeH264SessionParametersCreateInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        if !((*val).pParametersAddInfo).is_null() { vn_replace_VkVideoEncodeH264SessionParametersAddInfoKHR_handle((*val).pParametersAddInfo as *mut _, lookup); }
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH264SessionParametersGetInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH264SessionParametersGetInfoKHR) {
+    unsafe {
+        *(&mut ((*val).writeStdSPS)) = dec.read_u32() as _;
+        *(&mut ((*val).writeStdPPS)) = dec.read_u32() as _;
+        *(&mut ((*val).stdSPSId)) = dec.read_u32() as _;
+        *(&mut ((*val).stdPPSId)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeH264SessionParametersGetInfoKHR_handle_self(val: *mut VkVideoEncodeH264SessionParametersGetInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+pub unsafe fn vn_encode_VkVideoEncodeH264SessionParametersFeedbackInfoKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoEncodeH264SessionParametersFeedbackInfoKHR) {
+    unsafe {
+        enc.write_u32(*(&((*val).hasStdSPSOverrides)) as u32);
+        enc.write_u32(*(&((*val).hasStdPPSOverrides)) as u32);
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH264SessionParametersFeedbackInfoKHR_self_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH264SessionParametersFeedbackInfoKHR) {
+    unsafe {
+        // skip INVALID scalar hasStdSPSOverrides
+        // skip INVALID scalar hasStdPPSOverrides
+    }
+}
+pub unsafe fn vn_encode_VkVideoEncodeH264DpbSlotInfoKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoEncodeH264DpbSlotInfoKHR) {
+    unsafe {
+        if enc.write_simple_pointer(!((*val).pStdReferenceInfo).is_null()) {
+            vn_encode_StdVideoEncodeH264ReferenceInfo(enc, (*val).pStdReferenceInfo);
+        }
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH264DpbSlotInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH264DpbSlotInfoKHR) {
+    unsafe {
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoEncodeH264ReferenceInfo>();
+            if ptr_0.is_null() { return; }
+            (*val).pStdReferenceInfo = ptr_0 as _;
+            vn_decode_StdVideoEncodeH264ReferenceInfo_temp(dec, lookup, ptr_0 as *mut StdVideoEncodeH264ReferenceInfo);
+        } else {
+            (*val).pStdReferenceInfo = core::ptr::null_mut() as _;
+            dec.set_fatal();
+        }
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeH264DpbSlotInfoKHR_handle_self(val: *mut VkVideoEncodeH264DpbSlotInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        if !((*val).pStdReferenceInfo).is_null() { vn_replace_StdVideoEncodeH264ReferenceInfo_handle((*val).pStdReferenceInfo as *mut _, lookup); }
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH264PictureInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH264PictureInfoKHR) {
+    unsafe {
+        *(&mut ((*val).naluSliceEntryCount)) = dec.read_u32() as _;
+        if dec.peek_array_size() != 0 {
+            let iter_count_0 = dec.read_array_size((((*val).naluSliceEntryCount as usize)) as u64) as usize;
+            let ptr_0 = dec.alloc_array::<VkVideoEncodeH264NaluSliceInfoKHR>(iter_count_0);
+            if ptr_0.is_null() { return; }
+            (*val).pNaluSliceEntries = ptr_0 as _;
+            for i in 0..iter_count_0 {
+                vn_decode_VkVideoEncodeH264NaluSliceInfoKHR_temp(dec, lookup, ptr_0.add(i) as *mut VkVideoEncodeH264NaluSliceInfoKHR);
+            }
+        } else {
+            dec.read_array_size((((*val).naluSliceEntryCount as usize)) as u64);
+            (*val).pNaluSliceEntries = core::ptr::null_mut() as _;
+        }
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoEncodeH264PictureInfo>();
+            if ptr_0.is_null() { return; }
+            (*val).pStdPictureInfo = ptr_0 as _;
+            vn_decode_StdVideoEncodeH264PictureInfo_temp(dec, lookup, ptr_0 as *mut StdVideoEncodeH264PictureInfo);
+        } else {
+            (*val).pStdPictureInfo = core::ptr::null_mut() as _;
+            dec.set_fatal();
+        }
+        *(&mut ((*val).generatePrefixNalu)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeH264PictureInfoKHR_handle_self(val: *mut VkVideoEncodeH264PictureInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        if !((*val).pNaluSliceEntries).is_null() {
+            for i in 0..((((*val).naluSliceEntryCount as usize)) as usize) {
+                vn_replace_VkVideoEncodeH264NaluSliceInfoKHR_handle(((*val).pNaluSliceEntries as *mut VkVideoEncodeH264NaluSliceInfoKHR).add(i) as *mut _, lookup);
+            }
+        }
+        if !((*val).pStdPictureInfo).is_null() { vn_replace_StdVideoEncodeH264PictureInfo_handle((*val).pStdPictureInfo as *mut _, lookup); }
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH264NaluSliceInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
+    unsafe {
+    if dec.read_simple_pointer() { dec.fail_pnext("VkVideoEncodeH264NaluSliceInfoKHR", 0); }
+    core::ptr::null_mut()
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH264NaluSliceInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH264NaluSliceInfoKHR) {
+    unsafe {
+        *(&mut ((*val).constantQp)) = dec.read_i32() as _;
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoEncodeH264SliceHeader>();
+            if ptr_0.is_null() { return; }
+            (*val).pStdSliceHeader = ptr_0 as _;
+            vn_decode_StdVideoEncodeH264SliceHeader_temp(dec, lookup, ptr_0 as *mut StdVideoEncodeH264SliceHeader);
+        } else {
+            (*val).pStdSliceHeader = core::ptr::null_mut() as _;
+            dec.set_fatal();
+        }
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH264NaluSliceInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH264NaluSliceInfoKHR) {
+    unsafe {
+    let stype = dec.read_i32();
+    if stype != VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_NALU_SLICE_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_NALU_SLICE_INFO_KHR, stype); }
+    (*val).sType = stype;
+    (*val).pNext = vn_decode_VkVideoEncodeH264NaluSliceInfoKHR_pnext_temp(dec, lookup) as _;
+    vn_decode_VkVideoEncodeH264NaluSliceInfoKHR_self_temp(dec, lookup, val);
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeH264NaluSliceInfoKHR_handle_self(val: *mut VkVideoEncodeH264NaluSliceInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        if !((*val).pStdSliceHeader).is_null() { vn_replace_StdVideoEncodeH264SliceHeader_handle((*val).pStdSliceHeader as *mut _, lookup); }
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeH264NaluSliceInfoKHR_handle(val: *mut VkVideoEncodeH264NaluSliceInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    let mut pnext = val as *mut VkBaseOutStructure;
+    while !pnext.is_null() {
+        match (*pnext).sType {
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H264_NALU_SLICE_INFO_KHR => vn_replace_VkVideoEncodeH264NaluSliceInfoKHR_handle_self(pnext as *mut VkVideoEncodeH264NaluSliceInfoKHR, lookup),
+            _ => {}
+        }
+        pnext = (*pnext).pNext;
+    }
+    }
+}
+
+pub unsafe fn vn_decode_VkVideoEncodeH264ProfileInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH264ProfileInfoKHR) {
+    unsafe {
+        *(&mut ((*val).stdProfileIdc)) = dec.read_i32() as _;
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeH264ProfileInfoKHR_handle_self(val: *mut VkVideoEncodeH264ProfileInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH264RateControlInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH264RateControlInfoKHR) {
+    unsafe {
+        *(&mut ((*val).flags)) = dec.read_u32() as _;
+        *(&mut ((*val).gopFrameCount)) = dec.read_u32() as _;
+        *(&mut ((*val).idrPeriod)) = dec.read_u32() as _;
+        *(&mut ((*val).consecutiveBFrameCount)) = dec.read_u32() as _;
+        *(&mut ((*val).temporalLayerCount)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeH264RateControlInfoKHR_handle_self(val: *mut VkVideoEncodeH264RateControlInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH264FrameSizeKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH264FrameSizeKHR) {
+    unsafe {
+        *(&mut ((*val).frameISize)) = dec.read_u32() as _;
+        *(&mut ((*val).framePSize)) = dec.read_u32() as _;
+        *(&mut ((*val).frameBSize)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeH264FrameSizeKHR_handle(val: *mut VkVideoEncodeH264FrameSizeKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_decode_VkVideoEncodeH264GopRemainingFrameInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH264GopRemainingFrameInfoKHR) {
+    unsafe {
+        *(&mut ((*val).useGopRemainingFrames)) = dec.read_u32() as _;
+        *(&mut ((*val).gopRemainingI)) = dec.read_u32() as _;
+        *(&mut ((*val).gopRemainingP)) = dec.read_u32() as _;
+        *(&mut ((*val).gopRemainingB)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeH264GopRemainingFrameInfoKHR_handle_self(val: *mut VkVideoEncodeH264GopRemainingFrameInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH264RateControlLayerInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH264RateControlLayerInfoKHR) {
+    unsafe {
+        *(&mut ((*val).useMinQp)) = dec.read_u32() as _;
+        vn_decode_VkVideoEncodeH264QpKHR_temp(dec, lookup, &mut ((*val).minQp) as *mut VkVideoEncodeH264QpKHR);
+        *(&mut ((*val).useMaxQp)) = dec.read_u32() as _;
+        vn_decode_VkVideoEncodeH264QpKHR_temp(dec, lookup, &mut ((*val).maxQp) as *mut VkVideoEncodeH264QpKHR);
+        *(&mut ((*val).useMaxFrameSize)) = dec.read_u32() as _;
+        vn_decode_VkVideoEncodeH264FrameSizeKHR_temp(dec, lookup, &mut ((*val).maxFrameSize) as *mut VkVideoEncodeH264FrameSizeKHR);
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeH264RateControlLayerInfoKHR_handle_self(val: *mut VkVideoEncodeH264RateControlLayerInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_VkVideoEncodeH264QpKHR_handle(&mut ((*val).minQp) as *mut _, lookup);
+        vn_replace_VkVideoEncodeH264QpKHR_handle(&mut ((*val).maxQp) as *mut _, lookup);
+        vn_replace_VkVideoEncodeH264FrameSizeKHR_handle(&mut ((*val).maxFrameSize) as *mut _, lookup);
+    }
+}
+pub unsafe fn vn_encode_VkVideoEncodeH265CapabilitiesKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoEncodeH265CapabilitiesKHR) {
+    unsafe {
+        enc.write_u32(*(&((*val).flags)) as u32);
+        enc.write_i32(*(&((*val).maxLevelIdc)) as i32);
+        enc.write_u32(*(&((*val).maxSliceSegmentCount)) as u32);
+        vn_encode_VkExtent2D(enc, &((*val).maxTiles));
+        enc.write_u32(*(&((*val).ctbSizes)) as u32);
+        enc.write_u32(*(&((*val).transformBlockSizes)) as u32);
+        enc.write_u32(*(&((*val).maxPPictureL0ReferenceCount)) as u32);
+        enc.write_u32(*(&((*val).maxBPictureL0ReferenceCount)) as u32);
+        enc.write_u32(*(&((*val).maxL1ReferenceCount)) as u32);
+        enc.write_u32(*(&((*val).maxSubLayerCount)) as u32);
+        enc.write_u32(*(&((*val).expectDyadicTemporalSubLayerPattern)) as u32);
+        enc.write_i32(*(&((*val).minQp)) as i32);
+        enc.write_i32(*(&((*val).maxQp)) as i32);
+        enc.write_u32(*(&((*val).prefersGopRemainingFrames)) as u32);
+        enc.write_u32(*(&((*val).requiresGopRemainingFrames)) as u32);
+        enc.write_u32(*(&((*val).stdSyntaxFlags)) as u32);
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH265CapabilitiesKHR_self_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH265CapabilitiesKHR) {
+    unsafe {
+        // skip INVALID scalar flags
+        // skip INVALID scalar maxLevelIdc
+        // skip INVALID scalar maxSliceSegmentCount
+        vn_decode_VkExtent2D_partial_temp(dec, lookup, &mut ((*val).maxTiles) as *mut VkExtent2D);
+        // skip INVALID scalar ctbSizes
+        // skip INVALID scalar transformBlockSizes
+        // skip INVALID scalar maxPPictureL0ReferenceCount
+        // skip INVALID scalar maxBPictureL0ReferenceCount
+        // skip INVALID scalar maxL1ReferenceCount
+        // skip INVALID scalar maxSubLayerCount
+        // skip INVALID scalar expectDyadicTemporalSubLayerPattern
+        // skip INVALID scalar minQp
+        // skip INVALID scalar maxQp
+        // skip INVALID scalar prefersGopRemainingFrames
+        // skip INVALID scalar requiresGopRemainingFrames
+        // skip INVALID scalar stdSyntaxFlags
+    }
+}
+pub unsafe fn vn_encode_VkVideoEncodeH265QualityLevelPropertiesKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoEncodeH265QualityLevelPropertiesKHR) {
+    unsafe {
+        enc.write_u32(*(&((*val).preferredRateControlFlags)) as u32);
+        enc.write_u32(*(&((*val).preferredGopFrameCount)) as u32);
+        enc.write_u32(*(&((*val).preferredIdrPeriod)) as u32);
+        enc.write_u32(*(&((*val).preferredConsecutiveBFrameCount)) as u32);
+        enc.write_u32(*(&((*val).preferredSubLayerCount)) as u32);
+        vn_encode_VkVideoEncodeH265QpKHR(enc, &((*val).preferredConstantQp));
+        enc.write_u32(*(&((*val).preferredMaxL0ReferenceCount)) as u32);
+        enc.write_u32(*(&((*val).preferredMaxL1ReferenceCount)) as u32);
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH265QualityLevelPropertiesKHR_self_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH265QualityLevelPropertiesKHR) {
+    unsafe {
+        // skip INVALID scalar preferredRateControlFlags
+        // skip INVALID scalar preferredGopFrameCount
+        // skip INVALID scalar preferredIdrPeriod
+        // skip INVALID scalar preferredConsecutiveBFrameCount
+        // skip INVALID scalar preferredSubLayerCount
+        vn_decode_VkVideoEncodeH265QpKHR_partial_temp(dec, lookup, &mut ((*val).preferredConstantQp) as *mut VkVideoEncodeH265QpKHR);
+        // skip INVALID scalar preferredMaxL0ReferenceCount
+        // skip INVALID scalar preferredMaxL1ReferenceCount
+    }
+}
+pub unsafe fn vn_encode_VkVideoEncodeH265QpKHR(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoEncodeH265QpKHR) {
+    unsafe {
+        enc.write_i32(*(&((*val).qpI)) as i32);
+        enc.write_i32(*(&((*val).qpP)) as i32);
+        enc.write_i32(*(&((*val).qpB)) as i32);
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH265QpKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH265QpKHR) {
+    unsafe {
+        *(&mut ((*val).qpI)) = dec.read_i32() as _;
+        *(&mut ((*val).qpP)) = dec.read_i32() as _;
+        *(&mut ((*val).qpB)) = dec.read_i32() as _;
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH265QpKHR_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH265QpKHR) {
+    unsafe {
+        // skip INVALID scalar qpI
+        // skip INVALID scalar qpP
+        // skip INVALID scalar qpB
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeH265QpKHR_handle(val: *mut VkVideoEncodeH265QpKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_decode_StdVideoEncodeH265PictureInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoEncodeH265PictureInfo) {
+    unsafe {
+        vn_decode_StdVideoEncodeH265PictureInfoFlags_temp(dec, lookup, &mut ((*val).flags) as *mut StdVideoEncodeH265PictureInfoFlags);
+        *(&mut ((*val).pic_type)) = dec.read_i32() as _;
+        *(&mut ((*val).sps_video_parameter_set_id)) = dec.read_u8() as _;
+        *(&mut ((*val).pps_seq_parameter_set_id)) = dec.read_u8() as _;
+        *(&mut ((*val).pps_pic_parameter_set_id)) = dec.read_u8() as _;
+        *(&mut ((*val).short_term_ref_pic_set_idx)) = dec.read_u8() as _;
+        *(&mut ((*val).PicOrderCntVal)) = dec.read_i32() as _;
+        *(&mut ((*val).TemporalId)) = dec.read_u8() as _;
+        let array_size = dec.read_array_size(7 as u64) as usize;
+        dec.read_u8_array((*val).reserved1.as_mut_ptr() as *mut _, array_size);
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoEncodeH265ReferenceListsInfo>();
+            if ptr_0.is_null() { return; }
+            (*val).pRefLists = ptr_0 as _;
+            vn_decode_StdVideoEncodeH265ReferenceListsInfo_temp(dec, lookup, ptr_0 as *mut StdVideoEncodeH265ReferenceListsInfo);
+        } else {
+            (*val).pRefLists = core::ptr::null_mut() as _;
+        }
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoH265ShortTermRefPicSet>();
+            if ptr_0.is_null() { return; }
+            (*val).pShortTermRefPicSet = ptr_0 as _;
+            vn_decode_StdVideoH265ShortTermRefPicSet_temp(dec, lookup, ptr_0 as *mut StdVideoH265ShortTermRefPicSet);
+        } else {
+            (*val).pShortTermRefPicSet = core::ptr::null_mut() as _;
+        }
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoEncodeH265LongTermRefPics>();
+            if ptr_0.is_null() { return; }
+            (*val).pLongTermRefPics = ptr_0 as _;
+            vn_decode_StdVideoEncodeH265LongTermRefPics_temp(dec, lookup, ptr_0 as *mut StdVideoEncodeH265LongTermRefPics);
+        } else {
+            (*val).pLongTermRefPics = core::ptr::null_mut() as _;
+        }
+    }
+}
+pub unsafe fn vn_replace_StdVideoEncodeH265PictureInfo_handle(val: *mut StdVideoEncodeH265PictureInfo, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_StdVideoEncodeH265PictureInfoFlags_handle(&mut ((*val).flags) as *mut _, lookup);
+        if !((*val).pRefLists).is_null() { vn_replace_StdVideoEncodeH265ReferenceListsInfo_handle((*val).pRefLists as *mut _, lookup); }
+        if !((*val).pShortTermRefPicSet).is_null() { vn_replace_StdVideoH265ShortTermRefPicSet_handle((*val).pShortTermRefPicSet as *mut _, lookup); }
+        if !((*val).pLongTermRefPics).is_null() { vn_replace_StdVideoEncodeH265LongTermRefPics_handle((*val).pLongTermRefPics as *mut _, lookup); }
+    }
+}
+
+pub unsafe fn vn_decode_StdVideoEncodeH265SliceSegmentHeader_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoEncodeH265SliceSegmentHeader) {
+    unsafe {
+        vn_decode_StdVideoEncodeH265SliceSegmentHeaderFlags_temp(dec, lookup, &mut ((*val).flags) as *mut StdVideoEncodeH265SliceSegmentHeaderFlags);
+        *(&mut ((*val).slice_type)) = dec.read_i32() as _;
+        *(&mut ((*val).slice_segment_address)) = dec.read_u32() as _;
+        *(&mut ((*val).collocated_ref_idx)) = dec.read_u8() as _;
+        *(&mut ((*val).MaxNumMergeCand)) = dec.read_u8() as _;
+        *(&mut ((*val).slice_cb_qp_offset)) = dec.read_i8() as _;
+        *(&mut ((*val).slice_cr_qp_offset)) = dec.read_i8() as _;
+        *(&mut ((*val).slice_beta_offset_div2)) = dec.read_i8() as _;
+        *(&mut ((*val).slice_tc_offset_div2)) = dec.read_i8() as _;
+        *(&mut ((*val).slice_act_y_qp_offset)) = dec.read_i8() as _;
+        *(&mut ((*val).slice_act_cb_qp_offset)) = dec.read_i8() as _;
+        *(&mut ((*val).slice_act_cr_qp_offset)) = dec.read_i8() as _;
+        *(&mut ((*val).slice_qp_delta)) = dec.read_i8() as _;
+        *(&mut ((*val).reserved1)) = dec.read_u16() as _;
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoEncodeH265WeightTable>();
+            if ptr_0.is_null() { return; }
+            (*val).pWeightTable = ptr_0 as _;
+            vn_decode_StdVideoEncodeH265WeightTable_temp(dec, lookup, ptr_0 as *mut StdVideoEncodeH265WeightTable);
+        } else {
+            (*val).pWeightTable = core::ptr::null_mut() as _;
+        }
+    }
+}
+pub unsafe fn vn_replace_StdVideoEncodeH265SliceSegmentHeader_handle(val: *mut StdVideoEncodeH265SliceSegmentHeader, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_StdVideoEncodeH265SliceSegmentHeaderFlags_handle(&mut ((*val).flags) as *mut _, lookup);
+        if !((*val).pWeightTable).is_null() { vn_replace_StdVideoEncodeH265WeightTable_handle((*val).pWeightTable as *mut _, lookup); }
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoEncodeH265ReferenceInfo(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoEncodeH265ReferenceInfo) {
+    unsafe {
+        vn_encode_StdVideoEncodeH265ReferenceInfoFlags(enc, &((*val).flags));
+        enc.write_i32(*(&((*val).pic_type)) as i32);
+        enc.write_i32(*(&((*val).PicOrderCntVal)) as i32);
+        enc.write_u8(*(&((*val).TemporalId)) as u8);
+    }
+}
+pub unsafe fn vn_decode_StdVideoEncodeH265ReferenceInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoEncodeH265ReferenceInfo) {
+    unsafe {
+        vn_decode_StdVideoEncodeH265ReferenceInfoFlags_temp(dec, lookup, &mut ((*val).flags) as *mut StdVideoEncodeH265ReferenceInfoFlags);
+        *(&mut ((*val).pic_type)) = dec.read_i32() as _;
+        *(&mut ((*val).PicOrderCntVal)) = dec.read_i32() as _;
+        *(&mut ((*val).TemporalId)) = dec.read_u8() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoEncodeH265ReferenceInfo_handle(val: *mut StdVideoEncodeH265ReferenceInfo, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_StdVideoEncodeH265ReferenceInfoFlags_handle(&mut ((*val).flags) as *mut _, lookup);
+    }
+}
+
+pub unsafe fn vn_decode_VkVideoEncodeH265SessionCreateInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH265SessionCreateInfoKHR) {
+    unsafe {
+        *(&mut ((*val).useMaxLevelIdc)) = dec.read_u32() as _;
+        *(&mut ((*val).maxLevelIdc)) = dec.read_i32() as _;
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeH265SessionCreateInfoKHR_handle_self(val: *mut VkVideoEncodeH265SessionCreateInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+pub unsafe fn vn_encode_VkVideoEncodeH265SessionParametersAddInfoKHR_pnext(enc: &mut CsEncoderGuard<'_>, val: *const c_void) {
+    enc.write_simple_pointer(false);
+}
+pub unsafe fn vn_encode_VkVideoEncodeH265SessionParametersAddInfoKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoEncodeH265SessionParametersAddInfoKHR) {
+    unsafe {
+        enc.write_u32(*(&((*val).stdVPSCount)) as u32);
+        if !((*val).pStdVPSs).is_null() {
+            let n0 = (((*val).stdVPSCount as usize)) as usize;
+            enc.write_array_size(n0 as u64);
+            for i in 0..n0 {
+                vn_encode_StdVideoH265VideoParameterSet(enc, ((*val).pStdVPSs).add(i));
+            }
+        } else {
+            enc.write_array_size(0);
+        }
+        enc.write_u32(*(&((*val).stdSPSCount)) as u32);
+        if !((*val).pStdSPSs).is_null() {
+            let n0 = (((*val).stdSPSCount as usize)) as usize;
+            enc.write_array_size(n0 as u64);
+            for i in 0..n0 {
+                vn_encode_StdVideoH265SequenceParameterSet(enc, ((*val).pStdSPSs).add(i));
+            }
+        } else {
+            enc.write_array_size(0);
+        }
+        enc.write_u32(*(&((*val).stdPPSCount)) as u32);
+        if !((*val).pStdPPSs).is_null() {
+            let n0 = (((*val).stdPPSCount as usize)) as usize;
+            enc.write_array_size(n0 as u64);
+            for i in 0..n0 {
+                vn_encode_StdVideoH265PictureParameterSet(enc, ((*val).pStdPPSs).add(i));
+            }
+        } else {
+            enc.write_array_size(0);
+        }
+    }
+}
+pub unsafe fn vn_encode_VkVideoEncodeH265SessionParametersAddInfoKHR(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoEncodeH265SessionParametersAddInfoKHR) {
+    unsafe {
+    enc.write_i32(VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_SESSION_PARAMETERS_ADD_INFO_KHR);
+    vn_encode_VkVideoEncodeH265SessionParametersAddInfoKHR_pnext(enc, (*val).pNext as *const c_void);
+    vn_encode_VkVideoEncodeH265SessionParametersAddInfoKHR_self(enc, val);
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH265SessionParametersAddInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
+    unsafe {
+    if dec.read_simple_pointer() { dec.fail_pnext("VkVideoEncodeH265SessionParametersAddInfoKHR", 0); }
+    core::ptr::null_mut()
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH265SessionParametersAddInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH265SessionParametersAddInfoKHR) {
+    unsafe {
+        *(&mut ((*val).stdVPSCount)) = dec.read_u32() as _;
+        if dec.peek_array_size() != 0 {
+            let iter_count_0 = dec.read_array_size((((*val).stdVPSCount as usize)) as u64) as usize;
+            let ptr_0 = dec.alloc_array::<StdVideoH265VideoParameterSet>(iter_count_0);
+            if ptr_0.is_null() { return; }
+            (*val).pStdVPSs = ptr_0 as _;
+            for i in 0..iter_count_0 {
+                vn_decode_StdVideoH265VideoParameterSet_temp(dec, lookup, ptr_0.add(i) as *mut StdVideoH265VideoParameterSet);
+            }
+        } else {
+            dec.read_array_size_unchecked();
+            (*val).pStdVPSs = core::ptr::null_mut() as _;
+        }
+        *(&mut ((*val).stdSPSCount)) = dec.read_u32() as _;
+        if dec.peek_array_size() != 0 {
+            let iter_count_0 = dec.read_array_size((((*val).stdSPSCount as usize)) as u64) as usize;
+            let ptr_0 = dec.alloc_array::<StdVideoH265SequenceParameterSet>(iter_count_0);
+            if ptr_0.is_null() { return; }
+            (*val).pStdSPSs = ptr_0 as _;
+            for i in 0..iter_count_0 {
+                vn_decode_StdVideoH265SequenceParameterSet_temp(dec, lookup, ptr_0.add(i) as *mut StdVideoH265SequenceParameterSet);
+            }
+        } else {
+            dec.read_array_size_unchecked();
+            (*val).pStdSPSs = core::ptr::null_mut() as _;
+        }
+        *(&mut ((*val).stdPPSCount)) = dec.read_u32() as _;
+        if dec.peek_array_size() != 0 {
+            let iter_count_0 = dec.read_array_size((((*val).stdPPSCount as usize)) as u64) as usize;
+            let ptr_0 = dec.alloc_array::<StdVideoH265PictureParameterSet>(iter_count_0);
+            if ptr_0.is_null() { return; }
+            (*val).pStdPPSs = ptr_0 as _;
+            for i in 0..iter_count_0 {
+                vn_decode_StdVideoH265PictureParameterSet_temp(dec, lookup, ptr_0.add(i) as *mut StdVideoH265PictureParameterSet);
+            }
+        } else {
+            dec.read_array_size_unchecked();
+            (*val).pStdPPSs = core::ptr::null_mut() as _;
+        }
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH265SessionParametersAddInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH265SessionParametersAddInfoKHR) {
+    unsafe {
+    let stype = dec.read_i32();
+    if stype != VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_SESSION_PARAMETERS_ADD_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_SESSION_PARAMETERS_ADD_INFO_KHR, stype); }
+    (*val).sType = stype;
+    (*val).pNext = vn_decode_VkVideoEncodeH265SessionParametersAddInfoKHR_pnext_temp(dec, lookup) as _;
+    vn_decode_VkVideoEncodeH265SessionParametersAddInfoKHR_self_temp(dec, lookup, val);
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeH265SessionParametersAddInfoKHR_handle_self(val: *mut VkVideoEncodeH265SessionParametersAddInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        if !((*val).pStdVPSs).is_null() {
+            for i in 0..((((*val).stdVPSCount as usize)) as usize) {
+                vn_replace_StdVideoH265VideoParameterSet_handle(((*val).pStdVPSs as *mut StdVideoH265VideoParameterSet).add(i) as *mut _, lookup);
+            }
+        }
+        if !((*val).pStdSPSs).is_null() {
+            for i in 0..((((*val).stdSPSCount as usize)) as usize) {
+                vn_replace_StdVideoH265SequenceParameterSet_handle(((*val).pStdSPSs as *mut StdVideoH265SequenceParameterSet).add(i) as *mut _, lookup);
+            }
+        }
+        if !((*val).pStdPPSs).is_null() {
+            for i in 0..((((*val).stdPPSCount as usize)) as usize) {
+                vn_replace_StdVideoH265PictureParameterSet_handle(((*val).pStdPPSs as *mut StdVideoH265PictureParameterSet).add(i) as *mut _, lookup);
+            }
+        }
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeH265SessionParametersAddInfoKHR_handle(val: *mut VkVideoEncodeH265SessionParametersAddInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    let mut pnext = val as *mut VkBaseOutStructure;
+    while !pnext.is_null() {
+        match (*pnext).sType {
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_SESSION_PARAMETERS_ADD_INFO_KHR => vn_replace_VkVideoEncodeH265SessionParametersAddInfoKHR_handle_self(pnext as *mut VkVideoEncodeH265SessionParametersAddInfoKHR, lookup),
+            _ => {}
+        }
+        pnext = (*pnext).pNext;
+    }
+    }
+}
+
+pub unsafe fn vn_encode_VkVideoEncodeH265SessionParametersCreateInfoKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoEncodeH265SessionParametersCreateInfoKHR) {
+    unsafe {
+        enc.write_u32(*(&((*val).maxStdVPSCount)) as u32);
+        enc.write_u32(*(&((*val).maxStdSPSCount)) as u32);
+        enc.write_u32(*(&((*val).maxStdPPSCount)) as u32);
+        if enc.write_simple_pointer(!((*val).pParametersAddInfo).is_null()) {
+            vn_encode_VkVideoEncodeH265SessionParametersAddInfoKHR(enc, (*val).pParametersAddInfo);
+        }
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH265SessionParametersCreateInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH265SessionParametersCreateInfoKHR) {
+    unsafe {
+        *(&mut ((*val).maxStdVPSCount)) = dec.read_u32() as _;
+        *(&mut ((*val).maxStdSPSCount)) = dec.read_u32() as _;
+        *(&mut ((*val).maxStdPPSCount)) = dec.read_u32() as _;
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<VkVideoEncodeH265SessionParametersAddInfoKHR>();
+            if ptr_0.is_null() { return; }
+            (*val).pParametersAddInfo = ptr_0 as _;
+            vn_decode_VkVideoEncodeH265SessionParametersAddInfoKHR_temp(dec, lookup, ptr_0 as *mut VkVideoEncodeH265SessionParametersAddInfoKHR);
+        } else {
+            (*val).pParametersAddInfo = core::ptr::null_mut() as _;
+        }
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeH265SessionParametersCreateInfoKHR_handle_self(val: *mut VkVideoEncodeH265SessionParametersCreateInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        if !((*val).pParametersAddInfo).is_null() { vn_replace_VkVideoEncodeH265SessionParametersAddInfoKHR_handle((*val).pParametersAddInfo as *mut _, lookup); }
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH265SessionParametersGetInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH265SessionParametersGetInfoKHR) {
+    unsafe {
+        *(&mut ((*val).writeStdVPS)) = dec.read_u32() as _;
+        *(&mut ((*val).writeStdSPS)) = dec.read_u32() as _;
+        *(&mut ((*val).writeStdPPS)) = dec.read_u32() as _;
+        *(&mut ((*val).stdVPSId)) = dec.read_u32() as _;
+        *(&mut ((*val).stdSPSId)) = dec.read_u32() as _;
+        *(&mut ((*val).stdPPSId)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeH265SessionParametersGetInfoKHR_handle_self(val: *mut VkVideoEncodeH265SessionParametersGetInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+pub unsafe fn vn_encode_VkVideoEncodeH265SessionParametersFeedbackInfoKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoEncodeH265SessionParametersFeedbackInfoKHR) {
+    unsafe {
+        enc.write_u32(*(&((*val).hasStdVPSOverrides)) as u32);
+        enc.write_u32(*(&((*val).hasStdSPSOverrides)) as u32);
+        enc.write_u32(*(&((*val).hasStdPPSOverrides)) as u32);
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH265SessionParametersFeedbackInfoKHR_self_partial_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH265SessionParametersFeedbackInfoKHR) {
+    unsafe {
+        // skip INVALID scalar hasStdVPSOverrides
+        // skip INVALID scalar hasStdSPSOverrides
+        // skip INVALID scalar hasStdPPSOverrides
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH265PictureInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH265PictureInfoKHR) {
+    unsafe {
+        *(&mut ((*val).naluSliceSegmentEntryCount)) = dec.read_u32() as _;
+        if dec.peek_array_size() != 0 {
+            let iter_count_0 = dec.read_array_size((((*val).naluSliceSegmentEntryCount as usize)) as u64) as usize;
+            let ptr_0 = dec.alloc_array::<VkVideoEncodeH265NaluSliceSegmentInfoKHR>(iter_count_0);
+            if ptr_0.is_null() { return; }
+            (*val).pNaluSliceSegmentEntries = ptr_0 as _;
+            for i in 0..iter_count_0 {
+                vn_decode_VkVideoEncodeH265NaluSliceSegmentInfoKHR_temp(dec, lookup, ptr_0.add(i) as *mut VkVideoEncodeH265NaluSliceSegmentInfoKHR);
+            }
+        } else {
+            dec.read_array_size((((*val).naluSliceSegmentEntryCount as usize)) as u64);
+            (*val).pNaluSliceSegmentEntries = core::ptr::null_mut() as _;
+        }
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoEncodeH265PictureInfo>();
+            if ptr_0.is_null() { return; }
+            (*val).pStdPictureInfo = ptr_0 as _;
+            vn_decode_StdVideoEncodeH265PictureInfo_temp(dec, lookup, ptr_0 as *mut StdVideoEncodeH265PictureInfo);
+        } else {
+            (*val).pStdPictureInfo = core::ptr::null_mut() as _;
+            dec.set_fatal();
+        }
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeH265PictureInfoKHR_handle_self(val: *mut VkVideoEncodeH265PictureInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        if !((*val).pNaluSliceSegmentEntries).is_null() {
+            for i in 0..((((*val).naluSliceSegmentEntryCount as usize)) as usize) {
+                vn_replace_VkVideoEncodeH265NaluSliceSegmentInfoKHR_handle(((*val).pNaluSliceSegmentEntries as *mut VkVideoEncodeH265NaluSliceSegmentInfoKHR).add(i) as *mut _, lookup);
+            }
+        }
+        if !((*val).pStdPictureInfo).is_null() { vn_replace_StdVideoEncodeH265PictureInfo_handle((*val).pStdPictureInfo as *mut _, lookup); }
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH265NaluSliceSegmentInfoKHR_pnext_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup) -> *mut c_void {
+    unsafe {
+    if dec.read_simple_pointer() { dec.fail_pnext("VkVideoEncodeH265NaluSliceSegmentInfoKHR", 0); }
+    core::ptr::null_mut()
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH265NaluSliceSegmentInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH265NaluSliceSegmentInfoKHR) {
+    unsafe {
+        *(&mut ((*val).constantQp)) = dec.read_i32() as _;
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoEncodeH265SliceSegmentHeader>();
+            if ptr_0.is_null() { return; }
+            (*val).pStdSliceSegmentHeader = ptr_0 as _;
+            vn_decode_StdVideoEncodeH265SliceSegmentHeader_temp(dec, lookup, ptr_0 as *mut StdVideoEncodeH265SliceSegmentHeader);
+        } else {
+            (*val).pStdSliceSegmentHeader = core::ptr::null_mut() as _;
+            dec.set_fatal();
+        }
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH265NaluSliceSegmentInfoKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH265NaluSliceSegmentInfoKHR) {
+    unsafe {
+    let stype = dec.read_i32();
+    if stype != VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_NALU_SLICE_SEGMENT_INFO_KHR { dec.fail_stype(VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_NALU_SLICE_SEGMENT_INFO_KHR, stype); }
+    (*val).sType = stype;
+    (*val).pNext = vn_decode_VkVideoEncodeH265NaluSliceSegmentInfoKHR_pnext_temp(dec, lookup) as _;
+    vn_decode_VkVideoEncodeH265NaluSliceSegmentInfoKHR_self_temp(dec, lookup, val);
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeH265NaluSliceSegmentInfoKHR_handle_self(val: *mut VkVideoEncodeH265NaluSliceSegmentInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        if !((*val).pStdSliceSegmentHeader).is_null() { vn_replace_StdVideoEncodeH265SliceSegmentHeader_handle((*val).pStdSliceSegmentHeader as *mut _, lookup); }
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeH265NaluSliceSegmentInfoKHR_handle(val: *mut VkVideoEncodeH265NaluSliceSegmentInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    let mut pnext = val as *mut VkBaseOutStructure;
+    while !pnext.is_null() {
+        match (*pnext).sType {
+            VK_STRUCTURE_TYPE_VIDEO_ENCODE_H265_NALU_SLICE_SEGMENT_INFO_KHR => vn_replace_VkVideoEncodeH265NaluSliceSegmentInfoKHR_handle_self(pnext as *mut VkVideoEncodeH265NaluSliceSegmentInfoKHR, lookup),
+            _ => {}
+        }
+        pnext = (*pnext).pNext;
+    }
+    }
+}
+
+pub unsafe fn vn_decode_VkVideoEncodeH265RateControlInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH265RateControlInfoKHR) {
+    unsafe {
+        *(&mut ((*val).flags)) = dec.read_u32() as _;
+        *(&mut ((*val).gopFrameCount)) = dec.read_u32() as _;
+        *(&mut ((*val).idrPeriod)) = dec.read_u32() as _;
+        *(&mut ((*val).consecutiveBFrameCount)) = dec.read_u32() as _;
+        *(&mut ((*val).subLayerCount)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeH265RateControlInfoKHR_handle_self(val: *mut VkVideoEncodeH265RateControlInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH265FrameSizeKHR_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH265FrameSizeKHR) {
+    unsafe {
+        *(&mut ((*val).frameISize)) = dec.read_u32() as _;
+        *(&mut ((*val).framePSize)) = dec.read_u32() as _;
+        *(&mut ((*val).frameBSize)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeH265FrameSizeKHR_handle(val: *mut VkVideoEncodeH265FrameSizeKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_decode_VkVideoEncodeH265GopRemainingFrameInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH265GopRemainingFrameInfoKHR) {
+    unsafe {
+        *(&mut ((*val).useGopRemainingFrames)) = dec.read_u32() as _;
+        *(&mut ((*val).gopRemainingI)) = dec.read_u32() as _;
+        *(&mut ((*val).gopRemainingP)) = dec.read_u32() as _;
+        *(&mut ((*val).gopRemainingB)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeH265GopRemainingFrameInfoKHR_handle_self(val: *mut VkVideoEncodeH265GopRemainingFrameInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH265RateControlLayerInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH265RateControlLayerInfoKHR) {
+    unsafe {
+        *(&mut ((*val).useMinQp)) = dec.read_u32() as _;
+        vn_decode_VkVideoEncodeH265QpKHR_temp(dec, lookup, &mut ((*val).minQp) as *mut VkVideoEncodeH265QpKHR);
+        *(&mut ((*val).useMaxQp)) = dec.read_u32() as _;
+        vn_decode_VkVideoEncodeH265QpKHR_temp(dec, lookup, &mut ((*val).maxQp) as *mut VkVideoEncodeH265QpKHR);
+        *(&mut ((*val).useMaxFrameSize)) = dec.read_u32() as _;
+        vn_decode_VkVideoEncodeH265FrameSizeKHR_temp(dec, lookup, &mut ((*val).maxFrameSize) as *mut VkVideoEncodeH265FrameSizeKHR);
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeH265RateControlLayerInfoKHR_handle_self(val: *mut VkVideoEncodeH265RateControlLayerInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_VkVideoEncodeH265QpKHR_handle(&mut ((*val).minQp) as *mut _, lookup);
+        vn_replace_VkVideoEncodeH265QpKHR_handle(&mut ((*val).maxQp) as *mut _, lookup);
+        vn_replace_VkVideoEncodeH265FrameSizeKHR_handle(&mut ((*val).maxFrameSize) as *mut _, lookup);
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH265ProfileInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH265ProfileInfoKHR) {
+    unsafe {
+        *(&mut ((*val).stdProfileIdc)) = dec.read_i32() as _;
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeH265ProfileInfoKHR_handle_self(val: *mut VkVideoEncodeH265ProfileInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+pub unsafe fn vn_encode_VkVideoEncodeH265DpbSlotInfoKHR_self(enc: &mut CsEncoderGuard<'_>, val: *const VkVideoEncodeH265DpbSlotInfoKHR) {
+    unsafe {
+        if enc.write_simple_pointer(!((*val).pStdReferenceInfo).is_null()) {
+            vn_encode_StdVideoEncodeH265ReferenceInfo(enc, (*val).pStdReferenceInfo);
+        }
+    }
+}
+pub unsafe fn vn_decode_VkVideoEncodeH265DpbSlotInfoKHR_self_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut VkVideoEncodeH265DpbSlotInfoKHR) {
+    unsafe {
+        if dec.read_simple_pointer() {
+            let ptr_0 = dec.alloc::<StdVideoEncodeH265ReferenceInfo>();
+            if ptr_0.is_null() { return; }
+            (*val).pStdReferenceInfo = ptr_0 as _;
+            vn_decode_StdVideoEncodeH265ReferenceInfo_temp(dec, lookup, ptr_0 as *mut StdVideoEncodeH265ReferenceInfo);
+        } else {
+            (*val).pStdReferenceInfo = core::ptr::null_mut() as _;
+            dec.set_fatal();
+        }
+    }
+}
+pub unsafe fn vn_replace_VkVideoEncodeH265DpbSlotInfoKHR_handle_self(val: *mut VkVideoEncodeH265DpbSlotInfoKHR, lookup: &dyn HandleLookup) {
+    unsafe {
+        if !((*val).pStdReferenceInfo).is_null() { vn_replace_StdVideoEncodeH265ReferenceInfo_handle((*val).pStdReferenceInfo as *mut _, lookup); }
+    }
+}
 pub unsafe fn vn_encode_VkPhysicalDeviceYcbcr2Plane444FormatsFeaturesEXT_self(enc: &mut CsEncoderGuard<'_>, val: *const VkPhysicalDeviceYcbcr2Plane444FormatsFeaturesEXT) {
     unsafe {
         enc.write_u32(*(&((*val).ycbcr2plane444Formats)) as u32);
@@ -25117,7 +27031,7 @@ pub unsafe fn vn_decode_VkDepthBiasInfoEXT_pnext_temp(dec: &mut CsDecoder, looku
             let p = dec.alloc::<VkDepthBiasRepresentationInfoEXT>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkDepthBiasInfoEXT_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkDepthBiasInfoEXT_pnext_temp(dec, lookup) as _;
             vn_decode_VkDepthBiasRepresentationInfoEXT_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -26312,7 +28226,7 @@ pub unsafe fn vn_decode_VkRingCreateInfoMESA_pnext_temp(dec: &mut CsDecoder, loo
             let p = dec.alloc::<VkRingMonitorInfoMESA>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkRingCreateInfoMESA_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkRingCreateInfoMESA_pnext_temp(dec, lookup) as _;
             vn_decode_VkRingMonitorInfoMESA_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -26320,7 +28234,7 @@ pub unsafe fn vn_decode_VkRingCreateInfoMESA_pnext_temp(dec: &mut CsDecoder, loo
             let p = dec.alloc::<VkRingPriorityInfoMESA>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkRingCreateInfoMESA_pnext_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkRingCreateInfoMESA_pnext_temp(dec, lookup) as _;
             vn_decode_VkRingPriorityInfoMESA_self_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -26432,7 +28346,7 @@ pub unsafe fn vn_decode_VkMemoryResourcePropertiesMESA_pnext_partial_temp(dec: &
             let p = dec.alloc::<VkMemoryResourceAllocationSizePropertiesMESA>();
             if p.is_null() { return core::ptr::null_mut(); }
             (*p).sType = stype;
-            (*p).pNext = vn_decode_VkMemoryResourcePropertiesMESA_pnext_partial_temp(dec, lookup) as _; 
+            (*p).pNext = vn_decode_VkMemoryResourcePropertiesMESA_pnext_partial_temp(dec, lookup) as _;
             vn_decode_VkMemoryResourceAllocationSizePropertiesMESA_self_partial_temp(dec, lookup, p);
             p as *mut c_void
         }
@@ -26876,6 +28790,192 @@ pub unsafe fn vn_decode_StdVideoDecodeH264ReferenceInfoFlags_temp(dec: &mut CsDe
 }
 pub unsafe fn vn_replace_StdVideoDecodeH264ReferenceInfoFlags_handle(val: *mut StdVideoDecodeH264ReferenceInfoFlags, lookup: &dyn HandleLookup) {
     unsafe {
+    }
+}
+
+pub unsafe fn vn_decode_StdVideoEncodeH264WeightTableFlags_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoEncodeH264WeightTableFlags) {
+    unsafe {
+        *(&mut ((*val).luma_weight_l0_flag)) = dec.read_u32() as _;
+        *(&mut ((*val).chroma_weight_l0_flag)) = dec.read_u32() as _;
+        *(&mut ((*val).luma_weight_l1_flag)) = dec.read_u32() as _;
+        *(&mut ((*val).chroma_weight_l1_flag)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoEncodeH264WeightTableFlags_handle(val: *mut StdVideoEncodeH264WeightTableFlags, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_decode_StdVideoEncodeH264WeightTable_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoEncodeH264WeightTable) {
+    unsafe {
+        vn_decode_StdVideoEncodeH264WeightTableFlags_temp(dec, lookup, &mut ((*val).flags) as *mut StdVideoEncodeH264WeightTableFlags);
+        *(&mut ((*val).luma_log2_weight_denom)) = dec.read_u8() as _;
+        *(&mut ((*val).chroma_log2_weight_denom)) = dec.read_u8() as _;
+        let array_size = dec.read_array_size((STD_VIDEO_H264_MAX_NUM_LIST_REF as usize) as u64) as usize;
+        dec.read_i8_array((*val).luma_weight_l0.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_H264_MAX_NUM_LIST_REF as usize) as u64) as usize;
+        dec.read_i8_array((*val).luma_offset_l0.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size(((STD_VIDEO_H264_MAX_NUM_LIST_REF as usize) * (STD_VIDEO_H264_MAX_CHROMA_PLANES as usize)) as u64) as usize;
+        dec.read_i8_array((*val).chroma_weight_l0.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size(((STD_VIDEO_H264_MAX_NUM_LIST_REF as usize) * (STD_VIDEO_H264_MAX_CHROMA_PLANES as usize)) as u64) as usize;
+        dec.read_i8_array((*val).chroma_offset_l0.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_H264_MAX_NUM_LIST_REF as usize) as u64) as usize;
+        dec.read_i8_array((*val).luma_weight_l1.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_H264_MAX_NUM_LIST_REF as usize) as u64) as usize;
+        dec.read_i8_array((*val).luma_offset_l1.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size(((STD_VIDEO_H264_MAX_NUM_LIST_REF as usize) * (STD_VIDEO_H264_MAX_CHROMA_PLANES as usize)) as u64) as usize;
+        dec.read_i8_array((*val).chroma_weight_l1.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size(((STD_VIDEO_H264_MAX_NUM_LIST_REF as usize) * (STD_VIDEO_H264_MAX_CHROMA_PLANES as usize)) as u64) as usize;
+        dec.read_i8_array((*val).chroma_offset_l1.as_mut_ptr() as *mut _, array_size);
+    }
+}
+pub unsafe fn vn_replace_StdVideoEncodeH264WeightTable_handle(val: *mut StdVideoEncodeH264WeightTable, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_StdVideoEncodeH264WeightTableFlags_handle(&mut ((*val).flags) as *mut _, lookup);
+    }
+}
+
+pub unsafe fn vn_decode_StdVideoEncodeH264SliceHeaderFlags_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoEncodeH264SliceHeaderFlags) {
+    unsafe {
+        *(&mut ((*val)._bitfield_0)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoEncodeH264SliceHeaderFlags_handle(val: *mut StdVideoEncodeH264SliceHeaderFlags, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_decode_StdVideoEncodeH264PictureInfoFlags_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoEncodeH264PictureInfoFlags) {
+    unsafe {
+        *(&mut ((*val)._bitfield_0)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoEncodeH264PictureInfoFlags_handle(val: *mut StdVideoEncodeH264PictureInfoFlags, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoEncodeH264ReferenceInfoFlags(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoEncodeH264ReferenceInfoFlags) {
+    unsafe {
+        enc.write_u32(*(&((*val)._bitfield_0)) as u32);
+    }
+}
+pub unsafe fn vn_decode_StdVideoEncodeH264ReferenceInfoFlags_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoEncodeH264ReferenceInfoFlags) {
+    unsafe {
+        *(&mut ((*val)._bitfield_0)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoEncodeH264ReferenceInfoFlags_handle(val: *mut StdVideoEncodeH264ReferenceInfoFlags, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_decode_StdVideoEncodeH264ReferenceListsInfoFlags_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoEncodeH264ReferenceListsInfoFlags) {
+    unsafe {
+        *(&mut ((*val)._bitfield_0)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoEncodeH264ReferenceListsInfoFlags_handle(val: *mut StdVideoEncodeH264ReferenceListsInfoFlags, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_decode_StdVideoEncodeH264RefListModEntry_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoEncodeH264RefListModEntry) {
+    unsafe {
+        *(&mut ((*val).modification_of_pic_nums_idc)) = dec.read_i32() as _;
+        *(&mut ((*val).abs_diff_pic_num_minus1)) = dec.read_u16() as _;
+        *(&mut ((*val).long_term_pic_num)) = dec.read_u16() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoEncodeH264RefListModEntry_handle(val: *mut StdVideoEncodeH264RefListModEntry, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_decode_StdVideoEncodeH264RefPicMarkingEntry_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoEncodeH264RefPicMarkingEntry) {
+    unsafe {
+        *(&mut ((*val).memory_management_control_operation)) = dec.read_i32() as _;
+        *(&mut ((*val).difference_of_pic_nums_minus1)) = dec.read_u16() as _;
+        *(&mut ((*val).long_term_pic_num)) = dec.read_u16() as _;
+        *(&mut ((*val).long_term_frame_idx)) = dec.read_u16() as _;
+        *(&mut ((*val).max_long_term_frame_idx_plus1)) = dec.read_u16() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoEncodeH264RefPicMarkingEntry_handle(val: *mut StdVideoEncodeH264RefPicMarkingEntry, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_decode_StdVideoEncodeH264ReferenceListsInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoEncodeH264ReferenceListsInfo) {
+    unsafe {
+        vn_decode_StdVideoEncodeH264ReferenceListsInfoFlags_temp(dec, lookup, &mut ((*val).flags) as *mut StdVideoEncodeH264ReferenceListsInfoFlags);
+        *(&mut ((*val).num_ref_idx_l0_active_minus1)) = dec.read_u8() as _;
+        *(&mut ((*val).num_ref_idx_l1_active_minus1)) = dec.read_u8() as _;
+        let array_size = dec.read_array_size((STD_VIDEO_H264_MAX_NUM_LIST_REF as usize) as u64) as usize;
+        dec.read_u8_array((*val).RefPicList0.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_H264_MAX_NUM_LIST_REF as usize) as u64) as usize;
+        dec.read_u8_array((*val).RefPicList1.as_mut_ptr() as *mut _, array_size);
+        *(&mut ((*val).refList0ModOpCount)) = dec.read_u8() as _;
+        *(&mut ((*val).refList1ModOpCount)) = dec.read_u8() as _;
+        *(&mut ((*val).refPicMarkingOpCount)) = dec.read_u8() as _;
+        let array_size = dec.read_array_size(7 as u64) as usize;
+        dec.read_u8_array((*val).reserved1.as_mut_ptr() as *mut _, array_size);
+        if dec.peek_array_size() != 0 {
+            let iter_count_0 = dec.read_array_size((((*val).refList0ModOpCount as usize)) as u64) as usize;
+            let ptr_0 = dec.alloc_array::<StdVideoEncodeH264RefListModEntry>(iter_count_0);
+            if ptr_0.is_null() { return; }
+            (*val).pRefList0ModOperations = ptr_0 as _;
+            for i in 0..iter_count_0 {
+                vn_decode_StdVideoEncodeH264RefListModEntry_temp(dec, lookup, ptr_0.add(i) as *mut StdVideoEncodeH264RefListModEntry);
+            }
+        } else {
+            dec.read_array_size_unchecked();
+            (*val).pRefList0ModOperations = core::ptr::null_mut() as _;
+        }
+        if dec.peek_array_size() != 0 {
+            let iter_count_0 = dec.read_array_size((((*val).refList1ModOpCount as usize)) as u64) as usize;
+            let ptr_0 = dec.alloc_array::<StdVideoEncodeH264RefListModEntry>(iter_count_0);
+            if ptr_0.is_null() { return; }
+            (*val).pRefList1ModOperations = ptr_0 as _;
+            for i in 0..iter_count_0 {
+                vn_decode_StdVideoEncodeH264RefListModEntry_temp(dec, lookup, ptr_0.add(i) as *mut StdVideoEncodeH264RefListModEntry);
+            }
+        } else {
+            dec.read_array_size_unchecked();
+            (*val).pRefList1ModOperations = core::ptr::null_mut() as _;
+        }
+        if dec.peek_array_size() != 0 {
+            let iter_count_0 = dec.read_array_size((((*val).refPicMarkingOpCount as usize)) as u64) as usize;
+            let ptr_0 = dec.alloc_array::<StdVideoEncodeH264RefPicMarkingEntry>(iter_count_0);
+            if ptr_0.is_null() { return; }
+            (*val).pRefPicMarkingOperations = ptr_0 as _;
+            for i in 0..iter_count_0 {
+                vn_decode_StdVideoEncodeH264RefPicMarkingEntry_temp(dec, lookup, ptr_0.add(i) as *mut StdVideoEncodeH264RefPicMarkingEntry);
+            }
+        } else {
+            dec.read_array_size_unchecked();
+            (*val).pRefPicMarkingOperations = core::ptr::null_mut() as _;
+        }
+    }
+}
+pub unsafe fn vn_replace_StdVideoEncodeH264ReferenceListsInfo_handle(val: *mut StdVideoEncodeH264ReferenceListsInfo, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_StdVideoEncodeH264ReferenceListsInfoFlags_handle(&mut ((*val).flags) as *mut _, lookup);
+        if !((*val).pRefList0ModOperations).is_null() {
+            for i in 0..((((*val).refList0ModOpCount as usize)) as usize) {
+                vn_replace_StdVideoEncodeH264RefListModEntry_handle(((*val).pRefList0ModOperations as *mut StdVideoEncodeH264RefListModEntry).add(i) as *mut _, lookup);
+            }
+        }
+        if !((*val).pRefList1ModOperations).is_null() {
+            for i in 0..((((*val).refList1ModOpCount as usize)) as usize) {
+                vn_replace_StdVideoEncodeH264RefListModEntry_handle(((*val).pRefList1ModOperations as *mut StdVideoEncodeH264RefListModEntry).add(i) as *mut _, lookup);
+            }
+        }
+        if !((*val).pRefPicMarkingOperations).is_null() {
+            for i in 0..((((*val).refPicMarkingOpCount as usize)) as usize) {
+                vn_replace_StdVideoEncodeH264RefPicMarkingEntry_handle(((*val).pRefPicMarkingOperations as *mut StdVideoEncodeH264RefPicMarkingEntry).add(i) as *mut _, lookup);
+            }
+        }
     }
 }
 
@@ -27351,6 +29451,134 @@ pub unsafe fn vn_decode_StdVideoDecodeH265ReferenceInfoFlags_temp(dec: &mut CsDe
     }
 }
 pub unsafe fn vn_replace_StdVideoDecodeH265ReferenceInfoFlags_handle(val: *mut StdVideoDecodeH265ReferenceInfoFlags, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_decode_StdVideoEncodeH265WeightTableFlags_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoEncodeH265WeightTableFlags) {
+    unsafe {
+        *(&mut ((*val).luma_weight_l0_flag)) = dec.read_u16() as _;
+        *(&mut ((*val).chroma_weight_l0_flag)) = dec.read_u16() as _;
+        *(&mut ((*val).luma_weight_l1_flag)) = dec.read_u16() as _;
+        *(&mut ((*val).chroma_weight_l1_flag)) = dec.read_u16() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoEncodeH265WeightTableFlags_handle(val: *mut StdVideoEncodeH265WeightTableFlags, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_decode_StdVideoEncodeH265WeightTable_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoEncodeH265WeightTable) {
+    unsafe {
+        vn_decode_StdVideoEncodeH265WeightTableFlags_temp(dec, lookup, &mut ((*val).flags) as *mut StdVideoEncodeH265WeightTableFlags);
+        *(&mut ((*val).luma_log2_weight_denom)) = dec.read_u8() as _;
+        *(&mut ((*val).delta_chroma_log2_weight_denom)) = dec.read_i8() as _;
+        let array_size = dec.read_array_size((STD_VIDEO_H265_MAX_NUM_LIST_REF as usize) as u64) as usize;
+        dec.read_i8_array((*val).delta_luma_weight_l0.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_H265_MAX_NUM_LIST_REF as usize) as u64) as usize;
+        dec.read_i8_array((*val).luma_offset_l0.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size(((STD_VIDEO_H265_MAX_NUM_LIST_REF as usize) * (STD_VIDEO_H265_MAX_CHROMA_PLANES as usize)) as u64) as usize;
+        dec.read_i8_array((*val).delta_chroma_weight_l0.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size(((STD_VIDEO_H265_MAX_NUM_LIST_REF as usize) * (STD_VIDEO_H265_MAX_CHROMA_PLANES as usize)) as u64) as usize;
+        dec.read_i8_array((*val).delta_chroma_offset_l0.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_H265_MAX_NUM_LIST_REF as usize) as u64) as usize;
+        dec.read_i8_array((*val).delta_luma_weight_l1.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_H265_MAX_NUM_LIST_REF as usize) as u64) as usize;
+        dec.read_i8_array((*val).luma_offset_l1.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size(((STD_VIDEO_H265_MAX_NUM_LIST_REF as usize) * (STD_VIDEO_H265_MAX_CHROMA_PLANES as usize)) as u64) as usize;
+        dec.read_i8_array((*val).delta_chroma_weight_l1.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size(((STD_VIDEO_H265_MAX_NUM_LIST_REF as usize) * (STD_VIDEO_H265_MAX_CHROMA_PLANES as usize)) as u64) as usize;
+        dec.read_i8_array((*val).delta_chroma_offset_l1.as_mut_ptr() as *mut _, array_size);
+    }
+}
+pub unsafe fn vn_replace_StdVideoEncodeH265WeightTable_handle(val: *mut StdVideoEncodeH265WeightTable, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_StdVideoEncodeH265WeightTableFlags_handle(&mut ((*val).flags) as *mut _, lookup);
+    }
+}
+
+pub unsafe fn vn_decode_StdVideoEncodeH265SliceSegmentHeaderFlags_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoEncodeH265SliceSegmentHeaderFlags) {
+    unsafe {
+        *(&mut ((*val)._bitfield_0)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoEncodeH265SliceSegmentHeaderFlags_handle(val: *mut StdVideoEncodeH265SliceSegmentHeaderFlags, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_decode_StdVideoEncodeH265ReferenceListsInfoFlags_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoEncodeH265ReferenceListsInfoFlags) {
+    unsafe {
+        *(&mut ((*val)._bitfield_0)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoEncodeH265ReferenceListsInfoFlags_handle(val: *mut StdVideoEncodeH265ReferenceListsInfoFlags, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_decode_StdVideoEncodeH265ReferenceListsInfo_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoEncodeH265ReferenceListsInfo) {
+    unsafe {
+        vn_decode_StdVideoEncodeH265ReferenceListsInfoFlags_temp(dec, lookup, &mut ((*val).flags) as *mut StdVideoEncodeH265ReferenceListsInfoFlags);
+        *(&mut ((*val).num_ref_idx_l0_active_minus1)) = dec.read_u8() as _;
+        *(&mut ((*val).num_ref_idx_l1_active_minus1)) = dec.read_u8() as _;
+        let array_size = dec.read_array_size((STD_VIDEO_H265_MAX_NUM_LIST_REF as usize) as u64) as usize;
+        dec.read_u8_array((*val).RefPicList0.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_H265_MAX_NUM_LIST_REF as usize) as u64) as usize;
+        dec.read_u8_array((*val).RefPicList1.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_H265_MAX_NUM_LIST_REF as usize) as u64) as usize;
+        dec.read_u8_array((*val).list_entry_l0.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_H265_MAX_NUM_LIST_REF as usize) as u64) as usize;
+        dec.read_u8_array((*val).list_entry_l1.as_mut_ptr() as *mut _, array_size);
+    }
+}
+pub unsafe fn vn_replace_StdVideoEncodeH265ReferenceListsInfo_handle(val: *mut StdVideoEncodeH265ReferenceListsInfo, lookup: &dyn HandleLookup) {
+    unsafe {
+        vn_replace_StdVideoEncodeH265ReferenceListsInfoFlags_handle(&mut ((*val).flags) as *mut _, lookup);
+    }
+}
+
+pub unsafe fn vn_decode_StdVideoEncodeH265PictureInfoFlags_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoEncodeH265PictureInfoFlags) {
+    unsafe {
+        *(&mut ((*val)._bitfield_0)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoEncodeH265PictureInfoFlags_handle(val: *mut StdVideoEncodeH265PictureInfoFlags, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_decode_StdVideoEncodeH265LongTermRefPics_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoEncodeH265LongTermRefPics) {
+    unsafe {
+        *(&mut ((*val).num_long_term_sps)) = dec.read_u8() as _;
+        *(&mut ((*val).num_long_term_pics)) = dec.read_u8() as _;
+        let array_size = dec.read_array_size((STD_VIDEO_H265_MAX_LONG_TERM_REF_PICS_SPS as usize) as u64) as usize;
+        dec.read_u8_array((*val).lt_idx_sps.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_H265_MAX_LONG_TERM_PICS as usize) as u64) as usize;
+        dec.read_u8_array((*val).poc_lsb_lt.as_mut_ptr() as *mut _, array_size);
+        *(&mut ((*val).used_by_curr_pic_lt_flag)) = dec.read_u16() as _;
+        let array_size = dec.read_array_size((STD_VIDEO_H265_MAX_DELTA_POC as usize) as u64) as usize;
+        dec.read_u8_array((*val).delta_poc_msb_present_flag.as_mut_ptr() as *mut _, array_size);
+        let array_size = dec.read_array_size((STD_VIDEO_H265_MAX_DELTA_POC as usize) as u64) as usize;
+        dec.read_u8_array((*val).delta_poc_msb_cycle_lt.as_mut_ptr() as *mut _, array_size);
+    }
+}
+pub unsafe fn vn_replace_StdVideoEncodeH265LongTermRefPics_handle(val: *mut StdVideoEncodeH265LongTermRefPics, lookup: &dyn HandleLookup) {
+    unsafe {
+    }
+}
+
+pub unsafe fn vn_encode_StdVideoEncodeH265ReferenceInfoFlags(enc: &mut CsEncoderGuard<'_>, val: *const StdVideoEncodeH265ReferenceInfoFlags) {
+    unsafe {
+        enc.write_u32(*(&((*val)._bitfield_0)) as u32);
+    }
+}
+pub unsafe fn vn_decode_StdVideoEncodeH265ReferenceInfoFlags_temp(dec: &mut CsDecoder, lookup: &dyn HandleLookup, val: *mut StdVideoEncodeH265ReferenceInfoFlags) {
+    unsafe {
+        *(&mut ((*val)._bitfield_0)) = dec.read_u32() as _;
+    }
+}
+pub unsafe fn vn_replace_StdVideoEncodeH265ReferenceInfoFlags_handle(val: *mut StdVideoEncodeH265ReferenceInfoFlags, lookup: &dyn HandleLookup) {
     unsafe {
     }
 }
