@@ -240,11 +240,17 @@ impl Worker {
         state.transitioning = false;
         state.active = true;
         while state.active && !state.stop && !capture.finished() {
-            state = c
-                .wake
-                .wait_timeout(state, Duration::from_millis(200))
-                .unwrap()
-                .0;
+            // A stationary hand may send no more reports until it lifts.
+            let mut timeout = Duration::from_millis(200);
+            if let Some(deadline) = state.hold_deadline() {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    tracing::debug!("mux touch hold completed");
+                    break;
+                }
+                timeout = timeout.min(remaining);
+            }
+            state = c.wake.wait_timeout(state, timeout).unwrap().0;
         }
         state.active = false;
         state.transitioning = true;
@@ -497,6 +503,46 @@ mod tests {
         drop(second);
         assert_eq!(preview.read(&mut [0; 1])?, 0);
         assert!(!first.controls.in_grid());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stationary_hold_returns_to_grid_without_another_report() -> Result<()> {
+        let bridge = Bridge::new("hold")?;
+        let guest = bridge.guest.clone();
+        let desktop = Desktop::new(Mux::new(move || Ok(vec![guest.clone()])));
+        let _viewer = desktop.seat.join("RDP", || {}, |_| {});
+        let controls = &desktop.controls;
+        desktop.activate()?;
+        let _preview = bridge.connect([0, 0, 255, 255], false)?;
+        assert!(controls.key(28, true));
+        assert!(controls.key(28, false));
+        let mut selected = bridge.connect([255, 0, 0, 255], true)?;
+        until(|| (!controls.in_grid()).then_some(()));
+        let fingers = [1, 2, 3, 4].map(|id| {
+            vvv_bridge_client::TouchContact::from_pixel(
+                id,
+                540 + i32::from(id) * 40,
+                360,
+                (1280, 720),
+            )
+        });
+        let start = Instant::now();
+        assert!(!controls.touch(fingers, TouchUpdate::Snapshot));
+        assert_eq!(selected.read(&mut [0; 1])?, 0);
+        assert!(start.elapsed() >= Duration::from_millis(800));
+        let _new_preview = bridge.connect([0, 0, 255, 255], false)?;
+        until(|| (!controls.state.lock().unwrap().transitioning).then_some(()));
+        assert!(controls.in_grid());
+        assert!(controls.touch([fingers[0]], TouchUpdate::Snapshot));
+        assert!(controls.touch([], TouchUpdate::Snapshot));
+        assert!(controls.state.lock().unwrap().target.is_none());
+        assert!(controls.touch([fingers[0]], TouchUpdate::Snapshot));
+        assert!(controls.touch([], TouchUpdate::Snapshot));
+        assert_eq!(
+            controls.state.lock().unwrap().target.as_ref(),
+            Some(&bridge.guest)
+        );
         Ok(())
     }
 

@@ -14,6 +14,9 @@ use vvv_desktop::DisplayLayout;
 
 const ESC: u16 = 1;
 const TAP: Duration = Duration::from_millis(350);
+const HOLD: Duration = Duration::from_millis(800);
+// Contacts span the viewer's full 16-bit coordinate range on both protocols.
+const DRIFT: u16 = u16::MAX / 100;
 
 #[derive(Default)]
 struct Taps {
@@ -69,6 +72,39 @@ pub enum TouchUpdate {
     Cancel,
 }
 
+/// Follow each finger from touchdown. A swipe that pauses or reverses
+/// direction must not turn into a hold. Contact order can change per report.
+#[derive(Default)]
+struct Hold {
+    origins: Vec<TouchContact>,
+    deadline: Option<Instant>,
+}
+
+impl Hold {
+    fn track(mut self, contacts: impl Iterator<Item = TouchContact>, now: Instant) -> Option<Self> {
+        let mut count = 0;
+        for c in contacts {
+            count += 1;
+            if let Some(start) = self.origins.iter().find(|start| start.id == c.id) {
+                if start.x.abs_diff(c.x) > DRIFT || start.y.abs_diff(c.y) > DRIFT {
+                    return None;
+                }
+            } else {
+                self.origins.push(c);
+            }
+        }
+        // Apple reports a lift by omitting a contact from its next snapshot.
+        if count != self.origins.len() {
+            return None;
+        }
+        if count >= 3 && self.deadline.is_none() {
+            self.deadline = Some(now + HOLD);
+            tracing::debug!(count, "mux touch hold started");
+        }
+        Some(self)
+    }
+}
+
 #[derive(Default)]
 enum Touch {
     #[default]
@@ -77,7 +113,8 @@ enum Touch {
         guest: Guest,
         contact: TouchContact,
     },
-    Guest,
+    // None keeps forwarding a disqualified gesture until all fingers lift.
+    Guest(Option<Hold>),
     // Never pass part of a touch sequence to a different desktop.
     IgnoreUntilLift,
 }
@@ -103,6 +140,13 @@ pub(crate) struct State {
 }
 
 impl State {
+    pub fn hold_deadline(&self) -> Option<Instant> {
+        match &self.touch {
+            Touch::Guest(Some(hold)) => hold.deadline,
+            _ => None,
+        }
+    }
+
     fn reset_inputs(&mut self) {
         self.click = None;
         self.button = false;
@@ -198,6 +242,13 @@ impl Controls {
         !self.state.lock().unwrap().active
     }
 
+    fn return_to_grid(&self, s: &mut State) {
+        s.active = false;
+        s.transitioning = true;
+        s.target = None;
+        self.notify(s);
+    }
+
     /// Returns true if the event belongs to the mux. Swallow the release and
     /// auto-repeat of a picker key even when the guest has already appeared.
     pub fn key(&self, code: u16, down: bool) -> bool {
@@ -210,10 +261,7 @@ impl Controls {
         }
         if s.active {
             if s.taps.key(code, down, Instant::now()) {
-                s.active = false;
-                s.transitioning = true;
-                s.target = None;
-                self.notify(&mut s);
+                self.return_to_grid(&mut s);
                 return true;
             }
             return false;
@@ -263,8 +311,8 @@ impl Controls {
         true
     }
 
-    /// Consume a single-finger tap on a live grid. Guest reports, including
-    /// the last lift, go straight through without waiting for a gesture.
+    /// Consume a single-finger tap on a live grid. Forward guest contacts
+    /// immediately while watching for a stationary hold in parallel.
     pub fn touch(
         &self,
         contacts: impl IntoIterator<Item = TouchContact>,
@@ -273,18 +321,34 @@ impl Controls {
         let mut s = self.state.lock().unwrap();
         let mut iter = contacts.into_iter();
         let first = iter.next();
+        let now = Instant::now();
+        // A lift can race the viewer worker waking up at the deadline.
+        if s.active && s.hold_deadline().is_some_and(|d| d <= now) {
+            self.return_to_grid(&mut s);
+        }
         let previous = std::mem::take(&mut s.touch);
-        if s.active && matches!(previous, Touch::Idle | Touch::Guest) {
-            if first.is_some() {
-                s.touch = Touch::Guest;
+        if s.active {
+            let hold = match previous {
+                Touch::Idle => Some(Hold::default()),
+                Touch::Guest(hold) => hold,
+                _ => {
+                    if first.is_some() {
+                        s.touch = Touch::IgnoreUntilLift;
+                    }
+                    return true;
+                }
+            };
+            if let Some(c) = first {
+                let next = hold
+                    .filter(|_| matches!(update, TouchUpdate::Snapshot))
+                    .and_then(|h| h.track(std::iter::once(c).chain(iter), now));
+                s.touch = Touch::Guest(next);
                 s.taps.interrupt();
             }
             return false;
         }
-        let picking = !s.active
-            && !s.transitioning
-            && s.target.is_none()
-            && !matches!(update, TouchUpdate::Cancel);
+        let picking =
+            !s.transitioning && s.target.is_none() && !matches!(update, TouchUpdate::Cancel);
         if let Some(c) = first {
             s.touch = Touch::IgnoreUntilLift;
             if picking
@@ -439,6 +503,59 @@ mod tests {
         assert!(c.touch([a], TouchUpdate::Snapshot));
         assert!(c.touch([], TouchUpdate::Snapshot));
         assert!(c.state.lock().unwrap().target.is_none());
+    }
+
+    #[test]
+    fn hold_starts_at_the_third_finger_and_tolerates_jitter_and_reordering() {
+        let now = Instant::now();
+        let [a, b, c, d] = [1, 2, 3, 4].map(|id| TouchContact { id, x: 0, y: 0 });
+        let hold = Hold::default().track([a, b].into_iter(), now).unwrap();
+        assert_eq!(hold.deadline, None);
+        let third = now + Duration::from_millis(100);
+        let hold = hold.track([c, b, a].into_iter(), third).unwrap();
+        assert_eq!(hold.deadline, Some(third + HOLD));
+        let drift = TouchContact { x: DRIFT, ..a };
+        let hold = hold
+            .track(
+                [b, drift, d, c].into_iter(),
+                third + Duration::from_millis(200),
+            )
+            .unwrap();
+        assert_eq!(hold.deadline, Some(third + HOLD));
+        let moved = TouchContact { x: DRIFT + 1, ..a };
+        assert!(
+            hold.track(
+                [b, moved, d, c].into_iter(),
+                third + Duration::from_millis(200)
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn interrupted_holds_forward_until_all_fingers_lift() {
+        let (controls, a, _) = grid();
+        controls.state.lock().unwrap().active = true;
+        let [b, c, d] = [6, 7, 8].map(|id| TouchContact { id, ..a });
+        let moved = TouchContact {
+            y: a.y + DRIFT + 1,
+            ..a
+        };
+        for (frame, update) in [
+            (vec![a, b], TouchUpdate::Snapshot),
+            (vec![a, b, d], TouchUpdate::Snapshot),
+            (vec![moved, b, c], TouchUpdate::Snapshot),
+            (vec![a, b], TouchUpdate::Lift(c)),
+            (vec![a, b, c], TouchUpdate::Cancel),
+        ] {
+            assert!(!controls.touch([a, b, c], TouchUpdate::Snapshot));
+            assert!(controls.state.lock().unwrap().hold_deadline().is_some());
+            assert!(!controls.touch(frame, update));
+            assert!(!controls.touch([a, b, c], TouchUpdate::Snapshot));
+            assert!(controls.state.lock().unwrap().hold_deadline().is_none());
+            assert!(!controls.touch([], TouchUpdate::Snapshot));
+        }
+        assert!(!controls.in_grid());
     }
 
     #[test]

@@ -221,13 +221,14 @@ impl InputSink for AppleInput {
     }
 
     fn touch(&mut self, report: &TouchReport) -> Result<()> {
-        if let Some(m) = &self.controls
-            && m.touch(
+        if let Some(m) = &self.controls {
+            tracing::trace!(target: "vvv_mux::touch", contacts = report.touching().count(), "Apple touch");
+            if m.touch(
                 crate::input::contacts(report),
                 vvv_mux::TouchUpdate::Snapshot,
-            )
-        {
-            return Ok(());
+            ) {
+                return Ok(());
+            }
         }
         let first = report.touching().next();
         let down = if first.is_some() { 8 } else { 0 };

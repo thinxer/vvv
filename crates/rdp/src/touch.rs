@@ -65,6 +65,7 @@ impl TouchChannel {
         let Some(viewer) = self.viewer.get() else {
             return;
         };
+        tracing::trace!(target: "vvv_mux::touch", contacts = self.active.len(), "RDP touch");
         if self
             .desktop
             .controls
