@@ -192,6 +192,9 @@ struct UpArgs {
     /// Guest memory (`16384`, `16G`, `24G`, `8192M`).
     #[arg(short = 'm', long, value_parser = parse_mem_mib)]
     mem: Option<u32>,
+    /// Request transparent huge pages for Linux guest RAM (default off).
+    #[arg(long, num_args = 0..=1, default_missing_value = "true", require_equals = true)]
+    hugepages: Option<bool>,
     /// Cap guest Vulkan VRAM usage (`4096`, `4G`, `2048M`; omit for uncapped).
     #[arg(long, value_parser = parse_mem_mib)]
     vram: Option<u32>,
@@ -471,6 +474,9 @@ fn build_session_spec(session_dir: &Path, args: &UpArgs) -> Result<SessionSpec> 
     }
     if let Some(mem) = args.mem {
         spec.mem_mib = mem;
+    }
+    if let Some(hugepages) = args.hugepages {
+        spec.hugepages = hugepages;
     }
     if let Some(vram) = args.vram {
         spec.vram_mib = Some(vram);

@@ -211,6 +211,7 @@ pub struct SessionSpec {
     pub profile: Option<ProfileKind>,
     pub cpus: u32,
     pub mem_mib: u32,
+    pub hugepages: bool,
     pub vram_mib: Option<u32>,
     pub balloon: AutoBool,
     pub direct_block: AutoBool,
@@ -240,6 +241,7 @@ impl SessionSpec {
             profile: Some(profile),
             cpus: 8,
             mem_mib: 16_384,
+            hugepages: false,
             vram_mib: None,
             balloon: AutoBool::Auto,
             direct_block: AutoBool::Auto,
@@ -274,6 +276,7 @@ impl SessionSpec {
             profile: None,
             cpus: 8,
             mem_mib: 16_384,
+            hugepages: false,
             vram_mib: None,
             balloon: AutoBool::Auto,
             direct_block: AutoBool::Auto,
@@ -311,6 +314,10 @@ impl SessionSpec {
 
     pub fn validate_guest(&self) -> Result<()> {
         if self.vmapple.is_some() {
+            ensure!(
+                !self.hugepages,
+                "--hugepages is only supported for Linux guests"
+            );
             ensure!(
                 self.cpus > 0 && self.cpus <= 16,
                 "VMApple supports 1 to 16 CPUs"
@@ -362,6 +369,9 @@ impl SessionSpec {
         }
         let _ = writeln!(out, "cpus = {}", self.cpus);
         let _ = writeln!(out, "mem_mib = {}", self.mem_mib);
+        if self.hugepages {
+            out.push_str("hugepages = true\n");
+        }
         if let Some(vram) = self.vram_mib {
             let _ = writeln!(out, "vram_mib = {vram}");
         }
@@ -458,6 +468,7 @@ impl SessionSpec {
                 "profile" => spec.profile = Some(val.parse()?),
                 "cpus" => spec.cpus = val.parse().context("invalid cpus")?,
                 "mem_mib" => spec.mem_mib = val.parse().context("invalid mem_mib")?,
+                "hugepages" => spec.hugepages = val.parse().context("invalid hugepages")?,
                 "vram_mib" => {
                     if val.is_empty() || val == "0" {
                         spec.vram_mib = None;
@@ -651,6 +662,7 @@ mod tests {
         );
         spec.cpus = 6;
         spec.mem_mib = 8192;
+        spec.hugepages = true;
         spec.vram_mib = Some(4096);
         spec.balloon = AutoBool::On;
         spec.direct_block = AutoBool::Off;

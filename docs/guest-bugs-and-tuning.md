@@ -269,3 +269,20 @@ sort -u /sys/devices/system/cpu/cpufreq/policy*/energy_performance_preference_va
 cat /sys/module/kvm/parameters/halt_poll_ns
 pidstat -u -t -p "$(pgrep -x crosvm)" 3 1
 ```
+
+## Transparent huge pages for Linux guests
+
+`vvv up demo -P kde --hugepages` passes `--hugepages` to crosvm, which advises the kernel to use transparent huge pages (THP) for the guest RAM memfd. The mapping remains sparse and balloon free-page reporting works as before. On a 4 KiB GB10 host, eligible faults can allocate 2 MiB pages and fall back to 4 KiB pages. No reserved HugeTLB pool or guest kernel change is needed. VMApple uses a separate memory layout and does not support this option.
+
+The host must allow THP for shared memory. Check the bracketed values before changing anything. The [optional systemd-tmpfiles example](../examples/host/vvv-thp.conf) sets the 2 MiB shmem policy to `advise` for all processes that request huge pages and leaves the top-level shmem policy unchanged. It also changes the **host-wide** THP defragmentation policy to `defer`, which moves compaction off the allocation path. Review both settings for other workloads on the host. `vvv` never writes sysfs.
+
+```sh
+thp=/sys/kernel/mm/transparent_hugepage
+cat "$thp/shmem_enabled" "$thp/hugepages-2048kB/shmem_enabled" "$thp/defrag"
+sudo install -m 0644 examples/host/vvv-thp.conf /etc/tmpfiles.d/vvv-thp.conf
+sudo systemd-tmpfiles --create /etc/tmpfiles.d/vvv-thp.conf
+```
+
+To revert the host configuration, remove the installed file and restore the previous sysfs values or reboot.
+
+`vvv status demo` shows the requested policy in `hugepages_requested`. To check actual coverage after the guest has touched RAM, use the reported `vm_pid` and compare `ShmemPmdMapped` with `Rss` for the `memfd:crosvm_guest` mapping in `/proc/<vm_pid>/smaps`. The `hg` flag in `VmFlags` confirms the advice even when coverage is zero.

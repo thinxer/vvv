@@ -11,6 +11,33 @@ use std::{
 use vvv::SessionSpec;
 
 #[test]
+fn hugepages_are_opt_in_and_persist_until_disabled() -> Result<()> {
+    let f = Fixture::new("hugepages", None)?;
+    let conf = f.session("demo")?.join("session.conf");
+    assert!(!SessionSpec::load(&conf)?.hugepages);
+    f.run(&["up", "demo", "-d", "--no-net", "--hugepages"])?;
+    assert!(SessionSpec::load(&conf)?.hugepages);
+    f.run(&["up", "demo", "-d"])?;
+    assert!(SessionSpec::load(&conf)?.hugepages);
+    f.run(&["up", "demo", "-d", "--hugepages=false"])?;
+    assert!(!SessionSpec::load(&conf)?.hugepages);
+    Ok(())
+}
+
+#[test]
+fn hugepages_are_rejected_for_saved_vmapple_guests() -> Result<()> {
+    let f = Fixture::new("apple-hugepages", None)?;
+    let conf = f.session("mac")?.join("session.conf");
+    let spec = SessionSpec::for_vmapple("mac", f.0.join("apple"));
+    spec.save(&conf)?;
+    let output = f.invoke(&["up", "mac", "-d", "--hugepages"])?;
+    assert!(!output.status.success());
+    assert!(String::from_utf8(output.stderr)?.contains("--hugepages"));
+    assert_eq!(SessionSpec::load(&conf)?, spec);
+    Ok(())
+}
+
+#[test]
 fn start_uses_saved_sessions_without_replacing_the_environment() -> Result<()> {
     let f = Fixture::new("start", None)?;
     let dir = f.session("one")?;

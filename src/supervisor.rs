@@ -579,6 +579,9 @@ fn spawn_crosvm_process(ctx: &GuestSpawnCtx<'_>, has_net: bool) -> Result<Child>
         .arg(ctx.spec.mem_mib.to_string())
         .arg("--block")
         .arg(block_arg);
+    if ctx.spec.hugepages {
+        crosvm_std.arg("--hugepages");
+    }
     if ctx.balloon_enabled {
         crosvm_std.arg("--balloon-page-reporting");
     }
@@ -1695,8 +1698,8 @@ fn format_status_lines(
         .unwrap_or_default();
     vec![
         format!(
-            "session={} state={vm_state} uptime={uptime_secs}s cpus={} mem_mib={}{vram_suffix} shm={}",
-            spec.name, spec.cpus, spec.mem_mib, spec.shm
+            "session={} state={vm_state} uptime={uptime_secs}s cpus={} mem_mib={}{vram_suffix} shm={} hugepages_requested={}",
+            spec.name, spec.cpus, spec.mem_mib, spec.shm, spec.hugepages
         ),
         format!(
             "vm_pid={} bridge_pid={} gpu_pid={}",
@@ -2015,7 +2018,7 @@ if cmd == "run":
     with open(count_path, "w") as f:
         f.write(str(boot_num))
     with open(os.path.join(session_dir, "mock_boots.log"), "a") as f:
-        f.write(f"{boot_num} {os.getpid()}\n")
+        f.write(f"{boot_num} {os.getpid()} hugepages={args.count('--hugepages')}\n")
     if boot_num == 1:
         time.sleep(0.05)
         sys.exit(32)
@@ -2044,6 +2047,7 @@ sys.exit(1)
         fs::set_permissions(&mock_crosvm, fs::Permissions::from_mode(0o755))?;
 
         let mut spec = SessionSpec::for_custom("mock", kernel, disk, None);
+        spec.hugepages = true;
         spec.net.enabled = false;
         spec.rtc = AutoBool::Off;
         spec.apply_streamers(StreamerSelection::None);
@@ -2120,6 +2124,10 @@ sys.exit(1)
         })
         .await??;
         assert!(status_after.ok);
+        assert_eq!(
+            parse_kv(&status_after.lines, "hugepages_requested").as_deref(),
+            Some("true")
+        );
         assert_eq!(parse_kv(&status_after.lines, "bridge_pid").as_deref(), Some(bridge_pid.as_str()));
         let boot3_pid = parse_kv(&status_after.lines, "vm_pid").unwrap();
         assert_ne!(boot3_pid, "-");
@@ -2197,6 +2205,11 @@ sys.exit(1)
         assert!(stop_rep.ok);
         sup_task.await??;
 
+        let boots = fs::read_to_string(session_dir.join("mock_boots.log"))?;
+        assert!(
+            boots.lines().all(|line| line.ends_with(" hugepages=1")),
+            "{boots}"
+        );
         let _ = fs::remove_dir_all(&tmp);
         Ok(())
     }
