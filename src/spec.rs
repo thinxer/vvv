@@ -315,10 +315,6 @@ impl SessionSpec {
     pub fn validate_guest(&self) -> Result<()> {
         if self.vmapple.is_some() {
             ensure!(
-                !self.hugepages,
-                "--hugepages is only supported for Linux guests"
-            );
-            ensure!(
                 self.cpus > 0 && self.cpus <= 16,
                 "VMApple supports 1 to 16 CPUs"
             );

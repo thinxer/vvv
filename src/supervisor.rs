@@ -539,6 +539,9 @@ async fn spawn_guest_process(ctx: &GuestSpawnCtx<'_>, has_net: bool) -> Result<C
     if ctx.spec.shm {
         cmd.arg("--shm");
     }
+    if ctx.spec.hugepages {
+        cmd.arg("--hugepages");
+    }
     configure_isolated_child(&mut cmd, ctx.prepared.cpu_affinity.clone());
     let (mut child, ready) = spawn_with_ready_pipe(cmd).context("launching crosvm-vmapple")?;
     pipe_child_output(

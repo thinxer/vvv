@@ -77,6 +77,13 @@ target/release/vvv status macos
   `target/release/vvv up macos --net -d`. `--no-net` keeps an offline virtio
   NIC present with its link down. The standalone launcher stays offline unless
   given `--net-socket` with a `vhost-user-net` backend.
+* For a stopped session, `target/release/vvv up macos --hugepages -d` requests
+  host transparent huge pages. Rebuild both `vvv` and `crosvm-vmapple` before
+  using this option. The standalone VMM also accepts `--hugepages`. Only
+  the RAM mapping gets the hint. The VMM aligns its host address and
+  moves its memfd offset from `0x110000` to `0x200000`, leaving a sparse
+  960 KiB gap outside the guest address space. Firmware, configuration and
+  RAM keep their guest addresses. See [host policy and coverage](../../docs/guest-bugs-and-tuning.md#transparent-huge-pages-for-guest-ram).
 * The guest starts at 1920×1080 and initially offers 3840×2160. The primary
   viewer can request a new pixel size. The bridge forwards the request to
   the PVG display and waits for macOS to present the new mode. macOS chooses

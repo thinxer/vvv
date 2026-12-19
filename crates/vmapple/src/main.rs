@@ -104,6 +104,9 @@ struct Args {
     /// Guest RAM in GiB
     #[arg(long, default_value_t = 8, value_parser = clap::value_parser!(u64).range(3..=64))]
     memory_gib: u64,
+    /// Request transparent huge pages for guest RAM.
+    #[arg(long)]
+    hugepages: bool,
     /// Stop on a serial boot milestone (requires serial=3 -v)
     #[arg(long, value_enum)]
     until: Option<uart::Milestone>,
@@ -218,15 +221,68 @@ fn resolve_boot(args: &Args) -> Result<ResolvedBoot> {
     }
 }
 
+const FIRMWARE_SIZE: u64 = 1 << 20;
+const CONFIG_SIZE: u64 = 1 << 16;
+const THP_SIZE: u64 = 2 << 20;
+
+fn guest_memory(size: u64, hugepages: bool) -> Result<GuestMemory> {
+    use base::linux::{MemfdSeals, SharedMemoryLinux};
+    use base::{AsRawDescriptor, SharedMemory};
+    use vm_memory::{FileBackedMappingParameters, MemoryRegionOptions};
+
+    if !hugepages {
+        return Ok(GuestMemory::new(&[
+            (GuestAddress(FIRMWARE), FIRMWARE_SIZE),
+            (GuestAddress(CONFIG), CONFIG_SIZE),
+            (GuestAddress(RAM), size),
+        ])?);
+    }
+
+    // GuestMemory::new packs RAM at 0x110000. Leave a hole in the memfd
+    // so the RAM offset matches the 2 MiB alignment of its guest address.
+    let ram_offset = (FIRMWARE_SIZE + CONFIG_SIZE).next_multiple_of(THP_SIZE);
+    let mut shm = SharedMemory::new("crosvm_guest", ram_offset + size)?;
+    // Preserve crosvm's size seals before sharing the descriptor with devices.
+    let mut seals = MemfdSeals::new();
+    seals.set_shrink_seal();
+    seals.set_grow_seal();
+    seals.set_seal_seal();
+    shm.add_seals(seals)?;
+    // File-backed regions let us specify both the memfd offset and the
+    // host address alignment. Reopen our own memfd while it is still live.
+    let region = |address, size, offset, alignment| {
+        let options =
+            MemoryRegionOptions::new()
+                .align(alignment)
+                .file_backed(FileBackedMappingParameters {
+                    path: format!("/dev/fd/{}", shm.as_raw_descriptor()).into(),
+                    address,
+                    size,
+                    offset,
+                    writable: true,
+                    sync: false,
+                    align: false,
+                    ram: true,
+                });
+        (GuestAddress(address), size, options)
+    };
+    let mem = GuestMemory::new_with_options(&[
+        region(FIRMWARE, FIRMWARE_SIZE, 0, 0),
+        region(CONFIG, CONFIG_SIZE, FIRMWARE_SIZE, 0),
+        region(RAM, size, ram_offset, THP_SIZE),
+    ])?;
+    let (ram, _, _) = mem.find_region(GuestAddress(RAM))?;
+    if let Err(err) = ram.use_hugepages() {
+        eprintln!("VMApple: failed to request transparent huge pages for RAM: {err}");
+    }
+    Ok(mem)
+}
+
 fn memory(args: &Args, boot: &ResolvedBoot) -> Result<GuestMemory> {
     let size = args.memory_gib << 30;
-    let mem = GuestMemory::new(&[
-        (GuestAddress(FIRMWARE), 1 << 20),
-        (GuestAddress(CONFIG), 1 << 16),
-        (GuestAddress(RAM), size),
-    ])?;
+    let mem = guest_memory(size, args.hugepages)?;
     mem.write_all_at_addr(
-        &read_boot_file(&boot.firmware, 1 << 20)?,
+        &read_boot_file(&boot.firmware, FIRMWARE_SIZE)?,
         GuestAddress(FIRMWARE),
     )?;
     if let Some(path) = &boot.bundle {
@@ -809,6 +865,54 @@ impl Machine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hugepages_align_ram_without_changing_the_guest_map() -> Result<()> {
+        let size = 8 << 20;
+        for hugepages in [false, true] {
+            let mem = guest_memory(size, hugepages)?;
+            let regions: Vec<_> = mem.regions().collect();
+            assert_eq!(regions.len(), 3);
+            for (region, (address, len, offset)) in regions.iter().zip([
+                (FIRMWARE, FIRMWARE_SIZE, 0),
+                (CONFIG, CONFIG_SIZE, FIRMWARE_SIZE),
+                (RAM, size, if hugepages { THP_SIZE } else { 0x110000 }),
+            ]) {
+                assert_eq!(region.guest_addr, GuestAddress(address));
+                assert_eq!(region.size as u64, len);
+                assert_eq!(region.shm_offset, offset);
+            }
+            if hugepages {
+                assert_eq!(regions[2].host_addr as u64 % THP_SIZE, 0);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn hugepage_ram_is_shared_at_the_offset_published_to_pvg() -> Result<()> {
+        use base::MemoryMappingBuilder;
+        use vm_memory::BackingObject;
+
+        let mem = guest_memory(8 << 20, true)?;
+        let ram = mem.regions().find(|r| r.guest_addr.0 == RAM).unwrap();
+        let BackingObject::File(file) = ram.shm else {
+            panic!("expected file-backed RAM");
+        };
+        let peer = MemoryMappingBuilder::new(ram.size)
+            .from_file(file)
+            .offset(ram.shm_offset)
+            .build()?;
+        mem.write_obj_at_addr(0xaabbccddu32, GuestAddress(RAM))?;
+        assert_eq!(peer.read_obj::<u32>(0)?, 0xaabbccdd);
+        peer.write_obj(42u32, ram.size - 4)?;
+        assert_eq!(
+            mem.read_obj_from_addr::<u32>(GuestAddress(RAM + ram.size as u64 - 4))?,
+            42
+        );
+        assert!(file.set_len(0).is_err());
+        Ok(())
+    }
 
     #[test]
     fn videotoolbox_defaults_to_pvg_availability() {

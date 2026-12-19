@@ -53,7 +53,7 @@ Use `vvv rm demo` to delete the session directory and any guest disks stored ins
 
 [Guest networking](docs/networking.md) uses `vvv-net` to provide an isolated dual-stack Ethernet link over vhost-user. Networking is enabled by default and requires the `vvv-net` binary. Use `--no-net` to boot offline and `--net` to re-enable it. Use `-p 127.0.0.1:2222:22` for local SSH access or `--net-proxy socks5://127.0.0.1:1080` for proxied TCP and UDP. Guest access to host loopback through the gateway requires `--net-host-loopback`. [Full-cone UDP mappings](docs/networking.md#udp-reachability) allow unsolicited packets to active guest endpoints. Use the guest firewall to restrict them.
 
-For Linux guests, `vvv up demo --hugepages` requests transparent huge pages for guest RAM. The setting defaults to off and is saved per session. Use `vvv up demo --hugepages=false` to disable the request. See [host configuration and verification](docs/guest-bugs-and-tuning.md#transparent-huge-pages-for-linux-guests).
+For Linux and VMApple guests, `vvv up demo --hugepages` requests transparent huge pages for guest RAM. The setting defaults to off and is saved per session. Use `vvv up demo --hugepages=false` to disable the request. See [host configuration and verification](docs/guest-bugs-and-tuning.md#transparent-huge-pages-for-guest-ram).
 
 ## Manage streamers
 

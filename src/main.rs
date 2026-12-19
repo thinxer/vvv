@@ -192,7 +192,7 @@ struct UpArgs {
     /// Guest memory (`16384`, `16G`, `24G`, `8192M`).
     #[arg(short = 'm', long, value_parser = parse_mem_mib)]
     mem: Option<u32>,
-    /// Request transparent huge pages for Linux guest RAM (default off).
+    /// Request transparent huge pages for guest RAM (default off).
     #[arg(long, num_args = 0..=1, default_missing_value = "true", require_equals = true)]
     hugepages: Option<bool>,
     /// Cap guest Vulkan VRAM usage (`4096`, `4G`, `2048M`; omit for uncapped).
