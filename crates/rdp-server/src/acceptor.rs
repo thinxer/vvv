@@ -3,13 +3,19 @@ use std::collections::HashSet;
 
 use ironrdp_core::{Encode, decode, encode_vec};
 use ironrdp_pdu::nego::{self, SecurityProtocol};
-use ironrdp_pdu::rdp::capability_sets::{CapabilitySet, DemandActive, SERVER_CHANNEL_ID, ServerDemandActive};
+use ironrdp_pdu::rdp::capability_sets::{
+    CapabilitySet, DemandActive, GeneralExtraFlags, SERVER_CHANNEL_ID, ServerDemandActive,
+};
+use ironrdp_pdu::rdp::client_info::ClientAutoReconnect;
 use ironrdp_pdu::rdp::finalization_messages::{ControlAction, ControlPdu, FontPdu, SynchronizePdu};
 use ironrdp_pdu::rdp::headers::{CompressionFlags, ShareControlHeader, ShareControlPdu, ShareDataHeader, ShareDataPdu, StreamPriority};
 use ironrdp_pdu::rdp::server_error_info::{
     ErrorInfo, ProtocolIndependentCode, ServerSetErrorInfoPdu,
 };
 use ironrdp_pdu::rdp::server_license::{LicensePdu, LicensingErrorMessage};
+use ironrdp_pdu::rdp::session_info::{
+    InfoData, InfoType, LogonExFlags, LogonInfoExtended, SaveSessionInfoPdu, ServerAutoReconnect,
+};
 use ironrdp_pdu::x224::{X224, X224Data};
 use ironrdp_pdu::{Action, gcc, mcs, rdp};
 use ironrdp_svc::StaticChannelSet;
@@ -23,6 +29,17 @@ const IO_CHANNEL_ID: u16 = 1003;
 const MIN_DESKTOP_DIM: u16 = 200;
 const MAX_DESKTOP_DIM: u16 = 8192;
 const MAX_BACKLOG_PDUS: usize = 256;
+
+/// Per-connection policy for automatic reconnection over TLS (MS-RDPBCGR 5.5).
+pub trait AutoReconnect: Send {
+    /// A successful claim authenticates this connection in place of credentials.
+    fn try_resume(&mut self, packet: &ClientAutoReconnect) -> bool;
+    fn new_cookie(&self) -> ServerAutoReconnect;
+    /// Only replace the current cookie after the new one was written.
+    fn issued(&mut self, cookie: ServerAutoReconnect);
+    /// Invalidate the session on an intentional disconnect.
+    fn logoff(&mut self);
+}
 
 /// Negotiated desktop geometry in pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,6 +117,7 @@ enum State {
 /// Sans-IO TLS-only RDP server acceptance and reactivation state machine.
 pub struct Acceptor {
     pub(crate) check_login: Option<fn(&str, &str) -> bool>,
+    pub(crate) reconnect: Option<Box<dyn AutoReconnect>>,
     state: State,
     desktop_size: DesktopSize,
     honor_client_desktop_size: Option<DesktopSize>,
@@ -124,6 +142,7 @@ impl Acceptor {
         Self {
             state: State::WaitConnectionRequest,
             check_login: None,
+            reconnect: None,
             desktop_size,
             honor_client_desktop_size,
             server_capabilities: server_capabilities(desktop_size, max_request_size),
@@ -139,6 +158,15 @@ impl Acceptor {
             skip_channel_join: false,
             join_channel_ids: Vec::new(),
             reactivation: false,
+        }
+    }
+
+    pub(crate) fn enable_reconnect(&mut self, handler: Box<dyn AutoReconnect>) {
+        self.reconnect = Some(handler);
+        for cap in &mut self.server_capabilities {
+            if let CapabilitySet::General(general) = cap {
+                general.extra_flags |= GeneralExtraFlags::AUTORECONNECT_SUPPORTED;
+            }
         }
     }
 
@@ -299,12 +327,17 @@ impl Acceptor {
                 let data = decode::<X224<mcs::SendDataRequest<'_>>>(bytes)?.0;
                 let info = decode::<rdp::ClientInfoPdu>(data.user_data.as_ref())?;
                 let credentials = &info.client_info.credentials;
-                if let Some(check) = self.check_login
+                let packet = info.client_info.extra_info.optional_data.auto_reconnect();
+                let resumed = packet
+                    .zip(self.reconnect.as_mut())
+                    .is_some_and(|(packet, handler)| handler.try_resume(packet));
+                if !resumed
+                    && let Some(check) = self.check_login
                     && !check(&credentials.username, &credentials.password)
                 {
                     return Err(Error::protocol("RDP login rejected"));
                 }
-                debug!("Received Client Info PDU (accepting TLS-only client)");
+                debug!(resumed, "Accepted TLS Client Info PDU");
                 let license: LicensePdu = LicensingErrorMessage::new_valid_client()?.into();
                 let write = encode_send_data_indication(USER_CHANNEL_ID, IO_CHANNEL_ID, &license)?;
                 self.state = State::SendDemandActive;
@@ -585,6 +618,25 @@ impl Acceptor {
         }
         Ok(())
     }
+}
+
+pub(crate) fn encode_cookie(
+    session: &AcceptedSession,
+    cookie: ServerAutoReconnect,
+) -> Result<Vec<u8>> {
+    let info = SaveSessionInfoPdu {
+        info_type: InfoType::LogonExtended,
+        info_data: InfoData::LogonExtended(LogonInfoExtended {
+            present_fields_flags: LogonExFlags::AUTO_RECONNECT_COOKIE,
+            auto_reconnect: Some(cookie),
+            errors_info: None,
+        }),
+    };
+    encode_send_data_indication(
+        session.user_channel_id,
+        session.io_channel_id,
+        &wrap_share_data(ShareDataPdu::SaveSessionInfo(info), session.user_channel_id),
+    )
 }
 
 /// MS-RDPBCGR 1.3.1.4.2 and 3.3.5.7.1. Only clients advertising support

@@ -15,7 +15,8 @@ use tokio_rustls::TlsAcceptor;
 use tracing::{debug, warn};
 
 use crate::acceptor::{
-    AcceptedSession, Acceptor, DesktopSize, StepOutcome, encode_deactivate_all, encode_disconnect,
+    AcceptedSession, Acceptor, AutoReconnect, DesktopSize, StepOutcome, encode_cookie,
+    encode_deactivate_all, encode_disconnect,
 };
 use crate::capabilities::DEFAULT_MAX_REQUEST_SIZE;
 use crate::display::{DisplayHandler, DisplayUpdate, DisplayUpdates as _};
@@ -172,6 +173,24 @@ enum LoopExit {
 pub async fn serve_connection<S, I, D, F>(
     stream: S,
     config: &ServerConfig,
+    input: I,
+    display: D,
+    register_channels: F,
+) -> Result<()>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send,
+    I: InputHandler,
+    D: DisplayHandler,
+    F: FnOnce(&mut ChannelRegistry, SessionContext),
+{
+    serve_connection_with_reconnect(stream, config, None, input, display, register_channels).await
+}
+
+/// Like [`serve_connection`], with an optional per-viewer auto-reconnect policy.
+pub async fn serve_connection_with_reconnect<S, I, D, F>(
+    stream: S,
+    config: &ServerConfig,
+    reconnect: Option<Box<dyn AutoReconnect>>,
     mut input: I,
     mut display: D,
     register_channels: F,
@@ -200,6 +219,9 @@ where
     );
 
     acceptor.check_login = config.check_login;
+    if let Some(handler) = reconnect {
+        acceptor.enable_reconnect(handler);
+    }
     let mut plain = FramedStream::new(stream);
     drive_until_tls(&mut plain, &mut acceptor).await?;
     let tls_stream = config
@@ -217,10 +239,26 @@ where
         }
     };
     tokio::pin!(shutdown);
+    let mut refresh = tokio::time::interval(std::time::Duration::from_secs(3600));
+    refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut cookies = None;
     loop {
         let mut session = drive_until_accepted(&mut framed, &mut acceptor).await?;
 
         if !session.reactivation {
+            if let Some(mut handler) = acceptor.reconnect.take() {
+                if session.client_capabilities.iter().any(|cap| matches!(cap,
+                    CapabilitySet::General(g) if g.extra_flags.contains(GeneralExtraFlags::AUTORECONNECT_SUPPORTED)
+                )) {
+                    let cookie = handler.new_cookie();
+                    framed.write_all(&encode_cookie(&session, cookie.clone())?).await?;
+                    handler.issued(cookie);
+                    cookies = Some(handler);
+                    refresh.reset();
+                } else {
+                    handler.logoff();
+                }
+            }
             for (_key, channel, channel_id) in session.static_channels.iter_by_key_mut() {
                 let Some(channel_id) = channel_id else {
                     continue;
@@ -261,6 +299,9 @@ where
                 framed.write_all(&reply).await?;
             }
             if disconnect {
+                if let Some(handler) = &mut cookies {
+                    handler.logoff();
+                }
                 let _ = framed.shutdown().await;
                 return Ok(());
             }
@@ -288,6 +329,12 @@ where
             }
             tokio::select! {
                 _ = &mut shutdown => break LoopExit::ServerDisconnect { user_requested: false },
+                _ = refresh.tick(), if cookies.is_some() => {
+                    let handler = cookies.as_mut().unwrap();
+                    let cookie = handler.new_cookie();
+                    writer.write_all(&encode_cookie(&session, cookie.clone())?).await?;
+                    handler.issued(cookie);
+                }
                 pdu = reader.read_pdu() => {
                     let (action, bytes) = pdu?;
                     let mut reply = Vec::new();
@@ -358,6 +405,11 @@ where
         };
 
         framed = FramedStream::from_split(reader, writer);
+        if !matches!(outcome, LoopExit::Reactivate(_))
+            && let Some(handler) = &mut cookies
+        {
+            handler.logoff();
+        }
         match outcome {
             LoopExit::ServerDisconnect { user_requested } => {
                 framed
