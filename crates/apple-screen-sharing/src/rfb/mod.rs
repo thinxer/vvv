@@ -26,8 +26,9 @@ pub type SessionFrameSourceFactory =
     Arc<dyn Fn(SessionId) -> Result<Box<dyn crate::source::FrameSource>> + Send + Sync>;
 pub type SessionCursorSourceFactory =
     Arc<dyn Fn(SessionId) -> Box<dyn crate::source::CursorSource> + Send + Sync>;
+/// Receives the connection ID, authenticated username and initial framebuffer size.
 pub type SessionInputFactory =
-    Arc<dyn Fn(SessionId, u32, u32) -> Result<Box<dyn crate::input::InputSink>> + Send + Sync>;
+    Arc<dyn Fn(SessionId, &str, u32, u32) -> Result<Box<dyn crate::input::InputSink>> + Send + Sync>;
 
 pub struct Config {
     pub viewer_slot: Option<Arc<tokio::sync::Mutex<()>>>,

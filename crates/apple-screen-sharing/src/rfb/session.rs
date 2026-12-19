@@ -195,7 +195,8 @@ where
         None => (cfg.cursor_source)(),
     });
     let input: Box<dyn InputSink> = match (&cfg.session_input, &cfg.input) {
-        (Some(make), _) => blocking(|| make(id, w as u32, h as u32)).context("creating input sink")?,
+        (Some(make), _) => blocking(|| make(id, &hs.username, w as u32, h as u32))
+            .context("creating input sink")?,
         (None, Some(make)) => blocking(|| make(w as u32, h as u32)).context("creating input sink")?,
         (None, None) => Box::new(LoggingSink),
     };
@@ -1988,7 +1989,8 @@ mod tests {
         cfg.display = Some(Arc::new(FakeDisplay(log.clone())));
         cfg.hp = Some(Arc::new(FakeHp(log.clone())));
         let input_log = log.clone();
-        cfg.input = Some(Arc::new(move |_, _| {
+        cfg.session_input = Some(Arc::new(move |id, username, _, _| {
+            assert_eq!((id, username), (7, "wes"));
             Ok(Box::new(FakeInput(input_log.clone())) as Box<dyn InputSink>)
         }));
         let (mut client, server) = start(cfg).await?;
@@ -2071,6 +2073,7 @@ mod tests {
     async fn no_cursor_source_before_auth() {
         let log = Arc::new(Log::default());
         let mut cfg = test_config();
+        cfg.session_input = Some(Arc::new(|_, _, _, _| panic!("input before authentication")));
         cfg.display = Some(Arc::new(FakeDisplay(log.clone())));
         let cursor_log = log.clone();
         cfg.cursor_source = Arc::new(move || {

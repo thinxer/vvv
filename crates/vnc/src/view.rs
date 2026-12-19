@@ -10,25 +10,39 @@ use apple_screen_sharing::{
 };
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
 #[cfg(test)]
 use vvv_bridge_client::ViewerSeat;
 use vvv_bridge_client::{InputDevice, Screen, TouchDevice, Viewer, VirtioInput};
 use vvv_desktop::DisplayLayout;
+use vvv_mux::{Controls, Guest};
+
+const RESUME_WINDOW: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 struct SessionEntry {
     viewer: Weak<Viewer>,
     preferred_layout: Option<DisplayLayout>,
+    mux: Option<(String, Arc<Controls>)>,
 }
 
 #[derive(Default)]
 pub struct AppleDisplayState {
     sessions: Mutex<HashMap<SessionId, SessionEntry>>,
+    recent: Mutex<HashMap<String, (Instant, Guest)>>,
 }
 
 impl AppleDisplayState {
-    pub fn set_viewer(&self, id: SessionId, viewer: Weak<Viewer>) {
-        self.sessions.lock().unwrap().entry(id).or_default().viewer = viewer;
+    fn set_viewer(
+        &self,
+        id: SessionId,
+        viewer: Weak<Viewer>,
+        mux: Option<(String, Arc<Controls>)>,
+    ) {
+        let mut sessions = self.sessions.lock().unwrap();
+        let entry = sessions.entry(id).or_default();
+        entry.viewer = viewer;
+        entry.mux = mux;
     }
 
     pub fn viewer(&self, id: SessionId) -> Option<Arc<Viewer>> {
@@ -56,8 +70,26 @@ impl AppleDisplayState {
             .and_then(|e| e.preferred_layout)
     }
 
+    fn take_guest(&self, username: &str, now: Instant) -> Option<Guest> {
+        let mut recent = self.recent.lock().unwrap();
+        recent.retain(|_, (expires, _)| *expires > now);
+        recent.remove(username).map(|(_, guest)| guest)
+    }
+
+    fn remember_guest(&self, username: String, guest: Option<Guest>, now: Instant) {
+        let mut recent = self.recent.lock().unwrap();
+        if let Some(guest) = guest {
+            recent.insert(username, (now + RESUME_WINDOW, guest));
+        } else {
+            recent.remove(&username);
+        }
+    }
+
     pub fn remove(&self, id: SessionId) {
-        self.sessions.lock().unwrap().remove(&id);
+        let entry = self.sessions.lock().unwrap().remove(&id);
+        if let Some((username, controls)) = entry.and_then(|e| e.mux) {
+            self.remember_guest(username, controls.current_guest(), Instant::now());
+        }
     }
 }
 
@@ -86,11 +118,8 @@ pub(super) fn configure_apple_seat(
     state: Arc<AppleDisplayState>,
     targets: crate::Targets,
 ) {
-    cfg.session_input = Some(Arc::new(move |session, w, h| {
+    cfg.session_input = Some(Arc::new(move |session, username, w, h| {
         let target = targets(session);
-        if let Some(mux) = &target.mux {
-            mux.activate()?
-        }
         let device = |kind| Arc::new(VirtioInput::new(target.bridge.clone(), kind));
         let input = crate::input::GuestInput::new(
             target.screen,
@@ -107,7 +136,7 @@ pub(super) fn configure_apple_seat(
         let sink: Arc<Mutex<Box<dyn InputSink>>> = Arc::new(Mutex::new(Box::new(input)));
         let reset = sink.clone();
         let resize = target.display;
-        let controls = target.mux.map(|m| m.controls.clone());
+        let controls = target.mux.as_ref().map(|m| m.controls.clone());
         let picker = controls.clone();
         let viewer = Arc::new(target.seat.join(
             "Apple",
@@ -129,7 +158,19 @@ pub(super) fn configure_apple_seat(
                 }
             },
         ));
-        state.set_viewer(session, Arc::downgrade(&viewer));
+        if let Some(mux) = target.mux {
+            // A new socket starts with a fresh seat. Only the next authenticated
+            // login for this user may take the previous guest selection.
+            if let Some(guest) = state.take_guest(username, Instant::now()) {
+                mux.controls.resume(guest);
+            }
+            mux.activate()?;
+        }
+        state.set_viewer(
+            session,
+            Arc::downgrade(&viewer),
+            controls.clone().map(|c| (username.to_owned(), c)),
+        );
         Ok(Box::new(AppleInput {
             viewer,
             controls,
@@ -454,9 +495,38 @@ mod tests {
     use super::*;
     use anyhow::Result;
     use cuda_scanout::buffer::DmabufBuffer;
-    use std::time::Duration;
     use vvv_bridge_client::start_view_updates;
     use vvv_desktop::CursorImage;
+
+    #[test]
+    fn mux_resume_is_per_user_once_and_expires_at_thirty_seconds() {
+        let state = AppleDisplayState::default();
+        let now = Instant::now();
+        let guest = Guest {
+            name: "demo".into(),
+            socket: "streamer.sock".into(),
+            shm: true,
+            max_fps: 60,
+            supervisor_pid: 7,
+        };
+        state.remember_guest("alice".into(), Some(guest.clone()), now);
+        assert_eq!(state.take_guest("bob", now), None);
+        let before = now + Duration::from_millis(29_999);
+        assert_eq!(state.take_guest("alice", before), Some(guest.clone()));
+        assert_eq!(state.take_guest("alice", before), None);
+
+        state.remember_guest("alice".into(), Some(guest.clone()), now);
+        assert_eq!(
+            state.take_guest("alice", now + Duration::from_secs(30)),
+            None
+        );
+
+        // Closing a viewer on the grid clears a previous selection for this login.
+        state.remember_guest("alice".into(), Some(guest), now);
+        state.set_viewer(1, Weak::new(), Some(("alice".into(), Arc::default())));
+        state.remove(1);
+        assert_eq!(state.take_guest("alice", now), None);
+    }
 
     #[tokio::test]
     async fn idle_observer_cursor_moves_and_clears_on_handoff() -> Result<()> {
@@ -471,7 +541,7 @@ mod tests {
         let rdp = seat.join("RDP", || {}, |_| {});
         let apple = Arc::new(seat.join("Apple", || {}, |_| {}));
         let state = Arc::new(AppleDisplayState::default());
-        state.set_viewer(1, Arc::downgrade(&apple));
+        state.set_viewer(1, Arc::downgrade(&apple), None);
         let view = AppleView::new(1, screen.clone(), state);
         screen.cursor.lock().unwrap().replace(Arc::new(CursorImage {
             serial: 17,
@@ -520,8 +590,8 @@ mod tests {
 
         let v1 = Arc::new(seat.join("Apple", || {}, |_| {}));
         let v2 = Arc::new(seat.join("Apple", || {}, |_| {}));
-        state.set_viewer(1, Arc::downgrade(&v1));
-        state.set_viewer(2, Arc::downgrade(&v2));
+        state.set_viewer(1, Arc::downgrade(&v1), None);
+        state.set_viewer(2, Arc::downgrade(&v2), None);
 
         assert!(!v1.observing());
         assert!(v2.observing());

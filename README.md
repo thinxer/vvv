@@ -117,6 +117,12 @@ For a single guest, keep using `--socket PATH` or the streamers started by `vvv 
 
 Apple media uses UDP on the media port and that port plus two. Binding a standalone mux outside loopback requires `--dev-login`.
 
+### Reconnecting to a guest
+
+**Apple Screen Sharing and VNC** reopen the last guest for the next successful login with the same username within 30 seconds of the mux detecting a disconnect. This includes manual reconnects and changes of IP address. Anyone using the shared `user` login can resume your guest. Return to the grid before closing if you want the next login to start there.
+
+If the guest stopped or restarted, the mux opens the grid. Choosing **Disconnect** or restarting the mux clears the saved selection.
+
 ### Memory on the grid
 
 Each live preview shows **RAM** and **VRAM** along its bottom edge. Mux samples visible sessions every 500 ms and shares the readings across viewers of the same streamer. A dash means the reading is unavailable.
