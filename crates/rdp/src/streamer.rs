@@ -246,7 +246,7 @@ pub async fn serve(args: RdpConfig, shutdown: impl std::future::Future<Output = 
     let addr = args.listen;
     let encoder = args.encoder();
     let tls = crate::tls::build_tls_acceptor()?;
-    let receiver = Arc::new(crate::start_on_with_audio(
+    let mut receiver = crate::start_on_with_audio(
         addr,
         tls,
         event_handler(screen.clone(), bridge, display, None),
@@ -254,7 +254,9 @@ pub async fn serve(args: RdpConfig, shutdown: impl std::future::Future<Output = 
         encoder,
         Some(seat),
         screen.audio.clone(),
-    )?);
+    )?;
+    let stop = receiver.stop.take();
+    let receiver = Arc::new(receiver);
     let output: Arc<dyn DesktopOutput> = Arc::new(RdpOutput(receiver.clone()));
     screen.attach_output(output.clone())?;
     tracing::info!(
@@ -264,7 +266,12 @@ pub async fn serve(args: RdpConfig, shutdown: impl std::future::Future<Output = 
         "shared desktop RDP listener ready"
     );
     let res = tokio::select! {
-        _ = shutdown => Ok(()),
+        _ = shutdown => {
+            if let Some(stop) = stop {
+                let _ = stop.send(());
+            }
+            receiver.finished().await
+        },
         result = &mut capture_end => Err(anyhow::anyhow!("capture ended: {result:?}")),
         result = receiver.finished() => result.and_then(|()| anyhow::bail!("RDP listener stopped unexpectedly")),
     };

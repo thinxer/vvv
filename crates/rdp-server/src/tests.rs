@@ -427,6 +427,55 @@ fn non_ssl_client_gets_rejection_pdu() {
 }
 
 #[test]
+fn server_disconnect_only_sends_error_info_when_negotiated() {
+    use ironrdp_pdu::mcs::{DisconnectProviderUltimatum, DisconnectReason};
+    use ironrdp_pdu::rdp::server_error_info::{
+        ErrorInfo, ProtocolIndependentCode, ServerSetErrorInfoPdu,
+    };
+
+    let (_, mut session, _) = complete_handshake(
+        DesktopSize {
+            width: 1280,
+            height: 720,
+        },
+        None,
+        (1280, 720),
+        true,
+        StaticChannelSet::new(),
+        vec![],
+    );
+    let wire = crate::acceptor::encode_disconnect(&session, false).unwrap();
+    let len = ironrdp_pdu::find_size(&wire).unwrap().unwrap().length;
+    let packet = decode::<X224<SendDataIndication<'_>>>(&wire[..len])
+        .unwrap()
+        .0;
+    assert_eq!(packet.channel_id, session.io_channel_id);
+    let header = decode::<ShareControlHeader>(&packet.user_data).unwrap();
+    assert_eq!(header.pdu_source, 0);
+    let ShareControlPdu::Data(data) = header.share_control_pdu else {
+        panic!("expected data")
+    };
+    assert_eq!(
+        data.share_data_pdu,
+        ShareDataPdu::ServerSetErrorInfo(ServerSetErrorInfoPdu(
+            ErrorInfo::ProtocolIndependentCode(ProtocolIndependentCode::RpcInitiatedDisconnect)
+        ))
+    );
+    let end = decode::<X224<DisconnectProviderUltimatum>>(&wire[len..])
+        .unwrap()
+        .0;
+    assert_eq!(end.reason, DisconnectReason::ProviderInitiated);
+    session
+        .info
+        .client_early_capability_flags
+        .remove(ClientEarlyCapabilityFlags::SUPPORT_ERR_INFO_PDU);
+    assert_eq!(
+        crate::acceptor::encode_disconnect(&session, false).unwrap(),
+        &wire[len..]
+    );
+}
+
+#[test]
 fn full_tls_handshake_skip_join_clamp_and_reactivation() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let mut channels = StaticChannelSet::new();

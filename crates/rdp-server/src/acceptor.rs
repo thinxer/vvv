@@ -6,6 +6,9 @@ use ironrdp_pdu::nego::{self, SecurityProtocol};
 use ironrdp_pdu::rdp::capability_sets::{CapabilitySet, DemandActive, SERVER_CHANNEL_ID, ServerDemandActive};
 use ironrdp_pdu::rdp::finalization_messages::{ControlAction, ControlPdu, FontPdu, SynchronizePdu};
 use ironrdp_pdu::rdp::headers::{CompressionFlags, ShareControlHeader, ShareControlPdu, ShareDataHeader, ShareDataPdu, StreamPriority};
+use ironrdp_pdu::rdp::server_error_info::{
+    ErrorInfo, ProtocolIndependentCode, ServerSetErrorInfoPdu,
+};
 use ironrdp_pdu::rdp::server_license::{LicensePdu, LicensingErrorMessage};
 use ironrdp_pdu::x224::{X224, X224Data};
 use ironrdp_pdu::{Action, gcc, mcs, rdp};
@@ -582,6 +585,41 @@ impl Acceptor {
         }
         Ok(())
     }
+}
+
+/// MS-RDPBCGR 1.3.1.4.2 and 3.3.5.7.1. Only clients advertising support
+/// in GCC may receive the reason. Set Error Info requires a zero pduSource.
+pub(crate) fn encode_disconnect(
+    session: &AcceptedSession,
+    user_requested: bool,
+) -> Result<Vec<u8>> {
+    let mut wire = Vec::new();
+    if session
+        .info
+        .client_early_capability_flags
+        .contains(gcc::ClientEarlyCapabilityFlags::SUPPORT_ERR_INFO_PDU)
+    {
+        let code = if user_requested {
+            ProtocolIndependentCode::RpcInitiatedDisconnectByuser
+        } else {
+            ProtocolIndependentCode::RpcInitiatedDisconnect
+        };
+        let info = ServerSetErrorInfoPdu(ErrorInfo::ProtocolIndependentCode(code));
+        wire = encode_send_data_indication(
+            session.user_channel_id,
+            session.io_channel_id,
+            &wrap_share_data(ShareDataPdu::ServerSetErrorInfo(info), 0),
+        )?;
+    }
+    let reason = if user_requested {
+        mcs::DisconnectReason::UserRequested
+    } else {
+        mcs::DisconnectReason::ProviderInitiated
+    };
+    wire.extend(encode_vec(&X224(mcs::DisconnectProviderUltimatum {
+        reason,
+    }))?);
+    Ok(wire)
 }
 
 /// Encode `ServerDeactivateAll` wrapped in an MCS SendDataIndication for desktop resize reactivation.

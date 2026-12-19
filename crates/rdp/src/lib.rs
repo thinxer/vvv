@@ -156,6 +156,8 @@ async fn accept_loop(
     tokio::pin!(stopped);
     let listener = TcpListener::from_std(listener)?;
     let mut peers = tokio::task::JoinSet::new();
+    let (stop, shutdown) = watch::channel(());
+    server_config.shutdown = Some(shutdown);
     server_config.honor_client_desktop_size = managed.then_some(DesktopSize {
         width: 8192,
         height: 8192,
@@ -182,8 +184,17 @@ async fn accept_loop(
             serve_peer(stream, server_config, source, managed, encoder, peer).await;
         });
     }
-    peers.abort_all();
-    while peers.join_next().await.is_some() {}
+    drop(listener);
+    let _ = stop.send(());
+    // Bound shutdown even if a peer is mid-handshake or stalled on a write.
+    if tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        while peers.join_next().await.is_some() {}
+    })
+    .await
+    .is_err()
+    {
+        peers.shutdown().await;
+    }
     Ok(())
 }
 

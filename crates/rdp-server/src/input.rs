@@ -60,6 +60,11 @@ pub enum MouseEvent {
 
 /// Consumer callback interface for decoded RDP keyboard and mouse input.
 pub trait InputHandler: Send {
+    /// Has an input action requested a graceful end to this connection?
+    fn disconnect_requested(&self) -> bool {
+        false
+    }
+
     fn keyboard(&mut self, event: KeyboardEvent);
     fn mouse(&mut self, event: MouseEvent);
 }

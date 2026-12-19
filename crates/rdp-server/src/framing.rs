@@ -50,6 +50,18 @@ where
         Ok(())
     }
 
+    /// After sending the disconnect reason, allow the peer to close its end.
+    /// Dropping TCP with unread input (e.g. Enter key-up) can trigger a reset.
+    pub(crate) async fn shutdown_and_drain(mut self) -> Result<()> {
+        self.shutdown().await?;
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_millis(250),
+            tokio::io::copy(&mut self.stream, &mut tokio::io::sink()),
+        )
+        .await;
+        Ok(())
+    }
+
     pub(crate) fn into_split(self) -> (FramedReader<S>, FramedWriter<S>) {
         let (read, write) = tokio::io::split(self.stream);
         (

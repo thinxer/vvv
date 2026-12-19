@@ -12,9 +12,9 @@ ironrdp-dvc = { workspace = true }
 ironrdp-graphics = { workspace = true }
 ironrdp-pdu = { workspace = true, features = ["std"] }
 ironrdp-svc = { workspace = true }
-tokio = { workspace = true, features = ["io-util", "macros", "sync"] }
+tokio = { workspace = true, features = ["io-util", "macros", "sync", "time"] }
 tokio-rustls = { workspace = true, features = ["tls12", "logging"] }
 tracing = { workspace = true }
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["rt", "time"] }
+tokio = { workspace = true, features = ["rt"] }

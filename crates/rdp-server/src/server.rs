@@ -14,7 +14,9 @@ use tokio::sync::{mpsc, watch};
 use tokio_rustls::TlsAcceptor;
 use tracing::{debug, warn};
 
-use crate::acceptor::{Acceptor, AcceptedSession, DesktopSize, StepOutcome, encode_deactivate_all};
+use crate::acceptor::{
+    AcceptedSession, Acceptor, DesktopSize, StepOutcome, encode_deactivate_all, encode_disconnect,
+};
 use crate::capabilities::DEFAULT_MAX_REQUEST_SIZE;
 use crate::display::{DisplayHandler, DisplayUpdate, DisplayUpdates as _};
 use crate::encoder::UpdateEncoder;
@@ -139,6 +141,8 @@ pub struct SessionContext {
 #[derive(Clone)]
 pub struct ServerConfig {
     pub tls: TlsAcceptor,
+    /// Broadcast a change to gracefully disconnect all established connections.
+    pub shutdown: Option<watch::Receiver<()>>,
     /// Optional login check for credentials sent in Client Info over TLS.
     pub check_login: Option<fn(&str, &str) -> bool>,
     pub max_request_size: u32,
@@ -150,6 +154,7 @@ impl ServerConfig {
     pub fn new(tls: TlsAcceptor) -> Self {
         Self {
             tls,
+            shutdown: None,
             max_request_size: DEFAULT_MAX_REQUEST_SIZE,
             honor_client_desktop_size: None,
             check_login: None,
@@ -159,6 +164,7 @@ impl ServerConfig {
 
 enum LoopExit {
     Disconnect,
+    ServerDisconnect { user_requested: bool },
     Reactivate(DesktopSize),
 }
 
@@ -203,6 +209,14 @@ where
         .map_err(Error::custom)?;
 
     let mut framed = FramedStream::new(tls_stream);
+    let shutdown = async {
+        if let Some(mut stop) = config.shutdown.clone() {
+            let _ = stop.changed().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::pin!(shutdown);
     loop {
         let mut session = drive_until_accepted(&mut framed, &mut acceptor).await?;
 
@@ -265,7 +279,15 @@ where
         let mut fastpath_buf = vec![0u8; 4096];
 
         let outcome = loop {
+            // Includes input delivered through a dynamic channel (RDPEI)
+            // and packets buffered during reactivation.
+            if input.disconnect_requested() {
+                break LoopExit::ServerDisconnect {
+                    user_requested: true,
+                };
+            }
             tokio::select! {
+                _ = &mut shutdown => break LoopExit::ServerDisconnect { user_requested: false },
                 pdu = reader.read_pdu() => {
                     let (action, bytes) = pdu?;
                     let mut reply = Vec::new();
@@ -337,6 +359,12 @@ where
 
         framed = FramedStream::from_split(reader, writer);
         match outcome {
+            LoopExit::ServerDisconnect { user_requested } => {
+                framed
+                    .write_all(&encode_disconnect(&session, user_requested)?)
+                    .await?;
+                return framed.shutdown_and_drain().await;
+            }
             LoopExit::Disconnect => {
                 let _ = framed.shutdown().await;
                 return Ok(());
