@@ -150,6 +150,7 @@ pub async fn serve_on(
     shutdown: impl std::future::Future<Output = ()>,
 ) -> Result<()> {
     let mut sessions = tokio::task::JoinSet::new();
+    let (stop, _) = tokio::sync::watch::channel(());
     let mut next_id: SessionId = 1;
     tokio::pin!(shutdown);
     loop {
@@ -169,11 +170,12 @@ pub async fn serve_on(
         let id = next_id;
         next_id += 1;
         let cfg = cfg.clone();
+        let mut stopped = stop.subscribe();
         // A panic ends only this task; Session's Drop still restores shared state.
         sessions.spawn(
             async move {
                 info!("connection accepted");
-                match session::run(stream, cfg, id).await {
+                match session::run_until(stream, cfg, id, stopped.changed()).await {
                     Ok(()) => info!("connection closed"),
                     Err(e) => warn!("connection ended: {e:#}"),
                 }
@@ -182,8 +184,17 @@ pub async fn serve_on(
         );
     }
     info!(sessions = sessions.len(), "shutting down");
-    sessions.abort_all();
-    while sessions.join_next().await.is_some() {}
+    drop(listener);
+    let _ = stop.send(());
+    // A stalled writer must not hold up streamer shutdown.
+    if tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        while sessions.join_next().await.is_some() {}
+    })
+    .await
+    .is_err()
+    {
+        sessions.shutdown().await;
+    }
     info!("shutdown complete");
     Ok(())
 }

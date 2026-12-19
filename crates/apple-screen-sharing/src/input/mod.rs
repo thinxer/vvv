@@ -19,6 +19,11 @@ pub type InputFactory =
 
 /// Shared protocol input sink. Coordinates are framebuffer pixels.
 pub trait InputSink: Send {
+    /// Has an input action requested a graceful end to this viewer's session?
+    fn disconnect_requested(&self) -> bool {
+        false
+    }
+
     /// `mac_keycode` is `Some` only when the client set the use-keycode flag.
     fn key(&mut self, down: bool, keysym: u32, mac_keycode: Option<u16>) -> Result<()>;
     /// `buttons` as on the wire: bits 0-2 buttons, 3/4 wheel up/down, 5/6 wheel left/right.

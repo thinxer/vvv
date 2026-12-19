@@ -205,15 +205,10 @@ pub async fn serve(args: VncConfig, shutdown: impl std::future::Future<Output = 
         socket = %socket.display(),
         "Apple NVENC receiver ready"
     );
-    let mut outcome = Ok(());
-    let stop = async {
-        outcome = tokio::select! {
-            _ = shutdown => Ok(()),
-            result = &mut capture_end => Err(anyhow::anyhow!("capture ended: {result:?}")),
-        };
-    };
-    rfb::serve(args.listen, Arc::new(cfg), stop).await?;
-    outcome
+    tokio::select! {
+        result = rfb::serve(args.listen, Arc::new(cfg), shutdown) => result,
+        result = &mut capture_end => Err(anyhow::anyhow!("capture ended: {result:?}")),
+    }
 }
 
 #[cfg(test)]

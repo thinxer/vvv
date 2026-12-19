@@ -50,6 +50,7 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Apple MiscStatus (msg 20) heartbeat (version 1, status 4), sent during TCP silence.
 const STATUS_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
 const MSG_MISC_STATUS: u8 = 20;
+const STATUS_SESSION_ENDED_BY_USER: u16 = 1;
 const STATUS_HEARTBEAT: [u8; 8] = [MSG_MISC_STATUS, 0, 0, 4, 0, 1, 0, 4];
 
 type Rect = (u16, u16, u16, u16);
@@ -120,12 +121,21 @@ impl OutboundFramer {
 }
 
 pub async fn run(stream: TcpStream, cfg: Arc<Config>, id: SessionId) -> Result<()> {
+    run_until(stream, cfg, id, std::future::pending::<()>()).await
+}
+
+pub(super) async fn run_until(
+    stream: TcpStream,
+    cfg: Arc<Config>,
+    id: SessionId,
+    shutdown: impl std::future::Future,
+) -> Result<()> {
     stream.set_nodelay(true)?;
     set_keepalive(&stream);
     set_notsent_lowat(&stream);
     let local = stream.local_addr()?;
     let peer = stream.peer_addr()?;
-    run_stream(stream, local, peer, cfg, id).await
+    run_stream(stream, local, peer, cfg, id, shutdown).await
 }
 
 pub(crate) async fn run_stream<S>(
@@ -134,6 +144,7 @@ pub(crate) async fn run_stream<S>(
     peer: SocketAddr,
     cfg: Arc<Config>,
     id: SessionId,
+    shutdown: impl std::future::Future,
 ) -> Result<()>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -168,9 +179,12 @@ where
         &cmds,
         admission,
     );
-    let hs = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake)
-        .await
-        .map_err(|_| anyhow!("handshake timed out after {HANDSHAKE_TIMEOUT:?}"))??;
+    tokio::pin!(shutdown);
+    let hs = tokio::select! {
+        _ = &mut shutdown => return Ok(()),
+        hs = tokio::time::timeout(HANDSHAKE_TIMEOUT, handshake) =>
+            hs.map_err(|_| anyhow!("handshake timed out after {HANDSHAKE_TIMEOUT:?}"))??,
+    };
     let Some(hs) = hs else {
         return Ok(());
     };
@@ -221,12 +235,18 @@ where
             let frame_deadline =
                 s.next_frame_deadline(has_notify, fallback_poll_at, Instant::now());
             tokio::select! {
+                _ = &mut shutdown => break,
                 res = rd.read(&mut read_buf) => match res {
                     Ok(0) => {
                         info!("client disconnected");
                         return Ok(());
                     }
-                    Ok(n) => s.handle_bytes(&read_buf[..n], has_notify, Instant::now())?,
+                    Ok(n) => {
+                        s.handle_bytes(&read_buf[..n], has_notify, Instant::now())?;
+                        if s.input.disconnect_requested() {
+                            break;
+                        }
+                    }
                     Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
                         info!("client disconnected");
                         return Ok(());
@@ -256,6 +276,16 @@ where
                 }
             }
         }
+        s.end_session();
+        flush_outbound(&mut wr, &mut s).await?;
+        wr.shutdown().await?;
+        // Let the peer see the final record and FIN even with input in flight.
+        // Dropping a TCP socket with unread bytes would send a reset.
+        let _ = tokio::time::timeout(Duration::from_millis(250), async {
+            while let Ok(1..) = rd.read(&mut read_buf).await {}
+        })
+        .await;
+        Ok(())
     }
     .await;
     drop(s);
@@ -437,6 +467,15 @@ struct Session {
 }
 
 impl Session {
+    fn end_session(&mut self) {
+        // Apple LocalUserClosedConnection. Use normal framing even during HP
+        // streaming so encrypted sessions receive a valid final control record.
+        if self.supports_status {
+            self.outbound
+                .send(&clip_proto::misc_state_change(STATUS_SESSION_ENDED_BY_USER));
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn new(
         id: SessionId,
@@ -1971,6 +2010,13 @@ mod tests {
         b
     }
 
+    fn viewer_with_status() -> Vec<u8> {
+        let mut vi = vec![0; 66];
+        vi[..4].copy_from_slice(&[33, 0, 0, 62]);
+        vi[36] = 0x08; // ViewerInfo, MSB-first bit 20
+        vi
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn shutdown_tears_down_live_sessions() {
         let log = Arc::new(Log::default());
@@ -1985,12 +2031,20 @@ mod tests {
         let mut client = TcpStream::connect(addr).await.unwrap();
         assert_eq!(drive_client(&mut client, "wes", "pw").await.unwrap(), 0);
         client.write_all(&[0x81]).await.unwrap();
+        client.write_all(&viewer_with_status()).await.unwrap();
         client
             .write_all(include_bytes!("../../tests/fixtures/msg29-0.bin"))
             .await
             .unwrap();
         wait_until("configure 1", || log.has("configure 1")).await;
         stop_tx.send(()).unwrap();
+        let mut bytes = vec![];
+        tokio::time::timeout(WAIT, client.read_to_end(&mut bytes))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(bytes.ends_with(&[20, 0, 0, 4, 0, 1, 0, 1]));
+        drop(client);
         server.await.unwrap().unwrap();
         assert!(log.has("restore 1"), "{:?}", log.0.lock().unwrap());
     }
@@ -3682,13 +3736,7 @@ mod tests {
         let t0 = Instant::now();
         let (mut s, _) = make_sans_io_session(test_config(), t0);
 
-        // ViewerInfo (msg 33) with feature bit 20 (MiscStatus) set.
-        let mut vi = vec![33, 0, 0, 62];
-        vi.extend_from_slice(&[0u8; 30]);
-        let mut features = [0u8; 32];
-        features[MSG_MISC_STATUS as usize / 8] |= 0x80 >> (MSG_MISC_STATUS % 8);
-        vi.extend_from_slice(&features);
-        s.handle_bytes(&vi, true, t0).unwrap();
+        s.handle_bytes(&viewer_with_status(), true, t0).unwrap();
         assert!(s.supports_status);
 
         s.housekeeping(&StaticCursor::default(), t0 + Duration::from_secs(1))
@@ -3702,6 +3750,27 @@ mod tests {
         };
         assert_eq!(bytes, STATUS_HEARTBEAT);
         assert!(s.outbound.pop_front().is_none());
+    }
+
+    #[test]
+    fn disconnect_requires_status_support_and_uses_the_active_record_stream() {
+        let now = Instant::now();
+        let (mut s, _) = make_sans_io_session(test_config(), now);
+        s.end_session();
+        assert!(s.outbound.is_empty());
+        s.handle_bytes(&viewer_with_status(), true, now).unwrap();
+        let (key, iv) = fixed_keys();
+        s.outbound.enable_encryption(key, iv);
+        s.outbound.send(&STATUS_HEARTBEAT);
+        s.end_session();
+        let mut reader = crypt::RecordReader::new(&key, &iv);
+        for expected in [STATUS_HEARTBEAT, [20, 0, 0, 4, 0, 1, 0, 1]] {
+            let OutboundAction::Send { bytes, .. } = s.outbound.pop_front().unwrap() else {
+                panic!("missing status record");
+            };
+            assert_eq!(reader.open(&bytes[2..]).unwrap(), expected);
+        }
+        assert!(s.outbound.is_empty());
     }
 
     #[test]
