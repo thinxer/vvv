@@ -549,6 +549,21 @@ index 004c0cb..6cac99c 100644
          )
      }
  }
+diff --git a/crates/reims-vgpu/src/display.rs b/crates/reims-vgpu/src/display.rs
+--- a/crates/reims-vgpu/src/display.rs
++++ b/crates/reims-vgpu/src/display.rs
+@@ -208,6 +208,11 @@ impl DisplayConfig {
+             hidden: CoreDescriptor::sdk_defaults(),
+         }
+     }
++
++    /// Supply the UUID advertised to the guest across display mode changes.
++    pub fn set_display_uuid(&mut self, uuid: String) {
++        self.hidden.display_uuid = Some(uuid);
++    }
+
+     /// Reads the nits settings `prefs` answers now: `PGDisplayMinNits`, `PGDisplayMaxNits` and
+     /// `PGDisplayMaxSDRNits`, in that order, each stored when it is a number.
 diff --git a/crates/reims-vgpu/src/frame.rs b/crates/reims-vgpu/src/frame.rs
 index 55801c1..97e8b9c 100644
 --- a/crates/reims-vgpu/src/frame.rs

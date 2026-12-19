@@ -100,6 +100,7 @@ impl PvgBus {
             bridged: args.input_dir.is_some(),
             shm: args.shm,
             video: args.videotoolbox,
+            touchscreen: args.touchscreen,
             work_dir: canonical_dir,
         };
         let (mmio_shm, mmio_shm_fd) = MmioShm::create().context("creating PVG MMIO shm page")?;

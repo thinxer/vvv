@@ -32,6 +32,7 @@ virtio_sys = { path = "../../.cache/vmapple/crosvm/virtio_sys" }
 vm_control = { path = "../../.cache/vmapple/crosvm/vm_control", default-features = false }
 vm_memory = { path = "../../.cache/vmapple/crosvm/vm_memory" }
 vmm_vhost = { path = "../../.cache/vmapple/crosvm/third_party/vmm_vhost" }
+vvv-bridge-proto = { path = "../bridge-proto" }
 vvv-pvg-proto = { path = "pvg-proto" }
 
 [patch.crates-io]

@@ -409,6 +409,7 @@ mod worker_impl {
             irq_gpu_fd: OwnedFd,
             dir: &Path,
             hz: u16,
+            touchscreen: bool,
             bridge: Option<(PathBuf, bool)>,
         ) -> Result<Self> {
             ensure!(ram_size > 0, "empty guest RAM region");
@@ -466,6 +467,10 @@ mod worker_impl {
             let local_tx = tx.clone();
             let mut config = DisplayConfig::new(0, 1);
             config.name = Some("vvv".into());
+            if touchscreen {
+                // Keep the single panel's identity when macOS reads a new mode list.
+                config.set_display_uuid("8F040D72-362F-448A-9454-0B7E64C9EB46".into());
+            }
             // macOS infers HiDPI from the fixed physical display size. Keep
             // a 1920-wide Retina client above its density threshold (~147 ppi).
             config.size_in_millimeters = (320., 220.);
@@ -626,6 +631,7 @@ mod worker_impl {
             fds.irq_gpu_fd,
             Path::new("."),
             init.refresh_hz,
+            init.touchscreen,
             bridge,
         )?;
         if init.bridged

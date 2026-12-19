@@ -470,6 +470,7 @@ dependencies = [
  "vm_control",
  "vm_memory",
  "vmm_vhost",
+ "vvv-bridge-proto",
  "vvv-pvg-proto",
 ]
 

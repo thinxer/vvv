@@ -5,8 +5,7 @@ use crate::{
 };
 use anyhow::Result;
 use std::sync::Mutex;
-
-const MT_SLOTS: usize = 11;
+use vvv_bridge_proto::input::MT_SLOTS;
 
 /// Stable contact ID with coordinates normalized to the full viewer canvas.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -12,7 +12,7 @@ mod pvg_proxy;
 mod rtc;
 mod swift_clock;
 mod uart;
-mod usb_kbd;
+mod usb_hid;
 
 use anyhow::{Context, Result, bail, ensure};
 use base::Tube;
@@ -83,6 +83,12 @@ struct Args {
     /// Directory containing vvv-bridge virtio-input sockets
     #[arg(long)]
     input_dir: Option<PathBuf>,
+    /// Attach an experimental USB multitouch screen to the bridge's touch.sock
+    #[arg(
+        long, env = "VVV_VMAPPLE_TOUCH",
+        value_parser = clap::builder::BoolishValueParser::new()
+    )]
+    touchscreen: bool,
     /// vhost-user-net socket provided by vvv-net
     #[arg(long)]
     vhost_user_net: Option<PathBuf>,
@@ -501,6 +507,19 @@ impl BusDevice for ConfigQueryStub {
     }
 }
 
+fn check_devices(args: &Args) -> Result<()> {
+    // Clap's "requires" also triggers for explicit environment overrides of 0.
+    ensure!(
+        !args.videotoolbox || args.pvg_socket.is_some(),
+        "--videotoolbox requires --pvg-socket"
+    );
+    ensure!(
+        !args.touchscreen || args.input_dir.is_some(),
+        "--touchscreen requires --input-dir"
+    );
+    Ok(())
+}
+
 fn main() -> Result<std::process::ExitCode> {
     let raw_args: Vec<String> = std::env::args().collect();
     if raw_args.get(1).map(String::as_str) == Some("device")
@@ -518,11 +537,7 @@ fn main() -> Result<std::process::ExitCode> {
     }
 
     let args = Args::parse();
-    // Clap's "requires" also triggers when the environment explicitly disables video.
-    ensure!(
-        !args.videotoolbox || args.pvg_socket.is_some(),
-        "--videotoolbox requires --pvg-socket"
-    );
+    check_devices(&args)?;
     let ready = args
         .ready_fd
         .map(|fd| {
@@ -645,7 +660,7 @@ fn main() -> Result<std::process::ExitCode> {
         pci_builder.add_vhost_user(DeviceType::Console, console_sock, Some(256))?;
     }
     if let Some(input_dir) = &args.input_dir {
-        pci_builder.add_inputs(input_dir)?;
+        pci_builder.add_inputs(input_dir, args.touchscreen)?;
     }
     if let Some(control) = video_control {
         pci_builder.add_apple_video(control)?;
@@ -930,6 +945,28 @@ mod tests {
         };
         assert!(!parse(&[]));
         assert!(parse(&["--pvg-socket", "pvg.sock"]));
+    }
+
+    #[test]
+    fn touchscreen_is_opt_in_and_needs_the_bridge() {
+        use clap::{CommandFactory, FromArgMatches};
+        let parse = |extra: &[&str]| -> Result<bool> {
+            let matches = Args::command()
+                .mut_arg("videotoolbox", |arg| arg.env(None::<&str>))
+                .mut_arg("touchscreen", |arg| arg.env(None::<&str>))
+                .try_get_matches_from(
+                    ["vmm", "--guest-dir", "."]
+                        .into_iter()
+                        .chain(extra.iter().copied()),
+                )?;
+            let args = Args::from_arg_matches(&matches)?;
+            check_devices(&args)?;
+            Ok(args.touchscreen)
+        };
+        assert!(!parse(&[]).unwrap());
+        assert!(!parse(&["--input-dir", "."]).unwrap());
+        assert!(parse(&["--touchscreen"]).is_err());
+        assert!(parse(&["--input-dir", ".", "--touchscreen"]).unwrap());
     }
 
     #[test]

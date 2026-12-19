@@ -155,6 +155,69 @@ button mapping on both the absolute tablet (`mouse.sock`) and the relative
 mouse (`mouse-rel.sock`), preserving standard mouse and wheel events from
 `vvv-bridge` without guest-specific bridge code.
 
+### Experimental multitouch
+
+The optional USB touchscreen sends up to 11 contacts from `touch.sock`
+to a single PVG display. The keyboard and both pointer devices remain
+available. On macOS 27.3 (26C62) a tap opened menus and a two-finger
+spread over the Screen Sharing protocol zoomed an image in Preview.
+
+With `--touchscreen`, the VMM asks `vvv-pvg` to give the single Reims
+panel a fixed UUID across mode changes and boots. Rebuild both binaries
+with `tools/vmapple/build-pvg` using the updated Reims patch. An older
+worker ignores the new flag and macOS can assign a new UUID on resize.
+
+WindowServer reads `displayUUID` when the digitizer appears. Each boot
+creates a new HID service, so the guest helper still runs once per boot.
+It asks macOS to re-enumerate only the USB touchscreen, assigns the
+panel's UUID to the new HID event service and exits. WindowServer and
+the desktop session stay running.
+
+1. Copy [org.vvv.touch.plist](../../tools/vmapple/org.vvv.touch.plist) into
+   the test guest. Install it from its directory in macOS Terminal, then
+   shut down the guest. This optional root LaunchDaemon runs once per
+   boot and enables touch at the login screen. For a one-time test,
+   skip installation and run the manual command below after signing in.
+
+   ```sh
+   plutil -lint org.vvv.touch.plist
+   sudo install -o root -g wheel -m 644 org.vvv.touch.plist /Library/LaunchDaemons/
+   ```
+
+2. Start the guest from the host with the rebuilt supervisor and VMM.
+   For standalone boots use `--input-dir DIR --touchscreen`.
+
+   ```sh
+   VVV_VMAPPLE_TOUCH=1 target/release/vvv up macos --vmapple .local/guests/macos
+   ```
+
+3. In the guest, check for a display UUID on the touchscreen and read
+   the screen's touch capabilities.
+
+   ```sh
+   ioreg -lw0 | grep -Eo '"(IOMFBUUID|displayUUID)" *= *"[^"]+"' | sort -u
+   osascript -l JavaScript -e 'ObjC.import("AppKit"); $.NSScreen.mainScreen.touchCapabilities'
+   ```
+
+   Expect matching UUIDs and a capability of `1` on macOS 27.3. Try a tap
+   on the Apple menu and a two-finger spread in Preview. After changing
+   the guest resolution, repeat these checks without rerunning the helper.
+
+The timing of service registration can vary. If the capability stays
+at `0`, retry the installed helper in the guest with
+`sudo launchctl kickstart system/org.vvv.touch`. To bind once without
+installing the LaunchDaemon, run this as the signed-in user from the
+directory containing the reviewed plist in the guest. On macOS 27.3
+(26C62), the USB reset and UUID assignment both worked without root.
+The reset briefly disconnects the virtual touchscreen.
+
+```sh
+/usr/bin/osascript -l JavaScript -e "$(plutil -extract ProgramArguments.4 raw -o - org.vvv.touch.plist)"
+```
+
+To remove the helper, delete `/Library/LaunchDaemons/org.vvv.touch.plist`
+in the guest and shut it down. Omit `VVV_VMAPPLE_TOUCH` on the next start.
+
 ### VideoToolbox acceleration
 
 PVG-backed macOS guests get the VideoToolbox device by default. This

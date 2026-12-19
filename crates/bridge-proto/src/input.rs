@@ -15,6 +15,9 @@ pub const ABS_MT_POSITION_X: u16 = 0x35;
 pub const ABS_MT_POSITION_Y: u16 = 0x36;
 pub const ABS_MT_TRACKING_ID: u16 = 0x39;
 
+/// Number of protocol B contact slots on the bridge touchscreen.
+pub const MT_SLOTS: usize = 11;
+
 pub const KEY_POWER: u16 = 116;
 
 pub const BTN_SOUTH: u16 = 304;

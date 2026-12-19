@@ -29,6 +29,7 @@ const FORWARDED_ENV_VARS: &[&str] = &[
     "VVV_GPU_BIN",
     "VVV_PVG_BIN",
     "VVV_VMAPPLE_VIDEO",
+    "VVV_VMAPPLE_TOUCH",
     "VVV_FDK_AAC_LIB",
     "VVV_VENUS_BACKEND",
     "VK_DRIVER_FILES",

@@ -14,7 +14,7 @@ storage, graphics and VideoToolbox devices.
 | Vulkan renderer | `venus-renderer` in `vvv-gpu` (`scanout.sock`) | Reims and `metal2vulkan` in standalone `vvv-pvg` (`scanout.sock` direct `DMA_BUF_EXT` export) |
 | Network device | `vhost-user-net` (`vvv-net`) | `vhost-user-net` (`vvv-net`) via crosvm `VhostUserFrontend` |
 | Playback | `vhost-user-snd` in `vvv-bridge` | `vhost-user-snd` in `vvv-bridge` via crosvm `VhostUserFrontend` |
-| Input | crosvm `virtio-input` (`keyboard.sock`, `mouse.sock`, `mouse-rel.sock`) | crosvm `virtio-input` (`mouse.sock`, `mouse-rel.sock`, with Darwin button swap in `crosvm-vmapple`) + PCI USB boot keyboard (`keyboard.sock`) |
+| Input | crosvm `virtio-input` (`keyboard.sock`, `mouse.sock`, `mouse-rel.sock`, `touch.sock`) | crosvm `virtio-input` (`mouse.sock`, `mouse-rel.sock`, with Darwin button swap) + USB boot keyboard (`keyboard.sock`) and optional USB touchscreen (`touch.sock`) |
 | Clipboard / console | `crosvm device console` (`console-vu.sock` -> `vdagent.sock`) | `crosvm device console` (`console-vu.sock` -> `vdagent.sock`) |
 | Wall clock | Optional `vhost-user-rtc` | Emulated Apple AVP RTC |
 | Monotonic counter on Arm KVM | Arm generic timer | [Arm generic timer and Mach timebase](vmapple-timebase.md) |
@@ -127,8 +127,14 @@ through the bridge to the PVG display. macOS chooses the logical scale.
   enabling kernel `KVM_IRQFD` and `KVM_IOEVENTFD` across all PCI virtio and
   `vhost-user` devices on crosvm's sharded `Bus` and [PciRoot](../crates/vmapple/src/pci_bus.rs).
 * **Input, audio, network and clipboard.** `vvv-bridge` runs unmodified and
-  feeds [UsbKeyboardPci](../crates/vmapple/src/usb_kbd.rs) (`keyboard.sock`)
-  and crosvm's `virtio::input` tablet (`INPUT_PROP_DIRECT`, `mouse.sock`) and
+  feeds a [UsbHidPci](../crates/vmapple/src/usb_hid.rs) controller for the
+  boot keyboard (`keyboard.sock`). With `--touchscreen`, a second controller
+  converts protocol B frames from `touch.sock` into [USB digitizer reports](../crates/vmapple/src/usb_hid/touch.rs).
+  The VMM also sets the touchscreen flag in the PVG startup message.
+  The worker supplies a fixed display UUID to Reims so the
+  [guest helper](../crates/vmapple/README.md#experimental-multitouch)
+  can associate the digitizer with the panel once per boot.
+  The bridge also feeds crosvm's `virtio::input` tablet (`INPUT_PROP_DIRECT`, `mouse.sock`) and
   relative mouse (`mouse-rel.sock`) devices, with `ApplePointerStream` in
   [pci_bus.rs](../crates/vmapple/src/pci_bus.rs) adapting Darwin's secondary/middle
   button numbering. Audio (`snd.sock`), networking (`net.sock`) and

@@ -31,6 +31,7 @@ const MAX_WORK_DIR_LEN: usize = 4096;
 pub const FLAG_BRIDGED: u8 = 1 << 0;
 pub const FLAG_SHM: u8 = 1 << 1;
 const FLAG_VIDEO: u8 = 1 << 2;
+const FLAG_TOUCHSCREEN: u8 = 1 << 3;
 
 pub const OP_READ: u8 = 1;
 pub const OP_WRITE: u8 = 2;
@@ -63,6 +64,7 @@ pub struct PvgInit {
     pub refresh_hz: u16,
     pub bridged: bool,
     pub video: bool,
+    pub touchscreen: bool,
     pub shm: bool,
     pub work_dir: PathBuf,
 }
@@ -228,6 +230,9 @@ pub fn send_init(
     }
     if init.video {
         flags |= FLAG_VIDEO;
+    }
+    if init.touchscreen {
+        flags |= FLAG_TOUCHSCREEN;
     }
     header[30] = flags;
     header[32..34].copy_from_slice(&(dir_bytes.len() as u16).to_le_bytes());
@@ -402,6 +407,7 @@ pub fn recv_init(mut stream: &UnixStream) -> io::Result<(PvgInit, PvgInitFds)> {
         ram_shm_offset: u64::from_le_bytes(header[20..28].try_into().unwrap()),
         refresh_hz: u16::from_le_bytes([header[28], header[29]]),
         video: (flags & FLAG_VIDEO) != 0,
+        touchscreen: (flags & FLAG_TOUCHSCREEN) != 0,
         bridged: (flags & FLAG_BRIDGED) != 0,
         shm: (flags & FLAG_SHM) != 0,
         work_dir,
@@ -850,22 +856,24 @@ mod tests {
 
     #[test]
     fn handshake_eventfd_and_mmio_roundtrip() -> io::Result<()> {
-        handshake(false, false)?;
-        handshake(true, true)
+        handshake(false, false, false)?;
+        handshake(true, true, false)?;
+        handshake(false, false, true)?;
+        handshake(true, true, true)
     }
 
     #[test]
     fn older_worker_keeps_graphics_without_video() -> io::Result<()> {
-        handshake(true, false)
+        handshake(true, false, false)
     }
 
     #[test]
     fn reject_unsolicited_video() {
-        let err = handshake(false, true).unwrap_err();
+        let err = handshake(false, true, false).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 
-    fn handshake(video: bool, worker_video: bool) -> io::Result<()> {
+    fn handshake(video: bool, worker_video: bool, touchscreen: bool) -> io::Result<()> {
         let (client, server) = UnixStream::pair()?;
         let memfd_raw =
             unsafe { libc::memfd_create(c"pvg-proto-test".as_ptr(), libc::MFD_CLOEXEC) };
@@ -883,6 +891,7 @@ mod tests {
             refresh_hz: 144,
             bridged: true,
             video,
+            touchscreen,
             shm: false,
             work_dir: PathBuf::from("/tmp/boot-test"),
         };

@@ -53,12 +53,36 @@ confirm that the separate Swift memory change succeeded.
   and `AppleVirtIOInputMouse`) through [`AppleInput`](../crates/vmapple/src/pci_bus.rs),
   which supplies a placeholder `statusq` when macOS activates only `eventq`
   and pads crosvm's 16-byte `virtio_input_absinfo` to the 20-byte Virtio 1.1
-  layout. Keyboard streams feed [`UsbKeyboardPci`](../crates/vmapple/src/usb_kbd.rs)
+  layout. Keyboard streams feed [`UsbHidPci`](../crates/vmapple/src/usb_hid.rs)
   (`PciDevice` on crosvm's `PciRoot` with `MsixConfig` `irqfd`s) because
   Darwin 27.2's `AppleVirtIOInputKeyboard` omits `"HIDDefaultBehavior"`,
   preventing `AppleUserHIDDrivers.dext` from binding an event service.
-  Native AppKit multitouch remains unsupported. The RDP mux accepts taps on
-  the session grid and forwards contacts to guests with a virtual touchscreen.
+* **[Experimental multitouch](../crates/vmapple/README.md#experimental-multitouch).**
+  The non-removable USB port makes macOS 27.3 treat the digitizer as built in.
+  The [guest helper](../tools/vmapple/org.vvv.touch.plist) re-enumerates the
+  touchscreen and sets `displayUUID` on its new HID event service using the
+  PVG panel's `IOMFBUUID` before WindowServer attaches. This follows the
+  [HOUSI approach](https://github.com/chenye168/housi-native-touch).
+  Without this association, WindowServer logs `targetIDAtScreenLocation: null displayUUID`
+  and touches fail to reach apps. Recheck taps and pinch zoom after guest updates.
+
+  With the Reims UUID unset, macOS 27.3 changed `IOMFBUUID` on all four
+  tested resizes, leaving the HID service bound to the old panel. The
+  [Reims patch](../tools/vmapple/pvg/reims.patch) lets the PVG worker set
+  a fixed UUID for the single touch panel. It persisted across three boots.
+  The HID service still needed the helper once each boot. At the default
+  120 Hz panel setting, taps opened the Apple menu after all seven steps
+  from 3840×2160 through 1920×1080, 2560×1440, 1984×1344, 864×1024,
+  3840×2160, 1920×1080 and 2752×2048. At a 60 Hz panel setting, macOS
+  sometimes kept a 3840×2160 backing frame for smaller 16:9 requests.
+  Check the actual `PVG mode` or frame dimensions alongside `touchCapabilities`.
+
+  On macOS 27.3 (26C62), a removable USB port with no `displayUUID` failed
+  with both vvv's descriptor and the four-finger descriptor from
+  [DroidVM's Sidecar experiment](https://github.com/Droid-VM/macOS-DroidVM/blob/b28ae8069b0543865560e662ff79ef89448a9774/overlay/kext/DroidVMInput/DroidVMInput.cpp#L87-L94).
+  WindowServer logged `ignoring digitizer event for display <main> from unsupported service`.
+  DroidVM's guest driver reports its transport as `Virtual`. Both of our
+  tests used Apple's USB driver.
 * **Optional guest integration.** The [clipboard agent](../tools/vmapple/install-clipboard)
   installs a persistent per-login helper for UTF-8 text. Installation uses
   the test guest's root serial shell. Audio supports 48 kHz stereo playback only.

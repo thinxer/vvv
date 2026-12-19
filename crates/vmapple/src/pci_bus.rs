@@ -1,8 +1,12 @@
 //! Crosvm `PciRoot`, `PciConfigMmio`, `VirtioPciDevice`, `VhostUserFrontend`, and `virtio::input`
 //! assembly for the VMApple PCIe complex (`ECAM @ 0x4000_0000`, `MMIO @ 0x5000_0000..0x1_0000_0000`).
 use crate::{
-    apple_blk::AppleVirtioBlk, apple_pci::AppleVirtioPci, apple_video::AppleVideo, bdif::Drive,
-    irqchip::GicV2mIrqChip, usb_kbd::UsbKeyboardPci,
+    apple_blk::AppleVirtioBlk,
+    apple_pci::AppleVirtioPci,
+    apple_video::AppleVideo,
+    bdif::Drive,
+    irqchip::GicV2mIrqChip,
+    usb_hid::{Function, UsbHidPci},
 };
 use anyhow::{Context, Result, bail};
 use base::{AsRawDescriptor, Event, RawDescriptor, SendTube, Tube};
@@ -487,16 +491,12 @@ impl PciTopologyBuilder {
         Ok(())
     }
 
-    pub fn add_inputs(&mut self, input_dir: &Path) -> Result<()> {
+    pub fn add_inputs(&mut self, input_dir: &Path, touchscreen: bool) -> Result<()> {
         let features = 1u64 << 32; // VIRTIO_F_VERSION_1
 
-        let kbd_sock = UnixStream::connect(input_dir.join("keyboard.sock"))
-            .context("connect keyboard.sock")?;
-        let (msi_host, msi_dev) = Tube::pair().context("create usb-kbd MSI tube")?;
-        self.irq_tubes.push(msi_host);
-        let kbd_pci =
-            UsbKeyboardPci::new(self.mem.clone(), msi_dev, kbd_sock).context("create usb-kbd")?;
-        self.devices.push(Box::new(kbd_pci));
+        // Each emulated controller has a single slot. Keep the boot keyboard
+        // and its polling endpoint independent of touchscreen traffic.
+        self.add_usb_hid(input_dir, "keyboard.sock", Function::Keyboard)?;
 
         let mut tablet_cfg = tempfile::NamedTempFile::new().context("create tablet config")?;
         Write::write_all(&mut tablet_cfg, APPLE_TABLET_JSON.as_bytes())?;
@@ -524,6 +524,20 @@ impl PciTopologyBuilder {
         );
         let rel_pci = self.wrap_virtio_pci(Box::new(rel))?;
         self.devices.push(Box::new(rel_pci));
+
+        if touchscreen {
+            self.add_usb_hid(input_dir, "touch.sock", Function::Touchscreen)?;
+        }
+        Ok(())
+    }
+
+    fn add_usb_hid(&mut self, input_dir: &Path, name: &str, function: Function) -> Result<()> {
+        let socket =
+            UnixStream::connect(input_dir.join(name)).with_context(|| format!("connect {name}"))?;
+        let (host, device) = Tube::pair().context("create USB HID MSI tube")?;
+        let controller = UsbHidPci::new(self.mem.clone(), device, socket, function)?;
+        self.irq_tubes.push(host);
+        self.devices.push(Box::new(controller));
 
         Ok(())
     }
