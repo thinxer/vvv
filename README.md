@@ -121,6 +121,8 @@ Apple media uses UDP on the media port and that port plus two. Binding a standal
 
 **Apple Screen Sharing and VNC** reopen the last guest for the next successful login with the same username within 30 seconds of the mux detecting a disconnect. This includes manual reconnects and changes of IP address. Anyone using the shared `user` login can resume your guest. Return to the grid before closing if you want the next login to start there.
 
+**RDP** clients that use [automatic reconnection](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-rdpbcgr/e729948a-3f4e-4568-9aef-d355e30b5389) can return directly to their guest after a network drop. A valid reconnect cookie authenticates the retry. The mux keeps cookies and guest selections for up to 128 disconnected RDP sessions in memory for two minutes. Fresh RDP logins start on the grid.
+
 If the guest stopped or restarted, the mux opens the grid. Choosing **Disconnect** or restarting the mux clears the saved selection.
 
 ### Memory on the grid

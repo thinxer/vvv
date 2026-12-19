@@ -9,6 +9,7 @@ pub mod input;
 mod nvenc;
 mod png_dib;
 mod rdpsnd;
+mod reconnect;
 mod session;
 mod streamer;
 mod tls;
@@ -22,7 +23,8 @@ use gfx::Graphics;
 pub use h264::Encoder;
 use ironrdp_displaycontrol::server::DisplayControlServer;
 use rdp_server::{
-    BitmapUpdate, DesktopSize, DisplayUpdate, PixelFormat, ServerConfig, serve_connection,
+    BitmapUpdate, DesktopSize, DisplayUpdate, PixelFormat, ServerConfig,
+    server::serve_connection_with_reconnect,
 };
 pub(crate) use session::SubmitFrame;
 use session::{Cursor, Display, DisplayControl, Frame, Frames, Session};
@@ -61,7 +63,7 @@ struct Peer {
     refresh_hz: Arc<AtomicU32>,
     audio: vvv_desktop::AudioHub,
     seat: Option<Arc<ViewerSeat>>,
-    mux: Option<Arc<vvv_mux::Desktop>>,
+    mux: Option<(Arc<vvv_mux::Desktop>, reconnect::SharedSessions)>,
     // The bridge screen keeps a weak reference to the output.
     _output: Option<Arc<dyn vvv_bridge_client::DesktopOutput>>,
 }
@@ -88,7 +90,12 @@ async fn serve_peer<S>(
         _output,
     } = source;
     let mut session = Session::new(seat, handler);
-    session.mux = mux;
+    let (cancel, cancelled) = oneshot::channel();
+    let reconnect = mux.map(|(desktop, sessions)| {
+        let connection = reconnect::Connection::new(sessions, desktop.controls.clone(), cancel);
+        session.mux = Some(desktop);
+        Box::new(connection) as Box<dyn rdp_server::acceptor::AutoReconnect>
+    });
     struct Retire(Session);
     impl Drop for Retire {
         fn drop(&mut self) {
@@ -120,13 +127,14 @@ async fn serve_peer<S>(
         encoder,
     };
     tokio::select! {
+        Ok(()) = cancelled => tracing::info!("IronRDP peer {peer_label} reconnected"),
         _ = async {
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
             if session.seat.is_none() || session.viewer.get().is_some() {
                 std::future::pending::<()>().await;
             }
         } => (),
-        res = serve_connection(stream, &server_config, session.clone(), display, |registry, ctx| {
+        res = serve_connection_with_reconnect(stream, &server_config, reconnect, session.clone(), display, |registry, ctx| {
             let snd_channels = ctx.channels.clone();
             let clip_channels = ctx.channels.clone();
             let clip_session = session.clone();
@@ -400,6 +408,7 @@ impl Receiver {
 #[cfg(test)]
 mod lifecycle_tests {
     use super::*;
+    use ironrdp_pdu::rdp::{client_info::ClientAutoReconnect, session_info::ServerAutoReconnect};
     use rdp_server::{InputHandler as _, KeyboardEvent, MouseButton, MouseEvent};
     use tokio_rustls::rustls;
 
@@ -581,17 +590,41 @@ mod lifecycle_tests {
 
     #[tokio::test]
     async fn serve_peer_duplex_tls_handshake_and_clean_eof_retires_viewer() {
-        duplex_peer(false).await;
+        duplex_peer(Client::Direct).await;
     }
 
     #[tokio::test]
     async fn mux_disconnect_sends_user_requested_pdus_before_tls_eof() {
-        tokio::time::timeout(std::time::Duration::from_secs(5), duplex_peer(true))
+        tokio::time::timeout(std::time::Duration::from_secs(5), duplex_peer(Client::Mux))
             .await
             .unwrap();
     }
 
-    async fn duplex_peer(mux_disconnect: bool) {
+    #[tokio::test]
+    async fn mux_cookie_reconnects_without_password_and_disconnect_invalidates_it() {
+        use rdp_server::acceptor::AutoReconnect;
+        let sessions = reconnect::SharedSessions::default();
+        let connect = |cookie| {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                duplex_peer(Client::Auto(sessions.clone(), cookie)),
+            )
+        };
+        let first = connect(None).await.unwrap().unwrap();
+        let second = connect(Some(first.clone())).await.unwrap().unwrap();
+        assert_eq!(first.logon_id, second.logon_id);
+        assert_ne!(first.random_bits, second.random_bits);
+        let mut retry = reconnect::Connection::new(sessions, Arc::default(), oneshot::channel().0);
+        assert!(!retry.try_resume(&ClientAutoReconnect::from_server_cookie(&second)));
+    }
+
+    enum Client {
+        Direct,
+        Mux,
+        Auto(reconnect::SharedSessions, Option<ServerAutoReconnect>),
+    }
+
+    async fn duplex_peer(client: Client) -> Option<ServerAutoReconnect> {
         use ironrdp_core::{decode, encode_vec};
         use ironrdp_pdu::find_size;
         use ironrdp_pdu::gcc::{
@@ -685,12 +718,24 @@ mod lifecycle_tests {
             ev_tx.lock().unwrap().push(e);
         });
         let seat = Arc::new(ViewerSeat::default());
-        let server_cfg = Arc::new(ServerConfig::new(acceptor));
-        let mux = mux_disconnect
-            .then(|| Arc::new(vvv_mux::Desktop::new(vvv_mux::Mux::new(|| Ok(vec![])))));
+        let mut server_cfg = ServerConfig::new(acceptor);
+        let auto = matches!(client, Client::Auto(..));
+        let mux_disconnect = !matches!(client, Client::Direct);
+        let (sessions, cookie) = match client {
+            Client::Auto(sessions, cookie) => (sessions, cookie),
+            _ => (Arc::default(), None),
+        };
+        let mux = mux_disconnect.then(|| {
+            server_cfg.check_login =
+                Some(|u, p| u == vvv_mux::DEV_USER && p == vvv_mux::DEV_PASSWORD);
+            (
+                Arc::new(vvv_mux::Desktop::new(vvv_mux::Mux::new(|| Ok(vec![])))),
+                sessions,
+            )
+        });
         let peer_handle = tokio::spawn(serve_peer(
             server_io,
-            server_cfg,
+            Arc::new(server_cfg),
             Peer {
                 frames: frame_rx,
                 cursor: cursor_rx,
@@ -812,8 +857,12 @@ mod lifecycle_tests {
             },
             client_info: ClientInfo {
                 credentials: Credentials {
-                    username: String::new(),
-                    password: String::new(),
+                    username: vvv_mux::DEV_USER.into(),
+                    password: if cookie.is_some() {
+                        String::new()
+                    } else {
+                        vvv_mux::DEV_PASSWORD.into()
+                    },
                     domain: None,
                 },
                 code_page: 0,
@@ -825,7 +874,19 @@ mod lifecycle_tests {
                     address_family: AddressFamily::INET,
                     address: "127.0.0.1".into(),
                     dir: String::new(),
-                    optional_data: ExtendedClientOptionalInfo::default(),
+                    optional_data: cookie.as_ref().map_or_else(
+                        ExtendedClientOptionalInfo::default,
+                        |c| {
+                            ExtendedClientOptionalInfo::builder()
+                                .timezone(Default::default())
+                                .session_id(0)
+                                .performance_flags(Default::default())
+                                .reconnect_cookie(
+                                    ClientAutoReconnect::from_server_cookie(c).to_bytes(),
+                                )
+                                .build()
+                        },
+                    ),
                 },
             },
         };
@@ -834,6 +895,10 @@ mod lifecycle_tests {
             .unwrap();
         for _ in 0..3 {
             let _ = read_tpkt(&mut tls, &mut rbuf).await;
+        }
+        let mut extra_flags = GeneralExtraFlags::FASTPATH_OUTPUT_SUPPORTED;
+        if auto {
+            extra_flags |= GeneralExtraFlags::AUTORECONNECT_SUPPORTED;
         }
         let confirm = ShareControlHeader {
             share_id: 0,
@@ -844,7 +909,7 @@ mod lifecycle_tests {
                     source_descriptor: String::new(),
                     capability_sets: vec![
                         CapabilitySet::General(General {
-                            extra_flags: GeneralExtraFlags::FASTPATH_OUTPUT_SUPPORTED,
+                            extra_flags,
                             ..Default::default()
                         }),
                         CapabilitySet::Bitmap(Bitmap {
@@ -883,6 +948,32 @@ mod lifecycle_tests {
         }
         for _ in 0..4 {
             let _ = read_tpkt(&mut tls, &mut rbuf).await;
+        }
+
+        let mut issued = None;
+        if auto {
+            use ironrdp_pdu::mcs::SendDataIndication;
+            use ironrdp_pdu::rdp::session_info::InfoData;
+            let packet = read_tpkt(&mut tls, &mut rbuf).await;
+            let ind = decode::<X224<SendDataIndication<'_>>>(&packet).unwrap().0;
+            let header = decode::<ShareControlHeader>(&ind.user_data).unwrap();
+            let ShareControlPdu::Data(data) = header.share_control_pdu else {
+                panic!("expected data")
+            };
+            let ShareDataPdu::SaveSessionInfo(info) = data.share_data_pdu else {
+                panic!("expected Save Session Info")
+            };
+            let InfoData::LogonExtended(logon) = info.info_data else {
+                panic!("expected extended logon")
+            };
+            issued = logon.auto_reconnect;
+            if cookie.is_none() {
+                // Drop the transport on the first connection. On the next,
+                // use the grid's explicit Disconnect action instead.
+                drop(tls);
+                peer_handle.await.unwrap();
+                return issued;
+            }
         }
 
         if mux_disconnect {
@@ -937,7 +1028,7 @@ mod lifecycle_tests {
                     .iter()
                     .any(|e| matches!(e, RdpEvent::Key { .. }))
             );
-            return;
+            return issued;
         }
 
         // Send a FastPath key event and verify EventHandler receives RdpEvent::Key.
@@ -970,5 +1061,6 @@ mod lifecycle_tests {
             .unwrap();
         // Viewer retired on exit -> seat resets old primary.
         assert!(events.lock().unwrap().contains(&RdpEvent::Reset));
+        None
     }
 }

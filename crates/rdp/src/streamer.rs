@@ -170,7 +170,10 @@ fn event_handler(
     })
 }
 
-fn mux_peer(mux: Arc<vvv_mux::Mux>) -> Result<crate::Peer> {
+fn mux_peer(
+    mux: Arc<vvv_mux::Mux>,
+    sessions: crate::reconnect::SharedSessions,
+) -> Result<crate::Peer> {
     let desktop = Arc::new(vvv_mux::Desktop::new(mux));
     let receiver = Arc::new(Receiver::channels());
     let output: Arc<dyn DesktopOutput> = Arc::new(RdpOutput(receiver.clone()));
@@ -187,7 +190,7 @@ fn mux_peer(mux: Arc<vvv_mux::Mux>) -> Result<crate::Peer> {
         refresh_hz: receiver.refresh_hz.clone(),
         audio: desktop.screen.audio.clone(),
         seat: Some(desktop.seat.clone()),
-        mux: Some(desktop),
+        mux: Some((desktop, sessions)),
         _output: Some(output),
     })
 }
@@ -206,6 +209,7 @@ async fn serve_mux(args: RdpConfig, shutdown: impl std::future::Future<Output = 
     let mut config = rdp_server::ServerConfig::new(tls);
     config.check_login =
         Some(|user, password| user == vvv_mux::DEV_USER && password == vvv_mux::DEV_PASSWORD);
+    let sessions = Arc::default();
     crate::accept_loop(
         listener,
         config,
@@ -213,7 +217,7 @@ async fn serve_mux(args: RdpConfig, shutdown: impl std::future::Future<Output = 
         args.encoder(),
         shutdown,
         false,
-        move || mux_peer(mux.clone()),
+        move || mux_peer(mux.clone(), Arc::clone(&sessions)),
     )
     .await
 }
