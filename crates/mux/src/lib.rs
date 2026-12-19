@@ -507,6 +507,12 @@ mod tests {
         until(|| second.screen.next_frame(old.seq, Duration::ZERO));
         assert_eq!(until(|| first.screen.viewport()).guest, (64, 64));
         assert_eq!(first.screen.size(), (1280, 720));
+        for key in [15, 28] {
+            assert!(second.controls.key(key, true));
+            assert!(second.controls.key(key, false));
+        }
+        assert!(second.controls.disconnect_requested());
+        assert!(!first.controls.disconnect_requested());
         drop(second);
         assert_eq!(preview.read(&mut [0; 1])?, 0);
         assert!(!first.controls.in_grid());

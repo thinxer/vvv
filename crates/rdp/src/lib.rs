@@ -581,6 +581,17 @@ mod lifecycle_tests {
 
     #[tokio::test]
     async fn serve_peer_duplex_tls_handshake_and_clean_eof_retires_viewer() {
+        duplex_peer(false).await;
+    }
+
+    #[tokio::test]
+    async fn mux_disconnect_sends_user_requested_pdus_before_tls_eof() {
+        tokio::time::timeout(std::time::Duration::from_secs(5), duplex_peer(true))
+            .await
+            .unwrap();
+    }
+
+    async fn duplex_peer(mux_disconnect: bool) {
         use ironrdp_core::{decode, encode_vec};
         use ironrdp_pdu::find_size;
         use ironrdp_pdu::gcc::{
@@ -675,6 +686,8 @@ mod lifecycle_tests {
         });
         let seat = Arc::new(ViewerSeat::default());
         let server_cfg = Arc::new(ServerConfig::new(acceptor));
+        let mux = mux_disconnect
+            .then(|| Arc::new(vvv_mux::Desktop::new(vvv_mux::Mux::new(|| Ok(vec![])))));
         let peer_handle = tokio::spawn(serve_peer(
             server_io,
             server_cfg,
@@ -685,7 +698,7 @@ mod lifecycle_tests {
                 refresh_hz: Arc::new(AtomicU32::new(60)),
                 audio: vvv_desktop::AudioHub::new(),
                 seat: Some(seat.clone()),
-                mux: None,
+                mux,
                 _output: None,
             },
             false,
@@ -870,6 +883,61 @@ mod lifecycle_tests {
         }
         for _ in 0..4 {
             let _ = read_tpkt(&mut tls, &mut rbuf).await;
+        }
+
+        if mux_disconnect {
+            use ironrdp_pdu::mcs::{
+                DisconnectProviderUltimatum, DisconnectReason, SendDataIndication,
+            };
+            use ironrdp_pdu::rdp::server_error_info::{
+                ErrorInfo, ProtocolIndependentCode, ServerSetErrorInfoPdu,
+            };
+            let keys = FastPathInput::new(vec![
+                FastPathInputEvent::KeyboardEvent(KeyboardFlags::empty(), 0x0f),
+                FastPathInputEvent::KeyboardEvent(KeyboardFlags::RELEASE, 0x0f),
+                FastPathInputEvent::KeyboardEvent(KeyboardFlags::empty(), 0x1c),
+            ])
+            .unwrap();
+            tls.write_all(&encode_vec(&keys).unwrap()).await.unwrap();
+            let info = loop {
+                let packet = read_tpkt(&mut tls, &mut rbuf).await;
+                // Skip FastPath cursor updates.
+                if packet[0] == 3 {
+                    break packet;
+                }
+            };
+            let ind = decode::<X224<SendDataIndication<'_>>>(&info).unwrap().0;
+            let header = decode::<ShareControlHeader>(&ind.user_data).unwrap();
+            let ShareControlPdu::Data(data) = header.share_control_pdu else {
+                panic!("expected data")
+            };
+            assert_eq!(
+                data.share_data_pdu,
+                ShareDataPdu::ServerSetErrorInfo(ServerSetErrorInfoPdu(
+                    ErrorInfo::ProtocolIndependentCode(
+                        ProtocolIndependentCode::RpcInitiatedDisconnectByuser
+                    )
+                ))
+            );
+            let end = read_tpkt(&mut tls, &mut rbuf).await;
+            assert_eq!(
+                decode::<X224<DisconnectProviderUltimatum>>(&end)
+                    .unwrap()
+                    .0
+                    .reason,
+                DisconnectReason::UserRequested
+            );
+            assert!(rbuf.is_empty());
+            assert_eq!(tls.read(&mut [0u8; 1]).await.unwrap(), 0);
+            peer_handle.await.unwrap();
+            assert!(
+                !events
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|e| matches!(e, RdpEvent::Key { .. }))
+            );
+            return;
         }
 
         // Send a FastPath key event and verify EventHandler receives RdpEvent::Key.

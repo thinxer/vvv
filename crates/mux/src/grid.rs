@@ -23,6 +23,8 @@ pub struct Grid {
     pub cols: usize,
     pub cards: Vec<Rect>,
     pub previews: Vec<Rect>,
+    pub disconnect_focused: bool,
+    pub disconnect_hovered: bool,
     scale: f32,
 }
 
@@ -86,11 +88,26 @@ impl Grid {
     }
 
     pub fn hit(&self, x: i32, y: i32) -> Option<usize> {
-        let (x, y) = (x as u32, y as u32);
         self.cards
             .iter()
-            .position(|r| x >= r.x && x < r.x + r.width && y >= r.y && y < r.y + r.height)
+            .position(|&r| contains(r, x, y))
             .map(|i| self.first + i)
+    }
+
+    pub fn disconnect_rect(&self) -> Rect {
+        let px = |v: f32| (v * self.scale).round() as u32;
+        let width = px(164.).max(112);
+        let height = px(46.).max(44);
+        Rect {
+            x: u32::from(self.size.0).saturating_sub(px(44.) + width),
+            y: px(48.).saturating_sub(height / 2),
+            width,
+            height,
+        }
+    }
+
+    pub fn hits_disconnect(&self, x: i32, y: i32) -> bool {
+        self.size.0 != 0 && contains(self.disconnect_rect(), x, y)
     }
 
     fn paint(&self, names: &[String], focus: usize, live: &[bool]) -> Pixmap {
@@ -124,15 +141,63 @@ impl Grid {
             w / 2,
             white,
         );
+        let button = self.disconnect_rect();
+        let highlight = self.disconnect_focused || self.disconnect_hovered;
+        let border = if self.disconnect_focused {
+            px(3.)
+        } else {
+            px(1.)
+        };
+        let radius = 9. * s;
+        panel(
+            &mut image,
+            button,
+            radius,
+            if highlight { accent } else { [82, 96, 118] },
+        );
+        panel(
+            &mut image,
+            Rect {
+                x: button.x + border,
+                y: button.y + border,
+                width: button.width - 2 * border,
+                height: button.height - 2 * border,
+            },
+            radius - border as f32,
+            if highlight {
+                [36, 58, 81]
+            } else {
+                [32, 39, 53]
+            },
+        );
+        let mid = button.y + button.height / 2;
+        let unit = button.width as f32 / 164.;
+        exit_icon(
+            &mut image,
+            button.x as f32 + 14. * unit,
+            mid as f32,
+            unit,
+            white,
+        );
+        let inset = (44. * unit).round() as u32;
+        label(
+            &mut image,
+            "Disconnect",
+            button.x + inset,
+            mid + (7. * unit).round() as u32,
+            19. * unit,
+            button.width - inset,
+            white,
+        );
         if names.len() > PAGE {
             let page = format!("{} / {}", self.first / PAGE + 1, names.len().div_ceil(PAGE));
             label(
                 &mut image,
                 &page,
-                w - px(130.),
+                button.x.saturating_sub(px(108.)),
                 px(56.),
                 18. * s,
-                px(110.),
+                px(92.),
                 secondary,
             );
         }
@@ -147,10 +212,9 @@ impl Grid {
                 w - x,
                 secondary,
             );
-            return image;
         }
         for (i, (&card, &preview)) in self.cards.iter().zip(&self.previews).enumerate() {
-            let selected = i + self.first == focus;
+            let selected = !self.disconnect_focused && i + self.first == focus;
             if selected {
                 let t = px(3.);
                 panel(
@@ -204,10 +268,14 @@ impl Grid {
                 if selected { accent } else { secondary },
             );
         }
-        let help = if w >= px(800.) {
-            "Arrows to select     Enter to open     Esc three times to switch"
+        let help = if self.disconnect_focused {
+            "Enter to disconnect     Tab to return"
+        } else if names.is_empty() {
+            "Tab to focus Disconnect"
+        } else if w >= px(1000.) {
+            "Arrows to select     Enter to open     Esc three times to switch     Tab to focus Disconnect"
         } else {
-            "Enter to open    Esc x3 to switch"
+            "Enter to open    Esc x3 to switch    Tab for Disconnect"
         };
         label(
             &mut image,
@@ -220,6 +288,38 @@ impl Grid {
         );
         image
     }
+}
+
+fn contains(r: Rect, x: i32, y: i32) -> bool {
+    (r.x..r.x + r.width).contains(&(x as u32)) && (r.y..r.y + r.height).contains(&(y as u32))
+}
+
+fn exit_icon(image: &mut Pixmap, x: f32, y: f32, scale: f32, rgb: [u8; 3]) {
+    let mut path = PathBuilder::new();
+    path.move_to(9., -9.);
+    path.line_to(1., -9.);
+    path.line_to(1., 9.);
+    path.line_to(9., 9.);
+    path.move_to(7., 0.);
+    path.line_to(21., 0.);
+    path.move_to(15., -6.);
+    path.line_to(21., 0.);
+    path.line_to(15., 6.);
+    let mut paint = Paint::default();
+    paint.set_color_rgba8(rgb[0], rgb[1], rgb[2], 255);
+    let stroke = tiny_skia::Stroke {
+        width: 2.,
+        line_cap: tiny_skia::LineCap::Round,
+        line_join: tiny_skia::LineJoin::Round,
+        ..Default::default()
+    };
+    image.stroke_path(
+        &path.finish().unwrap(),
+        &paint,
+        &stroke,
+        Transform::from_row(scale, 0., 0., scale, x, y),
+        None,
+    );
 }
 
 fn panel(image: &mut Pixmap, r: Rect, radius: f32, rgb: [u8; 3]) {
@@ -608,6 +708,13 @@ mod tests {
             for count in 0..=20 {
                 for focus in 0..count.max(1) {
                     let grid = Grid::new(size, count, focus);
+                    let button = grid.disconnect_rect();
+                    assert!(button.height >= 44 && button.x + button.width <= u32::from(size.0));
+                    assert!(grid.hits_disconnect(button.x as i32, button.y as i32));
+                    assert!(
+                        !grid.hits_disconnect((button.x + button.width) as i32, button.y as i32)
+                    );
+                    assert!(grid.cards.iter().all(|r| r.y >= button.y + button.height));
                     assert_eq!(grid.cards.len(), (count - grid.first).min(PAGE));
                     for (i, r) in grid.previews.iter().enumerate() {
                         assert!(r.width > 0 && r.height > 0);

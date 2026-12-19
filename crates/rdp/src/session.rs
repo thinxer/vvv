@@ -297,6 +297,12 @@ impl Session {
 }
 
 impl InputHandler for Session {
+    fn disconnect_requested(&self) -> bool {
+        self.mux
+            .as_ref()
+            .is_some_and(|m| m.controls.disconnect_requested())
+    }
+
     fn keyboard(&mut self, event: KeyboardEvent) {
         use KeyboardEvent::*;
         match event {

@@ -13,6 +13,7 @@ use vvv_bridge_client::TouchContact;
 use vvv_desktop::DisplayLayout;
 
 const ESC: u16 = 1;
+const TAB: u16 = 15;
 const TAP: Duration = Duration::from_millis(350);
 const HOLD: Duration = Duration::from_millis(800);
 // Contacts span the viewer's full 16-bit coordinate range on both protocols.
@@ -105,12 +106,19 @@ impl Hold {
     }
 }
 
+/// Keep the identity of the press across discovery updates and page changes.
+#[derive(PartialEq)]
+enum Pick {
+    Open(Guest),
+    Disconnect,
+}
+
 #[derive(Default)]
 enum Touch {
     #[default]
     Idle,
     Grid {
-        guest: Guest,
+        pick: Pick,
         contact: TouchContact,
     },
     // None keeps forwarding a disqualified gesture until all fingers lift.
@@ -134,7 +142,7 @@ pub(crate) struct State {
     pub painted: Option<(u16, u16)>,
     taps: Taps,
     consumed: BTreeSet<u16>,
-    click: Option<Guest>,
+    click: Option<Pick>,
     button: bool,
     touch: Touch,
 }
@@ -150,6 +158,8 @@ impl State {
     fn reset_inputs(&mut self) {
         self.click = None;
         self.button = false;
+        self.grid.disconnect_focused = false;
+        self.grid.disconnect_hovered = false;
         self.taps = Taps::default();
         self.consumed.clear();
     }
@@ -161,9 +171,29 @@ impl State {
         }
     }
 
-    fn tile_at(&self, contact: TouchContact) -> Option<usize> {
+    fn picking(&self) -> bool {
+        !self.stop && !self.transitioning && self.target.is_none()
+    }
+
+    fn pick_at(&self, x: i32, y: i32) -> Option<Pick> {
+        if self.grid.hits_disconnect(x, y) {
+            return Some(Pick::Disconnect);
+        }
+        self.grid
+            .hit(x, y)
+            .map(|i| Pick::Open(self.guests[i].clone()))
+    }
+
+    fn touch_pick(&self, contact: TouchContact) -> Option<Pick> {
         let (x, y) = contact.pixel(self.grid.size);
-        self.grid.hit(x, y)
+        self.pick_at(x, y)
+    }
+
+    fn choose(&mut self, pick: Pick) {
+        match pick {
+            Pick::Open(guest) => self.target = Some(guest),
+            Pick::Disconnect => self.stop = true,
+        }
     }
 
     pub fn size(&self) -> (u16, u16) {
@@ -180,49 +210,39 @@ impl State {
     }
 
     pub fn reflow(&mut self) {
-        self.grid = Grid::new(self.size(), self.guests.len(), self.focus);
+        let mut grid = Grid::new(self.size(), self.guests.len(), self.focus);
+        grid.disconnect_focused = self.grid.disconnect_focused;
+        grid.disconnect_hovered = self.grid.disconnect_hovered;
+        self.grid = grid;
     }
 
     fn navigate(&mut self, key: u16) {
-        let n = self.guests.len();
-        if n == 0 {
-            return;
-        }
+        let last = self.guests.len().saturating_sub(1);
         let cols = self.grid.cols;
-        let choose = match key {
-            105 => {
-                self.focus = self.focus.saturating_sub(1);
-                None
+        match key {
+            TAB => {
+                self.grid.disconnect_focused = !self.grid.disconnect_focused;
+                return;
             }
-            106 => {
-                self.focus = (self.focus + 1).min(n - 1);
-                None
+            ESC => {}
+            105 => self.focus = self.focus.saturating_sub(1),
+            106 => self.focus = (self.focus + 1).min(last),
+            103 => self.focus = self.focus.saturating_sub(cols),
+            108 => self.focus = (self.focus + cols).min(last),
+            104 => self.focus = self.focus.saturating_sub(PAGE),
+            109 => self.focus = (self.focus + PAGE).min(last),
+            28 | 96 if self.grid.disconnect_focused => self.choose(Pick::Disconnect),
+            28 | 96 => self.target = self.guests.get(self.focus).cloned(),
+            2..=10 => {
+                self.target = self
+                    .guests
+                    .get(self.grid.first + usize::from(key - 2))
+                    .cloned()
             }
-            103 => {
-                self.focus = self.focus.saturating_sub(cols);
-                None
-            }
-            108 => {
-                self.focus = (self.focus + cols).min(n - 1);
-                None
-            }
-            104 => {
-                self.focus = self.focus.saturating_sub(PAGE);
-                None
-            }
-            109 => {
-                self.focus = (self.focus + PAGE).min(n - 1);
-                None
-            }
-            28 | 96 => self.guests.get(self.focus).cloned(),
-            2..=10 => self
-                .guests
-                .get(self.grid.first + usize::from(key - 2))
-                .cloned(),
-            _ => None,
-        };
+            _ => return,
+        }
+        self.grid.disconnect_focused = false;
         self.reflow();
-        self.target = choose;
     }
 }
 
@@ -240,6 +260,12 @@ impl Controls {
 
     pub fn in_grid(&self) -> bool {
         !self.state.lock().unwrap().active
+    }
+
+    /// The protocol owner still holds the desktop when processing input.
+    /// Stopping the picker here requests a clean close of this connection only.
+    pub fn disconnect_requested(&self) -> bool {
+        self.state.lock().unwrap().stop
     }
 
     fn return_to_grid(&self, s: &mut State) {
@@ -268,7 +294,7 @@ impl Controls {
         }
         if down {
             s.consumed.insert(code);
-            if !s.transitioning && s.target.is_none() {
+            if s.picking() {
                 s.navigate(code);
                 self.notify(&mut s);
             }
@@ -276,7 +302,7 @@ impl Controls {
         true
     }
 
-    /// The left button selects on release over the same named guest. There
+    /// The left button selects on release over the same control. There
     /// is deliberately no pointer gesture to leave an attached guest.
     pub fn pointer(&self, x: i32, y: i32, left: Option<bool>) -> bool {
         let mut s = self.state.lock().unwrap();
@@ -286,13 +312,21 @@ impl Controls {
             }
             return false;
         }
-        if s.transitioning || s.target.is_some() {
+        if !s.picking() {
             return true;
         }
-        let hit = s.grid.hit(x, y);
-        if let Some(index) = hit
-            && index != s.focus
+        let hover = s.grid.hits_disconnect(x, y);
+        if !hover && s.click == Some(Pick::Disconnect) {
+            s.click = None;
+        }
+        if hover != s.grid.disconnect_hovered {
+            s.grid.disconnect_hovered = hover;
+            self.notify(&mut s);
+        }
+        if let Some(index) = s.grid.hit(x, y)
+            && (index != s.focus || s.grid.disconnect_focused)
         {
+            s.grid.disconnect_focused = false;
             s.focus = index;
             self.notify(&mut s);
         }
@@ -300,11 +334,13 @@ impl Controls {
             && down != s.button
         {
             s.button = down;
-            let guest = hit.and_then(|i| s.guests.get(i).cloned());
+            let hit = s.pick_at(x, y);
             if down {
-                s.click = guest;
-            } else if s.click.take() == guest && guest.is_some() && s.target.is_none() {
-                s.target = guest;
+                s.click = hit;
+            } else if let Some(pick) = s.click.take()
+                && hit.as_ref() == Some(&pick)
+            {
+                s.choose(pick);
                 self.notify(&mut s);
             }
         }
@@ -347,35 +383,48 @@ impl Controls {
             }
             return false;
         }
-        let picking =
-            !s.transitioning && s.target.is_none() && !matches!(update, TouchUpdate::Cancel);
+        let picking = s.picking() && !matches!(update, TouchUpdate::Cancel);
+        if matches!(
+            previous,
+            Touch::Grid {
+                pick: Pick::Disconnect,
+                ..
+            }
+        ) {
+            s.grid.disconnect_hovered = false;
+            self.notify(&mut s);
+        }
         if let Some(c) = first {
             s.touch = Touch::IgnoreUntilLift;
             if picking
                 && iter.next().is_none()
-                && let Some(i) = s.tile_at(c)
+                && let Some(pick) = s.touch_pick(c)
             {
-                let guest = s.guests[i].clone();
                 match previous {
                     Touch::Idle => {
-                        s.focus = i;
+                        s.grid.disconnect_focused = false;
+                        let (x, y) = c.pixel(s.grid.size);
+                        if let Some(i) = s.grid.hit(x, y) {
+                            s.focus = i;
+                        }
                         self.notify(&mut s);
                     }
                     Touch::Grid {
-                        guest: original,
+                        pick: original,
                         contact,
-                    } if original == guest && contact.id == c.id => {}
+                    } if original == pick && contact.id == c.id => {}
                     _ => return true,
                 }
-                s.touch = Touch::Grid { guest, contact: c };
+                s.grid.disconnect_hovered = pick == Pick::Disconnect;
+                s.touch = Touch::Grid { pick, contact: c };
             }
-        } else if picking && let Touch::Grid { guest, contact } = previous {
+        } else if picking && let Touch::Grid { pick, contact } = previous {
             let end = match update {
                 TouchUpdate::Lift(end) => end,
                 _ => contact,
             };
-            if end.id == contact.id && s.tile_at(end).is_some_and(|i| s.guests[i] == guest) {
-                s.target = Some(guest);
+            if end.id == contact.id && s.touch_pick(end).as_ref() == Some(&pick) {
+                s.choose(pick);
                 self.notify(&mut s);
             }
         }
@@ -392,12 +441,20 @@ impl Controls {
         let mut s = self.state.lock().unwrap();
         s.reset_inputs();
         s.touch = Touch::Idle;
+        self.notify(&mut s);
     }
 
     /// Keep the preferred canvas while the guest is detached. The Apple
     /// display reply must describe a frame that's already available.
     pub fn layout(&self, layout: DisplayLayout) -> Option<DisplayLayout> {
         let mut s = self.state.lock().unwrap();
+        if !s.active && s.size() != layout.backing {
+            s.click = None;
+            s.grid.disconnect_hovered = false;
+            if !matches!(s.touch, Touch::Idle) {
+                s.touch = Touch::IgnoreUntilLift;
+            }
+        }
         s.layout = Some(layout);
         if s.active {
             return Some(layout.with_refresh_hz(layout.refresh_hz.min(s.target.as_ref()?.max_fps)));
@@ -445,6 +502,73 @@ mod tests {
         let (a, b) = (contact(0), contact(1));
         drop(state);
         (controls, a, b)
+    }
+
+    #[test]
+    fn disconnect_requires_an_explicit_key_choice_even_without_guests() {
+        let c = Controls::default();
+        c.state.lock().unwrap().update(vec![]);
+        for code in [28, TAB, TAB, 28, TAB, ESC, 28, TAB] {
+            c.key(code, true);
+            c.key(code, true); // repeat
+            c.key(code, false);
+            assert!(!c.disconnect_requested());
+        }
+        c.state.lock().unwrap().update(vec![]);
+        c.key(96, true);
+        assert!(c.disconnect_requested());
+
+        let (c, _, _) = grid();
+        for code in [TAB, 106, 28] {
+            c.key(code, true);
+            c.key(code, false);
+        }
+        assert_eq!(c.state.lock().unwrap().target.as_ref().unwrap().name, "two");
+        assert!(!c.disconnect_requested());
+    }
+
+    #[test]
+    fn disconnect_click_requires_matching_press_and_release() {
+        let (c, a, _) = grid();
+        let r = c.state.lock().unwrap().grid.disconnect_rect();
+        let (x, y) = ((r.x + r.width / 2) as i32, (r.y + r.height / 2) as i32);
+        let (gx, gy) = a.pixel(c.state.lock().unwrap().grid.size);
+        c.pointer(x, y, None);
+        assert!(!c.state.lock().unwrap().grid.disconnect_focused);
+        c.pointer(gx, gy, Some(true));
+        c.pointer(x, y, Some(false));
+        c.pointer(x, y, Some(true));
+        c.pointer(gx, gy, None);
+        c.pointer(x, y, Some(false));
+        assert!(!c.disconnect_requested());
+        c.pointer(x, y, Some(true));
+        assert!(!c.disconnect_requested());
+        c.pointer(x, y, Some(false));
+        c.key(28, true);
+        assert!(c.disconnect_requested());
+        assert!(c.state.lock().unwrap().target.is_none());
+    }
+
+    #[test]
+    fn disconnect_tap_rejects_drag_cancel_and_multiple_fingers() {
+        let button = TouchContact::from_pixel(5, 1160, 45, (1280, 720));
+        for lift in [TouchUpdate::Snapshot, TouchUpdate::Lift(button)] {
+            let (c, a, _) = grid();
+            let other = TouchContact { id: 6, ..button };
+            c.touch([button], TouchUpdate::Snapshot);
+            c.touch([], TouchUpdate::Cancel);
+            c.touch([button], TouchUpdate::Snapshot);
+            c.touch([], TouchUpdate::Lift(a));
+            c.touch([button], TouchUpdate::Snapshot);
+            c.touch([button, other], TouchUpdate::Snapshot);
+            c.touch([button], TouchUpdate::Snapshot);
+            c.touch([], lift);
+            assert!(!c.disconnect_requested());
+            c.touch([button], TouchUpdate::Snapshot);
+            assert!(!c.disconnect_requested());
+            c.touch([], lift);
+            assert!(c.disconnect_requested());
+        }
     }
 
     #[test]

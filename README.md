@@ -100,6 +100,7 @@ Each streamer discovers the workspace automatically or uses `VVV_ROOT`. It reads
 - Connect Apple Screen Sharing to the VNC listener (managed default `127.0.0.1:5900`, standalone default `127.0.0.1:5990`) or an RDP client to `127.0.0.1:3389`. Use `user` / `pass`. For RDP use TLS with credentials sent at login and NLA disabled.
 - Tap or click a preview, press a number from **1** to **9**, or use the arrow keys and **Enter**. **Page Up** and **Page Down** move between pages.
 - Tap **Esc** three times to return to the grid without reconnecting. Keep each press and each gap under 350 ms. Esc presses go straight to the guest, so they can also dismiss dialogs. Press **Enter** to reopen the highlighted guest. The grid returns automatically if a guest disconnects.
+- To close just your connection, click or tap **Disconnect** in the upper right of the grid, or press **Tab** then **Enter**. This works even on an empty grid. Guests keep running and other viewers stay connected. Mux signals an intentional disconnect to supported viewers before closing the connection. Automatic retry behavior depends on the client.
 
 With Apple Screen Sharing or a touch-enabled RDP client, a tap opens a tile when you lift your finger on it. The guest never receives that first tap. To return to the grid, **hold three or more fingers still for 800 ms**, then lift them all. This works only if the client forwards individual touches. Mux forwards the primary viewer’s touches immediately, so the guest may react before the hold completes.
 

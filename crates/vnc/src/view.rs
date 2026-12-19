@@ -147,6 +147,12 @@ struct AppleInput {
 }
 
 impl InputSink for AppleInput {
+    fn disconnect_requested(&self) -> bool {
+        self.controls
+            .as_ref()
+            .is_some_and(|m| m.disconnect_requested())
+    }
+
     fn key(&mut self, down: bool, sym: u32, code: Option<u16>) -> Result<()> {
         if let Some(m) = &self.controls {
             use apple_screen_sharing::input::{
