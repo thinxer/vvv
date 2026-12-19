@@ -262,6 +262,27 @@ impl Controls {
         !self.state.lock().unwrap().active
     }
 
+    /// Only an attached guest can be resumed. The grid's highlighted guest
+    /// (including the last one the viewer left) is not a selection.
+    pub fn current_guest(&self) -> Option<Guest> {
+        let s = self.state.lock().unwrap();
+        if s.active && !s.stop {
+            s.target.clone()
+        } else {
+            None
+        }
+    }
+
+    /// Seed a returning viewer's first selection. The worker revalidates the
+    /// full guest identity and falls back to the picker if attachment fails.
+    pub fn resume(&self, guest: Guest) {
+        let mut s = self.state.lock().unwrap();
+        if s.picking() && s.previous.is_none() {
+            s.target = Some(guest);
+            self.notify(&mut s);
+        }
+    }
+
     /// The protocol owner still holds the desktop when processing input.
     /// Stopping the picker here requests a clean close of this connection only.
     pub fn disconnect_requested(&self) -> bool {

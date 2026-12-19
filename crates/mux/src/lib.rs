@@ -501,6 +501,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reconnect_skips_previews_and_revalidates_the_running_guest() -> Result<()> {
+        let bridge = Bridge::new("resume")?;
+        let guest = bridge.guest.clone();
+        let mux = Mux::new(move || Ok(vec![guest.clone()]));
+        let first = Desktop::new(mux.clone());
+        let viewer = first.seat.join("RDP", || {}, |_| {});
+        first.activate()?;
+        let _preview = bridge.connect([0; 4], false)?;
+        assert!(first.controls.current_guest().is_none());
+        first.controls.key(28, true);
+        let _selected = bridge.connect([1; 4], true)?;
+        let selected = until(|| first.controls.current_guest());
+        drop(viewer);
+        drop(first);
+
+        let next = Desktop::new(mux.clone());
+        let _viewer = next.seat.join("RDP", || {}, |_| {});
+        next.controls.resume(selected.clone());
+        next.activate()?;
+        // The first bridge connection must send SeatJoin, unlike a preview.
+        let _resumed = bridge.connect([2; 4], true)?;
+        assert_eq!(until(|| next.controls.current_guest()), selected);
+        assert_eq!(until(|| next.screen.viewport()).guest, (64, 64));
+        for _ in 0..3 {
+            next.controls.key(1, true);
+            next.controls.key(1, false);
+        }
+        assert!(next.controls.current_guest().is_none());
+        let _preview = bridge.connect([3; 4], false)?;
+        drop(next);
+
+        let stale = Desktop::new(mux);
+        let _viewer = stale.seat.join("RDP", || {}, |_| {});
+        stale.controls.resume(Guest {
+            supervisor_pid: selected.supervisor_pid + 1,
+            ..selected
+        });
+        stale.activate()?;
+        let _preview = bridge.connect([4; 4], false)?;
+        until(|| stale.controls.state.lock().unwrap().painted);
+        assert!(stale.controls.current_guest().is_none());
+        assert!(stale.screen.viewport().is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn viewers_share_a_preview_but_choose_independently() -> Result<()> {
         let bridge = Bridge::new("shared")?;
         let guest = bridge.guest.clone();
