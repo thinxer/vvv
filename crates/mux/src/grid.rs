@@ -3,7 +3,7 @@ use crate::{Guest, memory::Memory};
 use anyhow::{Result, ensure};
 use cuda_scanout::{
     buffer::DmabufBuffer,
-    overlay::{CanvasPool, ObserverCanvas, OverlayBitmap, glyph, viewport},
+    overlay::{CanvasPool, ObserverCanvas, glyph, viewport},
 };
 use fontdue::Font;
 use std::{
@@ -36,7 +36,8 @@ impl Grid {
         let scale = (w as f32 / 1200.).min(h as f32 / 760.).clamp(0.5, 3.);
         let px = |value: f32| (value * scale).round() as u32;
         let (margin, gap, top, bottom) = (px(44.), px(22.), px(96.), px(72.));
-        let (pad, caption) = (px(7.), px(46.));
+        let pad = px(7.);
+        let caption = if h < 320 { px(54.) } else { px(62.).max(46) };
         let mut grid = Self {
             size,
             first,
@@ -108,6 +109,20 @@ impl Grid {
 
     pub fn hits_disconnect(&self, x: i32, y: i32) -> bool {
         self.size.0 != 0 && contains(self.disconnect_rect(), x, y)
+    }
+
+    fn memory_rect(&self, i: usize) -> Rect {
+        let card = self.cards[i];
+        let preview = self.previews[i];
+        let bottom = card.y + card.height;
+        let height = (bottom - preview.y - preview.height) / 2;
+        let inset = (4. * self.scale).round() as u32;
+        Rect {
+            x: preview.x,
+            y: bottom - height,
+            width: preview.width,
+            height: height.saturating_sub(inset),
+        }
     }
 
     fn paint(&self, names: &[String], focus: usize, live: &[bool]) -> Pixmap {
@@ -214,7 +229,8 @@ impl Grid {
             );
         }
         for (i, (&card, &preview)) in self.cards.iter().zip(&self.previews).enumerate() {
-            let selected = !self.disconnect_focused && i + self.first == focus;
+            let index = i + self.first;
+            let selected = !self.disconnect_focused && index == focus;
             if selected {
                 let t = px(3.);
                 panel(
@@ -229,12 +245,7 @@ impl Grid {
                     accent,
                 );
             }
-            panel(
-                &mut image,
-                card,
-                12. * s,
-                if selected { [36, 58, 81] } else { [32, 39, 53] },
-            );
+            panel(&mut image, card, 12. * s, self.card_color(i, focus));
             panel(&mut image, preview, 0., [16, 19, 24]);
             if !live[i] {
                 label(
@@ -247,25 +258,31 @@ impl Grid {
                     secondary,
                 );
             }
-            let baseline = card.y + card.height - px(16.);
-            let inset = px(16.);
+            let number = (index % PAGE + 1).to_string();
+            let left = preview.x + px(8.);
+            let top = preview.y + preview.height;
+            let caption = card.y + card.height - top;
+            let baseline = top + (caption * 42 / 100);
+            let size = (19. * s).min(caption as f32 * 0.36);
             label(
                 &mut image,
-                &names[self.first + i],
-                card.x + inset,
+                &number,
+                left,
                 baseline,
-                19. * s,
-                card.width.saturating_sub(px(57.)),
-                white,
+                size * 0.85,
+                px(20.),
+                accent,
             );
+            let end = card.x + card.width - px(14.);
+            let name = left + px(24.);
             label(
                 &mut image,
-                &(i + 1).to_string(),
-                card.x + card.width - px(30.),
+                &names[index],
+                name,
                 baseline,
-                16. * s,
-                px(25.),
-                if selected { accent } else { secondary },
+                size,
+                end.saturating_sub(name),
+                white,
             );
         }
         let help = if self.disconnect_focused {
@@ -287,6 +304,14 @@ impl Grid {
             secondary,
         );
         image
+    }
+
+    fn card_color(&self, i: usize, focus: usize) -> [u8; 3] {
+        if !self.disconnect_focused && self.first + i == focus {
+            [36, 58, 81]
+        } else {
+            [32, 39, 53]
+        }
     }
 }
 
@@ -436,9 +461,8 @@ fn label(
     }
 }
 
-/// The strip is in viewer pixels, including the letterbox area. It doesn't
-/// affect preview geometry, hit testing, or the zoom destination.
-fn memory_strip(rect: Rect, scale: f32, memory: &Memory) -> Option<OverlayBitmap> {
+// Caption text has its own rows so even the bottom of the desktop is visible.
+fn paint_memory(image: &mut Pixmap, rect: Rect, scale: f32, memory: &Memory) -> bool {
     let missing = if font().is_some() { "—" } else { "-" };
     let mut values = [
         memory.ram.as_deref().unwrap_or(missing).to_owned(),
@@ -460,53 +484,47 @@ fn memory_strip(rect: Rect, scale: f32, memory: &Memory) -> Option<OverlayBitmap
         }
         widths = measure(&values);
     }
-    // Very narrow previews have room for two short lines, even at 640x360.
-    let (second, dy) = if widths[0] + widths[1] + 3 * pad <= rect.width {
+    let (second, dy, size) = if widths[0] + widths[1] + 3 * pad <= rect.width {
         (
-            (rect.width / 2).clamp(widths[0] + 2 * pad, rect.width - pad - widths[1]),
+            (widths[0] + 4 * pad).min(rect.width - pad - widths[1]),
             0,
+            size,
         )
     } else if widths[0].max(widths[1]) + 2 * pad <= rect.width {
-        (pad, (size * 1.2).round() as u32)
+        let size = size.min((rect.height as f32 / 2.15).floor());
+        (pad, (size * 1.15).round() as u32, size)
     } else {
-        return None;
+        return false;
     };
-    let height = (size * 2.).round() as u32 + dy;
-    if rect.height < height * 2 {
-        return None;
+    let height = size.ceil() as u32 + dy;
+    if rect.height < height {
+        return false;
     }
-    let mut image = Pixmap::new(rect.width, height)?;
-    image.fill(Color::from_rgba8(10, 15, 26, 255));
     for (i, x) in [pad, second].into_iter().enumerate() {
-        let baseline = (size * 1.35).round() as u32 + i as u32 * dy;
+        let baseline =
+            rect.y + (rect.height - height) / 2 + (size * 0.85).round() as u32 + i as u32 * dy;
         let label_size = size * 0.9;
         label(
-            &mut image,
+            image,
             labels[i],
-            x,
+            rect.x + x,
             baseline,
             label_size,
             widths[i],
-            [183, 198, 219],
+            [166, 186, 209],
         );
         let x = x + text_width(labels[i], label_size) + pad / 2;
         label(
-            &mut image,
+            image,
             &values[i],
-            x,
+            rect.x + x,
             baseline,
             size,
             widths[i],
-            [245, 248, 255],
+            [212, 225, 240],
         );
     }
-    let mut pixels = image.take();
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-        if pixel[..3] == [10, 15, 26] {
-            pixel[3] = 222;
-        }
-    }
-    Some(OverlayBitmap::new(rect.width as usize, pixels))
+    true
 }
 
 pub fn pointer() -> CursorImage {
@@ -544,7 +562,7 @@ struct Background {
 pub struct Renderer {
     background: Option<Background>,
     last: Vec<u64>,
-    strips: Vec<(Memory, Option<OverlayBitmap>)>,
+    memory: Vec<Memory>,
     pool: CanvasPool,
 }
 
@@ -566,25 +584,12 @@ impl Renderer {
             .iter()
             .map(|f| f.as_ref().map_or(0, |f| f.0))
             .collect();
+        let memory_changed = self.memory != memory;
         let changed = self.background.as_ref().is_none_or(|bg| {
             bg.grid != *grid || bg.guests != guests || bg.focus != focus || bg.live != live
         });
-        if !changed && seq == self.last && self.strips.iter().map(|s| &s.0).eq(memory) {
+        if !changed && !memory_changed && seq == self.last {
             return Ok(None);
-        }
-        if self.background.as_ref().is_none_or(|bg| bg.grid != *grid) {
-            self.strips.clear();
-        }
-        for (i, sample) in memory.iter().enumerate() {
-            if self.strips.get(i).is_some_and(|s| s.0 == *sample) {
-                continue;
-            }
-            let strip = memory_strip(grid.previews[i], grid.scale, sample);
-            if i == self.strips.len() {
-                self.strips.push((sample.clone(), strip));
-            } else {
-                self.strips[i] = (sample.clone(), strip);
-            }
         }
         if changed {
             let names: Vec<_> = guests.iter().map(|g| g.name.clone()).collect();
@@ -596,9 +601,20 @@ impl Renderer {
                 live,
                 image,
             });
+        }
+        let image = &mut self.background.as_mut().unwrap().image;
+        if changed || memory_changed {
+            for (i, sample) in memory.iter().enumerate() {
+                if !changed && self.memory[i] == *sample {
+                    continue;
+                }
+                let rect = grid.memory_rect(i);
+                panel(image, rect, 0., grid.card_color(i, focus));
+                paint_memory(image, rect, grid.scale, sample);
+            }
+            self.memory = memory.to_vec();
             self.pool.clear();
         }
-        let image = &self.background.as_ref().unwrap().image;
         let (w, h) = (image.width(), image.height());
         let buffer = if frames.iter().flatten().any(|(_, f)| f.is_gpu()) {
             let (canvas, fresh) = self.pool.acquire(grid.size)?;
@@ -613,17 +629,18 @@ impl Renderer {
                     image.data(),
                 )?;
             }
-            for ((rect, frame), (_, strip)) in grid.previews.iter().zip(frames).zip(&self.strips) {
+            for (i, frame) in frames.iter().enumerate() {
                 if let Some((_, buf)) = frame {
-                    draw_tile(canvas, buf, *rect, strip.as_ref())?;
+                    draw_tile(canvas, buf, grid.previews[i])?;
                 }
             }
             DmabufBuffer::from_fitted(canvas.frame().clone())
         } else {
             let mut rgba = image.data().to_vec();
-            for ((rect, frame), (_, strip)) in grid.previews.iter().zip(frames).zip(&self.strips) {
+            for (i, frame) in frames.iter().enumerate() {
                 if let Some((_, buf)) = frame {
-                    let tile = bitmap_tile(buf, *rect, strip.as_ref())?;
+                    let rect = grid.previews[i];
+                    let tile = bitmap_tile(buf, rect)?;
                     for (row, pixels) in tile.chunks_exact(4 * rect.width as usize).enumerate() {
                         let start = 4 * ((rect.y as usize + row) * w as usize + rect.x as usize);
                         rgba[start..start + pixels.len()].copy_from_slice(pixels);
@@ -640,18 +657,11 @@ impl Renderer {
     }
 }
 
-fn draw_tile(
-    canvas: &mut ObserverCanvas,
-    buffer: &DmabufBuffer,
-    rect: Rect,
-    strip: Option<&OverlayBitmap>,
-) -> Result<()> {
-    if let Some(result) =
-        buffer.with_gpu_source(|src, _| canvas.preview_with_overlay(src, rect, strip))
-    {
+fn draw_tile(canvas: &mut ObserverCanvas, buffer: &DmabufBuffer, rect: Rect) -> Result<()> {
+    if let Some(result) = buffer.with_gpu_source(|src, _| canvas.preview(src, rect)) {
         result
     } else {
-        let tile = bitmap_tile(buffer, rect, strip)?;
+        let tile = bitmap_tile(buffer, rect)?;
         canvas.frame().lock().unwrap().upload_rgba(rect, &tile)
     }
 }
@@ -699,7 +709,7 @@ impl Zoom {
             self.background
                 .with_gpu_source(|gpu, _| canvas.fade_grid(gpu, fade))
                 .unwrap()?;
-            draw_tile(canvas, &self.desktop, rect, None)?;
+            draw_tile(canvas, &self.desktop, rect)?;
             return Ok(DmabufBuffer::from_fitted(canvas.frame().clone()));
         }
         let (w, h) = (self.background.width, self.background.height);
@@ -709,7 +719,7 @@ impl Zoom {
                 *c = ((u16::from(*c) * (256 - fade) + bg * fade + 128) >> 8) as u8;
             }
         }
-        let tile = bitmap_tile(&self.desktop, rect, None)?;
+        let tile = bitmap_tile(&self.desktop, rect)?;
         for (row, src) in tile.chunks_exact(rect.width as usize * 4).enumerate() {
             let start = 4 * ((rect.y as usize + row) * w as usize + rect.x as usize);
             let dst = &mut pixels[start..start + src.len()];
@@ -722,11 +732,7 @@ impl Zoom {
     }
 }
 
-fn bitmap_tile(
-    buffer: &DmabufBuffer,
-    rect: Rect,
-    strip: Option<&OverlayBitmap>,
-) -> Result<Vec<u8>> {
+fn bitmap_tile(buffer: &DmabufBuffer, rect: Rect) -> Result<Vec<u8>> {
     let (w, h) = (rect.width as usize, rect.height as usize);
     let (sw, sh) = (buffer.width as usize, buffer.height as usize);
     let (left, top, fw, fh) = viewport(sw, sh, w, h);
@@ -741,9 +747,6 @@ fn bitmap_tile(
                 tile[dst..dst + 4].copy_from_slice(&[bgr[2], bgr[1], bgr[0], 255]);
             }
         }
-        if let Some(strip) = strip {
-            strip.blend_bottom(&mut tile);
-        }
         tile
     })
 }
@@ -752,7 +755,7 @@ fn bitmap_tile(
 mod tests {
     use super::*;
     #[test]
-    fn memory_only_updates_replace_the_strip_and_keep_the_background() -> Result<()> {
+    fn memory_only_updates_change_the_caption_and_keep_the_background() -> Result<()> {
         let grid = Grid::new((1280, 720), 10, 9);
         let guests: Vec<_> = (0..10)
             .map(|i| Guest {
@@ -791,11 +794,11 @@ mod tests {
                 .render(&grid, &guests, 9, &frames, &memory)?
                 .is_none()
         );
-        let r = grid.previews[0];
+        let r = grid.memory_rect(0);
         let pixels = |frame: &DmabufBuffer| frame.with_read(|p| p.bytes().to_vec());
         let (a, b) = (pixels(&first)?, pixels(&second)?);
         let end = ((r.y + r.height) * 1280 * 4) as usize;
-        let top = end - 30 * 1280 * 4;
+        let top = (r.y * 1280 * 4) as usize;
         assert!(a[..top] == b[..top] && a[end..] == b[end..]);
         assert!(a[top..end] != b[top..end]);
         Ok(())
@@ -815,24 +818,15 @@ mod tests {
             (3840, 2160),
         ] {
             let grid = Grid::new(size, PAGE, 0);
+            let rect = grid.memory_rect(0);
+            let preview = grid.previews[0];
+            assert!(rect.y >= preview.y + preview.height);
+            let mut image = Pixmap::new(size.0.into(), size.1.into()).unwrap();
             assert!(
-                memory_strip(grid.previews[0], grid.scale, &memory).is_some(),
+                paint_memory(&mut image, rect, grid.scale, &memory),
                 "{size:?}"
             );
         }
-        assert!(
-            memory_strip(
-                Rect {
-                    x: 0,
-                    y: 0,
-                    width: 16,
-                    height: 12
-                },
-                0.5,
-                &memory
-            )
-            .is_none()
-        );
     }
 
     #[test]
@@ -927,6 +921,12 @@ mod tests {
                                 && r.y + r.height <= u32::from(size.1)
                         );
                         assert_eq!(grid.hit(r.x as i32, r.y as i32), Some(grid.first + i));
+                        let caption = grid.memory_rect(i);
+                        assert!(caption.y >= r.y + r.height);
+                        assert_eq!(
+                            grid.hit(caption.x as i32, caption.y as i32),
+                            Some(grid.first + i)
+                        );
                     }
                 }
             }
@@ -1003,9 +1003,9 @@ mod tests {
         let tile = grid.previews[0];
         let x = (tile.x + tile.width / 2) as usize;
         let y = (tile.y + tile.height - 1) as usize;
-        // The same translucent overlay should cover the bottom of both GPU previews.
-        assert_eq!(sample(&first, x, y)?, [56, 13, 9]);
-        assert_eq!(sample(&second, x, y)?, [23, 13, 42]);
+        // Caption text must never cover the last desktop row.
+        assert_eq!(sample(&first, x, y)?, [255, 0, 0]);
+        assert_eq!(sample(&second, x, y)?, [0, 0, 255]);
         assert_eq!(sample(&end, 320, 180)?, [0, 0, 255]);
         assert_eq!(sample(&end, 0, 0)?, [24, 19, 16]);
         assert_eq!(sample(&mid, 0, 0)?, [26, 19, 16]);
