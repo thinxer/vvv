@@ -373,13 +373,20 @@ impl BridgeState {
         Ok(())
     }
 
-    pub(crate) fn frame_shm(&mut self, display: u32, width: u32, height: u32, pixels: Vec<u8>) {
-        let writes = self
+    pub(crate) fn frame_shm(
+        &mut self,
+        display: u32,
+        width: u32,
+        height: u32,
+        bytes: Vec<u8>,
+    ) -> Vec<u8> {
+        let (writes, spare) = self
             .core
-            .frame_shm(display, width, height, pixels, monotonic_ns());
+            .frame_shm(display, width, height, bytes, monotonic_ns());
         self.sync_closed_streams();
         self.apply_writes(writes);
         self.flush_all_streamers();
+        spare
     }
 
     fn audio_pcm(&mut self, sample_rate: u32, channels: u16, pcm: &[u8]) {
@@ -755,14 +762,10 @@ pub fn run_with_options(
 mod tests {
     use super::*;
     use crate::core::MAX_CONTROL_QUEUE;
-    use vvv_bridge_proto::{
-        SeatLayoutWire, SeatProtocol, VirtioInputEvent,
-        input::encode_report,
-        protocol::OutMsg,
-    };
     use std::io::Write;
     use std::os::fd::FromRawFd;
     use vvv_bridge_proto::protocol::read_frame;
+    use vvv_bridge_proto::{SeatLayoutWire, SeatProtocol, VirtioInputEvent, input::encode_report};
 
     fn temp_fd(contents: &[u8]) -> io::Result<OwnedFd> {
         let raw =
@@ -861,7 +864,12 @@ mod tests {
         assert_eq!(tags, vec![protocol::TAG_IMPORT_DMABUF, protocol::TAG_PRESENT]);
         assert_eq!(protocol::decode_u64(&msgs[1].2[4..12]), 1);
 
-        st.frame_shm(0, 2, 2, vec![0xaa; 16]);
+        st.frame_shm(
+            0,
+            2,
+            2,
+            protocol::encode_shm_frame(0, 2, 2, 0, &[0xaa; 16]).bytes,
+        );
         let msgs = drain_available(&rx)?;
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].0, protocol::TAG_SHM_FRAME);
@@ -902,7 +910,12 @@ mod tests {
 
         // Fill the streamer send buffer so subsequent frames stay queued under backpressure.
         for _ in 0..64 {
-            st.frame_shm(0, 64, 64, vec![0x55; 64 * 64 * 4]);
+            st.frame_shm(
+                0,
+                64,
+                64,
+                protocol::encode_shm_frame(0, 64, 64, 0, &vec![0x55; 64 * 64 * 4]).bytes,
+            );
             if st.core.has_any_pending_output() {
                 break;
             }
@@ -1040,7 +1053,10 @@ mod tests {
         Ok(())
     }
 
-    fn drain_core<F: Clone>(core: &mut BridgeCore<F>, conn_id: u64) -> Vec<OutMsg<F>> {
+    fn drain_core<F: Clone>(
+        core: &mut BridgeCore<F>,
+        conn_id: u64,
+    ) -> Vec<crate::core::Outbound<F>> {
         let mut out = Vec::new();
         while let Some(msg) = core.next_outbound(conn_id) {
             out.push(msg);
@@ -1265,7 +1281,13 @@ mod tests {
         let _ = drain_core(&mut core, rdp);
 
         // Presenting 864x1024 scanout clears promoting=false and broadcasts updated SeatState!
-        core.frame_shm(0, 864, 1024, vec![0; 864 * 1024 * 4], 4_000);
+        core.frame_shm(
+            0,
+            864,
+            1024,
+            protocol::encode_shm_frame(0, 864, 1024, 4_000, &vec![0; 864 * 1024 * 4]).bytes,
+            4_000,
+        );
         assert!(core.seat_promoting.is_none());
         let post_present = drain_core(&mut core, vnc);
         let cleared = post_present
@@ -1276,10 +1298,55 @@ mod tests {
     }
 
     #[test]
+    fn shm_fanout_keeps_partial_writes_and_recycles_only_released_frames() {
+        let mut core = BridgeCore::<u32>::new();
+        let slow = core.connect_streamer();
+        let fast = core.connect_streamer();
+        let make = |n| protocol::encode_shm_frame(3, 2, 1, n, &[n as u8; 8]).bytes;
+        let first = make(42);
+        let origin = first.as_ptr();
+        core.frame_shm(3, 2, 1, first, 100);
+        let late = core.connect_streamer();
+        for id in [slow, fast, late] {
+            assert_eq!(
+                core.next_outbound(id).unwrap().bytes[0],
+                protocol::TAG_DISPLAY_CONFIG
+            );
+            let mut frame = core.next_outbound(id).unwrap();
+            assert_eq!(frame.bytes.as_ptr(), origin);
+            assert_eq!(frame.offset, 0);
+            if id == slow {
+                frame.offset = 11;
+                core.requeue_outbound(id, frame);
+            }
+        }
+        let second = make(43);
+        let ptr = second.as_ptr();
+        assert!(core.frame_shm(3, 2, 1, second, 101).1.is_empty());
+        let spare = core.frame_shm(3, 2, 1, make(44), 102).1;
+        assert_eq!(spare.as_ptr(), ptr);
+        let resumed = core.next_outbound(slow).unwrap();
+        assert_eq!(resumed.offset, 11);
+        assert_eq!(*resumed.bytes, make(42));
+        for id in [slow, fast, late] {
+            let frame = core.next_outbound(id).unwrap();
+            assert_eq!(frame.offset, 0);
+            assert_eq!(*frame.bytes, make(44));
+            assert!(core.next_outbound(id).is_none());
+        }
+    }
+
+    #[test]
     fn sans_io_bridge_core_shm_cursor_and_malformed_streamer_disconnect() {
         let mut core = BridgeCore::<u32>::new();
         let c1 = core.connect_streamer();
-        core.frame_shm(0, 2, 1, vec![0xaa; 8], 555);
+        core.frame_shm(
+            0,
+            2,
+            1,
+            protocol::encode_shm_frame(0, 2, 1, 555, &[0xaa; 8]).bytes,
+            555,
+        );
         core.cursor_shm(1, 1, &[1, 2, 3, 4], 9, -3, 1, 0);
         let msgs = drain_core(&mut core, c1);
         assert_eq!(
@@ -1290,7 +1357,13 @@ mod tests {
                 protocol::TAG_CURSOR_SHM,
             ]
         );
-        core.frame_shm(0, 2, 1, vec![0xbb; 8], 777);
+        core.frame_shm(
+            0,
+            2,
+            1,
+            protocol::encode_shm_frame(0, 2, 1, 777, &[0xbb; 8]).bytes,
+            777,
+        );
         assert!(core.scanout_removed(0).is_empty());
         let after_rm = drain_core(&mut core, c1);
         assert_eq!(after_rm.len(), 1);

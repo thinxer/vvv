@@ -2,6 +2,7 @@
 use crate::audio::MAX_AUDIO_QUEUE;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
+use std::sync::Arc;
 use vvv_bridge_proto::{
     ClipboardFormat, Dmabuf, MAX_CLIPBOARD_PAYLOAD, SeatLayoutWire, SeatMemberWire, SeatProtocol,
     VirtioInputEvent,
@@ -70,8 +71,7 @@ enum LiveScanout<F> {
     Shm {
         width: u32,
         height: u32,
-        timestamp_ns: u64,
-        pixels: Vec<u8>,
+        frame: Arc<Vec<u8>>,
     },
 }
 
@@ -134,11 +134,13 @@ pub(crate) struct StreamerFeedResult {
     pub(crate) disconnected: bool,
 }
 
+pub(crate) type Outbound<F> = OutMsg<F, Arc<Vec<u8>>>;
+
 pub(crate) struct StreamerCore<F> {
     read_buf: Vec<u8>,
-    out_queue: VecDeque<OutMsg<F>>,
+    out_queue: VecDeque<Outbound<F>>,
     pending_presents: BTreeMap<u32, (u64, u64, Option<F>)>,
-    pending_shm: BTreeMap<u32, (u32, u32, u64, Vec<u8>)>,
+    pending_shm: BTreeMap<u32, Arc<Vec<u8>>>,
     pending_audio: VecDeque<(u32, u16, Vec<u8>)>,
     pending_cursor: Option<LiveCursor>,
     pending_pointer: Option<(i32, i32)>,
@@ -400,8 +402,11 @@ impl<F: Clone> BridgeCore<F> {
         let conn_id = self.next_conn_id;
         let mut conn = StreamerCore::default();
         let (w, h, dpi, refresh_hz) = self.display_config;
-        conn.out_queue
-            .push_back(protocol::encode_display_config(w, h, dpi, refresh_hz).cast_no_fd());
+        conn.out_queue.push_back(
+            protocol::encode_display_config(w, h, dpi, refresh_hz)
+                .cast_no_fd()
+                .into(),
+        );
         if !self.seat_members.is_empty() {
             conn.out_queue.push_back(
                 protocol::encode_seat_state(
@@ -409,16 +414,15 @@ impl<F: Clone> BridgeCore<F> {
                     self.seat_promoting.is_some(),
                     &self.seat_members,
                 )
-                .cast_no_fd(),
+                .cast_no_fd()
+                .into(),
             );
             conn.pending_pointer = self.primary_pointer;
         }
         for (&buf_id, live) in &self.live_dmabufs {
-            conn.out_queue.push_back(protocol::encode_import_dmabuf_with_fd(
-                buf_id,
-                &live.info,
-                live.fd.clone(),
-            ));
+            conn.out_queue.push_back(
+                protocol::encode_import_dmabuf_with_fd(buf_id, &live.info, live.fd.clone()).into(),
+            );
         }
         for (&scanout_id, scanout) in &self.live_scanouts {
             match scanout {
@@ -430,14 +434,8 @@ impl<F: Clone> BridgeCore<F> {
                     conn.pending_presents
                         .insert(scanout_id, (*buf_id, *timestamp_ns, lease.clone()));
                 }
-                LiveScanout::Shm {
-                    width,
-                    height,
-                    timestamp_ns,
-                    pixels,
-                } => {
-                    conn.pending_shm
-                        .insert(scanout_id, (*width, *height, *timestamp_ns, pixels.clone()));
+                LiveScanout::Shm { frame, .. } => {
+                    conn.pending_shm.insert(scanout_id, frame.clone());
                 }
             }
         }
@@ -475,7 +473,7 @@ impl<F: Clone> BridgeCore<F> {
         let overflow = match self.streamers.get_mut(&conn_id) {
             Some(conn) if conn.out_queue.len() >= MAX_CONTROL_QUEUE => true,
             Some(conn) => {
-                conn.out_queue.push_back(msg);
+                conn.out_queue.push_back(msg.into());
                 false
             }
             None => false,
@@ -497,7 +495,7 @@ impl<F: Clone> BridgeCore<F> {
         writes
     }
 
-    pub(crate) fn next_outbound(&mut self, conn_id: u64) -> Option<OutMsg<F>> {
+    pub(crate) fn next_outbound(&mut self, conn_id: u64) -> Option<Outbound<F>> {
         let conn = self.streamers.get_mut(&conn_id)?;
         if let Some(front) = conn.out_queue.pop_front() {
             return Some(front);
@@ -506,26 +504,29 @@ impl<F: Clone> BridgeCore<F> {
             let (buf_id, timestamp_ns, lease) = conn.pending_presents.remove(&scanout_id).unwrap();
             let mut msg = protocol::encode_present(scanout_id, buf_id, timestamp_ns).cast_no_fd();
             msg.fd = lease;
-            return Some(msg);
+            return Some(msg.into());
         }
-        if let Some(&scanout_id) = conn.pending_shm.keys().next() {
-            let (width, height, timestamp_ns, pixels) =
-                conn.pending_shm.remove(&scanout_id).unwrap();
-            return Some(
-                protocol::encode_shm_frame(scanout_id, width, height, timestamp_ns, &pixels)
-                    .cast_no_fd(),
-            );
+        if let Some((_, bytes)) = conn.pending_shm.pop_first() {
+            return Some(OutMsg {
+                bytes,
+                offset: 0,
+                fd: None,
+            });
         }
         if let Some((sample_rate, channels, pcm)) = conn.pending_audio.pop_front() {
-            return Some(protocol::encode_audio_pcm(sample_rate, channels, &pcm).cast_no_fd());
+            return Some(
+                protocol::encode_audio_pcm(sample_rate, channels, &pcm)
+                    .cast_no_fd()
+                    .into(),
+            );
         }
         if let Some((x, y)) = conn.pending_pointer.take() {
-            return Some(protocol::encode_primary_pointer(x, y).cast_no_fd());
+            return Some(protocol::encode_primary_pointer(x, y).cast_no_fd().into());
         }
-        conn.pending_cursor.take().map(|c| c.to_out_msg())
+        conn.pending_cursor.take().map(|c| c.to_out_msg().into())
     }
 
-    pub(crate) fn requeue_outbound(&mut self, conn_id: u64, msg: OutMsg<F>) {
+    pub(crate) fn requeue_outbound(&mut self, conn_id: u64, msg: Outbound<F>) {
         if let Some(conn) = self.streamers.get_mut(&conn_id) {
             conn.out_queue.push_front(msg);
         }
@@ -596,30 +597,35 @@ impl<F: Clone> BridgeCore<F> {
         Ok(self.check_promotion_on_present(w, h))
     }
 
+    /// Retain one complete validated frame for late joins and share it with
+    /// queued sends. A partial write still owns its bytes after replacement.
     pub(crate) fn frame_shm(
         &mut self,
         display: u32,
         width: u32,
         height: u32,
-        pixels: Vec<u8>,
-        timestamp_ns: u64,
-    ) -> Vec<VirtioWrite> {
-        self.last_now_ns = timestamp_ns;
+        bytes: Vec<u8>,
+        now_ns: u64,
+    ) -> (Vec<VirtioWrite>, Vec<u8>) {
+        self.last_now_ns = now_ns;
+        let frame = Arc::new(bytes);
         for conn in self.streamers.values_mut() {
             conn.pending_presents.remove(&display);
-            conn.pending_shm
-                .insert(display, (width, height, timestamp_ns, pixels.clone()));
+            conn.pending_shm.insert(display, frame.clone());
         }
-        self.live_scanouts.insert(
+        let old = self.live_scanouts.insert(
             display,
             LiveScanout::Shm {
                 width,
                 height,
-                timestamp_ns,
-                pixels,
+                frame,
             },
         );
-        self.check_promotion_on_present(width, height)
+        let spare = match old {
+            Some(LiveScanout::Shm { frame, .. }) => Arc::into_inner(frame).unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        (self.check_promotion_on_present(width, height), spare)
     }
 
     pub(crate) fn audio_pcm(&mut self, sample_rate: u32, channels: u16, pcm: &[u8]) {

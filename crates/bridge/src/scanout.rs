@@ -67,16 +67,17 @@ enum ScanoutEvent {
         scanout_id: u32,
         width: u32,
         height: u32,
-        pixels: Vec<u8>,
+        frame: Vec<u8>,
     },
 }
 
 fn decode_scanout_event(
     tag: u8,
     flags: u8,
-    payload: Vec<u8>,
+    frame: &mut Vec<u8>,
     fd: Option<OwnedFd>,
 ) -> io::Result<ScanoutEvent> {
+    let payload = &frame[wire::HEADER_LEN..];
     let invalid = |msg: &str| io::Error::new(io::ErrorKind::InvalidData, msg);
     match tag {
         TAG_DISPLAY_CONFIG => match payload.len() {
@@ -187,7 +188,7 @@ fn decode_scanout_event(
             Ok(ScanoutEvent::CursorHide)
         }
         TAG_SHM_FRAME => {
-            if payload.len() < 20 {
+            if flags != 0 || fd.is_some() || payload.len() < 20 {
                 return Err(invalid("bad ShmFrame payload size"));
             }
             let scanout_id = decode_u32(&payload[0..4]);
@@ -197,21 +198,24 @@ fn decode_scanout_event(
                 .checked_mul(height as usize)
                 .and_then(|px| px.checked_mul(4))
                 .ok_or_else(|| invalid("ShmFrame pixel overflow"))?;
-            if payload.len() != 20 + expected {
+            if payload.len() - 20 != expected {
                 return Err(invalid("ShmFrame byte count mismatch"));
             }
             Ok(ScanoutEvent::ShmFrame {
                 scanout_id,
                 width,
                 height,
-                pixels: payload[20..].to_vec(),
+                frame: std::mem::take(frame),
             })
         }
         _ => Err(invalid("unexpected tag from scanout producer")),
     }
 }
 
-fn recv_scanout_nonblocking(stream: &UnixStream) -> io::Result<Option<ScanoutEvent>> {
+fn recv_scanout_nonblocking(
+    stream: &UnixStream,
+    frame: &mut Vec<u8>,
+) -> io::Result<Option<ScanoutEvent>> {
     let ts = Timespec {
         tv_sec: 0,
         tv_nsec: 0,
@@ -223,15 +227,16 @@ fn recv_scanout_nonblocking(stream: &UnixStream) -> io::Result<Option<ScanoutEve
         Err(rustix::io::Errno::INTR) => return Ok(None),
         Err(err) => return Err(err.into()),
     }
-    let Some((tag, flags, payload, fd)) = wire::read_frame(stream.as_fd())? else {
+    let Some((tag, flags, fd)) = wire::read_frame_into(stream.as_fd(), frame)? else {
         return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
     };
-    decode_scanout_event(tag, flags, payload, fd).map(Some)
+    decode_scanout_event(tag, flags, frame, fd).map(Some)
 }
 
 struct ProducerConn {
     stream: UnixStream,
     pending_out: Option<OutMsg>,
+    spare: Vec<u8>,
     buffers: BTreeSet<u64>,
     scanouts: BTreeSet<u32>,
 }
@@ -362,6 +367,7 @@ impl ScanoutServer {
             let mut conn = ProducerConn {
                 stream,
                 pending_out,
+                spare: Vec::new(),
                 buffers: BTreeSet::new(),
                 scanouts: BTreeSet::new(),
             };
@@ -385,10 +391,10 @@ impl ScanoutServer {
         }
 
         for _ in 0..MAX_EVENTS_PER_POLL {
-            let Some(conn) = &self.conn else {
+            let Some(conn) = &mut self.conn else {
                 break;
             };
-            let event = match recv_scanout_nonblocking(&conn.stream) {
+            let event = match recv_scanout_nonblocking(&conn.stream, &mut conn.spare) {
                 Ok(Some(ev)) => ev,
                 Ok(None) => break,
                 Err(err) => {
@@ -437,12 +443,10 @@ impl ScanoutServer {
                     scanout_id,
                     width,
                     height,
-                    pixels,
+                    frame,
                 } => {
-                    if let Some(c) = &mut self.conn {
-                        c.scanouts.insert(scanout_id);
-                    }
-                    st.frame_shm(scanout_id, width, height, pixels);
+                    conn.scanouts.insert(scanout_id);
+                    conn.spare = st.frame_shm(scanout_id, width, height, frame);
                 }
                 ScanoutEvent::ScanoutRemoved { scanout_id } => {
                     if let Some(c) = &mut self.conn {
@@ -620,6 +624,33 @@ mod tests {
         ));
 
         let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn shm_relay_reuses_storage_and_preserves_wire_timestamp() -> io::Result<()> {
+        let (producer, relay) = UnixStream::pair()?;
+        let mut storage = vec![0; 4096];
+        let base = storage.as_ptr();
+        for width in [12, 4, 24] {
+            let data = vec![width as u8; width as usize * 8];
+            let msg = wire::encode_shm_frame(1, width, 2, 12345, &data);
+            let expected = msg.bytes.clone();
+            wire::send_msg_blocking(producer.as_fd(), msg)?;
+            let Some(ScanoutEvent::ShmFrame { frame, .. }) =
+                recv_scanout_nonblocking(&relay, &mut storage)?
+            else {
+                panic!("missing SHM frame");
+            };
+            assert_eq!(frame.as_ptr(), base);
+            assert_eq!(frame, expected);
+            storage = frame;
+        }
+        wire::send_msg_blocking(producer.as_fd(), wire::encode_shm_frame(0, 1, 1, 0, &[1]))?;
+        assert!(
+            matches!(recv_scanout_nonblocking(&relay, &mut storage), Err(e)
+            if e.kind() == io::ErrorKind::InvalidData)
+        );
         Ok(())
     }
 

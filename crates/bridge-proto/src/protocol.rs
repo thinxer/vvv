@@ -135,10 +135,20 @@ impl InputDevice {
 
 /// Outgoing framed message queued on a non-blocking socket or sans-IO queue.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OutMsg<F = OwnedFd> {
-    pub bytes: Vec<u8>,
+pub struct OutMsg<F = OwnedFd, B = Vec<u8>> {
+    pub bytes: B,
     pub offset: usize,
     pub fd: Option<F>,
+}
+
+impl<F> From<OutMsg<F>> for OutMsg<F, std::sync::Arc<Vec<u8>>> {
+    fn from(msg: OutMsg<F>) -> Self {
+        Self {
+            bytes: std::sync::Arc::new(msg.bytes),
+            offset: msg.offset,
+            fd: msg.fd,
+        }
+    }
 }
 
 impl<F> OutMsg<F> {
@@ -800,9 +810,13 @@ union CmsgFdBuf {
 /// Send one framed message without blocking. Returns `Ok(true)` when completely sent,
 /// `Ok(false)` on `WouldBlock`. Clears `msg.fd` as soon as at least 1 byte is written so
 /// the FD is attached only to byte 0 of the message and never duplicated on partial writes.
-pub fn send_msg_nonblocking<F: AsFd>(fd: BorrowedFd<'_>, msg: &mut OutMsg<F>) -> io::Result<bool> {
-    while msg.offset < msg.bytes.len() {
-        let slice = &msg.bytes[msg.offset..];
+pub fn send_msg_nonblocking<F: AsFd>(
+    fd: BorrowedFd<'_>,
+    msg: &mut OutMsg<F, impl std::borrow::Borrow<Vec<u8>>>,
+) -> io::Result<bool> {
+    let bytes = msg.bytes.borrow();
+    while msg.offset < bytes.len() {
+        let slice = &bytes[msg.offset..];
         let mut iov = libc::iovec {
             iov_base: slice.as_ptr().cast_mut().cast(),
             iov_len: slice.len(),
@@ -950,14 +964,39 @@ fn recv_exact_with_fd(
 /// Read one framed message from a blocking (or poll-ready) stream without over-reading into
 /// the next message. Returns `Ok(None)` on clean EOF at a message boundary.
 pub fn read_frame(fd: BorrowedFd<'_>) -> io::Result<Option<(u8, u8, Vec<u8>, Option<OwnedFd>)>> {
+    let mut payload = Vec::new();
+    Ok(read_into(fd, &mut payload, false)?
+        .map(|(tag, flags, attached)| (tag, flags, payload, attached)))
+}
+
+/// Read the complete wire frame, including the validated header, into reusable
+/// storage. A relay can share the resulting bytes across independent writers.
+pub fn read_frame_into(
+    fd: BorrowedFd<'_>,
+    frame: &mut Vec<u8>,
+) -> io::Result<Option<(u8, u8, Option<OwnedFd>)>> {
+    read_into(fd, frame, true)
+}
+
+fn read_into(
+    fd: BorrowedFd<'_>,
+    bytes: &mut Vec<u8>,
+    with_header: bool,
+) -> io::Result<Option<(u8, u8, Option<OwnedFd>)>> {
     let mut hdr = [0u8; HEADER_LEN];
     let Some(attached) = recv_exact_with_fd(fd, &mut hdr, true)? else {
         return Ok(None);
     };
     let (tag, flags, len) = decode_header(&hdr)?;
-    let mut payload = vec![0u8; len];
+    let offset = if with_header { HEADER_LEN } else { 0 };
+    if with_header {
+        bytes.resize(offset + len, 0);
+        bytes[..HEADER_LEN].copy_from_slice(&hdr);
+    } else {
+        *bytes = vec![0; len];
+    }
     if len > 0 {
-        let extra = recv_exact_with_fd(fd, &mut payload, false)?;
+        let extra = recv_exact_with_fd(fd, &mut bytes[offset..], false)?;
         if extra.flatten().is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -965,7 +1004,7 @@ pub fn read_frame(fd: BorrowedFd<'_>) -> io::Result<Option<(u8, u8, Vec<u8>, Opt
             ));
         }
     }
-    Ok(Some((tag, flags, payload, attached)))
+    Ok(Some((tag, flags, attached)))
 }
 
 pub fn decode_u16(slice: &[u8]) -> u16 {
