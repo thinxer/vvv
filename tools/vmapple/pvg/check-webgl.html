@@ -1,0 +1,146 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>WebGL 2 readback</title>
+<style>
+  body { margin: 2em auto; max-width: 48em; font: 17px system-ui; background: #eee; color: #111 }
+  canvas { width: 100%; display: block; margin: 1em 0 }
+  output { display: block; padding: 1em; background: white }
+  .pass { background: #b1efb5 }
+  .fail { background: #ffb3ac }
+</style>
+<h1>WebGL 2 readback</h1>
+<output>Starting</output>
+<script>
+const statusLine = document.querySelector("output")
+let failed = false
+function fail(message) {
+    failed = true
+    statusLine.textContent = String(message)
+    statusLine.className = "fail"
+}
+
+async function check(antialias, blocks = false) {
+    const canvas = document.createElement("canvas")
+    canvas.width = 1280
+    canvas.height = 720
+    document.body.append(canvas)
+    const mode = blocks ? "Uniform buffers" : antialias ? "Antialiasing requested" : "Antialiasing off"
+    canvas.onwebglcontextlost = () => fail(mode + " · context lost")
+    const gl = canvas.getContext("webgl2", { alpha: false, antialias })
+    if (!gl) throw Error("WebGL 2 unavailable")
+    const actual = gl.getContextAttributes().antialias
+    const program = gl.createProgram()
+    function shader(type, text) {
+        const s = gl.createShader(type)
+        gl.shaderSource(s, "#version 300 es\nprecision highp float;\n" + text)
+        gl.compileShader(s)
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(s))
+        gl.attachShader(program, s)
+    }
+    shader(gl.VERTEX_SHADER, `
+        void main() {
+            vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+            gl_Position = vec4(2.0 * p - 1.0, 0.0, 1.0);
+        }`)
+    shader(gl.FRAGMENT_SHADER, `
+        ${blocks ? "layout(std140) uniform Inputs { vec4 size; float t; };" : "uniform float t;"}
+        uniform sampler2D channel;
+        uniform bool copyPass;
+        out vec4 color;
+        void main() {
+            vec2 uv = gl_FragCoord.xy / ${blocks ? "size.xy" : "vec2(1280, 720)"};
+            if (copyPass) {
+                color = texture(channel, uv);
+            } else {
+                float wave = sin(12.0 * length(uv - 0.5) + t);
+                color = vec4(0.5 + 0.5 * cos(wave + t + vec3(0, 2, 4)), 1.0);
+            }
+        }`)
+    gl.linkProgram(program)
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program))
+    gl.useProgram(program)
+    const time = gl.getUniformLocation(program, "t")
+    const uniforms = []
+    if (blocks) {
+        const index = gl.getUniformBlockIndex(program, "Inputs")
+        gl.uniformBlockBinding(program, index, 0)
+        for (let i = 0; i < 2; ++i) {
+            const buffer = gl.createBuffer()
+            gl.bindBuffer(gl.UNIFORM_BUFFER, buffer)
+            gl.bufferData(gl.UNIFORM_BUFFER, 32, gl.DYNAMIC_DRAW)
+            uniforms.push(buffer)
+        }
+    }
+    const copy = gl.getUniformLocation(program, "copyPass")
+    const formats = ["RGBA8"]
+    if (gl.getExtension("EXT_color_buffer_float")) formats.push("RGBA16F")
+    const target = gl.createFramebuffer()
+    const pixel = new Uint8Array(4)
+    const frames = 90 * formats.length
+    let tex
+    for (let frame = 0; frame < frames; ++frame) {
+        await new Promise(requestAnimationFrame)
+        if (failed) return
+        const t = frame / 15
+        gl.bindFramebuffer(gl.FRAMEBUFFER, target)
+        if (frame % 90 === 0) {
+            const format = formats[frame / 90]
+            if (tex) gl.deleteTexture(tex)
+            tex = gl.createTexture()
+            gl.bindTexture(gl.TEXTURE_2D, tex)
+            gl.texStorage2D(gl.TEXTURE_2D, 1, gl[format], canvas.width, canvas.height)
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0)
+            if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE)
+                throw Error("Incomplete " + format + " framebuffer")
+        }
+        gl.bindTexture(gl.TEXTURE_2D, null)
+        gl.uniform1i(copy, 0)
+        if (blocks) {
+            // Two consecutive draws change the referenced uniform buffer
+            // and the offset of WebKit's argument table in a single pass.
+            gl.enable(gl.SCISSOR_TEST)
+            for (let i = 0; i < 2; ++i) {
+                gl.scissor(i * 640, 0, 640, 720)
+                gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, uniforms[i])
+                gl.bufferSubData(gl.UNIFORM_BUFFER, 0, new Float32Array([1280, 720, 1, 0, t + i]))
+                gl.drawArrays(gl.TRIANGLES, 0, 3)
+            }
+            gl.disable(gl.SCISSOR_TEST)
+        } else {
+            gl.uniform1f(time, t)
+            gl.drawArrays(gl.TRIANGLES, 0, 3)
+        }
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null)
+        gl.bindTexture(gl.TEXTURE_2D, tex)
+        gl.uniform1i(copy, 1)
+        gl.drawArrays(gl.TRIANGLES, 0, 3)
+        for (let side = 0; side < (blocks ? 2 : 1); ++side) {
+            const x = 100 + side * 640
+            gl.readPixels(x, 100, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel)
+            const wave = Math.sin(12 * Math.hypot((x + .5) / 1280 - .5, 100.5 / 720 - .5) + t + side)
+            const expected = [0, 2, 4].map(d => Math.round(127.5 * (1 + Math.cos(wave + t + side + d))))
+            const error = gl.getError()
+            if (gl.isContextLost() || error || expected.some((v, i) => Math.abs(pixel[i] - v) > 2))
+                throw Error(mode + " · frame " + frame + " · x=" + x + " · expected " + expected +
+                    " · got " + pixel + " · WebGL error " + error)
+        }
+        statusLine.textContent = mode + " · frame " + (frame + 1) + " of " + frames
+    }
+    return {actual, formats, frames}
+}
+
+async function run() {
+    const off = await check(false)
+    if (failed) return
+    const on = await check(true)
+    if (failed) return
+    const blocks = await check(false, true)
+    if (failed) return
+    statusLine.className = "pass"
+    statusLine.textContent = (off.frames + on.frames + blocks.frames) + " frames verified · " +
+        blocks.frames + " with uniform buffers · " +
+        on.formats.join(" / ") + " · actual antialiasing " + off.actual + " / " + on.actual
+}
+run().catch(fail)
+</script>

@@ -36,6 +36,21 @@ budget or eviction pass. Memory held by the driver can grow with the number
 and size of live surfaces that cross the threshold. If retention fails,
 guest buffers continue to import and release the pages as usual.
 
+## Guest graphics checks
+
+In a logged-in macOS development guest, run
+`osascript -l JavaScript check-linear-textures.js` from this directory.
+The [Metal check](check-linear-textures.js) expects the PVG device to
+advertise 16-byte linear texture alignment and verifies texels and
+padding for four formats at 16-, 64- and 256-byte row pitches.
+
+Use Safari to open [the WebGL 2 check](check-webgl.html) and
+[the WebGPU check](check-webgpu.html) from a secure origin such as
+localhost in the guest. WebGL checks readback with antialiasing requested
+and disabled, then exercises uniform buffers. WebGPU checks a 4× MSAA
+pass with depth, color resolve and readback. Check the result on the page
+and watch for GPU process restarts in the guest.
+
 ## Measuring surface churn
 
 Run `osascript -l JavaScript bench-surfaces.js` inside a macOS test guest

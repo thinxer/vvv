@@ -1,0 +1,70 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>WebGPU attachment check</title>
+<style>
+  body { background: #142134; color: #e8eff8; font: 20px system-ui; margin: 2em }
+  pre { white-space: pre-wrap; font-size: 16px }
+</style>
+<h1>WebGPU attachment check</h1>
+<pre id="progress"></pre>
+<script type="module">
+const progress = document.querySelector('#progress');
+function log(message) {
+  progress.textContent += message + '\n';
+}
+function fail(message) {
+  progress.style.color = '#ff9086';
+  log('FAIL ' + message);
+}
+try {
+  const adapter = await navigator.gpu?.requestAdapter();
+  if (!adapter) throw Error('No adapter available');
+  const device = await adapter.requestDevice();
+  device.addEventListener('uncapturederror', e => fail(e.error.message));
+  device.lost.then(info => fail('Device lost ' + info.reason + ' ' + info.message));
+  device.pushErrorScope('validation');
+  const size = [8, 4];
+  const usage = GPUTextureUsage.RENDER_ATTACHMENT;
+  const texture = (format, sampleCount, extra = 0) =>
+    device.createTexture({format, size, usage: usage | extra, sampleCount});
+  log('Creating 4× RGBA8 and Depth16 attachments');
+  const color = texture('rgba8unorm', 4);
+  const depth = texture('depth16unorm', 4);
+  const output = texture('rgba8unorm', 1, GPUTextureUsage.COPY_SRC);
+  const buffer = device.createBuffer({
+    size: 1024, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ,
+  });
+  const encoder = device.createCommandEncoder();
+  log('Clearing and resolving to a single-sample texture');
+  encoder.beginRenderPass({
+    colorAttachments: [{
+      view: color.createView(), resolveTarget: output.createView(),
+      loadOp: 'clear', storeOp: 'discard', clearValue: [0, 1, 0, 1],
+    }],
+    depthStencilAttachment: {
+      view: depth.createView(), depthLoadOp: 'clear', depthClearValue: 1, depthStoreOp: 'discard',
+    },
+  }).end();
+  encoder.copyTextureToBuffer({texture: output}, {buffer, bytesPerRow: 256}, size);
+  device.queue.submit([encoder.finish()]);
+  const error = await device.popErrorScope();
+  if (error) throw error;
+  log('Reading all 32 pixels with a padded row stride');
+  await buffer.mapAsync(GPUMapMode.READ);
+  const bytes = new Uint8Array(buffer.getMappedRange());
+  for (let y = 0; y < 4; y++) {
+    for (let x = 0; x < 8; x++) {
+      const i = 256 * y + 4 * x;
+      if (bytes[i] || bytes[i+1] !== 255 || bytes[i+2] || bytes[i+3] !== 255) {
+        throw Error('Wrong color at (' + x + ', ' + y + ') ' + bytes.slice(i, i + 4));
+      }
+    }
+  }
+  buffer.unmap();
+  for (const resource of [color, depth, output, buffer]) resource.destroy();
+  progress.style.color = '#6debaf';
+  log('PASS 4× MSAA color and depth with resolve and readback');
+} catch (error) {
+  fail(error.message);
+}
+</script>
