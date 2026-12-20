@@ -840,19 +840,47 @@ impl MmioShm {
     }
 }
 
+/// Rebind a socket left behind by the previous boot in a private session.
+/// A misconfigured socket path must never unlink a regular file or symlink.
 pub fn bind_unix(path: &Path) -> io::Result<std::os::unix::net::UnixListener> {
-    match std::fs::remove_file(path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
+    use std::os::unix::{fs::FileTypeExt, net::UnixListener};
+    match UnixListener::bind(path) {
+        Err(e)
+            if e.kind() == io::ErrorKind::AddrInUse
+                && path.symlink_metadata()?.file_type().is_socket() =>
+        {
+            std::fs::remove_file(path)?;
+            UnixListener::bind(path)
+        }
+        result => result,
     }
-    std::os::unix::net::UnixListener::bind(path)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::{fs::File, os::fd::AsFd, thread};
+
+    #[test]
+    fn rebind_only_replaces_sockets() -> io::Result<()> {
+        let path = std::env::temp_dir().join(format!("pvg-{}.sock", std::process::id()));
+        let mut file = File::create_new(&path)?;
+        file.write_all(b"keep")?;
+        assert!(bind_unix(&path).is_err());
+        assert_eq!(std::fs::read(&path)?, b"keep");
+        std::fs::remove_file(&path)?;
+        let target = path.with_extension("target");
+        let listener = std::os::unix::net::UnixListener::bind(&target)?;
+        std::os::unix::fs::symlink(&target, &path)?;
+        assert!(bind_unix(&path).is_err());
+        assert_eq!(std::fs::read_link(&path)?, target);
+        std::fs::remove_file(&path)?;
+        drop(listener);
+        std::fs::remove_file(target)?;
+        drop(bind_unix(&path)?);
+        drop(bind_unix(&path)?);
+        std::fs::remove_file(&path)
+    }
 
     #[test]
     fn handshake_eventfd_and_mmio_roundtrip() -> io::Result<()> {
