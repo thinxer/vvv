@@ -64,7 +64,7 @@ impl AsFd for SharedFd {
 // through partial writes, with an independent offset for each subscriber.
 struct PackedWrite {
     header: [u8; protocol::HEADER_LEN + 20],
-    pixels: vvv_bridge_proto::shm::Mapping,
+    pixels: Box<dyn AsRef<[u8]> + Send>,
     offset: usize,
 }
 
@@ -75,11 +75,19 @@ impl PackedWrite {
         header.copy_from_slice(&msg.bytes);
         let w = protocol::decode_u32(&header[12..16]);
         let h = protocol::decode_u32(&header[16..20]);
+        use vvv_bridge_proto::shm::{Format, Mapping};
+        let format = Format::decode(header[1]).ok_or(io::ErrorKind::InvalidData)?;
         // SAFETY: C1 publishes only completed frames and retains their
         // backing until the last descriptor closes, including this mapping.
-        let pixels = unsafe { vvv_bridge_proto::shm::Mapping::new(lease, w, h)? };
+        let map = unsafe { Mapping::with_format(lease, w, h, format)? };
+        // A new reader can arrive while a previous video lease is cached.
+        let pixels: Box<dyn AsRef<[u8]> + Send> = if format == Format::Bgra {
+            Box::new(map)
+        } else {
+            Box::new(format.to_bgra(map.as_ref(), w, h))
+        };
         header[1] = 0;
-        header[4..8].copy_from_slice(&((20 + pixels.as_ref().len()) as u32).to_le_bytes());
+        header[4..8].copy_from_slice(&((20 + pixels.as_ref().as_ref().len()) as u32).to_le_bytes());
         Ok(Self {
             header,
             pixels,
@@ -88,13 +96,14 @@ impl PackedWrite {
     }
 
     fn flush(&mut self, mut stream: &UnixStream) -> io::Result<bool> {
-        let len = self.header.len() + self.pixels.as_ref().len();
+        let len = self.header.len() + self.pixels.as_ref().as_ref().len();
         let end = len.min(self.offset + protocol::SHM_RELAY_CHUNK);
         while self.offset < end {
             let bytes = if self.offset < self.header.len() {
                 &self.header[self.offset..]
             } else {
-                &self.pixels.as_ref()[self.offset - self.header.len()..end - self.header.len()]
+                &self.pixels.as_ref().as_ref()
+                    [self.offset - self.header.len()..end - self.header.len()]
             };
             // Ordinary socket writes copy these bytes before returning. No
             // kernel page references may outlive the lock on this path.
@@ -315,7 +324,9 @@ impl BridgeState {
                 let pack = msg.offset == 0
                     && msg.bytes[0] == protocol::TAG_SHM_FRAME
                     && msg.fd.is_some()
-                    && !self.core.streamers[&conn_id].accepts_leases;
+                    && (!self.core.streamers[&conn_id].accepts_leases
+                        || (msg.bytes[1] != protocol::SHM_FLAG_LEASE
+                            && msg.bytes[1] != self.core.streamers[&conn_id].format as u8));
                 // Request space for one read interval on the first large SHM
                 // frame. A lower kernel limit just means more partial writes.
                 if !socket.large_shm

@@ -15,6 +15,7 @@ use std::{
     time::Duration,
 };
 use vvv_bridge_proto::{
+    shm::Format,
     Dmabuf,
     protocol::{
         self as wire, CURSOR_FLAG_HOTSPOT, IMPORT_FLAG_OPAQUE_OPTIMAL, OutMsg, TAG_CURSOR_DMABUF,
@@ -27,7 +28,7 @@ const MAX_EVENTS_PER_POLL: usize = 64;
 
 enum ScanoutEvent {
     DisplayConfig {
-        offer: bool,
+        offer: u8,
         width: u32,
         height: u32,
         dpi: u32,
@@ -84,14 +85,14 @@ fn decode_scanout_event(
     match tag {
         TAG_DISPLAY_CONFIG => match payload.len() {
             12 => Ok(ScanoutEvent::DisplayConfig {
-                offer: false,
+                offer: 0,
                 width: decode_u32(&payload[0..4]),
                 height: decode_u32(&payload[4..8]),
                 dpi: decode_u32(&payload[8..12]),
                 refresh_hz: 60,
             }),
             16 => Ok(ScanoutEvent::DisplayConfig {
-                offer: flags & wire::DISPLAY_FLAG_SHM_LEASE != 0,
+                offer: flags,
                 width: decode_u32(&payload[0..4]),
                 height: decode_u32(&payload[4..8]),
                 dpi: decode_u32(&payload[8..12]),
@@ -204,8 +205,10 @@ fn decode_scanout_event(
                 .ok_or_else(|| invalid("ShmFrame pixel overflow"))?;
             match (flags, fd.as_ref()) {
                 (0, None) if payload.len() - 20 == expected => {}
-                (wire::SHM_FLAG_LEASE, Some(lease)) if payload.len() == 20 => {
-                    vvv_bridge_proto::shm::validate(lease.as_fd(), width, height)?;
+                (flags, Some(lease)) if payload.len() == 20 => {
+                    let format =
+                        Format::decode(flags).ok_or_else(|| invalid("unknown frame format"))?;
+                    vvv_bridge_proto::shm::validate_format(lease.as_fd(), width, height, format)?;
                 }
                 _ => return Err(invalid("invalid ShmFrame pixels or lease")),
             }
@@ -248,6 +251,8 @@ struct ProducerConn {
     pending_out: Option<OutMsg>,
     accept_lease: bool,
     offered: bool,
+    video: bool,
+    format: Format,
     spare: Vec<u8>,
     buffers: BTreeSet<u64>,
     scanouts: BTreeSet<u32>,
@@ -390,6 +395,8 @@ impl ScanoutServer {
                 pending_out,
                 accept_lease: false,
                 offered: false,
+                video: false,
+                format: Format::Bgra,
                 spare: Vec::new(),
                 buffers: BTreeSet::new(),
                 scanouts: BTreeSet::new(),
@@ -406,6 +413,14 @@ impl ScanoutServer {
         let Some(conn) = &mut self.conn else {
             return Ok(());
         };
+        // Serialize changes behind partial commands and the initial ack.
+        if conn.video && !conn.accept_lease && conn.pending_out.is_none() {
+            let wanted = st.core.scanout_format();
+            if conn.format != wanted {
+                conn.pending_out = Some(wire::request_format(wanted));
+                conn.format = wanted;
+            }
+        }
         if let Err(err) = Self::flush_pending_out(conn, self.requested_mode) {
             eprintln!("vvv-bridge: scanout producer disconnected on write: {err}");
             self.detach_producer(st);
@@ -441,7 +456,8 @@ impl ScanoutServer {
                     dpi,
                     refresh_hz,
                 } => {
-                    if offer && !conn.offered {
+                    if offer & wire::DISPLAY_FLAG_SHM_LEASE != 0 && !conn.offered {
+                        conn.video = offer & wire::DISPLAY_FLAG_VIDEO != 0;
                         conn.offered = true;
                         conn.accept_lease = true;
                     }
@@ -662,6 +678,76 @@ mod tests {
     }
 
     #[test]
+    fn video_requires_agreement_and_late_bitmap_readers_get_bgra() -> io::Result<()> {
+        use vvv_bridge_proto::shm;
+        let dir = env::temp_dir().join(format!("vvv-video-{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let path = dir.join("scanout.sock");
+        let mut server = ScanoutServer::bind(&path)?;
+        let mut st = BridgeState::new();
+        let producer = UnixStream::connect(&path)?;
+        producer.set_read_timeout(Some(Duration::from_secs(2)))?;
+        wire::send_msg_blocking(producer.as_fd(), wire::encode_video_offer(4, 2, 96, 60))?;
+        server.poll_once(&mut st)?;
+        server.poll_once(&mut st)?;
+        assert_eq!(
+            wire::read_frame(producer.as_fd())?.unwrap().0,
+            wire::TAG_ACCEPT_SHM_LEASE
+        );
+        let (tx, video) = UnixStream::pair()?;
+        let id = st.connect_streamer(tx)?;
+        drain_available(&video)?;
+        let request = wire::request_format(Format::Nv12);
+        st.core.feed_streamer_bytes(id, &request.bytes, 0);
+        assert_eq!(st.core.scanout_format(), Format::Bgra);
+        st.core
+            .feed_streamer_bytes(id, &wire::accept_shm_lease().bytes, 0);
+        st.core.feed_streamer_bytes(id, &request.bytes, 0);
+        server.poll_once(&mut st)?;
+        let msg = wire::read_frame(producer.as_fd())?.unwrap();
+        assert_eq!(
+            (msg.0, msg.1),
+            (wire::TAG_SCANOUT_FORMAT, Format::Nv12 as u8)
+        );
+        // SAFETY: memfd_create returns a new owned file description.
+        let raw = unsafe {
+            libc::memfd_create(
+                c"video".as_ptr(),
+                libc::MFD_ALLOW_SEALING | libc::MFD_CLOEXEC,
+            )
+        };
+        assert!(raw >= 0);
+        let mut writer = unsafe { fs::File::from_raw_fd(raw) };
+        writer.write_all(&[128; 12])?;
+        shm::seal(&writer)?;
+        let fd = shm::lend(&writer)?;
+        assert!(shm::validate_format(fd.as_fd(), 4, 2, Format::Yuv444).is_err());
+        wire::send_msg_blocking(
+            producer.as_fd(),
+            wire::lease_with_format(0, 4, 2, 77, fd, Format::Nv12),
+        )?;
+        server.poll_once(&mut st)?;
+        let msg = drain_available(&video)?.pop().unwrap();
+        assert_eq!(msg.1, Format::Nv12 as u8);
+        assert!(msg.3.is_some());
+        let (tx, legacy) = UnixStream::pair()?;
+        let other = st.connect_streamer(tx)?;
+        let msg = drain_available(&legacy)?.pop().unwrap();
+        assert_eq!(msg.1, 0);
+        assert!(msg.3.is_none());
+        assert_eq!(&msg.2[20..], &[128, 128, 128, 255].repeat(8));
+        server.poll_once(&mut st)?;
+        assert_eq!(
+            wire::read_frame(producer.as_fd())?.unwrap().1,
+            Format::Bgra as u8
+        );
+        let _ = st.core.disconnect_streamer(other, 0);
+        assert_eq!(st.core.scanout_format(), Format::Nv12);
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
     fn leased_scanout_supports_mixed_clients_and_releases_on_last_close() -> io::Result<()> {
         use vvv_bridge_proto::shm;
         let dir = env::temp_dir().join(format!("vvv-lease-{}", std::process::id()));
@@ -683,7 +769,10 @@ mod tests {
         st.connect_streamer(tx)?;
         let (tx, modern) = UnixStream::pair()?;
         let id = st.connect_streamer(tx)?;
-        assert_eq!(drain_available(&modern)?[0].1, wire::DISPLAY_FLAG_SHM_LEASE);
+        assert_eq!(
+            drain_available(&modern)?[0].1,
+            wire::DISPLAY_FLAG_SHM_LEASE | wire::DISPLAY_FLAG_VIDEO
+        );
         drain_available(&legacy)?;
         st.core
             .feed_streamer_bytes(id, &wire::accept_shm_lease().bytes, 0);

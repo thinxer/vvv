@@ -55,6 +55,8 @@ pub const TAG_VIEWER_CLIPBOARD_DATA: u8 = 25;
 pub const DISPLAY_FLAG_SHM_LEASE: u8 = 1;
 pub const SHM_FLAG_LEASE: u8 = 1;
 pub const TAG_ACCEPT_SHM_LEASE: u8 = 26;
+pub const DISPLAY_FLAG_VIDEO: u8 = 2;
+pub const TAG_SCANOUT_FORMAT: u8 = 27;
 
 pub const MAX_SEAT_MEMBERS: usize = 64;
 pub const SEAT_MEMBER_WIRE_LEN: usize = 36;
@@ -301,13 +303,34 @@ pub fn encode_shm_offer(width: u32, height: u32, dpi: u32, refresh_hz: u32) -> O
     msg
 }
 
+pub fn encode_video_offer(width: u32, height: u32, dpi: u32, refresh_hz: u32) -> OutMsg {
+    let mut msg = encode_shm_offer(width, height, dpi, refresh_hz);
+    msg.bytes[1] |= DISPLAY_FLAG_VIDEO;
+    msg
+}
+
+pub fn request_format(format: crate::shm::Format) -> OutMsg {
+    OutMsg::new(TAG_SCANOUT_FORMAT, format as u8, 0, None)
+}
+
 pub fn accept_shm_lease() -> OutMsg {
     OutMsg::new(TAG_ACCEPT_SHM_LEASE, 0, 0, None)
 }
 
 pub fn leased_frame(display: u32, width: u32, height: u32, ns: u64, fd: OwnedFd) -> OutMsg {
+    lease_with_format(display, width, height, ns, fd, crate::shm::Format::Bgra)
+}
+
+pub fn lease_with_format(
+    display: u32,
+    width: u32,
+    height: u32,
+    ns: u64,
+    fd: OwnedFd,
+    format: crate::shm::Format,
+) -> OutMsg {
     let mut bytes = shm_frame_header(display, width, height, ns, 0).to_vec();
-    bytes[1] = SHM_FLAG_LEASE;
+    bytes[1] = format as u8;
     OutMsg {
         bytes,
         offset: 0,
@@ -533,6 +556,7 @@ pub fn decode_header(hdr: &[u8; HEADER_LEN]) -> io::Result<(u8, u8, usize)> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum StreamerCommand {
     AcceptShmLease,
+    ScanoutFormat(crate::shm::Format),
     Input {
         device: InputDevice,
         events: Vec<u8>,
@@ -595,6 +619,13 @@ pub fn decode_streamer_command(buf: &[u8]) -> DecodeFrame<StreamerCommand> {
         Err(err) => return DecodeFrame::Invalid(err.to_string()),
     };
     match tag {
+        TAG_SCANOUT_FORMAT if len == 0 => match crate::shm::Format::decode(flags) {
+            Some(format) => DecodeFrame::Complete {
+                value: StreamerCommand::ScanoutFormat(format),
+                consumed: HEADER_LEN,
+            },
+            None => DecodeFrame::Invalid("invalid scanout format".into()),
+        },
         TAG_ACCEPT_SHM_LEASE if flags == 0 && len == 0 => DecodeFrame::Complete {
             value: StreamerCommand::AcceptShmLease,
             consumed: HEADER_LEN,

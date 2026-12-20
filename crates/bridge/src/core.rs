@@ -142,6 +142,7 @@ pub(crate) struct StreamerCore<F> {
     pending_presents: BTreeMap<u32, (u64, u64, Option<F>)>,
     pending_shm: BTreeMap<u32, Outbound<F>>,
     pub(crate) accepts_leases: bool,
+    pub(crate) format: vvv_bridge_proto::shm::Format,
     pending_audio: VecDeque<(u32, u16, Vec<u8>)>,
     pending_cursor: Option<LiveCursor>,
     pending_pointer: Option<(i32, i32)>,
@@ -162,6 +163,7 @@ impl<F> Default for StreamerCore<F> {
             pending_presents: BTreeMap::new(),
             pending_shm: BTreeMap::new(),
             accepts_leases: false,
+            format: Default::default(),
             pending_audio: VecDeque::new(),
             pending_cursor: None,
             pending_pointer: None,
@@ -399,13 +401,25 @@ impl<F: Clone> BridgeCore<F> {
         writes
     }
 
+    // One conversion per desktop. An old reader or conflicting requests
+    // select the common BGRA path until all remaining readers agree.
+    pub(crate) fn scanout_format(&self) -> vvv_bridge_proto::shm::Format {
+        let mut formats = self.streamers.values().map(|c| c.format);
+        let first = formats.next().unwrap_or_default();
+        if formats.all(|f| f == first) {
+            first
+        } else {
+            Default::default()
+        }
+    }
+
     pub(crate) fn connect_streamer(&mut self) -> u64 {
         self.next_conn_id += 1;
         let conn_id = self.next_conn_id;
         let mut conn = StreamerCore::default();
         let (w, h, dpi, refresh_hz) = self.display_config;
         conn.out_queue.push_back(
-            protocol::encode_shm_offer(w, h, dpi, refresh_hz)
+            protocol::encode_video_offer(w, h, dpi, refresh_hz)
                 .cast_no_fd()
                 .into(),
         );
@@ -1505,6 +1519,12 @@ impl<F: Clone> BridgeCore<F> {
                         .read_buf
                         .drain(..consumed);
                     match value {
+                        StreamerCommand::ScanoutFormat(format) => {
+                            let conn = self.streamers.get_mut(&conn_id).unwrap();
+                            if conn.accepts_leases {
+                                conn.format = format;
+                            }
+                        }
                         StreamerCommand::AcceptShmLease => {
                             self.streamers.get_mut(&conn_id).unwrap().accepts_leases = true;
                         }
