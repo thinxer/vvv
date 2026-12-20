@@ -7,6 +7,7 @@ from contextlib import contextmanager
 import gzip
 import json
 import math
+import mmap
 import os
 from pathlib import Path
 import re
@@ -60,15 +61,18 @@ def origin(pixels, width=3840, height=2160):
             if not (r < 80 and g >= 140 and b >= 150):
                 continue
             stripe = pixel * 384
-            if not (pixels.startswith(stripe, i) and
-                    pixels.startswith(stripe, i + 128 * stride)):
+
+            def matches(pattern, at):
+                return pixels[at:at + len(pattern)] == pattern
+
+            if not (matches(stripe, i) and matches(stripe, i + 128 * stride)):
                 continue
 
             def edge(start, step, limit):
                 lo, hi = 0, limit
                 while lo + 1 < hi:
                     mid = (lo + hi) // 2
-                    if pixels.startswith(pixel, start - step * mid):
+                    if matches(pixel, start - step * mid):
                         lo = mid
                     else:
                         hi = mid
@@ -229,13 +233,13 @@ def p95(values):
     return sorted(values)[math.ceil(.95 * len(values)) - 1]
 
 
-def measure(index, background, size, shell=None, bridge=False):
+def measure(index, background, size, shell=None, bridge=False, leases=False):
     motion = MOTION.replace(b"-MOTION", b"-MOTION-%d" % index)
     if not background:
         motion = motion.replace(b"w.orderFrontRegardless;", b"app.setActivationPolicy(0); "
                                 b"app.activateIgnoringOtherApps(true); w.makeKeyAndOrderFront(null);")
     changed = []
-    received = 0
+    received = leased = 0
     last_position = last_seq = None
     positions = set()
     roots = cpu_roots()
@@ -246,8 +250,8 @@ def measure(index, background, size, shell=None, bridge=False):
         end = start + 18 * 10**9
         first = last = None
         sampled = False
-        reader = bridge_frames if bridge else frames
-        for width, height, seq, stamp, pixels in reader():
+        reader = bridge_frames(leases) if bridge else frames()
+        for width, height, seq, stamp, pixels in reader:
             now = time.monotonic_ns()
             if now >= end:
                 last = cpu_snapshot(roots)
@@ -261,6 +265,7 @@ def measure(index, background, size, shell=None, bridge=False):
             position = origin(pixels, width, height)
             if now >= start and stamp >= start:
                 received += 1
+                leased += isinstance(pixels, mmap.mmap)
                 delivery_ms.append((now - stamp) / 1e6)
                 if position is not None and position != last_position:
                     changed.append(now)
@@ -269,6 +274,7 @@ def measure(index, background, size, shell=None, bridge=False):
                 last_position = position
         else:
             raise SystemExit("Display stream ended during motion")
+        reader.close()
         match, _ = wait(serial, rb"END-MOTION-%d (\d+)[\r\n]" % index)
     completed = []
     presents = []
@@ -281,6 +287,8 @@ def measure(index, background, size, shell=None, bridge=False):
                 raise SystemExit("Display mode changed")
             completed.append(guest)
             presents.append(stamp)
+    if leases and not leased:
+        raise SystemExit("No leased frames received")
     if not completed or not changed:
         raise SystemExit("No completed moving frames")
     edges = [start, *changed, end]
@@ -290,7 +298,7 @@ def measure(index, background, size, shell=None, bridge=False):
     return dict(round=index, size=size, start_ns=start, moves_in_20s=int(match[1]),
                 source="streamer.sock" if bridge else "display.sock",
                 guest_fps=round((completed[-1] - completed[0] + 1) / 18, 2),
-                completed=len(completed), received=received, moved=len(changed),
+                completed=len(completed), received=received, leased=leased, moved=len(changed),
                 distinct_positions=len(positions), motion_fps=round(len(changed) / 18, 2),
                 slowest_second=min(seconds), p95_ms=p95(gaps),
                 producer_p95_ms=p95(producer) if producer else None,
@@ -302,6 +310,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("session", type=Path)
     parser.add_argument("--guest-shell", type=Path, help="executable accepting one guest shell command")
+    parser.add_argument("--leases", action="store_true", help="request read-only frame leases from the bridge")
     parser.add_argument("--bridge", action="store_true", help="read SHM from streamer.sock")
     parser.add_argument("--max-p95-ms", type=float, help="also require each motion round to meet this gap")
     parser.add_argument("--surfaces", action="store_true", help="run verified Metal IOSurface blits")
@@ -314,6 +323,7 @@ def main():
     size = tuple(map(int, args.size.split("x")))
     if args.rounds < 1:
         parser.error("need at least one round")
+    args.bridge |= args.leases
     if args.bridge and args.surfaces:
         parser.error("--bridge requires a motion test")
     if args.max_p95_ms is not None and (args.surfaces or not 0 < args.max_p95_ms < math.inf):
@@ -327,7 +337,7 @@ def main():
     path = Path(f"{workload}-{time.time_ns()}.json")
     print(path.resolve(), flush=True)
     for i in range(1, args.rounds+1):
-        result = surfaces(i, shell) if args.surfaces else measure(i, args.background, size, shell, args.bridge)
+        result = surfaces(i, shell) if args.surfaces else measure(i, args.background, size, shell, args.bridge, args.leases)
         results.append(result)
         path.write_text(json.dumps(dict(background=args.background, rounds=results), indent=2))
         print(json.dumps(result), flush=True)

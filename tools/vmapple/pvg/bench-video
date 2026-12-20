@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Compare local Apple HEVC output on the same C1 boot, without a network viewer."""
+import argparse
+from collections import Counter
+import json
+import os
+from pathlib import Path
+import runpy
+import statistics
+import subprocess
+import sys
+import time
+
+TOOLS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TOOLS))
+bench = runpy.run_path(str(TOOLS / "bench"))
+p95 = bench["p95"]
+
+
+def encoder_probe():
+    command = ["cargo", "test", "--locked", "--release", "--no-run", "--lib",
+               "-p", "vvv-vnc", "--message-format=json"]
+    lines = subprocess.check_output(command, cwd=TOOLS.parents[1]).splitlines()
+    return next(row["executable"] for row in map(json.loads, lines)
+                if row.get("executable") and row["target"]["name"] == "vvv_vnc")
+
+
+def summarize(rows, start, end, first, last):
+    # Score completed access units in the wall-clock window. Keep partial
+    # boundary gaps just like the motion reader.
+    frames = [r for r in rows if start <= r[4] < end and r[2] > 0]
+    if len(frames) < 2:
+        raise SystemExit("Insufficient complete HEVC frames")
+    completed = [int(line.split()[0]) for line in Path("frames.log").read_bytes().splitlines()]
+    presents = [t for t in completed if start <= t < end]
+    if len(presents) < 2:
+        raise SystemExit("Insufficient scanouts")
+    output = [start, *(r[4] for r in frames), end]
+    interval = (end - start) / 1e9
+    summary = dict(start_ns=start, completed=len(presents), encoded=len(frames),
+                   formats=dict(Counter(r[1] for r in frames)),
+                   fps=round(len(frames) / interval, 2),
+                   bytes=sum(r[7] for r in frames),
+                   producer_p95_ms=p95([(b-a)/1e6 for a, b in zip(presents, presents[1:])]),
+                   output_p95_ms=p95([(b-a)/1e6 for a, b in zip(output, output[1:])]),
+                   delivery_p95_ms=p95([(r[4]-r[2])/1e6 for r in frames]),
+                   convert_mean_ms=statistics.mean(r[5] for r in frames)/1e6,
+                   encode_mean_ms=statistics.mean(r[6] for r in frames)/1e6)
+    timing = Path("scan-times.log")
+    if timing.exists():
+        samples = [line.split() for line in timing.read_bytes().splitlines()]
+        ns = [int(t) for ts, _, t in samples if start <= int(ts) < end]
+        if len(ns) == len(presents):
+            summary["scan_mean_ms"] = statistics.mean(ns)/1e6
+            summary["scan_p95_ms"] = p95(ns)/1e6
+    cpu = bench["cpu_delta"](first, last, len(frames))
+    if cpu:
+        cpu["cpu_ms_per_encode"] = cpu.pop("cpu_ms_per_move")
+        summary.update(cpu)
+    return summary
+
+
+def measure(binary, shell, native, chroma, log_path, size):
+    env = dict(os.environ, VVV_BENCH_SCANOUT=str(Path("streamer.sock").resolve()))
+    for key in ("VVV_C1_BGRA", "VVV_BENCH_420"):
+        env.pop(key, None)
+    if not native:
+        env["VVV_C1_BGRA"] = "1"
+    if chroma == "420":
+        env["VVV_BENCH_420"] = "1"
+    roots = bench["cpu_roots"]()
+    with log_path.open("wb") as output, log_path.open("rb") as log, subprocess.Popen(
+            [binary, "--ignored", "live_scanout_hevc", "--nocapture"], env=env,
+            stdin=subprocess.PIPE, stdout=output, stderr=subprocess.STDOUT) as proc:
+        try:
+            ready, _ = bench["wait"](log, rb"READY (\d+) (\d+)[\r\n]", timeout=12)
+            if f"{int(ready[1])}x{int(ready[2])}" != size:
+                raise SystemExit("Unexpected scanout dimensions")
+            if roots:
+                roots["streamer"] = proc.pid
+            motion = bench["MOTION"].replace(
+                b"w.orderFrontRegardless;", b"app.setActivationPolicy(0); "
+                b"app.activateIgnoringOtherApps(true); w.makeKeyAndOrderFront(null);")
+            with bench["guest_command"](motion, shell) as guest:
+                bench["wait"](guest, rb"BEGIN-MOTION[\r\n]")
+                time.sleep(1)
+                start = time.monotonic_ns()
+                end = start + 18_000_000_000
+                first = bench["cpu_snapshot"](roots)
+                time.sleep(max(0, (end - time.monotonic_ns())/1e9))
+                last = bench["cpu_snapshot"](roots)
+                bench["wait"](guest, rb"END-MOTION (\d+)[\r\n]")
+        finally:
+            proc.stdin.close()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+    if proc.returncode:
+        raise SystemExit(f"Encoder failed. Check {log_path}")
+    rows = [list(map(int, line.split()[1:])) for line in log_path.read_bytes().splitlines()
+            if line.startswith(b"FRAME ")]
+    return summarize(rows, start, end, first, last)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("session", type=Path)
+    parser.add_argument("--guest-shell", required=True, type=Path)
+    parser.add_argument("--size", default="3840x2160")
+    parser.add_argument("--chroma", choices=["444", "420"], default="444")
+    parser.add_argument("--rounds", type=int, default=4, help="number of pairs")
+    args = parser.parse_args()
+    if args.rounds < 1:
+        parser.error("need at least one pair")
+    binary = encoder_probe()
+    shell = args.guest_shell.resolve(strict=True)
+    os.umask(0o077)
+    os.chdir(args.session)
+    bench["probe"](shell)
+    name = f"hevc-{args.chroma}-{time.time_ns()}"
+    result = Path(name + ".json")
+    print(result.resolve(), flush=True)
+    rounds = []
+    for pair in range(args.rounds):
+        for native in ([False, True] if pair % 2 == 0 else [True, False]):
+            path = Path(f"{name}-{len(rounds)+1}.log")
+            row = measure(binary, shell, native, args.chroma, path, args.size)
+            row.update(native=native, pair=pair+1, chroma=args.chroma, size=args.size)
+            rounds.append(row)
+            result.write_text(json.dumps(rounds, indent=2))
+            print(json.dumps(row), flush=True)
+            expected = (3 if args.chroma == "444" else 5) if native else 1
+            if row["formats"] != {expected: row["encoded"]}:
+                raise SystemExit(f"Expected only format {expected}. Check subscribers and build.")
+
+
+if __name__ == "__main__":
+    main()

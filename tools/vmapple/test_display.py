@@ -1,8 +1,12 @@
 """Exercise the desktop reader and motion detector without a guest."""
 
+import fcntl
 import io
+import mmap
+import os
 from pathlib import Path
 import runpy
+import socket
 import struct
 import tempfile
 import unittest
@@ -11,10 +15,32 @@ from unittest.mock import patch
 from display import frames, read_bridge
 
 bench = runpy.run_path(str(Path(__file__).with_name("bench")))
+video = runpy.run_path(str(Path(__file__).with_name("pvg") / "bench-video"))
 origin = bench["origin"]
 
 
 class DesktopTest(unittest.TestCase):
+    def test_video_counts_completions_and_reports_actual_lease_formats(self):
+        rows = [
+            # sequence, format, present, received, encoded, conversion, encode, bytes
+            (1, 0, 0, 0, 8, 1, 2, 3),
+            (2, 1, 2, 6, 10, 1, 2, 3),
+            (3, 3, 16, 17, 25, 2, 6, 7),
+            (4, 3, 25, 26, 30, 1, 3, 5),
+        ]
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            (root / "frames.log").write_text("10 1 4 2 1\n16 2 4 2 2\n25 3 4 2 3\n")
+            (root / "scan-times.log").write_text("10 Bgra 4\n16 Yuv444 2\n25 Yuv444 3\n")
+            with patch.dict(video["summarize"].__globals__, Path=lambda file: root / file):
+                result = video["summarize"](rows, 10, 30, None, None)
+        self.assertEqual(result["encoded"], 2)
+        self.assertEqual(result["formats"], {1: 1, 3: 1})
+        self.assertEqual(result["completed"], 3)
+        self.assertEqual(result["bytes"], 10)
+        self.assertAlmostEqual(result["output_p95_ms"], 15e-6)
+        self.assertAlmostEqual(result["scan_mean_ms"], 3e-6)
+
     def read(self, wire):
         with patch("display.socket.socket") as sock:
             sock.return_value.__enter__.return_value.makefile.return_value = io.BytesIO(wire)
@@ -44,6 +70,32 @@ class DesktopTest(unittest.TestCase):
             list(read_bridge(io.BytesIO(wire[:-1])))
         with self.assertRaises(ValueError):
             list(read_bridge(io.BytesIO(struct.pack("<BBHI", 8, 0, 1, 20) + bytes(20))))
+
+    def test_bridge_lease_held_until_reader_closes(self):
+        client, server = socket.socketpair()
+        with client, server, client.makefile("rb", buffering=0) as stream, \
+                os.fdopen(os.memfd_create("test-frame", os.MFD_ALLOW_SEALING), "wb") as owner:
+            server.settimeout(1)
+            client.settimeout(1)
+            owner.write(b"abcd")
+            owner.flush()
+            fcntl.fcntl(owner, fcntl.F_ADD_SEALS, fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_WRITE)
+            server.sendall(struct.pack("<BBHI", 9, 1, 1, 16) + bytes(16))
+            frame = struct.pack("<BBHIIIIQ", 8, 1, 1, 20, 0, 1, 1, 11)
+            with open(f"/proc/self/fd/{owner.fileno()}", "rb") as loan:
+                fcntl.flock(loan, fcntl.LOCK_SH)
+                socket.send_fds(server, [frame], [loan.fileno()])
+            reader = read_bridge(stream, client)
+            w, h, seq, stamp, pixels = next(reader)
+            self.assertEqual(server.recv(8), struct.pack("<BBHI", 26, 0, 1, 0))
+            self.assertEqual((w, h, seq, stamp), (1, 1, 1, 11))
+            self.assertIsInstance(pixels, mmap.mmap)
+            self.assertEqual(pixels[:], b"abcd")
+            with self.assertRaises(BlockingIOError):
+                fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            reader.close()
+            self.assertTrue(pixels.closed)
+            fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
     def test_non_aligned_retina_width(self):
         w, h = 2732, 2048
