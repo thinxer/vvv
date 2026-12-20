@@ -39,6 +39,9 @@ guest cursor events.
 With a compatible bridge, the capture can acknowledge a shared memory
 offer and hold a read-only frame through the last render. That exchange
 uses the preview socket and sends no seat or input commands.
+Grid and Observe compositing use BGRA. On a C1 guest, a concurrent
+[native video stream](../crates/vmapple/README.md#streaming-from-a-c1-worker)
+can temporarily switch to BGRA while that preview is active.
 The worker keeps the viewer's input sender and clipboard detached. The displayed
 frame has no guest input coordinates. Both VNC and RDP save a selection
 for reconnect through `Controls::current_guest()`, which returns no

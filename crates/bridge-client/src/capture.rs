@@ -13,7 +13,7 @@ use std::{
     },
     time::Duration,
 };
-use vvv_bridge_proto::{SeatLayoutWire, SeatProtocol};
+use vvv_bridge_proto::{SeatLayoutWire, SeatProtocol, shm::Format};
 use vvv_desktop::DisplayLayout;
 
 pub struct Capture {
@@ -57,7 +57,8 @@ struct GuestCapture {
     explicit_hotspots_seen: bool,
     dmabuf: Option<DmabufImporter>,
     dmabuf_logged: bool,
-    last_shm_size: Option<(u32, u32)>,
+    // Packed and leased frames can alternate at the same desktop resolution.
+    last_shm: Option<(u32, u32, Option<Format>)>,
     screen: Arc<Screen>,
     seat: Arc<ViewerSeat>,
 }
@@ -77,7 +78,7 @@ impl GuestCapture {
             explicit_hotspots_seen: false,
             dmabuf,
             dmabuf_logged: false,
-            last_shm_size: None,
+            last_shm: None,
             screen,
             seat,
         })
@@ -106,7 +107,7 @@ impl GuestCapture {
         if let Some(importer) = &mut self.dmabuf {
             importer.clear();
         }
-        self.last_shm_size = None;
+        self.last_shm = None;
         self.screen.reset_scanouts();
     }
 
@@ -180,7 +181,7 @@ impl GuestCapture {
                     .context("received DMA-BUF present in --shm mode")?;
                 let imported = importer.get(buf_id).context("unknown DMA-BUF present")?;
                 imported.wait_ready();
-                self.last_shm_size = None;
+                self.last_shm = None;
                 self.screen.commit(
                     scanout_id,
                     DmabufBuffer::from_dmabuf(imported).with_lease(lease),
@@ -237,9 +238,9 @@ impl GuestCapture {
                     vvv_bridge_proto::shm::Mapping::with_format(lease, width, height, format)?
                 };
                 let buffer = DmabufBuffer::from_lease(width, height, pixels, format, preference)?;
-                if self.last_shm_size != Some((width, height)) {
-                    tracing::info!(scanout_id, width, height, "received leased SHM scanout");
-                    self.last_shm_size = Some((width, height));
+                if self.last_shm != Some((width, height, Some(format))) {
+                    tracing::info!(scanout_id, width, height, ?format, "received leased SHM scanout");
+                    self.last_shm = Some((width, height, Some(format)));
                 }
                 self.screen
                     .commit(scanout_id, buffer, Duration::from_nanos(timestamp_ns));
@@ -251,8 +252,8 @@ impl GuestCapture {
                 timestamp_ns,
                 pixels,
             } => {
-                if self.last_shm_size != Some((width, height)) {
-                    self.last_shm_size = Some((width, height));
+                if self.last_shm != Some((width, height, None)) {
+                    self.last_shm = Some((width, height, None));
                     tracing::info!(scanout_id, width, height, "received 2D SHM scanout frame");
                 }
                 if let Ok(buffer) = DmabufBuffer::from_bgrx(width, height, pixels) {
@@ -581,7 +582,7 @@ mod tests {
             explicit_hotspots_seen: false,
             dmabuf: None,
             dmabuf_logged: false,
-            last_shm_size: None,
+            last_shm: None,
             screen: Arc::default(),
             seat: Arc::default(),
         };

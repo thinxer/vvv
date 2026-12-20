@@ -330,6 +330,48 @@ use all cores. Use this on the default, unrestricted session.
 `tools/vmapple/gb10 --restore` allows all 20 cores again. These changes
 last until the VM exits and make no system-wide scheduler changes.
 
+### Streaming from a C1 worker
+
+The standard bridge, VNC and RDP binaries, including both mux listeners,
+can serve a guest running the experimental C1 worker from another checkout.
+Keep the normal bridge and streamer paths and set only `VVV_PVG_BIN` to the
+absolute path of the C1 executable when starting that guest. Reims remains
+the default. Its exported GPU images and packed BGRA frames still work.
+
+The streamer requests a video layout through the bridge. C1 reads the
+guest's RGBA16Float surface on the GPU and lends the finished SDR planes
+through a read-only file descriptor. Guest RAM stays inside the worker.
+The encoder copies the planes into its pitched NVENC inputs. The capture
+log reports the received format when it changes.
+
+| Full-size SDR stream | Lease format | Matrix and range |
+| --- | --- | --- |
+| Apple HEVC 4:4:4 | `Yuv444` | BT.709 full |
+| Apple HEVC 4:2:0 | `Nv12` | BT.709 full |
+| RDP AVC420 | `Nv12Avc` | BT.601 limited |
+
+The initial lease can be `Bgra` while the request propagates. A scaled
+view, viewer badge, bitmap reader, or a second reader requesting different
+planes selects BGRA. The remaining video client can resume its preferred
+layout after the other reader disconnects. HDR and AVC444 use their existing
+conversion paths. Set `VVV_C1_BGRA=1` on a streamer to force BGRA leases.
+Older bridges and readers continue to use packed bytes when leases are
+unavailable.
+
+For a local comparison, leave one reader on a C1 guest with NVENC available.
+The following commands each start their own reader, so disconnect other
+viewers first. Match `--size` to the current mode.
+
+```sh
+tools/vmapple/bench "$session" --leases --guest-shell "$session/dev-ssh/run" --size 3840x2160
+tools/vmapple/pvg/bench-video "$session" --guest-shell "$session/dev-ssh/run" --size 3840x2160
+```
+
+The first command measures visible window motion through BGRA leases.
+The second alternates BGRA and native input for HEVC and checks the
+received format on every scored frame. Add `--chroma 420` to test NV12.
+Encoded FPS excludes network delivery and client playback.
+
 ### Local display capture & benchmark
 
 For local headless frame capture or motion benchmarking without network
