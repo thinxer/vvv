@@ -228,10 +228,11 @@ impl InputSink for AppleInput {
 
     fn pointer(&mut self, x: i32, y: i32, buttons: u8) -> Result<()> {
         if let Some(m) = &self.controls {
-            if buttons & !1 != 0 {
+            if buttons & !3 != 0 {
                 m.interrupt();
             }
-            if m.pointer(x, y, Some(buttons & 1 != 0)) {
+            // Screen Sharing uses Mac order (left, right, middle).
+            if m.pointer(x, y, Some(buttons & 1 != 0), Some(buttons & 2 != 0)) {
                 return Ok(());
             }
         }

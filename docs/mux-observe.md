@@ -1,0 +1,60 @@
+# Observing a guest in the mux
+
+Use **Observe** to check a running guest without changing its desktop.
+For example, you can check a build from a phone without resizing the
+guest to portrait, even when nobody else is connected.
+
+Right-click a tile, hold one finger on it for 450 ms, or focus it with
+the arrow keys and press **Space**. On touch, the tile depresses and a
+border starts filling after 150 ms. Moving away cancels the hold.
+
+The tile expands in place with a **Viewing** indicator. Lifting your
+finger leaves the preview open. The Sessions header, guest name and
+memory readings stay in place, and input stays local to the mux.
+
+- Swipe left across the desktop or use the right arrow to see the next
+  guest. Swipe right or use the left arrow to go back. With a mouse,
+  click the arrows on either side. Browsing stops at the first and last
+  guests.
+- To return to the grid, swipe down, tap outside the tile, right-click
+  again or press **Esc** or **Space**. Holding three fingers still for
+  800 ms also works. The last guest you observed stays highlighted.
+- To join the guest, tap or left-click the tile or press **Enter**. If
+  someone else has control, they keep it until you choose **Take control**.
+- **Disconnect** closes only your connection.
+
+## How it works
+
+An ordinary secondary viewer can become the primary when the controller
+leaves. Observe stays outside the guest's input seat, so it stays
+read-only through that change. Anyone with the regular mux login can
+still open the guest. Observe does not restrict account permissions.
+
+The mux keeps the selected tile's shared `Preview` alive and releases
+this viewer's other subscriptions. It redraws when a frame arrives or
+the viewer resizes, including when the guest is idle. The preview
+capture receives display frames only. It ignores audio and separate
+guest cursor events.
+
+The worker keeps the input sender and clipboard detached. The displayed
+frame has no guest input coordinates. Both VNC and RDP save a selection
+for reconnect through `Controls::current_guest()`, which returns no
+guest while observing. Before joining, the mux checks the original guest's
+identity, including the supervisor PID. If the guest has been replaced
+under the same name, the mux returns to the grid.
+
+## Verification
+
+1. Observe an idle guest alone. Resize the viewer and try keyboard,
+   mouse, touch and clipboard input. The picture should refit without
+   any seat, display, input or clipboard commands reaching the bridge.
+2. Keep another viewer on the grid. Both should share one preview capture
+   in the same streamer. Attach a controller, then disconnect it. The
+   observer should stay read-only throughout.
+3. Try a quick tap, a drag and a long press on a tile. Check that a tap
+   opens it, a drag cancels the action and a long press leaves the tile
+   expanded after lift. Browse with swipes and arrow keys. Right-click
+   to collapse, right-click to preview again and left-click to join.
+   Verify the opening gesture never reaches the guest.
+4. Drop the connection while observing, and separately restart a guest
+   under the same name. Both cases should return to the grid.

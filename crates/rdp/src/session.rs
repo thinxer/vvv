@@ -197,7 +197,7 @@ impl Session {
                 controls.key(crate::input::scancode(raw).unwrap_or(0), down)
             }
             RdpEvent::Unicode(ch) => {
-                if controls.in_grid() {
+                if controls.handles_input() {
                     if let Some((code, _)) = crate::input::ascii_key(ch) {
                         controls.key(code, true);
                         controls.key(code, false);
@@ -207,20 +207,28 @@ impl Session {
                     controls.interrupt()
                 }
             }
-            RdpEvent::Move { x, y } if controls.in_grid() => {
+            RdpEvent::Move { x, y } if controls.handles_input() => {
                 *self.pointer.lock().unwrap() = (x, y);
-                controls.pointer(x, y, None)
+                controls.pointer(x, y, None, None)
             }
-            RdpEvent::Relative { dx, dy } if controls.in_grid() => {
+            RdpEvent::Relative { dx, dy } if controls.handles_input() => {
                 let (w, h) = desktop.screen.size_or_configured();
                 let mut pos = self.pointer.lock().unwrap();
                 pos.0 = pos.0.saturating_add(dx).clamp(0, i32::from(w) - 1);
                 pos.1 = pos.1.saturating_add(dy).clamp(0, i32::from(h) - 1);
-                controls.pointer(pos.0, pos.1, None)
+                controls.pointer(pos.0, pos.1, None, None)
             }
-            RdpEvent::Button { code: 272, down } => {
+            RdpEvent::Button {
+                code: code @ (272 | 273),
+                down,
+            } => {
                 let (x, y) = *self.pointer.lock().unwrap();
-                controls.pointer(x, y, Some(down))
+                controls.pointer(
+                    x,
+                    y,
+                    (code == 272).then_some(down),
+                    (code == 273).then_some(down),
+                )
             }
             RdpEvent::Button { .. } | RdpEvent::Wheel120 { .. } => controls.interrupt(),
             RdpEvent::Reset => {

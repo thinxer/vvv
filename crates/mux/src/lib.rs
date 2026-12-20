@@ -18,7 +18,8 @@ pub fn notify_listening(listen: std::net::SocketAddr) {
 
 use anyhow::Result;
 use cuda_scanout::{buffer::DmabufBuffer, overlay::CanvasPool};
-use grid::{PAGE, Renderer, Zoom};
+use grid::{Grid, Renderer, Zoom};
+use input::View;
 pub use input::{Controls, TouchUpdate};
 use std::{
     collections::HashMap,
@@ -45,6 +46,17 @@ struct Preview {
     capture: Capture,
     screen: Arc<Screen>,
     memory: Mutex<memory::Sampler>,
+}
+
+impl Preview {
+    fn sample(&self, guest: &Guest, now: Instant) -> memory::Memory {
+        guest
+            .socket
+            .parent()
+            .map_or_else(memory::Memory::default, |dir| {
+                self.memory.lock().unwrap().sample(dir, now)
+            })
+    }
 }
 
 pub struct Mux {
@@ -175,11 +187,8 @@ impl Worker {
             // Capture has joined its receive thread and detached clipboard, seat and input.
             let mut state = self.controls.state.lock().unwrap();
             state.reset_after_guest();
-            state.active = false;
-            state.transitioning = true;
             state.layout = self.seat.local_layout().or(state.layout);
             state.painted = None;
-            state.target = None;
             state.guests.clear();
             state.grid = Default::default();
             if state.stop {
@@ -189,27 +198,37 @@ impl Worker {
     }
 
     fn zoom(&self, zoom: &Zoom, opening: bool) {
+        let mut pool = CanvasPool::default();
+        self.animate(zoom.size(), opening, |t| zoom.frame(&mut pool, t).map(Some));
+    }
+
+    fn animate(
+        &self,
+        size: (u16, u16),
+        opening: bool,
+        mut paint: impl FnMut(f32) -> Result<Option<DmabufBuffer>>,
+    ) {
         const DURATION: Duration = Duration::from_millis(200);
         const STEP: Duration = Duration::from_nanos(1_000_000_000 / 60);
         let start = Instant::now();
-        let mut pool = CanvasPool::default();
         loop {
             let elapsed = start.elapsed();
             let t = (elapsed.as_secs_f32() / DURATION.as_secs_f32()).min(1.);
             let state = self.controls.state.lock().unwrap();
-            if state.stop || state.size() != zoom.size() || (!opening && t >= 1.) {
+            if state.stop || state.size() != size || (!opening && t >= 1.) {
                 return;
             }
             drop(state);
-            match zoom.frame(&mut pool, if opening { t } else { 1. - t }) {
-                Ok(frame) => self.screen.publish(frame, monotonic_now()),
+            match paint(if opening { t } else { 1. - t }) {
+                Ok(Some(frame)) => self.screen.publish(frame, monotonic_now()),
+                Ok(None) => {}
                 Err(e) => {
                     tracing::warn!("skipping zoom: {e:#}");
                     return;
                 }
             }
             if t >= 1. {
-                break;
+                return;
             }
             // Drop missed steps instead of making slow encoders stretch the animation.
             let deadline = start + (elapsed + STEP).min(DURATION);
@@ -251,8 +270,7 @@ impl Worker {
         self.screen.show_guest()?;
         state.previous = Some(guest.clone());
         state.transitioning = false;
-        state.active = true;
-        while state.active && !state.stop && !capture.finished() {
+        while state.attached().is_some() && !state.stop && !capture.finished() {
             // A stationary hand may send no more reports until it lifts.
             let mut timeout = Duration::from_millis(200);
             if let Some(deadline) = state.hold_deadline() {
@@ -265,14 +283,73 @@ impl Worker {
             }
             state = c.wake.wait_timeout(state, timeout).unwrap().0;
         }
-        state.active = false;
-        state.transitioning = true;
+        state.switch_to(View::Grid);
         drop(state);
         self.seat.reset_inputs();
         let last = self.screen.take_guest();
         drop(capture);
         tracing::info!(guest=%guest.name,"mux disconnected");
         Ok(last)
+    }
+
+    // Animate the same card and caption in both directions. Keep only
+    // the expanded guest's subscription once the other cards recede.
+    fn expand_card(
+        &self,
+        grid: &Grid,
+        guests: &[Guest],
+        focus: usize,
+        previews: &HashMap<Guest, Arc<Preview>>,
+    ) {
+        let mut small = Grid::new(grid.size, guests.len(), focus);
+        small.hints = grid.hints;
+        let visible = &guests[small.first..small.first + small.cards.len()];
+        let frames: Vec<_> = visible
+            .iter()
+            .map(|g| {
+                let f = previews.get(g)?.screen.next_frame(0, Duration::ZERO)?;
+                Some((f.seq, f.buffer))
+            })
+            .collect();
+        let now = Instant::now();
+        let memory: Vec<_> = visible
+            .iter()
+            .map(|g| {
+                previews
+                    .get(g)
+                    .map_or_else(memory::Memory::default, |p| p.sample(g, now))
+            })
+            .collect();
+        let mut renderer = Renderer::default();
+        self.animate(grid.size, grid.expanded, |t| {
+            renderer.render(&small.expansion(focus, t), guests, focus, &frames, &memory)
+        });
+    }
+
+    fn opening_zoom(
+        &self,
+        state: &input::State,
+        guest: &Guest,
+        preview: Option<&Arc<Preview>>,
+    ) -> Option<Zoom> {
+        let index = state.guests.iter().position(|g| g == guest)?;
+        let tile = *state
+            .grid
+            .previews
+            .get(index.checked_sub(state.grid.first)?)?;
+        let background = self.screen.next_frame(0, Duration::ZERO)?.buffer;
+        let desktop = preview?.screen.next_frame(0, Duration::ZERO)?.buffer;
+        // The first GPU preview may have arrived just after the placeholder
+        // grid. Never read it back for zoom.
+        if desktop.is_gpu() && !background.is_gpu() {
+            return None;
+        }
+        let zoom = Zoom {
+            background: (*background).clone(),
+            desktop,
+            tile,
+        };
+        (zoom.size() == state.grid.size).then_some(zoom)
     }
 
     fn picker(
@@ -282,6 +359,7 @@ impl Worker {
         let mut next_scan = Instant::now();
         let mut previews = HashMap::<Guest, Arc<Preview>>::new();
         let mut renderer = Renderer::default();
+        let mut pressed_at = None;
         let c = &self.controls;
         loop {
             let start = Instant::now();
@@ -300,48 +378,85 @@ impl Worker {
             } else {
                 None
             };
-            let (grid, guests, focus) = {
+            let (grid, guests, focus, view, confirm, animate, interval) = {
                 let mut state = c.state.lock().unwrap();
                 if state.stop {
                     return None;
                 }
-                if let Some(guest) = state.target.clone() {
-                    state.transitioning = true;
-                    let zoom = (|| {
-                        let index = state.guests.iter().position(|g| g == &guest)?;
-                        let tile = *state
-                            .grid
-                            .previews
-                            .get(index.checked_sub(state.grid.first)?)?;
-                        let background = self.screen.next_frame(0, Duration::ZERO)?.buffer;
-                        let desktop = previews
-                            .get(&guest)?
-                            .screen
-                            .next_frame(0, Duration::ZERO)?
-                            .buffer;
-                        // The first GPU preview may have arrived just after
-                        // the placeholder grid. Never read it back for zoom.
-                        if desktop.is_gpu() && !background.is_gpu() {
-                            return None;
-                        }
-                        let zoom = Zoom {
-                            background: (*background).clone(),
-                            desktop,
-                            tile,
-                        };
-                        (zoom.size() == state.grid.size).then_some(zoom)
-                    })();
-                    return Some((guest, zoom));
+                let countdown = if state.transitioning {
+                    None
+                } else {
+                    state.tick_preview(start)
+                };
+                // A tap may begin and end between two renders. Keep the old
+                // layout until its pressed state has actually been published.
+                let confirm = state.transitioning && state.grid.pressed.is_some();
+                let expanded = state.grid.expanded;
+                if !confirm {
+                    if let View::Open(guest) = &state.view {
+                        let zoom = self.opening_zoom(&state, guest, previews.get(guest));
+                        return Some((guest.clone(), zoom));
+                    }
+                    if let View::Observe(guest) = &state.view
+                        && (state.hold_deadline().is_some_and(|d| d <= start)
+                            || previews.get(guest).is_some_and(|p| p.capture.finished()))
+                    {
+                        state.switch_to(View::Grid);
+                    }
+                    if let Some(guests) = scan {
+                        state.update(guests);
+                    } else {
+                        state.reflow();
+                    }
                 }
-                if let Some(guests) = scan {
-                    state.update(guests)
-                }
-                state.reflow();
+                let animate = expanded != state.grid.expanded
+                    && !state.guests.is_empty()
+                    && state.painted == Some(state.size());
+                let interval = if state.grid.expanded {
+                    let fps = state
+                        .layout
+                        .map_or(60, |l| l.refresh_hz)
+                        .min(state.guests[state.focus].max_fps)
+                        .max(1);
+                    Duration::from_nanos(1_000_000_000 / u64::from(fps))
+                } else {
+                    Duration::from_millis(100)
+                };
+                let interval = countdown.map_or(interval, |d| d.min(interval));
                 state.dirty = false;
-                (state.grid.clone(), state.guests.clone(), state.focus)
+                (
+                    state.grid.clone(),
+                    state.guests.clone(),
+                    state.focus,
+                    state.view.clone(),
+                    confirm,
+                    animate,
+                    interval,
+                )
             };
-            let visible = &guests[grid.first..guests.len().min(grid.first + PAGE)];
-            previews.retain(|guest, p| visible.contains(guest) && !p.capture.finished());
+            let visible = &guests[grid.first..grid.first + grid.cards.len()];
+            // An arrow, swipe or page change may select a guest without a
+            // current preview. Revalidate its supervisor before connecting.
+            if grid.expanded
+                && !confirm
+                && !previews.contains_key(&guests[focus])
+                && !(self.mux.discover)().is_ok_and(|list| list.contains(&guests[focus]))
+            {
+                let mut state = c.state.lock().unwrap();
+                if state.view == view {
+                    state.switch_to(View::Grid);
+                }
+                next_scan = Instant::now();
+                continue;
+            }
+            if animate && grid.expanded {
+                self.expand_card(&grid, &guests, focus, &previews);
+            }
+            // An observed capture that ends mid-animation must bring us
+            // back to the grid on the next tick, even if the name is reused.
+            previews.retain(|guest, p| {
+                visible.contains(guest) && (grid.expanded || !p.capture.finished())
+            });
             let mut frames: Vec<_> = visible
                 .iter()
                 .map(|guest| {
@@ -381,16 +496,23 @@ impl Worker {
                 frames[i] = Some((u64::MAX, frame.clone()));
                 Some((grid.previews[i], frame.clone()))
             });
+            if grid.expanded && !confirm && !previews.contains_key(&guests[focus]) {
+                let mut state = c.state.lock().unwrap();
+                if state.view == view {
+                    state.switch_to(View::Grid);
+                }
+                next_scan = Instant::now();
+                continue;
+            }
+            if animate && !grid.expanded {
+                self.expand_card(&grid, &guests, focus, &previews);
+            }
             let memory: Vec<_> = visible
                 .iter()
                 .map(|guest| {
-                    let Some(preview) = previews.get(guest) else {
-                        return memory::Memory::default();
-                    };
-                    let Some(dir) = guest.socket.parent() else {
-                        return memory::Memory::default();
-                    };
-                    preview.memory.lock().unwrap().sample(dir, start)
+                    previews
+                        .get(guest)
+                        .map_or_else(memory::Memory::default, |p| p.sample(guest, start))
                 })
                 .collect();
             match renderer.render(&grid, &guests, focus, &frames, &memory) {
@@ -408,19 +530,39 @@ impl Worker {
                     outgoing = None;
                     let mut state = c.state.lock().unwrap();
                     if state.size() != grid.size {
+                        renderer = Renderer::default();
                         continue;
                     }
                     self.screen.publish(buffer, monotonic_now());
                     state.painted = Some(grid.size);
-                    state.transitioning = false;
+                    if grid.pressed != pressed_at.map(|(target, _)| target) {
+                        pressed_at = grid.pressed.map(|target| (target, Instant::now()));
+                    }
                     c.wake.notify_all();
                 }
                 Ok(None) => {}
                 Err(e) => tracing::warn!("cannot render session grid: {e:#}"),
             }
             drop(frames);
-            let state = c.state.lock().unwrap();
-            let delay = Duration::from_millis(100).saturating_sub(start.elapsed());
+            let mut state = c.state.lock().unwrap();
+            if state.view != view || state.size() != grid.size || state.stop {
+                continue;
+            }
+            if confirm {
+                if let Some((_, since)) = pressed_at {
+                    let delay = Duration::from_millis(80).saturating_sub(since.elapsed());
+                    state = c
+                        .wake
+                        .wait_timeout_while(state, delay, |s| !s.stop)
+                        .unwrap()
+                        .0;
+                }
+                state.grid.pressed = None;
+                state.grid.progress = 0;
+                continue;
+            }
+            state.transitioning = false;
+            let delay = interval.saturating_sub(start.elapsed());
             let _wait = c
                 .wake
                 .wait_timeout_while(state, delay, |s| !s.dirty && !s.stop)
@@ -432,6 +574,7 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use grid::PAGE;
     use std::{
         io::{Read, Write},
         os::unix::net::{UnixListener, UnixStream},
@@ -501,6 +644,171 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn space_can_select_a_new_page_before_its_first_preview() -> Result<()> {
+        let bridge = Bridge::new("page")?;
+        let mut guests: Vec<_> = (0..PAGE)
+            .map(|i| Guest {
+                name: i.to_string(),
+                ..bridge.guest.clone()
+            })
+            .collect();
+        guests.push(bridge.guest.clone());
+        let list = guests.clone();
+        let desktop = Desktop::new(Mux::new(move || Ok(list.clone())));
+        let c = &desktop.controls;
+        c.state.lock().unwrap().update(guests);
+        for code in [109, 57] {
+            c.key(code, true);
+            c.key(code, false);
+        }
+        desktop.activate()?;
+        let mut preview = bridge.connect([0; 4], false)?;
+        until(|| {
+            let s = c.state.lock().unwrap();
+            (s.view == View::Observe(bridge.guest.clone()) && !s.transitioning).then_some(())
+        });
+        drop(desktop);
+        assert_eq!(preview.read(&mut [0; 1])?, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn observing_shares_live_frames_and_never_attaches_until_open() -> Result<()> {
+        let bridge = Bridge::new("observe")?;
+        let guest = bridge.guest.clone();
+        let mux = Mux::new(move || Ok(vec![guest.clone()]));
+        let desktop = Desktop::new(mux.clone());
+        let viewer = desktop.seat.join("RDP", || {}, |_| {});
+        let controls = &desktop.controls;
+        desktop.activate()?;
+        let mut preview = bridge.connect([0, 0, 255, 255], false)?;
+        let grid = Desktop::new(mux.clone());
+        grid.activate()?;
+        until(|| {
+            let shared = mux.previews.lock().unwrap();
+            (shared.get(&bridge.guest)?.strong_count() == 2).then_some(())
+        });
+        let wait_view = |view: View| {
+            until(|| {
+                let state = controls.state.lock().unwrap();
+                (state.view == view && !state.transitioning).then_some(())
+            })
+        };
+        let press = |key| {
+            assert!(controls.key(key, true));
+            assert!(controls.key(key, false));
+        };
+        press(57);
+        wait_view(View::Observe(bridge.guest.clone()));
+        assert!(controls.handles_input() && controls.current_guest().is_none());
+        assert!(desktop.screen.viewport().is_none());
+        // A controller joining and leaving cannot promote a preview.
+        let primary = protocol::SeatMemberWire {
+            global_id: 1,
+            conn_id: 1,
+            client_viewer_id: 1,
+            protocol: protocol::SeatProtocol::Apple,
+            preferred: None,
+        };
+        preview.write_all(&protocol::encode_seat_state(2, false, &[primary]).bytes)?;
+        preview.write_all(&protocol::encode_seat_state(2, false, &[]).bytes)?;
+        let old = desktop.screen.next_frame(0, Duration::ZERO).unwrap();
+        frame(&mut preview, [0, 255, 0, 255])?;
+        let next = until(|| desktop.screen.next_frame(old.seq, Duration::ZERO));
+        next.buffer.with_read(|p| {
+            let offset = 360 * p.stride + 640 * 4;
+            assert_eq!(&p.bytes()[offset..offset + 3], &[0, 255, 0]);
+        })?;
+        let size = (640, 480);
+        assert!(
+            controls
+                .layout(vvv_desktop::DisplayLayout::from_rdp(size, None))
+                .is_none()
+        );
+        assert_eq!(desktop.screen.size(), size);
+        assert!(desktop.screen.viewport().is_none());
+        assert!(controls.pointer(320, 240, Some(true), None));
+        assert!(controls.pointer(20, 20, Some(false), None));
+        assert!(controls.interrupt());
+        press(30);
+        desktop.seat.clipboard.grab(viewer.id(), 1);
+        press(1);
+        wait_view(View::Grid);
+        assert!(grid.controls.current_guest().is_none());
+        assert_eq!(
+            mux.previews.lock().unwrap()[&bridge.guest].strong_count(),
+            2
+        );
+        drop(grid);
+        let button = controls.state.lock().unwrap().grid.previews[0];
+        for down in [true, false] {
+            assert!(controls.pointer(button.x as i32 + 5, button.y as i32 + 5, None, Some(down)));
+        }
+        wait_view(View::Observe(bridge.guest.clone()));
+        let open = controls.state.lock().unwrap().grid.previews[0];
+        for down in [true, false] {
+            assert!(controls.pointer(open.x as i32 + 5, open.y as i32 + 5, Some(down), None));
+        }
+        // The shared preview closes without sending even a single byte.
+        assert_eq!(preview.read(&mut [0; 1])?, 0);
+        let _selected = bridge.connect([255, 0, 0, 255], true)?;
+        assert_eq!(until(|| controls.current_guest()), bridge.guest);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn observe_hold_eof_and_replacement_return_to_grid() -> Result<()> {
+        let bridge = Bridge::new("observe-exit")?;
+        let guest = Arc::new(Mutex::new(bridge.guest.clone()));
+        let discover = guest.clone();
+        let desktop = Desktop::new(Mux::new(move || Ok(vec![discover.lock().unwrap().clone()])));
+        let _viewer = desktop.seat.join("Apple", || {}, |_| {});
+        let c = &desktop.controls;
+        desktop.activate()?;
+        let mut preview = bridge.connect([0; 4], false)?;
+        let observe = || {
+            until(|| {
+                let s = c.state.lock().unwrap();
+                (!s.transitioning && s.view == View::Grid && s.painted.is_some()).then_some(())
+            });
+            c.key(57, true);
+            c.key(57, false);
+            until(|| {
+                let s = c.state.lock().unwrap();
+                (!s.transitioning && matches!(s.view, View::Observe(_))).then_some(())
+            });
+        };
+        observe();
+        let fingers = [1, 2, 3].map(|id| vvv_bridge_client::TouchContact { id, x: 100, y: 100 });
+        assert!(c.touch(fingers, TouchUpdate::Snapshot));
+        until(|| (c.state.lock().unwrap().view == View::Grid).then_some(()));
+        assert!(c.touch([], TouchUpdate::Snapshot));
+        observe();
+        let open = c.state.lock().unwrap().grid.previews[0];
+        for down in [true, false] {
+            assert!(c.pointer(open.x as i32 + 5, open.y as i32 + 5, None, Some(down)));
+        }
+        observe();
+        guest.lock().unwrap().supervisor_pid += 1;
+        for down in [true, false] {
+            assert!(c.pointer(open.x as i32 + 5, open.y as i32 + 5, Some(down), None));
+        }
+        assert_eq!(preview.read(&mut [0; 1])?, 0);
+        let mut replacement = bridge.connect([1; 4], false)?;
+        observe();
+        assert!(c.current_guest().is_none());
+        replacement.shutdown(std::net::Shutdown::Write)?;
+        assert_eq!(replacement.read(&mut [0; 1])?, 0);
+        let _new_preview = bridge.connect([2; 4], false)?;
+        until(|| {
+            let state = c.state.lock().unwrap();
+            (state.view == View::Grid && !state.transitioning).then_some(())
+        });
+        assert!(c.current_guest().is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn reconnect_skips_previews_and_revalidates_the_running_guest() -> Result<()> {
         let bridge = Bridge::new("resume")?;
         let guest = bridge.guest.clone();
@@ -563,9 +871,9 @@ mod tests {
         });
         assert!(first.controls.key(28, true));
         let _selected = bridge.connect([255, 0, 0, 255], true)?;
-        until(|| (!first.controls.in_grid()).then_some(()));
+        until(|| (!first.controls.handles_input()).then_some(()));
         assert!(first.controls.key(28, false));
-        assert!(second.controls.in_grid());
+        assert!(second.controls.handles_input());
         let old = until(|| second.screen.next_frame(0, Duration::ZERO));
         frame(&mut preview, [0, 255, 0, 255])?;
         until(|| second.screen.next_frame(old.seq, Duration::ZERO));
@@ -579,7 +887,7 @@ mod tests {
         assert!(!first.controls.disconnect_requested());
         drop(second);
         assert_eq!(preview.read(&mut [0; 1])?, 0);
-        assert!(!first.controls.in_grid());
+        assert!(!first.controls.handles_input());
         Ok(())
     }
 
@@ -595,7 +903,7 @@ mod tests {
         assert!(controls.key(28, true));
         assert!(controls.key(28, false));
         let mut selected = bridge.connect([255, 0, 0, 255], true)?;
-        until(|| (!controls.in_grid()).then_some(()));
+        until(|| (!controls.handles_input()).then_some(()));
         let fingers = [1, 2, 3, 4].map(|id| {
             vvv_bridge_client::TouchContact::from_pixel(
                 id,
@@ -610,15 +918,21 @@ mod tests {
         assert!(start.elapsed() >= Duration::from_millis(800));
         let _new_preview = bridge.connect([0, 0, 255, 255], false)?;
         until(|| (!controls.state.lock().unwrap().transitioning).then_some(()));
-        assert!(controls.in_grid());
+        assert!(controls.handles_input());
         assert!(controls.touch([fingers[0]], TouchUpdate::Snapshot));
         assert!(controls.touch([], TouchUpdate::Snapshot));
-        assert!(controls.state.lock().unwrap().target.is_none());
+        assert_eq!(controls.state.lock().unwrap().view, View::Grid);
+        let start = Instant::now();
         assert!(controls.touch([fingers[0]], TouchUpdate::Snapshot));
+        until(|| {
+            let s = controls.state.lock().unwrap();
+            (s.grid.expanded && !s.transitioning).then_some(())
+        });
+        assert!(start.elapsed() >= Duration::from_millis(450));
         assert!(controls.touch([], TouchUpdate::Snapshot));
         assert_eq!(
-            controls.state.lock().unwrap().target.as_ref(),
-            Some(&bridge.guest)
+            controls.state.lock().unwrap().view,
+            View::Observe(bridge.guest.clone())
         );
         Ok(())
     }
@@ -658,9 +972,9 @@ mod tests {
         tile(1, blue);
         frame(&mut preview_a, blue)?;
         tile(0, blue);
-        let click = grid.cards[0];
+        let click = grid.previews[0];
         for down in [true, false] {
-            assert!(controls.pointer(click.x as i32, click.y as i32, Some(down)));
+            assert!(controls.pointer(click.x as i32, click.y as i32, Some(down), None));
         }
         let mut selected_a = a.connect(red, true)?;
         // All preview sockets closed without sending even a SeatJoin.
@@ -703,7 +1017,7 @@ mod tests {
         // A fourth Esc must not reopen the guest we just left.
         assert!(controls.key(1, true));
         assert!(controls.key(1, false));
-        assert!(controls.state.lock().unwrap().target.is_none());
+        assert_eq!(controls.state.lock().unwrap().view, View::Grid);
         assert!(controls.key(3, true));
         let selected_b = b.connect(blue, true)?;
         assert!(controls.key(3, false));
@@ -712,8 +1026,10 @@ mod tests {
         drop(selected_b);
         until(|| {
             let state = controls.state.lock().unwrap();
-            (!state.active && !state.transitioning && desktop.screen.viewport().is_none())
-                .then_some(())
+            (state.view == View::Grid
+                && !state.transitioning
+                && desktop.screen.viewport().is_none())
+            .then_some(())
         });
         assert_eq!(desktop.screen.size(), (1280, 720));
         Ok(())

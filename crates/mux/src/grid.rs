@@ -16,6 +16,29 @@ use vvv_desktop::{CursorImage, Rect};
 pub const PAGE: usize = 9;
 type Size = (u16, u16);
 
+fn scale((w, h): Size) -> f32 {
+    (w as f32 / 1200.).min(h as f32 / 760.).clamp(0.5, 3.)
+}
+
+/// Card indices are absolute, including on a later page or an expanded card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Card(usize),
+    Outside,
+    Previous,
+    Next,
+    Disconnect,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub enum Hints {
+    #[default]
+    Initial,
+    Mouse,
+    Touch,
+    Keyboard,
+}
+
 #[derive(Clone, Default, PartialEq)]
 pub struct Grid {
     pub size: Size,
@@ -24,7 +47,12 @@ pub struct Grid {
     pub cards: Vec<Rect>,
     pub previews: Vec<Rect>,
     pub disconnect_focused: bool,
-    pub disconnect_hovered: bool,
+    pub expanded: bool,
+    pub hovered: Option<Target>,
+    pub pressed: Option<Target>,
+    pub hints: Hints,
+    pub progress: u8,
+    count: usize,
     scale: f32,
 }
 
@@ -33,7 +61,7 @@ impl Grid {
         let first = focus / PAGE * PAGE;
         let n = (count - first).min(PAGE);
         let (w, h) = (u32::from(size.0), u32::from(size.1));
-        let scale = (w as f32 / 1200.).min(h as f32 / 760.).clamp(0.5, 3.);
+        let scale = scale(size);
         let px = |value: f32| (value * scale).round() as u32;
         let (margin, gap, top, bottom) = (px(44.), px(22.), px(96.), px(72.));
         let pad = px(7.);
@@ -41,6 +69,7 @@ impl Grid {
         let mut grid = Self {
             size,
             first,
+            count,
             scale,
             ..Default::default()
         };
@@ -95,6 +124,10 @@ impl Grid {
             .map(|i| self.first + i)
     }
 
+    pub fn in_preview(&self, x: i32, y: i32) -> bool {
+        self.previews.iter().any(|&r| contains(r, x, y))
+    }
+
     pub fn disconnect_rect(&self) -> Rect {
         let px = |v: f32| (v * self.scale).round() as u32;
         let width = px(164.).max(112);
@@ -111,9 +144,130 @@ impl Grid {
         self.size.0 != 0 && contains(self.disconnect_rect(), x, y)
     }
 
+    pub fn expanded(size: Size, count: usize, focus: usize) -> Self {
+        let mut grid = Self::new(size, 1, 0);
+        grid.first = focus;
+        grid.count = count;
+        grid.expanded = true;
+        let px = |n: f32| (n * grid.scale).round() as u32;
+        let card = Rect {
+            x: px(44.),
+            y: px(96.),
+            width: u32::from(size.0) - 2 * px(44.),
+            height: u32::from(size.1) - px(96.) - px(72.),
+        };
+        let pad = px(7.);
+        grid.cards[0] = card;
+        grid.previews[0] = Rect {
+            x: card.x + pad,
+            y: card.y + pad,
+            width: card.width - 2 * pad,
+            height: card.height - pad - px(62.).max(46),
+        };
+        grid
+    }
+
+    /// Move the entire card, including its caption. Neighbours recede toward
+    /// the outside of the grid, leaving the header and footer in place.
+    pub fn expansion(&self, focus: usize, t: f32) -> Self {
+        let mut grid = self.clone();
+        grid.expanded = true;
+        grid.pressed = None;
+        grid.hovered = None;
+        let selected = focus - self.first;
+        let expanded = Self::expanded(self.size, self.count, focus);
+        let area = expanded.cards[0];
+        let origin = self.cards[selected];
+        let t = t * t * (3. - 2. * t);
+        let mix = |a: u32, b: u32| (a as f32 + t * (b as f32 - a as f32)).round() as u32;
+        let tween = |a: Rect, b: Rect| Rect {
+            x: mix(a.x, b.x),
+            y: mix(a.y, b.y),
+            width: mix(a.width, b.width).max(1),
+            height: mix(a.height, b.height).max(1),
+        };
+        for (i, (card, preview)) in grid.cards.iter_mut().zip(&mut grid.previews).enumerate() {
+            if i == selected {
+                *card = tween(*card, area);
+                *preview = tween(*preview, expanded.previews[0]);
+            } else {
+                let point = Rect {
+                    x: if card.x < origin.x {
+                        area.x
+                    } else {
+                        area.x + area.width - 1
+                    },
+                    y: if card.y < origin.y {
+                        area.y
+                    } else {
+                        area.y + area.height - 1
+                    },
+                    width: 1,
+                    height: 1,
+                };
+                *card = tween(*card, point);
+                *preview = tween(*preview, point);
+            }
+        }
+        grid
+    }
+
+    fn arrows(&self) -> impl Iterator<Item = (Target, Rect)> {
+        let margin = (44. * self.scale).round() as u32;
+        let height = (68. * self.scale).round().max(44.) as u32;
+        let (w, h) = (u32::from(self.size.0), u32::from(self.size.1));
+        [
+            (Target::Previous, 0, self.first > 0),
+            (Target::Next, w - margin, self.first + 1 < self.count),
+        ]
+        .into_iter()
+        .filter(move |(_, _, available)| self.expanded && self.hints == Hints::Mouse && *available)
+        .map(move |(target, x, _)| {
+            (
+                target,
+                Rect {
+                    x,
+                    y: (h - height) / 2,
+                    width: margin,
+                    height,
+                },
+            )
+        })
+    }
+
+    pub fn target(&self, x: i32, y: i32) -> Option<Target> {
+        if self.hits_disconnect(x, y) {
+            return Some(Target::Disconnect);
+        }
+        if let Some(index) = self.hit(x, y) {
+            return Some(Target::Card(index));
+        }
+        if let Some((target, _)) = self.arrows().find(|(_, r)| contains(*r, x, y)) {
+            return Some(target);
+        }
+        (self.expanded && x >= 0 && y >= 0 && x < self.size.0.into() && y < self.size.1.into())
+            .then_some(Target::Outside)
+    }
+
+    // Keep the hit box stable while the pressed card moves inward.
+    fn visual_rect(&self, i: usize, r: Rect) -> Rect {
+        if self.pressed == Some(Target::Card(self.first + i)) {
+            let d = (2. * self.scale).round() as u32;
+            if r.width > 2 * d && r.height > 2 * d {
+                return Rect {
+                    x: r.x + d,
+                    y: r.y + d,
+                    width: r.width - 2 * d,
+                    height: r.height - 2 * d,
+                };
+            }
+        }
+        r
+    }
+
     fn memory_rect(&self, i: usize) -> Rect {
-        let card = self.cards[i];
-        let preview = self.previews[i];
+        let card = self.visual_rect(i, self.cards[i]);
+        let preview = self.visual_rect(i, self.previews[i]);
         let bottom = card.y + card.height;
         let height = (bottom - preview.y - preview.height) / 2;
         let inset = (4. * self.scale).round() as u32;
@@ -122,6 +276,32 @@ impl Grid {
             y: bottom - height,
             width: preview.width,
             height: height.saturating_sub(inset),
+        }
+    }
+
+    fn help(&self, empty: bool) -> &'static str {
+        if self.disconnect_focused {
+            return "Enter to disconnect     Tab to return";
+        }
+        if empty {
+            return "Tab to focus Disconnect";
+        }
+        match (self.expanded, self.hints) {
+            (false, Hints::Initial) => "Click or tap to open     Right-click or hold to observe",
+            (false, Hints::Touch) => "Tap to open     Hold to observe",
+            (false, Hints::Mouse) => "Click to open     Right-click to observe",
+            (false, Hints::Keyboard) => {
+                "Enter to open     Space to observe     Arrows to select     Tab for Disconnect"
+            }
+            (true, Hints::Touch) if self.count > 1 => {
+                "Tap to open     Swipe to switch     Swipe down to return"
+            }
+            (true, Hints::Touch) => "Tap to open     Swipe down to return",
+            (true, Hints::Mouse) => "Click to open     Right-click to return",
+            (true, _) if self.count > 1 => {
+                "Enter to open     Esc to return     Left / Right to switch"
+            }
+            (true, _) => "Enter to open     Esc to return",
         }
     }
 
@@ -157,7 +337,9 @@ impl Grid {
             white,
         );
         let button = self.disconnect_rect();
-        let highlight = self.disconnect_focused || self.disconnect_hovered;
+        let highlight = self.disconnect_focused
+            || self.hovered == Some(Target::Disconnect)
+            || self.pressed == Some(Target::Disconnect);
         let border = if self.disconnect_focused {
             px(3.)
         } else {
@@ -179,7 +361,9 @@ impl Grid {
                 height: button.height - 2 * border,
             },
             radius - border as f32,
-            if highlight {
+            if self.pressed == Some(Target::Disconnect) {
+                [14, 31, 51]
+            } else if highlight {
                 [36, 58, 81]
             } else {
                 [32, 39, 53]
@@ -204,8 +388,12 @@ impl Grid {
             button.width - inset,
             white,
         );
-        if names.len() > PAGE {
-            let page = format!("{} / {}", self.first / PAGE + 1, names.len().div_ceil(PAGE));
+        if (self.expanded && names.len() > 1) || names.len() > PAGE {
+            let page = if self.expanded {
+                format!("{} / {}", focus + 1, names.len())
+            } else {
+                format!("{} / {}", self.first / PAGE + 1, names.len().div_ceil(PAGE))
+            };
             label(
                 &mut image,
                 &page,
@@ -230,8 +418,17 @@ impl Grid {
         }
         for (i, (&card, &preview)) in self.cards.iter().zip(&self.previews).enumerate() {
             let index = i + self.first;
+            if self.expanded && index != focus {
+                panel(&mut image, card, 12. * s, [32, 39, 53]);
+                continue;
+            }
+            let card = self.visual_rect(i, card);
+            let preview = self.visual_rect(i, preview);
             let selected = !self.disconnect_focused && index == focus;
-            if selected {
+            let target = Target::Card(index);
+            let hovered = self.hovered == Some(target);
+            let pressed = self.pressed == Some(target);
+            if selected || hovered || pressed {
                 let t = px(3.);
                 panel(
                     &mut image,
@@ -242,10 +439,19 @@ impl Grid {
                         height: card.height + t * 2,
                     },
                     15. * s,
-                    accent,
+                    if pressed {
+                        [65, 142, 206]
+                    } else if hovered {
+                        [170, 222, 255]
+                    } else {
+                        accent
+                    },
                 );
             }
             panel(&mut image, card, 12. * s, self.card_color(i, focus));
+            if pressed && self.progress > 0 {
+                progress_ring(&mut image, card, s, self.progress);
+            }
             panel(&mut image, preview, 0., [16, 19, 24]);
             if !live[i] {
                 label(
@@ -273,7 +479,28 @@ impl Grid {
                 px(20.),
                 accent,
             );
-            let end = card.x + card.width - px(14.);
+            let mut end = card.x + card.width - px(14.);
+            if self.expanded && card.width > px(290.) {
+                let viewing = "Viewing";
+                let width = text_width(viewing, size * 0.85);
+                label(
+                    &mut image,
+                    viewing,
+                    end - width,
+                    baseline,
+                    size * 0.85,
+                    width,
+                    accent,
+                );
+                eye_icon(
+                    &mut image,
+                    (end - width - px(22.)) as f32,
+                    (baseline - px(6.)) as f32,
+                    s,
+                    accent,
+                );
+                end -= width + px(48.);
+            }
             let name = left + px(24.);
             label(
                 &mut image,
@@ -285,15 +512,37 @@ impl Grid {
                 white,
             );
         }
-        let help = if self.disconnect_focused {
-            "Enter to disconnect     Tab to return"
-        } else if names.is_empty() {
-            "Tab to focus Disconnect"
-        } else if w >= px(1000.) {
-            "Arrows to select     Enter to open     Esc three times to switch     Tab to focus Disconnect"
-        } else {
-            "Enter to open    Esc x3 to switch    Tab for Disconnect"
-        };
+        for (target, rect) in self.arrows() {
+            let x = (rect.x + rect.width / 2) as f32;
+            let y = (rect.y + rect.height / 2) as f32;
+            let direction = if target == Target::Next { 1. } else { -1. };
+            let mut path = PathBuilder::new();
+            path.move_to(-4., -9.);
+            path.line_to(5., 0.);
+            path.line_to(-4., 9.);
+            let mut paint = Paint::default();
+            let rgb = if self.pressed == Some(target) {
+                accent
+            } else if self.hovered == Some(target) {
+                white
+            } else {
+                secondary
+            };
+            paint.set_color_rgba8(rgb[0], rgb[1], rgb[2], 255);
+            image.stroke_path(
+                &path.finish().unwrap(),
+                &paint,
+                &tiny_skia::Stroke {
+                    width: 3.,
+                    line_cap: tiny_skia::LineCap::Round,
+                    line_join: tiny_skia::LineJoin::Round,
+                    ..Default::default()
+                },
+                Transform::from_row(direction * s, 0., 0., s, x, y),
+                None,
+            );
+        }
+        let help = self.help(names.is_empty());
         label(
             &mut image,
             help,
@@ -307,7 +556,12 @@ impl Grid {
     }
 
     fn card_color(&self, i: usize, focus: usize) -> [u8; 3] {
-        if !self.disconnect_focused && self.first + i == focus {
+        let target = Target::Card(self.first + i);
+        if self.pressed == Some(target) {
+            [13, 35, 57]
+        } else if self.hovered == Some(target) {
+            [46, 77, 107]
+        } else if !self.disconnect_focused && self.first + i == focus {
             [36, 58, 81]
         } else {
             [32, 39, 53]
@@ -317,6 +571,24 @@ impl Grid {
 
 fn contains(r: Rect, x: i32, y: i32) -> bool {
     (r.x..r.x + r.width).contains(&(x as u32)) && (r.y..r.y + r.height).contains(&(y as u32))
+}
+
+fn eye_icon(image: &mut Pixmap, x: f32, y: f32, scale: f32, ink: [u8; 3]) {
+    let mut path = PathBuilder::new();
+    path.move_to(-13., 0.);
+    path.quad_to(0., -17., 13., 0.);
+    path.quad_to(0., 17., -13., 0.);
+    path.close();
+    path.push_circle(0., 0., 4.5);
+    let mut paint = Paint::default();
+    paint.set_color_rgba8(ink[0], ink[1], ink[2], 255);
+    image.fill_path(
+        &path.finish().unwrap(),
+        &paint,
+        FillRule::EvenOdd,
+        Transform::from_row(scale, 0., 0., scale, x, y),
+        None,
+    );
 }
 
 fn exit_icon(image: &mut Pixmap, x: f32, y: f32, scale: f32, rgb: [u8; 3]) {
@@ -347,11 +619,11 @@ fn exit_icon(image: &mut Pixmap, x: f32, y: f32, scale: f32, rgb: [u8; 3]) {
     );
 }
 
-fn panel(image: &mut Pixmap, r: Rect, radius: f32, rgb: [u8; 3]) {
+fn rounded_rect(r: Rect, radius: f32) -> tiny_skia::Path {
     let (x, y, w, h) = (r.x as f32, r.y as f32, r.width as f32, r.height as f32);
     let a = radius.min(w / 2.).min(h / 2.);
     let mut shape = PathBuilder::new();
-    shape.move_to(x + a, y);
+    shape.move_to(x + w / 2., y);
     shape.line_to(x + w - a, y);
     shape.quad_to(x + w, y, x + w, y + a);
     shape.line_to(x + w, y + h - a);
@@ -361,10 +633,34 @@ fn panel(image: &mut Pixmap, r: Rect, radius: f32, rgb: [u8; 3]) {
     shape.line_to(x, y + a);
     shape.quad_to(x, y, x + a, y);
     shape.close();
+    shape.finish().unwrap()
+}
+
+fn progress_ring(image: &mut Pixmap, card: Rect, scale: f32, progress: u8) {
+    let radius = 12. * scale;
+    let mut paint = Paint::default();
+    paint.set_color_rgba8(185, 237, 255, 255);
+    let length = 2. * (card.width + card.height) as f32 - (8. - std::f32::consts::TAU) * radius;
+    let stroke = tiny_skia::Stroke {
+        width: 5. * scale,
+        line_cap: tiny_skia::LineCap::Round,
+        dash: tiny_skia::StrokeDash::new(vec![length * f32::from(progress) / 100., length], 0.),
+        ..Default::default()
+    };
+    image.stroke_path(
+        &rounded_rect(card, radius),
+        &paint,
+        &stroke,
+        Transform::identity(),
+        None,
+    );
+}
+
+fn panel(image: &mut Pixmap, r: Rect, radius: f32, rgb: [u8; 3]) {
     let mut paint = Paint::default();
     paint.set_color_rgba8(rgb[0], rgb[1], rgb[2], 255);
     image.fill_path(
-        &shape.finish().unwrap(),
+        &rounded_rect(r, radius),
         &paint,
         FillRule::Winding,
         Transform::identity(),
@@ -605,7 +901,9 @@ impl Renderer {
         let image = &mut self.background.as_mut().unwrap().image;
         if changed || memory_changed {
             for (i, sample) in memory.iter().enumerate() {
-                if !changed && self.memory[i] == *sample {
+                if (grid.expanded && i + grid.first != focus)
+                    || (!changed && self.memory[i] == *sample)
+                {
                     continue;
                 }
                 let rect = grid.memory_rect(i);
@@ -631,7 +929,7 @@ impl Renderer {
             }
             for (i, frame) in frames.iter().enumerate() {
                 if let Some((_, buf)) = frame {
-                    draw_tile(canvas, buf, grid.previews[i])?;
+                    draw_tile(canvas, buf, grid.visual_rect(i, grid.previews[i]))?;
                 }
             }
             DmabufBuffer::from_fitted(canvas.frame().clone())
@@ -639,7 +937,7 @@ impl Renderer {
             let mut rgba = image.data().to_vec();
             for (i, frame) in frames.iter().enumerate() {
                 if let Some((_, buf)) = frame {
-                    let rect = grid.previews[i];
+                    let rect = grid.visual_rect(i, grid.previews[i]);
                     let tile = bitmap_tile(buf, rect)?;
                     for (row, pixels) in tile.chunks_exact(4 * rect.width as usize).enumerate() {
                         let start = 4 * ((rect.y as usize + row) * w as usize + rect.x as usize);
@@ -903,6 +1201,21 @@ mod tests {
             (864, 1024),
             (3840, 2160),
         ] {
+            let mut expanded = Grid::expanded(size, 12, 10);
+            assert_eq!(
+                expanded.target(i32::from(size.0) / 2, i32::from(size.1) / 2),
+                Some(Target::Card(10))
+            );
+            assert_eq!(expanded.target(5, 5), Some(Target::Outside));
+            expanded.hints = Hints::Mouse;
+            assert_eq!(
+                expanded.target(5, i32::from(size.1) / 2),
+                Some(Target::Previous)
+            );
+            assert_eq!(
+                expanded.target(i32::from(size.0) - 5, i32::from(size.1) / 2),
+                Some(Target::Next)
+            );
             for count in 0..=20 {
                 for focus in 0..count.max(1) {
                     let grid = Grid::new(size, count, focus);
@@ -924,8 +1237,8 @@ mod tests {
                         let caption = grid.memory_rect(i);
                         assert!(caption.y >= r.y + r.height);
                         assert_eq!(
-                            grid.hit(caption.x as i32, caption.y as i32),
-                            Some(grid.first + i)
+                            grid.target(caption.x as i32, caption.y as i32),
+                            Some(Target::Card(grid.first + i))
                         );
                     }
                 }
@@ -1010,6 +1323,23 @@ mod tests {
         assert_eq!(sample(&end, 0, 0)?, [24, 19, 16]);
         assert_eq!(sample(&mid, 0, 0)?, [26, 19, 16]);
         assert_eq!(center(&first, 0)?, [255, 0, 0]);
+        let expanded = Grid::expanded(size, 2, 0);
+        let observed = renderer
+            .render(
+                &expanded,
+                &guests,
+                0,
+                &[Some((5, zoom.desktop.clone()))],
+                &memory[..1],
+            )?
+            .unwrap();
+        assert!(observed.is_gpu());
+        assert_eq!(sample(&observed, 320, 180)?, [0, 0, 255]);
+        assert_eq!(sample(&observed, 0, 0)?, sample(&first, 0, 0)?);
+        assert_eq!(sample(&observed, 0, 359)?, sample(&first, 0, 359)?);
+        let strip_top = (expanded.previews[0].y + expanded.previews[0].height) as usize;
+        assert_eq!(sample(&observed, 320, strip_top - 1)?, [0, 0, 255]);
+        assert_eq!(sample(&observed, 320, strip_top)?, [81, 58, 36]);
         Ok(())
     }
 }

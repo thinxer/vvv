@@ -2,7 +2,7 @@
 //! An Esc tap completes on release. Normal shortcuts are forwarded immediately.
 use crate::{
     Guest,
-    grid::{Grid, PAGE},
+    grid::{Grid, Hints, PAGE, Target},
 };
 use std::{
     collections::BTreeSet,
@@ -13,8 +13,11 @@ use vvv_bridge_client::TouchContact;
 use vvv_desktop::DisplayLayout;
 
 const ESC: u16 = 1;
+const SPACE: u16 = 57;
 const TAB: u16 = 15;
 const TAP: Duration = Duration::from_millis(350);
+const PREVIEW: Duration = Duration::from_millis(450);
+const PROGRESS_START: Duration = Duration::from_millis(150);
 const HOLD: Duration = Duration::from_millis(800);
 // Contacts span the viewer's full 16-bit coordinate range on both protocols.
 const DRIFT: u16 = u16::MAX / 100;
@@ -106,23 +109,87 @@ impl Hold {
     }
 }
 
-/// Keep the identity of the press across discovery updates and page changes.
-#[derive(PartialEq)]
-enum Pick {
+/// The requested view becomes interactive only after its first paint.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) enum View {
+    #[default]
+    Grid,
+    Observe(Guest),
     Open(Guest),
-    Disconnect,
+}
+
+/// Keep the identity of the press across discovery updates and page changes.
+#[derive(Clone, PartialEq)]
+enum Pick {
+    Card(usize, Guest),
+    Control(Target),
+}
+
+impl Pick {
+    fn target(&self) -> Target {
+        match self {
+            Self::Card(i, _) => Target::Card(*i),
+            Self::Control(target) => *target,
+        }
+    }
+}
+
+struct Tap {
+    pick: Pick,
+    start: TouchContact,
+    since: Instant,
+}
+
+impl Tap {
+    fn matches(&self, state: &State, c: TouchContact) -> bool {
+        let (x, y) = self.start.pixel(state.size());
+        let (ex, ey) = c.pixel(state.size());
+        let (w, h) = state.size();
+        let slop = (i32::from(w.min(h)) / 60).clamp(8, 32);
+        c.id == self.start.id
+            && (ex - x).abs() <= slop
+            && (ey - y).abs() <= slop
+            && state.touch_pick(c).as_ref() == Some(&self.pick)
+    }
+}
+
+struct Swipe {
+    start: TouchContact,
+    last: TouchContact,
+}
+
+impl Swipe {
+    fn action(&self, end: TouchContact, size: (u16, u16)) -> Option<Target> {
+        if end.id != self.start.id {
+            return None;
+        }
+        let (x, y) = self.start.pixel(size);
+        let (ex, ey) = end.pixel(size);
+        let (dx, dy) = (ex - x, ey - y);
+        let threshold = |length| (i32::from(length) / 8).clamp(40, 160);
+        if dy >= threshold(size.1) && dy >= 2 * dx.abs() {
+            Some(Target::Outside)
+        } else if dx.abs() >= threshold(size.0) && dx.abs() >= 2 * dy.abs() {
+            Some(if dx < 0 {
+                Target::Next
+            } else {
+                Target::Previous
+            })
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Default)]
 enum Touch {
     #[default]
     Idle,
-    Grid {
-        pick: Pick,
-        contact: TouchContact,
+    Tracking {
+        tap: Option<Tap>,
+        hold: Option<Hold>,
+        swipe: Option<Swipe>,
     },
-    // None keeps forwarding a disqualified gesture until all fingers lift.
-    Guest(Option<Hold>),
     // Never pass part of a touch sequence to a different desktop.
     IgnoreUntilLift,
 }
@@ -135,64 +202,139 @@ pub(crate) struct State {
     pub grid: Grid,
     pub focus: usize,
     pub previous: Option<Guest>,
-    pub target: Option<Guest>,
-    pub active: bool,
+    pub view: View,
     pub transitioning: bool,
     pub layout: Option<DisplayLayout>,
     pub painted: Option<(u16, u16)>,
     taps: Taps,
     consumed: BTreeSet<u16>,
     click: Option<Pick>,
-    button: bool,
+    buttons: [bool; 2],
     touch: Touch,
 }
 
 impl State {
     pub fn hold_deadline(&self) -> Option<Instant> {
         match &self.touch {
-            Touch::Guest(Some(hold)) => hold.deadline,
+            Touch::Tracking {
+                hold: Some(hold), ..
+            } => hold.deadline,
             _ => None,
         }
     }
 
     fn reset_inputs(&mut self) {
         self.click = None;
-        self.button = false;
+        self.buttons = [false; 2];
         self.grid.disconnect_focused = false;
-        self.grid.disconnect_hovered = false;
+        self.grid.hovered = None;
+        self.grid.pressed = None;
+        self.grid.progress = 0;
         self.taps = Taps::default();
         self.consumed.clear();
     }
 
-    pub fn reset_after_guest(&mut self) {
-        self.reset_inputs();
+    pub fn switch_to(&mut self, view: View) {
+        self.view = view;
+        self.transitioning = true;
+        self.grid.disconnect_focused = false;
+        self.click = None;
+        self.grid.hovered = None;
+        self.grid.pressed = None;
+        self.grid.progress = 0;
         if !matches!(self.touch, Touch::Idle) {
             self.touch = Touch::IgnoreUntilLift;
         }
     }
 
-    fn picking(&self) -> bool {
-        !self.stop && !self.transitioning && self.target.is_none()
+    pub fn reset_after_guest(&mut self) {
+        self.reset_inputs();
+        self.switch_to(View::Grid);
+    }
+
+    pub fn attached(&self) -> Option<&Guest> {
+        match &self.view {
+            View::Open(guest) if !self.transitioning => Some(guest),
+            _ => None,
+        }
     }
 
     fn pick_at(&self, x: i32, y: i32) -> Option<Pick> {
-        if self.grid.hits_disconnect(x, y) {
-            return Some(Pick::Disconnect);
+        if self.attached().is_some() || self.grid.size != self.size() {
+            return None;
         }
-        self.grid
-            .hit(x, y)
-            .map(|i| Pick::Open(self.guests[i].clone()))
+        let target = self.grid.target(x, y)?;
+        match target {
+            Target::Card(i) => Some(Pick::Card(i, self.guests.get(i)?.clone())),
+            _ => Some(Pick::Control(target)),
+        }
     }
 
     fn touch_pick(&self, contact: TouchContact) -> Option<Pick> {
-        let (x, y) = contact.pixel(self.grid.size);
+        let (x, y) = contact.pixel(self.size());
         self.pick_at(x, y)
     }
 
-    fn choose(&mut self, pick: Pick) {
+    fn choose(&mut self, pick: Pick, secondary: bool) {
         match pick {
-            Pick::Open(guest) => self.target = Some(guest),
-            Pick::Disconnect => self.stop = true,
+            Pick::Card(index, guest) => {
+                self.focus = index;
+                self.switch_to(if !secondary {
+                    View::Open(guest)
+                } else if self.grid.expanded {
+                    View::Grid
+                } else {
+                    View::Observe(guest)
+                });
+                // Even a tap between frames should produce a visible press.
+                self.grid.pressed = Some(Target::Card(index));
+            }
+            Pick::Control(Target::Disconnect) if !secondary => self.stop = true,
+            Pick::Control(_) if self.grid.expanded && secondary => self.switch_to(View::Grid),
+            Pick::Control(Target::Outside) => self.switch_to(View::Grid),
+            Pick::Control(Target::Next) => self.browse(true),
+            Pick::Control(Target::Previous) => self.browse(false),
+            _ => {}
+        }
+    }
+
+    // Drive the countdown even on clients that send only down and up.
+    pub fn tick_preview(&mut self, now: Instant) -> Option<Duration> {
+        self.grid.progress = 0;
+        let Touch::Tracking { tap: Some(tap), .. } = &self.touch else {
+            return None;
+        };
+        if self.view != View::Grid
+            || !matches!(tap.pick, Pick::Card(..))
+            || !tap.matches(self, tap.start)
+        {
+            return None;
+        }
+        let elapsed = now.saturating_duration_since(tap.since);
+        if elapsed >= PREVIEW {
+            self.choose(tap.pick.clone(), true);
+            self.grid.progress = 100;
+            return None;
+        }
+        if elapsed < PROGRESS_START {
+            return Some(PROGRESS_START - elapsed);
+        }
+        self.grid.progress = (100 * (elapsed - PROGRESS_START).as_millis()
+            / (PREVIEW - PROGRESS_START).as_millis()) as u8;
+        Some((PREVIEW - elapsed).min(Duration::from_millis(24)))
+    }
+
+    fn browse(&mut self, next: bool) {
+        let index = if next {
+            self.focus + 1
+        } else {
+            self.focus.saturating_sub(1)
+        };
+        if index != self.focus
+            && let Some(guest) = self.guests.get(index).cloned()
+        {
+            self.focus = index;
+            self.switch_to(View::Observe(guest));
         }
     }
 
@@ -201,29 +343,65 @@ impl State {
     }
 
     pub fn update(&mut self, guests: Vec<Guest>) {
-        let selected = self.guests.get(self.focus).or(self.previous.as_ref());
-        self.focus = selected
-            .and_then(|g| guests.iter().position(|x| x == g))
-            .unwrap_or(0);
+        let selected = match &self.view {
+            View::Observe(guest) => Some(guest),
+            _ => self.guests.get(self.focus).or(self.previous.as_ref()),
+        };
+        let index = selected.and_then(|g| guests.iter().position(|x| x == g));
+        if index.is_none() && matches!(self.view, View::Observe(_)) {
+            self.switch_to(View::Grid);
+        }
+        self.focus = index.unwrap_or(0);
+        if guests != self.guests {
+            self.grid.hovered = None;
+            self.grid.pressed = None;
+        }
         self.guests = guests;
         self.reflow();
     }
 
     pub fn reflow(&mut self) {
-        let mut grid = Grid::new(self.size(), self.guests.len(), self.focus);
+        let mut grid = if matches!(self.view, View::Observe(_)) {
+            Grid::expanded(self.size(), self.guests.len(), self.focus)
+        } else {
+            Grid::new(self.size(), self.guests.len(), self.focus)
+        };
         grid.disconnect_focused = self.grid.disconnect_focused;
-        grid.disconnect_hovered = self.grid.disconnect_hovered;
+        grid.hovered = self.grid.hovered;
+        grid.pressed = self.grid.pressed;
+        grid.hints = self.grid.hints;
+        grid.progress = self.grid.progress;
         self.grid = grid;
     }
 
     fn navigate(&mut self, key: u16) {
-        let last = self.guests.len().saturating_sub(1);
-        let cols = self.grid.cols;
+        self.grid.hints = Hints::Keyboard;
+        self.grid.hovered = None;
         match key {
             TAB => {
                 self.grid.disconnect_focused = !self.grid.disconnect_focused;
                 return;
             }
+            28 | 96 if self.grid.disconnect_focused => {
+                self.stop = true;
+                return;
+            }
+            SPACE if self.grid.disconnect_focused => return,
+            _ => {}
+        }
+        if let View::Observe(guest) = &self.view {
+            self.grid.disconnect_focused = false;
+            match key {
+                ESC | SPACE => self.switch_to(View::Grid),
+                105 | 106 => self.browse(key == 106),
+                28 | 96 => self.switch_to(View::Open(guest.clone())),
+                _ => {}
+            }
+            return;
+        }
+        let last = self.guests.len().saturating_sub(1);
+        let cols = self.grid.cols;
+        match key {
             ESC => {}
             105 => self.focus = self.focus.saturating_sub(1),
             106 => self.focus = (self.focus + 1).min(last),
@@ -231,18 +409,26 @@ impl State {
             108 => self.focus = (self.focus + cols).min(last),
             104 => self.focus = self.focus.saturating_sub(PAGE),
             109 => self.focus = (self.focus + PAGE).min(last),
-            28 | 96 if self.grid.disconnect_focused => self.choose(Pick::Disconnect),
-            28 | 96 => self.target = self.guests.get(self.focus).cloned(),
-            2..=10 => {
-                self.target = self
-                    .guests
-                    .get(self.grid.first + usize::from(key - 2))
-                    .cloned()
+            SPACE | 28 | 96 | 2..=10 => {
+                let index = if (2..=10).contains(&key) {
+                    self.grid.first + usize::from(key - 2)
+                } else {
+                    self.focus
+                };
+                if let Some(guest) = self.guests.get(index).cloned() {
+                    self.switch_to(if key == SPACE {
+                        View::Observe(guest)
+                    } else {
+                        View::Open(guest)
+                    });
+                }
             }
             _ => return,
         }
         self.grid.disconnect_focused = false;
-        self.reflow();
+        if !self.transitioning {
+            self.reflow();
+        }
     }
 }
 
@@ -258,27 +444,24 @@ impl Controls {
         self.wake.notify_all();
     }
 
-    pub fn in_grid(&self) -> bool {
-        !self.state.lock().unwrap().active
+    /// The mux owns navigation on the grid, while observing and during zooms.
+    pub fn handles_input(&self) -> bool {
+        self.state.lock().unwrap().attached().is_none()
     }
 
     /// Only an attached guest can be resumed. The grid's highlighted guest
     /// (including the last one the viewer left) is not a selection.
     pub fn current_guest(&self) -> Option<Guest> {
         let s = self.state.lock().unwrap();
-        if s.active && !s.stop {
-            s.target.clone()
-        } else {
-            None
-        }
+        if !s.stop { s.attached().cloned() } else { None }
     }
 
     /// Seed a returning viewer's first selection. The worker revalidates the
     /// full guest identity and falls back to the picker if attachment fails.
     pub fn resume(&self, guest: Guest) {
         let mut s = self.state.lock().unwrap();
-        if s.picking() && s.previous.is_none() {
-            s.target = Some(guest);
+        if !s.stop && !s.transitioning && s.view == View::Grid && s.previous.is_none() {
+            s.switch_to(View::Open(guest));
             self.notify(&mut s);
         }
     }
@@ -290,9 +473,7 @@ impl Controls {
     }
 
     fn return_to_grid(&self, s: &mut State) {
-        s.active = false;
-        s.transitioning = true;
-        s.target = None;
+        s.switch_to(View::Grid);
         self.notify(s);
     }
 
@@ -306,7 +487,7 @@ impl Controls {
             }
             return true;
         }
-        if s.active {
+        if s.attached().is_some() {
             if s.taps.key(code, down, Instant::now()) {
                 self.return_to_grid(&mut s);
                 return true;
@@ -315,7 +496,7 @@ impl Controls {
         }
         if down {
             s.consumed.insert(code);
-            if s.picking() {
+            if !s.stop && !s.transitioning {
                 s.navigate(code);
                 self.notify(&mut s);
             }
@@ -323,53 +504,64 @@ impl Controls {
         true
     }
 
-    /// The left button selects on release over the same control. There
-    /// is deliberately no pointer gesture to leave an attached guest.
-    pub fn pointer(&self, x: i32, y: i32, left: Option<bool>) -> bool {
+    /// A VNC report updates both buttons together. RDP reports each
+    /// edge separately. Chords and drags off the original target cancel.
+    pub fn pointer(&self, x: i32, y: i32, left: Option<bool>, right: Option<bool>) -> bool {
         let mut s = self.state.lock().unwrap();
-        if s.active {
-            if left == Some(true) {
+        if s.attached().is_some() {
+            if left == Some(true) || right == Some(true) {
                 s.taps.interrupt()
             }
             return false;
         }
-        if !s.picking() {
+        let old = s.buttons;
+        let buttons = [left.unwrap_or(old[0]), right.unwrap_or(old[1])];
+        s.buttons = buttons;
+        if s.stop || s.transitioning || !matches!(s.touch, Touch::Idle) {
             return true;
         }
-        let hover = s.grid.hits_disconnect(x, y);
-        if !hover && s.click == Some(Pick::Disconnect) {
-            s.click = None;
-        }
-        if hover != s.grid.disconnect_hovered {
-            s.grid.disconnect_hovered = hover;
+        if s.grid.hints != Hints::Mouse {
+            s.grid.hints = Hints::Mouse;
             self.notify(&mut s);
         }
-        if let Some(index) = s.grid.hit(x, y)
+        let pick = s.pick_at(x, y);
+        let hover = pick.as_ref().map(Pick::target);
+        if s.click.is_some() && pick != s.click {
+            s.click = None;
+            s.grid.pressed = None;
+            self.notify(&mut s);
+        }
+        if hover != s.grid.hovered {
+            s.grid.hovered = hover;
+            self.notify(&mut s);
+        }
+        if let Some(Target::Card(index)) = hover
             && (index != s.focus || s.grid.disconnect_focused)
         {
             s.grid.disconnect_focused = false;
             s.focus = index;
             self.notify(&mut s);
         }
-        if let Some(down) = left
-            && down != s.button
-        {
-            s.button = down;
-            let hit = s.pick_at(x, y);
-            if down {
-                s.click = hit;
-            } else if let Some(pick) = s.click.take()
-                && hit.as_ref() == Some(&pick)
-            {
-                s.choose(pick);
-                self.notify(&mut s);
+        if buttons != old {
+            if buttons == [false, false] {
+                s.grid.pressed = None;
+                if let Some(pick) = s.click.take() {
+                    s.choose(pick, old[1]);
+                }
+            } else if old == [false, false] && buttons[0] != buttons[1] {
+                s.click = pick.filter(|p| !buttons[1] || p.target() != Target::Disconnect);
+                s.grid.pressed = s.click.as_ref().map(Pick::target);
+            } else {
+                s.click = None;
+                s.grid.pressed = None;
             }
+            self.notify(&mut s);
         }
         true
     }
 
-    /// Consume a single-finger tap on a live grid. Forward guest contacts
-    /// immediately while watching for a stationary hold in parallel.
+    /// A single contact can activate a mux button or swipe between previews.
+    /// Track a hold from the first finger, including over a button.
     pub fn touch(
         &self,
         contacts: impl IntoIterator<Item = TouchContact>,
@@ -380,82 +572,101 @@ impl Controls {
         let first = iter.next();
         let now = Instant::now();
         // A lift can race the viewer worker waking up at the deadline.
-        if s.active && s.hold_deadline().is_some_and(|d| d <= now) {
+        if s.hold_deadline().is_some_and(|d| d <= now) {
             self.return_to_grid(&mut s);
         }
         let previous = std::mem::take(&mut s.touch);
-        if s.active {
-            let hold = match previous {
-                Touch::Idle => Some(Hold::default()),
-                Touch::Guest(hold) => hold,
-                _ => {
-                    if first.is_some() {
-                        s.touch = Touch::IgnoreUntilLift;
-                    }
-                    return true;
+        if s.stop || s.transitioning || matches!(previous, Touch::IgnoreUntilLift) {
+            if first.is_some() {
+                s.touch = Touch::IgnoreUntilLift;
+            }
+            return true;
+        }
+        let attached = s.attached().is_some();
+        let (tap, hold, swipe) = match previous {
+            Touch::Idle => {
+                if !attached {
+                    s.grid.hints = Hints::Touch;
+                    s.click = None;
                 }
-            };
-            if let Some(c) = first {
-                let next = hold
-                    .filter(|_| matches!(update, TouchUpdate::Snapshot))
-                    .and_then(|h| h.track(std::iter::once(c).chain(iter), now));
-                s.touch = Touch::Guest(next);
-                s.taps.interrupt();
+                let tap = first.and_then(|start| {
+                    s.touch_pick(start).map(|pick| Tap {
+                        pick,
+                        start,
+                        since: now,
+                    })
+                });
+                let hold = (s.view != View::Grid).then(Hold::default);
+                let swipe = first
+                    .filter(|c| {
+                        let (x, y) = c.pixel(s.size());
+                        s.grid.expanded && !attached && s.grid.in_preview(x, y)
+                    })
+                    .map(|start| Swipe { start, last: start });
+                if !attached {
+                    s.grid.hovered = None;
+                    s.grid.disconnect_focused = false;
+                    self.notify(&mut s);
+                }
+                (tap, hold, swipe)
             }
-            return false;
-        }
-        let picking = s.picking() && !matches!(update, TouchUpdate::Cancel);
-        if matches!(
-            previous,
-            Touch::Grid {
-                pick: Pick::Disconnect,
-                ..
-            }
-        ) {
-            s.grid.disconnect_hovered = false;
-            self.notify(&mut s);
-        }
+            Touch::Tracking { tap, hold, swipe } => (tap, hold, swipe),
+            Touch::IgnoreUntilLift => unreachable!(),
+        };
         if let Some(c) = first {
-            s.touch = Touch::IgnoreUntilLift;
-            if picking
-                && iter.next().is_none()
-                && let Some(pick) = s.touch_pick(c)
-            {
-                match previous {
-                    Touch::Idle => {
-                        s.grid.disconnect_focused = false;
-                        let (x, y) = c.pixel(s.grid.size);
-                        if let Some(i) = s.grid.hit(x, y) {
-                            s.focus = i;
-                        }
-                        self.notify(&mut s);
+            s.taps.interrupt();
+            let second = iter.next();
+            let single = second.is_none() && matches!(update, TouchUpdate::Snapshot);
+            let swipe = swipe
+                .filter(|sw| single && sw.start.id == c.id)
+                .map(|sw| Swipe { last: c, ..sw });
+            let tap = tap.filter(|tap| single && tap.matches(&s, c));
+            let pressed = tap.as_ref().map(|tap| tap.pick.target());
+            if s.grid.pressed != pressed {
+                if pressed.is_some() {
+                    let (x, y) = c.pixel(s.grid.size);
+                    if let Some(i) = s.grid.hit(x, y) {
+                        s.focus = i;
                     }
-                    Touch::Grid {
-                        pick: original,
-                        contact,
-                    } if original == pick && contact.id == c.id => {}
-                    _ => return true,
                 }
-                s.grid.disconnect_hovered = pick == Pick::Disconnect;
-                s.touch = Touch::Grid { pick, contact: c };
-            }
-        } else if picking && let Touch::Grid { pick, contact } = previous {
-            let end = match update {
-                TouchUpdate::Lift(end) => end,
-                _ => contact,
-            };
-            if end.id == contact.id && s.touch_pick(end).as_ref() == Some(&pick) {
-                s.choose(pick);
+                s.grid.pressed = pressed;
                 self.notify(&mut s);
             }
+            let hold = hold
+                .filter(|_| matches!(update, TouchUpdate::Snapshot))
+                .and_then(|h| h.track(std::iter::once(c).chain(second).chain(iter), now));
+            s.touch = Touch::Tracking { tap, hold, swipe };
+        } else if !attached {
+            let end = |last| match update {
+                TouchUpdate::Lift(end) => end,
+                _ => last,
+            };
+            s.grid.pressed = None;
+            s.grid.progress = 0;
+            if !matches!(update, TouchUpdate::Cancel) {
+                if let Some(tap) = tap.filter(|tap| tap.matches(&s, end(tap.start))) {
+                    // If lift wins the race with the timer, a completed
+                    // long press must still never turn into Open.
+                    let long = matches!(tap.pick, Pick::Card(..))
+                        && now.duration_since(tap.since) >= PREVIEW;
+                    if !long || !s.grid.expanded {
+                        s.choose(tap.pick, long);
+                    }
+                } else if let Some(sw) = swipe
+                    && let Some(action) = sw.action(end(sw.last), s.size())
+                {
+                    s.choose(Pick::Control(action), false);
+                }
+            }
+            self.notify(&mut s);
         }
-        true
+        !attached
     }
 
     pub fn interrupt(&self) -> bool {
         let mut s = self.state.lock().unwrap();
         s.taps.interrupt();
-        !s.active
+        s.attached().is_none()
     }
 
     pub fn reset(&self) {
@@ -469,23 +680,25 @@ impl Controls {
     /// display reply must describe a frame that's already available.
     pub fn layout(&self, layout: DisplayLayout) -> Option<DisplayLayout> {
         let mut s = self.state.lock().unwrap();
-        if !s.active && s.size() != layout.backing {
+        if s.attached().is_none() && s.size() != layout.backing {
             s.click = None;
-            s.grid.disconnect_hovered = false;
+            s.grid.hovered = None;
+            s.grid.pressed = None;
+            s.grid.progress = 0;
             if !matches!(s.touch, Touch::Idle) {
                 s.touch = Touch::IgnoreUntilLift;
             }
         }
         s.layout = Some(layout);
-        if s.active {
-            return Some(layout.with_refresh_hz(layout.refresh_hz.min(s.target.as_ref()?.max_fps)));
+        if let Some(guest) = s.attached() {
+            return Some(layout.with_refresh_hz(layout.refresh_hz.min(guest.max_fps)));
         }
         self.notify(&mut s);
-        if s.target.is_none() {
+        if !matches!(s.view, View::Open(_)) {
             let _wait = self
                 .wake
                 .wait_timeout_while(s, Duration::from_secs(2), |s| {
-                    !s.stop && s.target.is_none() && s.painted != Some(layout.backing)
+                    !s.stop && !matches!(s.view, View::Open(_)) && s.painted != Some(layout.backing)
                 })
                 .unwrap();
         }
@@ -496,6 +709,11 @@ impl Controls {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn attach(controls: &Controls) {
+        let mut state = controls.state.lock().unwrap();
+        state.view = View::Open(state.guests[0].clone());
+    }
 
     fn grid() -> (Controls, TouchContact, TouchContact) {
         let controls = Controls::default();
@@ -526,6 +744,151 @@ mod tests {
     }
 
     #[test]
+    fn tap_opens_on_release_and_drag_cancels_even_inside_the_same_card() {
+        let (c, a, _) = grid();
+        let (x, y) = a.pixel((1280, 720));
+        c.pointer(x, y, None, None);
+        assert_eq!(c.state.lock().unwrap().grid.hovered, Some(Target::Card(0)));
+        let moved = TouchContact::from_pixel(a.id, x + 50, y, (1280, 720));
+        c.touch([a], TouchUpdate::Snapshot);
+        assert_eq!(c.state.lock().unwrap().grid.pressed, Some(Target::Card(0)));
+        c.touch([moved], TouchUpdate::Snapshot);
+        assert_eq!(c.state.lock().unwrap().grid.pressed, None);
+        c.touch([], TouchUpdate::Lift(a));
+        assert_eq!(c.state.lock().unwrap().view, View::Grid);
+        c.touch([a], TouchUpdate::Snapshot);
+        c.key(106, true);
+        c.key(106, false);
+        c.touch([], TouchUpdate::Lift(a));
+        let s = c.state.lock().unwrap();
+        assert_eq!(s.focus, 0);
+        assert_eq!(s.view, View::Open(s.guests[0].clone()));
+        assert_eq!(s.grid.pressed, Some(Target::Card(0)));
+    }
+
+    #[test]
+    fn long_press_wins_a_racing_lift_and_cannot_open_on_release() {
+        for timer_first in [true, false] {
+            let (c, a, _) = grid();
+            c.touch([a], TouchUpdate::Snapshot);
+            {
+                let mut s = c.state.lock().unwrap();
+                let Touch::Tracking { tap: Some(tap), .. } = &mut s.touch else {
+                    panic!()
+                };
+                tap.since = Instant::now() - PREVIEW;
+                let start = tap.since;
+                s.tick_preview(start + Duration::from_millis(300));
+                assert_eq!(s.grid.progress, 50);
+                assert_eq!(s.view, View::Grid);
+                if timer_first {
+                    s.tick_preview(start + PREVIEW);
+                    s.grid.pressed = None;
+                    s.reflow();
+                    s.transitioning = false;
+                }
+            }
+            assert!(c.touch([], TouchUpdate::Lift(a)));
+            let s = c.state.lock().unwrap();
+            assert_eq!(s.view, View::Observe(s.guests[0].clone()));
+            assert!(matches!(s.touch, Touch::Idle));
+        }
+    }
+
+    #[test]
+    fn swipes_and_arrows_browse_read_only_and_collapse_keeps_focus() {
+        let (c, a, b) = grid();
+        let key = |code| {
+            assert!(c.key(code, true));
+            assert!(c.key(code, false));
+        };
+        let settle = |index: usize| {
+            let mut s = c.state.lock().unwrap();
+            assert_eq!(s.view, View::Observe(s.guests[index].clone()));
+            s.reflow();
+            s.transitioning = false;
+            assert_eq!(s.grid.first, index);
+            assert!(s.attached().is_none());
+        };
+        key(SPACE);
+        settle(0);
+        c.touch([b], TouchUpdate::Snapshot);
+        c.touch([a], TouchUpdate::Snapshot);
+        c.touch([], TouchUpdate::Cancel);
+        settle(0);
+        c.touch([b], TouchUpdate::Snapshot);
+        c.touch([], TouchUpdate::Lift(a));
+        settle(1);
+        key(106);
+        settle(1);
+        c.touch([a], TouchUpdate::Snapshot);
+        c.touch([b], TouchUpdate::Snapshot);
+        c.touch([], TouchUpdate::Snapshot);
+        settle(0);
+        key(106);
+        settle(1);
+        key(105);
+        settle(0);
+        key(106);
+        settle(1);
+        key(SPACE);
+        let s = c.state.lock().unwrap();
+        assert_eq!(s.view, View::Grid);
+        assert_eq!(s.focus, 1);
+    }
+
+    #[test]
+    fn right_click_toggles_preview_and_left_click_opens() {
+        let (c, a, b) = grid();
+        let (x, y) = b.pixel((1280, 720));
+        let (ax, ay) = a.pixel((1280, 720));
+        c.pointer(x, y, None, Some(true));
+        c.pointer(ax, ay, None, Some(false));
+        assert_eq!(c.state.lock().unwrap().view, View::Grid);
+        for expanded in [true, false, true] {
+            for down in [true, false] {
+                assert!(c.pointer(x, y, Some(false), Some(down)));
+            }
+            let mut s = c.state.lock().unwrap();
+            s.grid.pressed = None;
+            s.reflow();
+            s.transitioning = false;
+            assert_eq!(s.grid.expanded, expanded);
+            assert_eq!(s.focus, 1);
+        }
+        for key in [30, 2, TAB, TAB] {
+            assert!(c.key(key, true));
+            assert!(c.key(key, false));
+        }
+        assert!(matches!(c.state.lock().unwrap().view, View::Observe(_)));
+        assert!(c.current_guest().is_none());
+        for down in [true, false] {
+            assert!(c.pointer(x, y, Some(down), None));
+        }
+        assert!(matches!(&c.state.lock().unwrap().view, View::Open(g) if g.name == "two"));
+        assert!(c.current_guest().is_none());
+    }
+
+    #[test]
+    fn preview_accepts_swipe_down_and_outside_taps_without_opening() {
+        for swipe in [true, false] {
+            let (c, a, _) = grid();
+            c.key(SPACE, true);
+            c.key(SPACE, false);
+            {
+                let mut s = c.state.lock().unwrap();
+                s.reflow();
+                s.transitioning = false;
+            }
+            let end = TouchContact::from_pixel(a.id, 315, 610, (1280, 720));
+            let outside = TouchContact::from_pixel(a.id, 12, 360, (1280, 720));
+            c.touch([if swipe { a } else { outside }], TouchUpdate::Snapshot);
+            c.touch([], TouchUpdate::Lift(if swipe { end } else { outside }));
+            assert_eq!(c.state.lock().unwrap().view, View::Grid);
+        }
+    }
+
+    #[test]
     fn disconnect_requires_an_explicit_key_choice_even_without_guests() {
         let c = Controls::default();
         c.state.lock().unwrap().update(vec![]);
@@ -544,7 +907,7 @@ mod tests {
             c.key(code, true);
             c.key(code, false);
         }
-        assert_eq!(c.state.lock().unwrap().target.as_ref().unwrap().name, "two");
+        assert!(matches!(&c.state.lock().unwrap().view, View::Open(g) if g.name == "two"));
         assert!(!c.disconnect_requested());
     }
 
@@ -554,20 +917,20 @@ mod tests {
         let r = c.state.lock().unwrap().grid.disconnect_rect();
         let (x, y) = ((r.x + r.width / 2) as i32, (r.y + r.height / 2) as i32);
         let (gx, gy) = a.pixel(c.state.lock().unwrap().grid.size);
-        c.pointer(x, y, None);
+        c.pointer(x, y, None, None);
         assert!(!c.state.lock().unwrap().grid.disconnect_focused);
-        c.pointer(gx, gy, Some(true));
-        c.pointer(x, y, Some(false));
-        c.pointer(x, y, Some(true));
-        c.pointer(gx, gy, None);
-        c.pointer(x, y, Some(false));
+        c.pointer(gx, gy, Some(true), None);
+        c.pointer(x, y, Some(false), None);
+        c.pointer(x, y, Some(true), None);
+        c.pointer(gx, gy, None, None);
+        c.pointer(x, y, Some(false), None);
         assert!(!c.disconnect_requested());
-        c.pointer(x, y, Some(true));
+        c.pointer(x, y, Some(true), None);
         assert!(!c.disconnect_requested());
-        c.pointer(x, y, Some(false));
+        c.pointer(x, y, Some(false), None);
         c.key(28, true);
         assert!(c.disconnect_requested());
-        assert!(c.state.lock().unwrap().target.is_none());
+        assert_eq!(c.state.lock().unwrap().view, View::Grid);
     }
 
     #[test]
@@ -605,22 +968,22 @@ mod tests {
                 assert!(c.touch(frame, TouchUpdate::Snapshot));
             }
             assert!(c.touch([], TouchUpdate::Snapshot));
-            assert!(c.state.lock().unwrap().target.is_none());
+            assert_eq!(c.state.lock().unwrap().view, View::Grid);
         }
         assert!(c.touch([a], TouchUpdate::Snapshot));
         assert!(c.touch([], TouchUpdate::Lift(b)));
-        assert!(c.state.lock().unwrap().target.is_none());
+        assert_eq!(c.state.lock().unwrap().view, View::Grid);
         assert!(c.touch([b], TouchUpdate::Snapshot));
         assert!(c.touch([], TouchUpdate::Cancel));
-        assert!(c.state.lock().unwrap().target.is_none());
+        assert_eq!(c.state.lock().unwrap().view, View::Grid);
         assert!(c.touch([a], TouchUpdate::Snapshot));
         c.state.lock().unwrap().guests[0].supervisor_pid += 1;
         assert!(c.touch([], TouchUpdate::Snapshot));
-        assert!(c.state.lock().unwrap().target.is_none());
+        assert_eq!(c.state.lock().unwrap().view, View::Grid);
         assert!(c.touch([b], TouchUpdate::Snapshot));
-        assert!(c.state.lock().unwrap().target.is_none());
+        assert_eq!(c.state.lock().unwrap().view, View::Grid);
         assert!(c.touch([], TouchUpdate::Snapshot));
-        assert_eq!(c.state.lock().unwrap().target.as_ref().unwrap().name, "two");
+        assert!(matches!(&c.state.lock().unwrap().view, View::Open(g) if g.name == "two"));
     }
 
     #[test]
@@ -631,7 +994,7 @@ mod tests {
         {
             let mut s = c.state.lock().unwrap();
             s.transitioning = false;
-            s.active = true;
+            s.view = View::Open(s.guests[0].clone());
         }
         assert!(c.touch([b], TouchUpdate::Snapshot));
         assert!(c.touch([], TouchUpdate::Snapshot));
@@ -642,12 +1005,12 @@ mod tests {
         assert!(!c.touch(two, TouchUpdate::Snapshot));
         {
             let mut s = c.state.lock().unwrap();
-            s.active = false;
             s.reset_after_guest();
+            s.transitioning = false;
         }
         assert!(c.touch([a], TouchUpdate::Snapshot));
         assert!(c.touch([], TouchUpdate::Snapshot));
-        assert!(c.state.lock().unwrap().target.is_none());
+        assert_eq!(c.state.lock().unwrap().view, View::Grid);
     }
 
     #[test]
@@ -680,7 +1043,7 @@ mod tests {
     #[test]
     fn interrupted_holds_forward_until_all_fingers_lift() {
         let (controls, a, _) = grid();
-        controls.state.lock().unwrap().active = true;
+        attach(&controls);
         let [b, c, d] = [6, 7, 8].map(|id| TouchContact { id, ..a });
         let moved = TouchContact {
             y: a.y + DRIFT + 1,
@@ -700,7 +1063,7 @@ mod tests {
             assert!(controls.state.lock().unwrap().hold_deadline().is_none());
             assert!(!controls.touch([], TouchUpdate::Snapshot));
         }
-        assert!(!controls.in_grid());
+        assert!(!controls.handles_input());
     }
 
     #[test]
@@ -736,15 +1099,15 @@ mod tests {
 
     #[test]
     fn ctrl_is_always_forwarded_and_esc_switches_on_third_release() {
-        let controls = Controls::default();
-        controls.state.lock().unwrap().active = true;
+        let (controls, _, _) = grid();
+        attach(&controls);
         for key in [29, 97, 29, ESC, ESC] {
             assert!(!controls.key(key, true));
             assert!(!controls.key(key, false));
         }
         assert!(!controls.key(ESC, true));
-        assert!(!controls.in_grid());
+        assert!(!controls.handles_input());
         assert!(controls.key(ESC, false));
-        assert!(controls.in_grid());
+        assert!(controls.handles_input());
     }
 }
