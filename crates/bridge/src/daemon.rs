@@ -60,6 +60,10 @@ impl AsFd for SharedFd {
     }
 }
 
+struct StreamerSocket {
+    stream: UnixStream,
+    large_shm: bool,
+}
 
 pub(crate) struct BridgeState {
     pub(crate) core: BridgeCore<SharedFd>,
@@ -69,7 +73,7 @@ pub(crate) struct BridgeState {
     touch_stream: Option<VirtioStream>,
     keyboard_stream: Option<VirtioStream>,
     vdagent_stream: Option<UnixStream>,
-    streamer_streams: BTreeMap<u64, UnixStream>,
+    streamer_streams: BTreeMap<u64, StreamerSocket>,
 }
 
 impl BridgeState {
@@ -202,7 +206,13 @@ impl BridgeState {
     pub(crate) fn connect_streamer(&mut self, stream: UnixStream) -> io::Result<u64> {
         stream.set_nonblocking(true)?;
         let conn_id = self.core.connect_streamer();
-        self.streamer_streams.insert(conn_id, stream);
+        self.streamer_streams.insert(
+            conn_id,
+            StreamerSocket {
+                stream,
+                large_shm: false,
+            },
+        );
         self.flush_streamer(conn_id);
         Ok(conn_id)
     }
@@ -239,12 +249,24 @@ impl BridgeState {
     }
 
     fn flush_streamer(&mut self, conn_id: u64) {
-        let Some(stream) = self.streamer_streams.get(&conn_id) else {
+        let Some(socket) = self.streamer_streams.get_mut(&conn_id) else {
             return;
         };
         let res = (|| -> io::Result<()> {
             while let Some(mut msg) = self.core.next_outbound(conn_id) {
-                match protocol::send_msg_nonblocking(stream.as_fd(), &mut msg) {
+                // Request space for one read interval on the first large SHM
+                // frame. A lower kernel limit just means more partial writes.
+                if !socket.large_shm
+                    && msg.bytes.len() >= protocol::SHM_RELAY_CHUNK
+                    && msg.bytes[0] == protocol::TAG_SHM_FRAME
+                {
+                    let _ = rustix::net::sockopt::set_socket_send_buffer_size(
+                        &socket.stream,
+                        protocol::SHM_RELAY_CHUNK,
+                    );
+                    socket.large_shm = true;
+                }
+                match protocol::send_msg_nonblocking(socket.stream.as_fd(), &mut msg) {
                     Ok(true) => {}
                     Ok(false) => {
                         self.core.requeue_outbound(conn_id, msg);
@@ -289,9 +311,9 @@ impl BridgeState {
         let mut tmp = [0u8; 4096];
         let mut received = Vec::new();
         let mut eof = false;
-        if let Some(stream) = self.streamer_streams.get_mut(&conn_id) {
+        if let Some(socket) = self.streamer_streams.get_mut(&conn_id) {
             loop {
-                match stream.read(&mut tmp) {
+                match socket.stream.read(&mut tmp) {
                     Ok(0) => {
                         eof = true;
                         break;
@@ -616,13 +638,13 @@ pub fn run_with_options(
                 idx
             });
             let mut streamer_slots = Vec::with_capacity(st.streamer_streams.len());
-            for (&conn_id, stream) in &st.streamer_streams {
+            for (&conn_id, socket) in &st.streamer_streams {
                 let idx = fds.len();
                 let mut flags = PollFlags::IN;
                 if st.core.has_pending_output(conn_id) {
                     flags |= PollFlags::OUT;
                 }
-                fds.push(PollFd::new(stream, flags));
+                fds.push(PollFd::new(&socket.stream, flags));
                 streamer_slots.push((conn_id, idx));
             }
             if let Err(err) = poll(&mut fds, Some(&timeout)) {

@@ -215,6 +215,7 @@ fn decode_scanout_event(
 fn recv_scanout_nonblocking(
     stream: &UnixStream,
     frame: &mut Vec<u8>,
+    progress: impl FnMut(),
 ) -> io::Result<Option<ScanoutEvent>> {
     let ts = Timespec {
         tv_sec: 0,
@@ -227,7 +228,7 @@ fn recv_scanout_nonblocking(
         Err(rustix::io::Errno::INTR) => return Ok(None),
         Err(err) => return Err(err.into()),
     }
-    let Some((tag, flags, fd)) = wire::read_frame_into(stream.as_fd(), frame)? else {
+    let Some((tag, flags, fd)) = wire::read_frame_into(stream.as_fd(), frame, progress)? else {
         return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
     };
     decode_scanout_event(tag, flags, frame, fd).map(Some)
@@ -394,7 +395,11 @@ impl ScanoutServer {
             let Some(conn) = &mut self.conn else {
                 break;
             };
-            let event = match recv_scanout_nonblocking(&conn.stream, &mut conn.spare) {
+            let event = match recv_scanout_nonblocking(&conn.stream, &mut conn.spare, || {
+                if st.core.has_any_pending_output() {
+                    st.flush_all_streamers();
+                }
+            }) {
                 Ok(Some(ev)) => ev,
                 Ok(None) => break,
                 Err(err) => {
@@ -638,7 +643,7 @@ mod tests {
             let expected = msg.bytes.clone();
             wire::send_msg_blocking(producer.as_fd(), msg)?;
             let Some(ScanoutEvent::ShmFrame { frame, .. }) =
-                recv_scanout_nonblocking(&relay, &mut storage)?
+                recv_scanout_nonblocking(&relay, &mut storage, || {})?
             else {
                 panic!("missing SHM frame");
             };
@@ -648,9 +653,42 @@ mod tests {
         }
         wire::send_msg_blocking(producer.as_fd(), wire::encode_shm_frame(0, 1, 1, 0, &[1]))?;
         assert!(
-            matches!(recv_scanout_nonblocking(&relay, &mut storage), Err(e)
+            matches!(recv_scanout_nonblocking(&relay, &mut storage, || {}), Err(e)
             if e.kind() == io::ErrorKind::InvalidData)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn relay_can_flush_a_previous_frame_before_the_next_frame_is_complete() -> io::Result<()> {
+        use std::sync::mpsc;
+        let (mut producer, relay) = UnixStream::pair()?;
+        relay.set_read_timeout(Some(Duration::from_secs(3)))?;
+        let data = vec![0x5a; 1024 * 512 * 4];
+        let msg = wire::encode_shm_frame(1, 1024, 512, 6789, &data);
+        let split = wire::HEADER_LEN + wire::SHM_RELAY_CHUNK;
+        let (resume, wait) = mpsc::channel();
+        producer.write_all(&msg.bytes[..wire::HEADER_LEN])?;
+        let writer = std::thread::spawn(move || -> io::Result<()> {
+            producer.write_all(&msg.bytes[wire::HEADER_LEN..split])?;
+            // Withhold the rest of the frame until the relay services output.
+            wait.recv_timeout(Duration::from_secs(2)).unwrap();
+            producer.write_all(&msg.bytes[split..])
+        });
+        let mut flushes = 0;
+        let mut storage = Vec::new();
+        let event = recv_scanout_nonblocking(&relay, &mut storage, || {
+            if flushes == 0 {
+                resume.send(()).unwrap();
+            }
+            flushes += 1;
+        })?;
+        writer.join().unwrap()?;
+        let Some(ScanoutEvent::ShmFrame { frame, .. }) = event else {
+            panic!("missing SHM frame");
+        };
+        assert!(flushes > 0);
+        assert_eq!(&frame[wire::HEADER_LEN + 20..], &data);
         Ok(())
     }
 

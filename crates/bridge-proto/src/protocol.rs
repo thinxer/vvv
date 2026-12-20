@@ -965,23 +965,29 @@ fn recv_exact_with_fd(
 /// the next message. Returns `Ok(None)` on clean EOF at a message boundary.
 pub fn read_frame(fd: BorrowedFd<'_>) -> io::Result<Option<(u8, u8, Vec<u8>, Option<OwnedFd>)>> {
     let mut payload = Vec::new();
-    Ok(read_into(fd, &mut payload, false)?
+    Ok(read_into(fd, &mut payload, false, || {})?
         .map(|(tag, flags, attached)| (tag, flags, payload, attached)))
 }
 
+/// Bytes between write opportunities when relaying large SHM frames.
+pub const SHM_RELAY_CHUNK: usize = 1 << 20;
+
 /// Read the complete wire frame, including the validated header, into reusable
-/// storage. A relay can share the resulting bytes across independent writers.
+/// storage. Give the relay a chance to flush previous frames between chunks
+/// of a large SHM transfer. The new frame stays private until fully validated.
 pub fn read_frame_into(
     fd: BorrowedFd<'_>,
     frame: &mut Vec<u8>,
+    progress: impl FnMut(),
 ) -> io::Result<Option<(u8, u8, Option<OwnedFd>)>> {
-    read_into(fd, frame, true)
+    read_into(fd, frame, true, progress)
 }
 
 fn read_into(
     fd: BorrowedFd<'_>,
     bytes: &mut Vec<u8>,
     with_header: bool,
+    mut progress: impl FnMut(),
 ) -> io::Result<Option<(u8, u8, Option<OwnedFd>)>> {
     let mut hdr = [0u8; HEADER_LEN];
     let Some(attached) = recv_exact_with_fd(fd, &mut hdr, true)? else {
@@ -995,8 +1001,16 @@ fn read_into(
     } else {
         *bytes = vec![0; len];
     }
-    if len > 0 {
-        let extra = recv_exact_with_fd(fd, &mut bytes[offset..], false)?;
+    let chunk_size = if with_header && tag == TAG_SHM_FRAME {
+        SHM_RELAY_CHUNK
+    } else {
+        usize::MAX
+    };
+    for (i, chunk) in bytes[offset..].chunks_mut(chunk_size).enumerate() {
+        if i != 0 {
+            progress();
+        }
+        let extra = recv_exact_with_fd(fd, chunk, false)?;
         if extra.flatten().is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
