@@ -50,6 +50,11 @@ pub const TAG_POINTER_POS: u8 = 22;
 pub const TAG_VIEWER_CLIPBOARD_GRAB: u8 = 23;
 pub const TAG_VIEWER_CLIPBOARD_REQUEST: u8 = 24;
 pub const TAG_VIEWER_CLIPBOARD_DATA: u8 = 25;
+/// DISPLAY_CONFIG advertises support. Only send leased SHM frames after
+/// the peer opts in on this connection. Packed frames remain valid.
+pub const DISPLAY_FLAG_SHM_LEASE: u8 = 1;
+pub const SHM_FLAG_LEASE: u8 = 1;
+pub const TAG_ACCEPT_SHM_LEASE: u8 = 26;
 
 pub const MAX_SEAT_MEMBERS: usize = 64;
 pub const SEAT_MEMBER_WIRE_LEN: usize = 36;
@@ -249,6 +254,29 @@ pub fn encode_cursor_hide() -> OutMsg {
     OutMsg::new(TAG_CURSOR_HIDE, 0, 0, None)
 }
 
+/// Wire header and fixed fields for a separately written packed BGRA frame.
+pub fn shm_frame_header(
+    scanout_id: u32,
+    width: u32,
+    height: u32,
+    timestamp_ns: u64,
+    pixel_bytes: usize,
+) -> [u8; HEADER_LEN + 20] {
+    let mut h = [0; HEADER_LEN + 20];
+    h[0] = TAG_SHM_FRAME;
+    h[2..4].copy_from_slice(&PROTOCOL_VERSION.to_le_bytes());
+    let len = u32::try_from(pixel_bytes)
+        .ok()
+        .and_then(|n| n.checked_add(20))
+        .expect("SHM payload exceeds u32");
+    h[4..8].copy_from_slice(&len.to_le_bytes());
+    h[8..12].copy_from_slice(&scanout_id.to_le_bytes());
+    h[12..16].copy_from_slice(&width.to_le_bytes());
+    h[16..20].copy_from_slice(&height.to_le_bytes());
+    h[20..].copy_from_slice(&timestamp_ns.to_le_bytes());
+    h
+}
+
 pub fn encode_shm_frame(
     scanout_id: u32,
     width: u32,
@@ -256,13 +284,35 @@ pub fn encode_shm_frame(
     timestamp_ns: u64,
     pixels: &[u8],
 ) -> OutMsg {
-    let mut msg = OutMsg::new(TAG_SHM_FRAME, 0, 20 + pixels.len(), None);
-    msg.bytes.extend_from_slice(&scanout_id.to_le_bytes());
-    msg.bytes.extend_from_slice(&width.to_le_bytes());
-    msg.bytes.extend_from_slice(&height.to_le_bytes());
-    msg.bytes.extend_from_slice(&timestamp_ns.to_le_bytes());
-    msg.bytes.extend_from_slice(pixels);
+    let header = shm_frame_header(scanout_id, width, height, timestamp_ns, pixels.len());
+    let mut bytes = Vec::with_capacity(header.len() + pixels.len());
+    bytes.extend_from_slice(&header);
+    bytes.extend_from_slice(pixels);
+    OutMsg {
+        bytes,
+        offset: 0,
+        fd: None,
+    }
+}
+
+pub fn encode_shm_offer(width: u32, height: u32, dpi: u32, refresh_hz: u32) -> OutMsg {
+    let mut msg = encode_display_config(width, height, dpi, refresh_hz);
+    msg.bytes[1] = DISPLAY_FLAG_SHM_LEASE;
     msg
+}
+
+pub fn accept_shm_lease() -> OutMsg {
+    OutMsg::new(TAG_ACCEPT_SHM_LEASE, 0, 0, None)
+}
+
+pub fn leased_frame(display: u32, width: u32, height: u32, ns: u64, fd: OwnedFd) -> OutMsg {
+    let mut bytes = shm_frame_header(display, width, height, ns, 0).to_vec();
+    bytes[1] = SHM_FLAG_LEASE;
+    OutMsg {
+        bytes,
+        offset: 0,
+        fd: Some(fd),
+    }
 }
 
 pub fn encode_display_config(width: u32, height: u32, dpi: u32, refresh_hz: u32) -> OutMsg {
@@ -482,6 +532,7 @@ pub fn decode_header(hdr: &[u8; HEADER_LEN]) -> io::Result<(u8, u8, usize)> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum StreamerCommand {
+    AcceptShmLease,
     Input {
         device: InputDevice,
         events: Vec<u8>,
@@ -544,6 +595,10 @@ pub fn decode_streamer_command(buf: &[u8]) -> DecodeFrame<StreamerCommand> {
         Err(err) => return DecodeFrame::Invalid(err.to_string()),
     };
     match tag {
+        TAG_ACCEPT_SHM_LEASE if flags == 0 && len == 0 => DecodeFrame::Complete {
+            value: StreamerCommand::AcceptShmLease,
+            consumed: HEADER_LEN,
+        },
         TAG_INPUT => {
             if len == 0 || len > MAX_INPUT_PAYLOAD || len % 8 != 0 {
                 return DecodeFrame::Invalid(format!("invalid input payload length {len}"));

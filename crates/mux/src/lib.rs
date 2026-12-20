@@ -644,6 +644,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn shared_preview_retains_a_lease_through_the_last_render() -> Result<()> {
+        use rustix::fs::{MemfdFlags, memfd_create};
+        use std::{fs::File, os::fd::AsFd};
+        use vvv_bridge_proto::shm;
+
+        let bridge = Bridge::new("lease")?;
+        let mux = Mux::new(|| Ok(Vec::new()));
+        let preview = mux.preview(&bridge.guest)?;
+        let observer = mux.preview(&bridge.guest)?;
+        assert!(Arc::ptr_eq(&preview, &observer));
+        let mut stream = until(|| bridge.listener.accept().ok().map(|v| v.0));
+        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+        stream.write_all(&protocol::encode_shm_offer(64, 64, 96, 60).bytes)?;
+        let mut ack = [0; protocol::HEADER_LEN];
+        stream.read_exact(&mut ack)?;
+        assert_eq!(ack.as_slice(), protocol::accept_shm_lease().bytes);
+
+        let mut owner = File::from(memfd_create(
+            "preview",
+            MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
+        )?);
+        let pixels = [10, 20, 30, 255].repeat(64 * 64);
+        owner.write_all(&pixels)?;
+        shm::seal(&owner)?;
+        protocol::send_msg_blocking(
+            stream.as_fd(),
+            protocol::leased_frame(3, 64, 64, 1, shm::lend(&owner)?),
+        )?;
+        let image = until(|| preview.screen.next_frame(0, Duration::ZERO));
+        let deferred = image.buffer.as_ref().clone();
+        frame(&mut stream, [0; 4])?;
+        until(|| observer.screen.next_frame(image.seq, Duration::ZERO));
+        drop(image);
+        drop(preview);
+        drop(observer);
+        // The transport acknowledgement is the only command from the preview.
+        assert_eq!(stream.read(&mut [0; 1])?, 0);
+        assert!(!shm::released(&owner));
+        deferred.with_read(|p| assert_eq!(p.bytes(), pixels))?;
+        drop(deferred);
+        assert!(shm::released(&owner));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn space_can_select_a_new_page_before_its_first_preview() -> Result<()> {
         let bridge = Bridge::new("page")?;
         let mut guests: Vec<_> = (0..PAGE)

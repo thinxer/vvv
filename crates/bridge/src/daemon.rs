@@ -60,9 +60,60 @@ impl AsFd for SharedFd {
     }
 }
 
+// A legacy subscriber expects packed BGRA on the socket. Keep the lock
+// through partial writes, with an independent offset for each subscriber.
+struct PackedWrite {
+    header: [u8; protocol::HEADER_LEN + 20],
+    pixels: vvv_bridge_proto::shm::Mapping,
+    offset: usize,
+}
+
+impl PackedWrite {
+    fn new(msg: crate::core::Outbound<SharedFd>) -> io::Result<Self> {
+        let lease = msg.fd.unwrap().as_fd().try_clone_to_owned()?;
+        let mut header = [0; protocol::HEADER_LEN + 20];
+        header.copy_from_slice(&msg.bytes);
+        let w = protocol::decode_u32(&header[12..16]);
+        let h = protocol::decode_u32(&header[16..20]);
+        // SAFETY: C1 publishes only completed frames and retains their
+        // backing until the last descriptor closes, including this mapping.
+        let pixels = unsafe { vvv_bridge_proto::shm::Mapping::new(lease, w, h)? };
+        header[1] = 0;
+        header[4..8].copy_from_slice(&((20 + pixels.as_ref().len()) as u32).to_le_bytes());
+        Ok(Self {
+            header,
+            pixels,
+            offset: 0,
+        })
+    }
+
+    fn flush(&mut self, mut stream: &UnixStream) -> io::Result<bool> {
+        let len = self.header.len() + self.pixels.as_ref().len();
+        let end = len.min(self.offset + protocol::SHM_RELAY_CHUNK);
+        while self.offset < end {
+            let bytes = if self.offset < self.header.len() {
+                &self.header[self.offset..]
+            } else {
+                &self.pixels.as_ref()[self.offset - self.header.len()..end - self.header.len()]
+            };
+            // Ordinary socket writes copy these bytes before returning. No
+            // kernel page references may outlive the lock on this path.
+            match stream.write(bytes) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(n) => self.offset += n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(self.offset == len)
+    }
+}
+
 struct StreamerSocket {
     stream: UnixStream,
     large_shm: bool,
+    packed: Option<PackedWrite>,
 }
 
 pub(crate) struct BridgeState {
@@ -211,6 +262,7 @@ impl BridgeState {
             StreamerSocket {
                 stream,
                 large_shm: false,
+                packed: None,
             },
         );
         self.flush_streamer(conn_id);
@@ -253,11 +305,21 @@ impl BridgeState {
             return;
         };
         let res = (|| -> io::Result<()> {
+            if let Some(write) = &mut socket.packed {
+                if !write.flush(&socket.stream)? {
+                    return Ok(());
+                }
+                socket.packed = None;
+            }
             while let Some(mut msg) = self.core.next_outbound(conn_id) {
+                let pack = msg.offset == 0
+                    && msg.bytes[0] == protocol::TAG_SHM_FRAME
+                    && msg.fd.is_some()
+                    && !self.core.streamers[&conn_id].accepts_leases;
                 // Request space for one read interval on the first large SHM
                 // frame. A lower kernel limit just means more partial writes.
                 if !socket.large_shm
-                    && msg.bytes.len() >= protocol::SHM_RELAY_CHUNK
+                    && (pack || msg.bytes.len() >= protocol::SHM_RELAY_CHUNK)
                     && msg.bytes[0] == protocol::TAG_SHM_FRAME
                 {
                     let _ = rustix::net::sockopt::set_socket_send_buffer_size(
@@ -265,6 +327,14 @@ impl BridgeState {
                         protocol::SHM_RELAY_CHUNK,
                     );
                     socket.large_shm = true;
+                }
+                if pack {
+                    let mut write = PackedWrite::new(msg)?;
+                    if !write.flush(&socket.stream)? {
+                        socket.packed = Some(write);
+                        return Ok(());
+                    }
+                    continue;
                 }
                 match protocol::send_msg_nonblocking(socket.stream.as_fd(), &mut msg) {
                     Ok(true) => {}
@@ -401,10 +471,11 @@ impl BridgeState {
         width: u32,
         height: u32,
         bytes: Vec<u8>,
+        lease: Option<SharedFd>,
     ) -> Vec<u8> {
-        let (writes, spare) = self
-            .core
-            .frame_shm(display, width, height, bytes, monotonic_ns());
+        let (writes, spare) =
+            self.core
+                .frame_shm(display, width, height, bytes, lease, monotonic_ns());
         self.sync_closed_streams();
         self.apply_writes(writes);
         self.flush_all_streamers();
@@ -641,7 +712,7 @@ pub fn run_with_options(
             for (&conn_id, socket) in &st.streamer_streams {
                 let idx = fds.len();
                 let mut flags = PollFlags::IN;
-                if st.core.has_pending_output(conn_id) {
+                if socket.packed.is_some() || st.core.has_pending_output(conn_id) {
                     flags |= PollFlags::OUT;
                 }
                 fds.push(PollFd::new(&socket.stream, flags));
@@ -891,10 +962,59 @@ mod tests {
             2,
             2,
             protocol::encode_shm_frame(0, 2, 2, 0, &[0xaa; 16]).bytes,
+            None,
         );
         let msgs = drain_available(&rx)?;
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].0, protocol::TAG_SHM_FRAME);
+        Ok(())
+    }
+
+    #[test]
+    fn slow_legacy_reader_retains_lease_through_partial_writes() -> io::Result<()> {
+        use vvv_bridge_proto::shm;
+        let (tx, mut rx) = UnixStream::pair()?;
+        tx.set_nonblocking(true)?;
+        rustix::net::sockopt::set_socket_send_buffer_size(&tx, 4096)?;
+        let pixels: Vec<u8> = (0..(1024 * 512 * 4)).map(|i| (i % 251) as u8).collect();
+        // SAFETY: the new descriptor is immediately owned by writer.
+        let raw = unsafe {
+            libc::memfd_create(
+                c"relay".as_ptr(),
+                libc::MFD_ALLOW_SEALING | libc::MFD_CLOEXEC,
+            )
+        };
+        assert!(raw >= 0);
+        let mut writer = unsafe { fs::File::from_raw_fd(raw) };
+        writer.write_all(&pixels)?;
+        shm::seal(&writer)?;
+        let mut msg = protocol::leased_frame(0, 1024, 512, 88, shm::lend(&writer)?);
+        let lease = SharedFd(Arc::new(msg.fd.take().unwrap()));
+        let mut write = PackedWrite::new(protocol::OutMsg {
+            bytes: Arc::new(msg.bytes),
+            offset: 0,
+            fd: Some(lease),
+        })?;
+        assert!(!write.flush(&tx)?);
+        assert!(!shm::released(&writer));
+        let mut received = Vec::new();
+        loop {
+            let start = received.len();
+            received.resize(write.offset, 0);
+            rx.read_exact(&mut received[start..])?;
+            if write.offset == pixels.len() + protocol::HEADER_LEN + 20 {
+                break;
+            }
+            let _ = write.flush(&tx)?;
+            assert!(write.offset > received.len());
+        }
+        assert!(write.flush(&tx)?);
+        drop(write);
+        assert!(shm::released(&writer));
+        assert_eq!(
+            received,
+            protocol::encode_shm_frame(0, 1024, 512, 88, &pixels).bytes
+        );
         Ok(())
     }
 
@@ -937,6 +1057,7 @@ mod tests {
                 64,
                 64,
                 protocol::encode_shm_frame(0, 64, 64, 0, &vec![0x55; 64 * 64 * 4]).bytes,
+                None,
             );
             if st.core.has_any_pending_output() {
                 break;
@@ -1308,6 +1429,7 @@ mod tests {
             864,
             1024,
             protocol::encode_shm_frame(0, 864, 1024, 4_000, &vec![0; 864 * 1024 * 4]).bytes,
+            None,
             4_000,
         );
         assert!(core.seat_promoting.is_none());
@@ -1327,7 +1449,7 @@ mod tests {
         let make = |n| protocol::encode_shm_frame(3, 2, 1, n, &[n as u8; 8]).bytes;
         let first = make(42);
         let origin = first.as_ptr();
-        core.frame_shm(3, 2, 1, first, 100);
+        core.frame_shm(3, 2, 1, first, None, 100);
         let late = core.connect_streamer();
         for id in [slow, fast, late] {
             assert_eq!(
@@ -1344,8 +1466,8 @@ mod tests {
         }
         let second = make(43);
         let ptr = second.as_ptr();
-        assert!(core.frame_shm(3, 2, 1, second, 101).1.is_empty());
-        let spare = core.frame_shm(3, 2, 1, make(44), 102).1;
+        assert!(core.frame_shm(3, 2, 1, second, None, 101).1.is_empty());
+        let spare = core.frame_shm(3, 2, 1, make(44), None, 102).1;
         assert_eq!(spare.as_ptr(), ptr);
         let resumed = core.next_outbound(slow).unwrap();
         assert_eq!(resumed.offset, 11);
@@ -1367,6 +1489,7 @@ mod tests {
             2,
             1,
             protocol::encode_shm_frame(0, 2, 1, 555, &[0xaa; 8]).bytes,
+            None,
             555,
         );
         core.cursor_shm(1, 1, &[1, 2, 3, 4], 9, -3, 1, 0);
@@ -1384,6 +1507,7 @@ mod tests {
             2,
             1,
             protocol::encode_shm_frame(0, 2, 1, 777, &[0xbb; 8]).bytes,
+            None,
             777,
         );
         assert!(core.scanout_removed(0).is_empty());

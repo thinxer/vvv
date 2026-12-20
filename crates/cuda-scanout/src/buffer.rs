@@ -15,7 +15,7 @@ pub struct DmabufBuffer {
 
 #[derive(Clone)]
 enum Storage {
-    Cpu(Arc<[u8]>),
+    Cpu(Arc<dyn AsRef<[u8]> + Send + Sync>),
     Dmabuf(Arc<ImportedDmabuf>),
     Fitted(Arc<Mutex<crate::Frame>>),
 }
@@ -33,19 +33,28 @@ impl ReadGuard<'_> {
 
 impl DmabufBuffer {
     pub fn from_bgrx(width: u32, height: u32, pixels: Vec<u8>) -> Result<Self> {
+        Self::from_shared_bgrx(width, height, pixels)
+    }
+
+    /// Keep the original storage alive across clones and deferred reads.
+    pub fn from_shared_bgrx(
+        width: u32,
+        height: u32,
+        pixels: impl AsRef<[u8]> + Send + Sync + 'static,
+    ) -> Result<Self> {
         ensure!(
             width > 0
                 && height > 0
                 && (width as usize)
                     .checked_mul(height as usize)
                     .and_then(|n| n.checked_mul(4))
-                    == Some(pixels.len()),
+                    == Some(pixels.as_ref().len()),
             "invalid BGRX frame"
         );
         Ok(Self {
             width,
             height,
-            storage: Storage::Cpu(pixels.into()),
+            storage: Storage::Cpu(Arc::new(pixels)),
             lease: None,
             badge: None,
         })
@@ -150,6 +159,7 @@ impl DmabufBuffer {
         let owned;
         let pixels = match &self.storage {
             Storage::Cpu(data) => {
+                let data = data.as_ref().as_ref();
                 if let Some(stamp) = &self.badge {
                     let mut copy = data[..len].to_vec();
                     stamp.draw_bitmap(&mut copy, self.width as usize, self.height as usize, true);

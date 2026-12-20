@@ -85,11 +85,12 @@ impl GuestCapture {
 
     fn attach(
         &self,
-        client: &BridgeClient,
+        client: &mut BridgeClient,
         input: InputSender,
         max_fps: u32,
     ) -> Result<DetachGuard> {
         input.attach(client.try_clone_stream()?);
+        client.enable_leases(input.clone());
         self.seat.clipboard.attach(input.clone());
         self.seat.attach_remote(Arc::new(BridgeSeatRemote {
             sender: input.clone(),
@@ -220,6 +221,24 @@ impl GuestCapture {
                 // VNC retains its last shape when no image is available. Publish the
                 // same transparent shape as a fully transparent guest cursor plane.
                 self.cursor(1, 1, &[0; 4], 0, 0, None);
+            }
+            BridgeEvent::LeasedFrame {
+                scanout_id,
+                width,
+                height,
+                timestamp_ns,
+                lease,
+            } => {
+                // SAFETY: the local bridge forwards the producer's shared lock.
+                // The mapping owns it until the last screen or encoder clone drops.
+                let pixels = unsafe { vvv_bridge_proto::shm::Mapping::new(lease, width, height)? };
+                let buffer = DmabufBuffer::from_shared_bgrx(width, height, pixels)?;
+                if self.last_shm_size != Some((width, height)) {
+                    tracing::info!(scanout_id, width, height, "received leased SHM scanout");
+                    self.last_shm_size = Some((width, height));
+                }
+                self.screen
+                    .commit(scanout_id, buffer, Duration::from_nanos(timestamp_ns));
             }
             BridgeEvent::ShmFrame {
                 scanout_id,
@@ -405,8 +424,13 @@ impl Capture {
         let mut client = BridgeClient::connect(path)?;
         let wake = client.try_clone_stream()?;
         let mut guest = GuestCapture::new(shm, screen, seat)?;
+        if input.is_none() {
+            let preview = InputSender::new();
+            preview.attach(client.try_clone_stream()?);
+            client.enable_leases(preview);
+        }
         let guard = input
-            .map(|(input, cap)| guest.attach(&client, input, cap))
+            .map(|(input, cap)| guest.attach(&mut client, input, cap))
             .transpose()?;
         let stop = Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
@@ -423,6 +447,7 @@ impl Capture {
                                         | BridgeEvent::DestroyDmabuf { .. }
                                         | BridgeEvent::Present { .. }
                                         | BridgeEvent::ShmFrame { .. }
+                                        | BridgeEvent::LeasedFrame { .. }
                                         | BridgeEvent::ScanoutRemoved { .. }
                                 ) =>
                         {
@@ -493,7 +518,7 @@ impl Capture {
                                 Err(err) => return Err(err.into()),
                             }
                         };
-                        let _detach = guest.attach(&client, input.clone(), 240)?;
+                        let _detach = guest.attach(&mut client, input.clone(), 240)?;
                         while !stop_flag.load(Ordering::Acquire) {
                             match client.recv_timeout(100) {
                                 Ok(Some(event)) => guest.handle(event)?,

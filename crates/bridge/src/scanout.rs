@@ -27,6 +27,7 @@ const MAX_EVENTS_PER_POLL: usize = 64;
 
 enum ScanoutEvent {
     DisplayConfig {
+        offer: bool,
         width: u32,
         height: u32,
         dpi: u32,
@@ -68,6 +69,7 @@ enum ScanoutEvent {
         width: u32,
         height: u32,
         frame: Vec<u8>,
+        lease: Option<OwnedFd>,
     },
 }
 
@@ -82,12 +84,14 @@ fn decode_scanout_event(
     match tag {
         TAG_DISPLAY_CONFIG => match payload.len() {
             12 => Ok(ScanoutEvent::DisplayConfig {
+                offer: false,
                 width: decode_u32(&payload[0..4]),
                 height: decode_u32(&payload[4..8]),
                 dpi: decode_u32(&payload[8..12]),
                 refresh_hz: 60,
             }),
             16 => Ok(ScanoutEvent::DisplayConfig {
+                offer: flags & wire::DISPLAY_FLAG_SHM_LEASE != 0,
                 width: decode_u32(&payload[0..4]),
                 height: decode_u32(&payload[4..8]),
                 dpi: decode_u32(&payload[8..12]),
@@ -188,7 +192,7 @@ fn decode_scanout_event(
             Ok(ScanoutEvent::CursorHide)
         }
         TAG_SHM_FRAME => {
-            if flags != 0 || fd.is_some() || payload.len() < 20 {
+            if payload.len() < 20 {
                 return Err(invalid("bad ShmFrame payload size"));
             }
             let scanout_id = decode_u32(&payload[0..4]);
@@ -198,14 +202,19 @@ fn decode_scanout_event(
                 .checked_mul(height as usize)
                 .and_then(|px| px.checked_mul(4))
                 .ok_or_else(|| invalid("ShmFrame pixel overflow"))?;
-            if payload.len() - 20 != expected {
-                return Err(invalid("ShmFrame byte count mismatch"));
+            match (flags, fd.as_ref()) {
+                (0, None) if payload.len() - 20 == expected => {}
+                (wire::SHM_FLAG_LEASE, Some(lease)) if payload.len() == 20 => {
+                    vvv_bridge_proto::shm::validate(lease.as_fd(), width, height)?;
+                }
+                _ => return Err(invalid("invalid ShmFrame pixels or lease")),
             }
             Ok(ScanoutEvent::ShmFrame {
                 scanout_id,
                 width,
                 height,
                 frame: std::mem::take(frame),
+                lease: fd,
             })
         }
         _ => Err(invalid("unexpected tag from scanout producer")),
@@ -237,6 +246,8 @@ fn recv_scanout_nonblocking(
 struct ProducerConn {
     stream: UnixStream,
     pending_out: Option<OutMsg>,
+    accept_lease: bool,
+    offered: bool,
     spare: Vec<u8>,
     buffers: BTreeSet<u64>,
     scanouts: BTreeSet<u32>,
@@ -269,7 +280,7 @@ impl ScanoutServer {
         out.push(PollFd::new(&self.listener, PollFlags::IN));
         if let Some(conn) = &self.conn {
             let mut flags = PollFlags::IN;
-            if conn.pending_out.is_some() {
+            if conn.pending_out.is_some() || conn.accept_lease {
                 flags |= PollFlags::OUT;
             }
             out.push(PollFd::new(&conn.stream, flags));
@@ -280,7 +291,11 @@ impl ScanoutServer {
         let mode = (width, height, dpi, refresh_hz);
         self.requested_mode = Some(mode);
         if let Some(conn) = &mut self.conn {
-            if conn.pending_out.as_ref().is_none_or(|m| m.offset == 0) {
+            if conn
+                .pending_out
+                .as_ref()
+                .is_none_or(|m| m.offset == 0 && m.bytes[0] == wire::TAG_RESIZE)
+            {
                 conn.pending_out = Some(wire::encode_resize(width, height, dpi, refresh_hz));
             }
             let _ = Self::flush_pending_out(conn, self.requested_mode);
@@ -314,6 +329,11 @@ impl ScanoutServer {
         conn: &mut ProducerConn,
         requested_mode: Option<(u32, u32, u32, u32)>,
     ) -> io::Result<()> {
+        // Never interleave the acknowledgement with a partial resize.
+        if conn.pending_out.is_none() && conn.accept_lease {
+            conn.accept_lease = false;
+            conn.pending_out = Some(wire::accept_shm_lease());
+        }
         if let Some(msg) = &mut conn.pending_out {
             match send(
                 &conn.stream,
@@ -368,6 +388,8 @@ impl ScanoutServer {
             let mut conn = ProducerConn {
                 stream,
                 pending_out,
+                accept_lease: false,
+                offered: false,
                 spare: Vec::new(),
                 buffers: BTreeSet::new(),
                 scanouts: BTreeSet::new(),
@@ -413,11 +435,16 @@ impl ScanoutServer {
             };
             match event {
                 ScanoutEvent::DisplayConfig {
+                    offer,
                     width,
                     height,
                     dpi,
                     refresh_hz,
                 } => {
+                    if offer && !conn.offered {
+                        conn.offered = true;
+                        conn.accept_lease = true;
+                    }
                     self.producer_mode = Some((width, height, dpi, refresh_hz));
                     st.set_display_config(width, height, dpi, refresh_hz);
                 }
@@ -449,9 +476,11 @@ impl ScanoutServer {
                     width,
                     height,
                     frame,
+                    lease,
                 } => {
                     conn.scanouts.insert(scanout_id);
-                    conn.spare = st.frame_shm(scanout_id, width, height, frame);
+                    let lease = lease.map(|fd| SharedFd(Arc::new(fd)));
+                    conn.spare = st.frame_shm(scanout_id, width, height, frame, lease);
                 }
                 ScanoutEvent::ScanoutRemoved { scanout_id } => {
                     if let Some(c) = &mut self.conn {
@@ -629,6 +658,87 @@ mod tests {
         ));
 
         let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn leased_scanout_supports_mixed_clients_and_releases_on_last_close() -> io::Result<()> {
+        use vvv_bridge_proto::shm;
+        let dir = env::temp_dir().join(format!("vvv-lease-{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let path = dir.join("scanout.sock");
+        let mut server = ScanoutServer::bind(&path)?;
+        let mut st = BridgeState::new();
+        let producer = UnixStream::connect(&path)?;
+        producer.set_read_timeout(Some(Duration::from_secs(2)))?;
+        wire::send_msg_blocking(producer.as_fd(), wire::encode_shm_offer(640, 480, 96, 60))?;
+        server.poll_once(&mut st)?;
+        server.poll_once(&mut st)?;
+        let ack = wire::read_frame(producer.as_fd())?.unwrap();
+        assert_eq!(
+            (ack.0, ack.1, ack.2.len()),
+            (wire::TAG_ACCEPT_SHM_LEASE, 0, 0)
+        );
+        let (tx, legacy) = UnixStream::pair()?;
+        st.connect_streamer(tx)?;
+        let (tx, modern) = UnixStream::pair()?;
+        let id = st.connect_streamer(tx)?;
+        assert_eq!(drain_available(&modern)?[0].1, wire::DISPLAY_FLAG_SHM_LEASE);
+        drain_available(&legacy)?;
+        st.core
+            .feed_streamer_bytes(id, &wire::accept_shm_lease().bytes, 0);
+        // SAFETY: memfd_create returns a new, owned descriptor.
+        let raw = unsafe {
+            libc::memfd_create(
+                c"lease".as_ptr(),
+                libc::MFD_ALLOW_SEALING | libc::MFD_CLOEXEC,
+            )
+        };
+        assert!(raw >= 0);
+        let mut writer = unsafe { fs::File::from_raw_fd(raw) };
+        writer.write_all(&[5; 16])?;
+        let unsealed = shm::lend(&writer)?;
+        assert!(shm::validate(unsealed.as_fd(), 2, 2).is_err());
+        drop(unsealed);
+        shm::seal(&writer)?;
+        assert!(shm::validate(writer.as_fd(), 2, 2).is_err());
+        let msg = wire::leased_frame(0, 2, 2, 77, shm::lend(&writer)?);
+        assert!(shm::validate(msg.fd.as_ref().unwrap().as_fd(), 2, 3).is_err());
+        assert!(
+            decode_scanout_event(
+                TAG_SHM_FRAME,
+                wire::SHM_FLAG_LEASE,
+                &mut msg.bytes.clone(),
+                None
+            )
+            .is_err()
+        );
+        wire::send_msg_blocking(producer.as_fd(), msg)?;
+        assert!(!shm::released(&writer));
+        server.poll_once(&mut st)?;
+        let (tag, flags, data, fd) = drain_available(&legacy)?.pop().unwrap();
+        assert_eq!((tag, flags), (TAG_SHM_FRAME, 0));
+        assert!(fd.is_none());
+        assert_eq!(&data[20..], &[5; 16]);
+        let (tag, flags, header, fd) = drain_available(&modern)?.pop().unwrap();
+        assert_eq!((tag, flags), (TAG_SHM_FRAME, wire::SHM_FLAG_LEASE));
+        assert_eq!(header, &data[..20]);
+        let lease = fd.unwrap();
+        let copy = lease.try_clone()?;
+        // SAFETY: the test controls the producer and honors the lock.
+        let map = unsafe { shm::Mapping::new(lease, 2, 2)? };
+        let (tx, late) = UnixStream::pair()?;
+        st.connect_streamer(tx)?;
+        assert_eq!(drain_available(&late)?.pop().unwrap().2, data);
+        drop(producer);
+        server.poll_once(&mut st)?;
+        assert_eq!(map.as_ref(), &[5; 16]);
+        assert!(!shm::released(&writer));
+        drop(map);
+        assert!(!shm::released(&writer));
+        drop(copy);
+        assert!(shm::released(&writer));
+        fs::remove_dir_all(dir)?;
         Ok(())
     }
 

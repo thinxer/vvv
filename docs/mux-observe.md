@@ -36,7 +36,10 @@ the viewer resizes, including when the guest is idle. The preview
 capture receives display frames only. It ignores audio and separate
 guest cursor events.
 
-The worker keeps the input sender and clipboard detached. The displayed
+With a compatible bridge, the capture can acknowledge a shared memory
+offer and hold a read-only frame through the last render. That exchange
+uses the preview socket and sends no seat or input commands.
+The worker keeps the viewer's input sender and clipboard detached. The displayed
 frame has no guest input coordinates. Both VNC and RDP save a selection
 for reconnect through `Controls::current_guest()`, which returns no
 guest while observing. Before joining, the mux checks the original guest's

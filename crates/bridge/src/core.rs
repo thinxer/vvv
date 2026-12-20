@@ -71,7 +71,7 @@ enum LiveScanout<F> {
     Shm {
         width: u32,
         height: u32,
-        frame: Arc<Vec<u8>>,
+        frame: Outbound<F>,
     },
 }
 
@@ -140,7 +140,8 @@ pub(crate) struct StreamerCore<F> {
     read_buf: Vec<u8>,
     out_queue: VecDeque<Outbound<F>>,
     pending_presents: BTreeMap<u32, (u64, u64, Option<F>)>,
-    pending_shm: BTreeMap<u32, Arc<Vec<u8>>>,
+    pending_shm: BTreeMap<u32, Outbound<F>>,
+    pub(crate) accepts_leases: bool,
     pending_audio: VecDeque<(u32, u16, Vec<u8>)>,
     pending_cursor: Option<LiveCursor>,
     pending_pointer: Option<(i32, i32)>,
@@ -160,6 +161,7 @@ impl<F> Default for StreamerCore<F> {
             out_queue: VecDeque::new(),
             pending_presents: BTreeMap::new(),
             pending_shm: BTreeMap::new(),
+            accepts_leases: false,
             pending_audio: VecDeque::new(),
             pending_cursor: None,
             pending_pointer: None,
@@ -403,7 +405,7 @@ impl<F: Clone> BridgeCore<F> {
         let mut conn = StreamerCore::default();
         let (w, h, dpi, refresh_hz) = self.display_config;
         conn.out_queue.push_back(
-            protocol::encode_display_config(w, h, dpi, refresh_hz)
+            protocol::encode_shm_offer(w, h, dpi, refresh_hz)
                 .cast_no_fd()
                 .into(),
         );
@@ -506,12 +508,8 @@ impl<F: Clone> BridgeCore<F> {
             msg.fd = lease;
             return Some(msg.into());
         }
-        if let Some((_, bytes)) = conn.pending_shm.pop_first() {
-            return Some(OutMsg {
-                bytes,
-                offset: 0,
-                fd: None,
-            });
+        if let Some((_, msg)) = conn.pending_shm.pop_first() {
+            return Some(msg);
         }
         if let Some((sample_rate, channels, pcm)) = conn.pending_audio.pop_front() {
             return Some(
@@ -605,10 +603,15 @@ impl<F: Clone> BridgeCore<F> {
         width: u32,
         height: u32,
         bytes: Vec<u8>,
+        lease: Option<F>,
         now_ns: u64,
     ) -> (Vec<VirtioWrite>, Vec<u8>) {
         self.last_now_ns = now_ns;
-        let frame = Arc::new(bytes);
+        let frame = OutMsg {
+            bytes: Arc::new(bytes),
+            fd: lease,
+            offset: 0,
+        };
         for conn in self.streamers.values_mut() {
             conn.pending_presents.remove(&display);
             conn.pending_shm.insert(display, frame.clone());
@@ -622,7 +625,9 @@ impl<F: Clone> BridgeCore<F> {
             },
         );
         let spare = match old {
-            Some(LiveScanout::Shm { frame, .. }) => Arc::into_inner(frame).unwrap_or_default(),
+            Some(LiveScanout::Shm { frame, .. }) => {
+                Arc::into_inner(frame.bytes).unwrap_or_default()
+            }
             _ => Vec::new(),
         };
         (self.check_promotion_on_present(width, height), spare)
@@ -1500,6 +1505,9 @@ impl<F: Clone> BridgeCore<F> {
                         .read_buf
                         .drain(..consumed);
                     match value {
+                        StreamerCommand::AcceptShmLease => {
+                            self.streamers.get_mut(&conn_id).unwrap().accepts_leases = true;
+                        }
                         StreamerCommand::Input { device, events } => {
                             if let Some(w) = self.apply_input(conn_id, device, &events) {
                                 out.writes.push(w);

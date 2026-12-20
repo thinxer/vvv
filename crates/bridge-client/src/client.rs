@@ -55,6 +55,13 @@ pub enum BridgeEvent {
         pixels: Vec<u8>,
     },
     CursorHide,
+    LeasedFrame {
+        scanout_id: u32,
+        width: u32,
+        height: u32,
+        timestamp_ns: u64,
+        lease: OwnedFd,
+    },
     ShmFrame {
         scanout_id: u32,
         width: u32,
@@ -234,16 +241,24 @@ impl InputSender {
 
 pub struct BridgeClient {
     stream: UnixStream,
+    negotiate: Option<InputSender>,
 }
 
 impl BridgeClient {
     pub fn connect(path: &Path) -> io::Result<Self> {
         let stream = UnixStream::connect(path)?;
-        Ok(Self { stream })
+        Ok(Self::from_stream(stream))
     }
 
     pub fn from_stream(stream: UnixStream) -> Self {
-        Self { stream }
+        Self {
+            stream,
+            negotiate: None,
+        }
+    }
+
+    pub(crate) fn enable_leases(&mut self, sender: InputSender) {
+        self.negotiate = Some(sender);
     }
 
     pub fn try_clone_stream(&self) -> io::Result<UnixStream> {
@@ -267,7 +282,15 @@ impl BridgeClient {
         let Some((tag, flags, payload, fd)) = protocol::read_frame(self.stream.as_fd())? else {
             return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
         };
-        Ok(Some(decode_event(tag, flags, payload, fd)?))
+        let event = decode_event(tag, flags, payload, fd)?;
+        if tag == TAG_DISPLAY_CONFIG
+            && flags & protocol::DISPLAY_FLAG_SHM_LEASE != 0
+            && let Some(sender) = self.negotiate.take()
+        {
+            // Serialize with keyboard, pointer and other commands on this socket.
+            sender.send_best_effort(protocol::accept_shm_lease())?;
+        }
+        Ok(Some(event))
     }
 }
 
@@ -390,6 +413,20 @@ fn decode_event(
                 .checked_mul(height as usize)
                 .and_then(|n| n.checked_mul(4))
                 .ok_or_else(|| invalid("ShmFrame overflow"))?;
+            if flags == protocol::SHM_FLAG_LEASE && payload.len() == 20 {
+                let lease = fd.ok_or_else(|| invalid("missing SHM lease"))?;
+                vvv_bridge_proto::shm::validate(lease.as_fd(), width, height)?;
+                return Ok(BridgeEvent::LeasedFrame {
+                    scanout_id,
+                    width,
+                    height,
+                    timestamp_ns,
+                    lease,
+                });
+            }
+            if flags != 0 || fd.is_some() {
+                return Err(invalid("unexpected SHM flags or descriptor"));
+            }
             let pixels = payload[20..].to_vec();
             if pixels.len() != expected {
                 return Err(invalid("ShmFrame pixel length mismatch"));
@@ -543,6 +580,34 @@ fn decode_event(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn leases_require_a_connection_offer_and_a_descriptor() -> io::Result<()> {
+        let (server, socket) = UnixStream::pair()?;
+        let sender = InputSender::new();
+        sender.attach(socket.try_clone()?);
+        let mut client = BridgeClient::from_stream(socket);
+        client.enable_leases(sender);
+        protocol::send_msg_blocking(
+            server.as_fd(),
+            protocol::encode_display_config(640, 480, 96, 60),
+        )?;
+        assert!(matches!(
+            client.recv_timeout(200)?,
+            Some(BridgeEvent::DisplayConfig { .. })
+        ));
+        assert!(client.negotiate.is_some());
+        protocol::send_msg_blocking(server.as_fd(), protocol::encode_shm_offer(640, 480, 96, 60))?;
+        client.recv_timeout(200)?;
+        server.set_read_timeout(Some(std::time::Duration::from_secs(1)))?;
+        let (tag, flags, bytes, fd) = protocol::read_frame(server.as_fd())?.unwrap();
+        assert_eq!(tag, protocol::TAG_ACCEPT_SHM_LEASE);
+        assert_eq!(flags, 0);
+        assert!(bytes.is_empty() && fd.is_none());
+        assert!(client.negotiate.is_none());
+        assert!(decode_event(TAG_SHM_FRAME, protocol::SHM_FLAG_LEASE, vec![0; 20], None).is_err());
+        Ok(())
+    }
 
     #[test]
     fn decodes_display_config_with_and_without_refresh_hz() {
