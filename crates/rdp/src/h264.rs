@@ -137,6 +137,18 @@ impl H264 {
             return Ok((&self.main_packet, Some(aux)));
         }
         let packet = match frame {
+            crate::SubmitFrame::Lease(buf) => {
+                if let Some(planes) = buf.video_planes(cuda_scanout::buffer::Format::Nv12Avc) {
+                    ensure!(
+                        (buf.width, buf.height) == (self.width.into(), self.height.into()),
+                        "NV12 lease size changed"
+                    );
+                    let (y, uv) = planes.split_at(buf.width as usize * buf.height as usize);
+                    self.encoder.encode(y, uv)?
+                } else {
+                    self.encode(&frame.bitmap()?)?
+                }
+            }
             crate::SubmitFrame::Gpu(buf) => buf
                 .with_gpu_source(|src, badge| self.encoder.encode_gpu(src, badge))
                 .context("missing CUDA source for GPU frame")??,
@@ -253,6 +265,52 @@ pub(crate) fn sps_profile_level(data: &[u8]) -> Option<(u8, u8)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires NVENC and ffmpeg"]
+    fn decode_limited_range_avc_lease() -> Result<()> {
+        use cuda_scanout::buffer::DmabufBuffer;
+        use rustix::fs::{MemfdFlags, memfd_create};
+        use std::{
+            fs::File,
+            io::Write,
+            process::{Command, Stdio},
+        };
+        use vvv_bridge_proto::shm::{self, Format, Mapping};
+        let mut file = File::from(memfd_create(
+            "avc",
+            MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
+        )?);
+        let n = 256 * 256;
+        file.write_all(&vec![81; n])?;
+        file.write_all(&[90, 240].repeat(n / 4))?;
+        shm::seal(&file)?;
+        // SAFETY: this test owns the immutable fixture through the encode.
+        let pixels = unsafe { Mapping::with_format(shm::lend(&file)?, 256, 256, Format::Nv12Avc)? };
+        let pref = std::sync::Arc::new(shm::Preference::default());
+        let source =
+            DmabufBuffer::from_lease(256, 256, pixels, Format::Nv12Avc, Some(pref.clone()))?;
+        let mut h264 =
+            H264::new(256, 256, 8_000_000u32.try_into()?, 60, None).context("open NVENC")?;
+        let (packet, aux) = h264.encode_frame(&crate::SubmitFrame::Lease(&source))?;
+        assert!(aux.is_none());
+        assert_eq!(pref.get(), Format::Nv12Avc);
+        let mut child = Command::new("ffmpeg")
+            .args([
+                "-v", "error", "-f", "h264", "-i", "pipe:0", "-f", "rawvideo", "pipe:1",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        child.stdin.take().unwrap().write_all(packet)?;
+        let output = child.wait_with_output()?;
+        assert!(output.status.success());
+        assert_eq!(output.stdout.len(), n * 3 / 2);
+        for (index, want) in [(0, 81), (n, 90), (n + n / 4, 240)] {
+            assert!(output.stdout[index].abs_diff(want) <= 4);
+        }
+        Ok(())
+    }
 
     #[test]
     fn parses_annex_b_4byte_and_3byte_nals_and_sps() {

@@ -575,6 +575,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "libloading",
+ "vvv-bridge-proto",
  "vvv-desktop",
 ]
 
@@ -2609,12 +2610,14 @@ dependencies = [
  "rand_core 0.6.4",
  "rcgen",
  "rdp-server",
+ "rustix",
  "rustls-rustcrypto",
  "tokio",
  "tokio-rustls",
  "tracing",
  "tracing-subscriber",
  "vvv-bridge-client",
+ "vvv-bridge-proto",
  "vvv-desktop",
  "vvv-mux",
  "vvv-nvenc-driver",
@@ -2639,6 +2642,7 @@ dependencies = [
  "clap",
  "cuda-scanout",
  "demand",
+ "rustix",
  "tokio",
  "tracing",
  "tracing-subscriber",

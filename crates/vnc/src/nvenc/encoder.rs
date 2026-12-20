@@ -257,8 +257,19 @@ impl NvencEncoder {
         let width = self.layout.width as usize;
         let gpu = frame.buffer.is_gpu() && !self.hdr;
         let subsampling = if self.chroma == Chroma::Yuv420 { 2 } else { 1 };
+        use cuda_scanout::buffer::Format;
+        let wanted = if self.chroma == Chroma::Yuv444 {
+            Format::Yuv444
+        } else {
+            Format::Nv12
+        };
+        let planes = if self.full_range && !self.hdr {
+            frame.buffer.video_planes(wanted)
+        } else {
+            None
+        };
         let pq = self.hdr.then(|| frame.buffer.p3_pq10()).transpose()?;
-        if !gpu && pq.is_none() {
+        if !gpu && pq.is_none() && planes.is_none() {
             let pixels = width * self.layout.height as usize;
             let chroma_pixels = if self.chroma == Chroma::Yuv444 {
                 pixels
@@ -301,9 +312,24 @@ impl NvencEncoder {
                     self.full_range,
                 )?;
             }
+        } else if let Some(video) = planes {
+            let n = width * self.layout.height as usize;
+            let (luma, chroma) = video.split_at(n);
+            for pic in pics {
+                let start = self.layout.tile_y(pic.tile) as usize * width;
+                let rows = self.layout.tile_rows(pic.tile) as usize;
+                let (u, v) = if self.chroma == Chroma::Yuv444 {
+                    let (u, v) = chroma.split_at(n);
+                    (&u[start..], Some(&v[start..]))
+                } else {
+                    (&chroma[start / 2..], None)
+                };
+                self.handle
+                    .submit_planes(&luma[start..], u, v, rows, pic, pic.tile)?;
+            }
         }
         for pic in pics {
-            let data = if gpu {
+            let data = if gpu || planes.is_some() {
                 self.handle.finish(pic.tile)?
             } else if let Some(rgb) = &pq {
                 let offset = self.layout.tile_y(pic.tile) as usize * width;
@@ -486,3 +512,6 @@ mod tests {
         assert_eq!(ltr.plan_inter(), (Some(0), Some(1)));
     }
 }
+
+#[cfg(test)]
+mod bench;

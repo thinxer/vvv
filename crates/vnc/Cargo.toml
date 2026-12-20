@@ -29,3 +29,4 @@ vvv-nvenc-driver = { path = "../nvenc-driver" }
 
 [dev-dependencies]
 vvv-bridge-proto = { path = "../bridge-proto" }
+rustix = { workspace = true, features = ["fs"] }

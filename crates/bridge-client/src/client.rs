@@ -1,5 +1,6 @@
 //! Streamer-side client for `vvv-bridge`'s `streamer.sock`.
 use vvv_bridge_proto::{
+    shm::{Format, Preference},
     ClipboardFormat, Dmabuf, MAX_CLIPBOARD_PAYLOAD,
     protocol::{
         self, CURSOR_FLAG_HOTSPOT, IMPORT_FLAG_OPAQUE_OPTIMAL, InputDevice, MAX_AUDIO_PAYLOAD,
@@ -56,6 +57,8 @@ pub enum BridgeEvent {
     },
     CursorHide,
     LeasedFrame {
+        format: Format,
+        preference: Option<Arc<Preference>>,
         scanout_id: u32,
         width: u32,
         height: u32,
@@ -242,6 +245,7 @@ impl InputSender {
 pub struct BridgeClient {
     stream: UnixStream,
     negotiate: Option<InputSender>,
+    video: Option<(InputSender, Arc<Preference>, Format)>,
 }
 
 impl BridgeClient {
@@ -254,6 +258,7 @@ impl BridgeClient {
         Self {
             stream,
             negotiate: None,
+            video: None,
         }
     }
 
@@ -282,13 +287,36 @@ impl BridgeClient {
         let Some((tag, flags, payload, fd)) = protocol::read_frame(self.stream.as_fd())? else {
             return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
         };
-        let event = decode_event(tag, flags, payload, fd)?;
+        let mut event = decode_event(tag, flags, payload, fd)?;
         if tag == TAG_DISPLAY_CONFIG
             && flags & protocol::DISPLAY_FLAG_SHM_LEASE != 0
             && let Some(sender) = self.negotiate.take()
         {
             // Serialize with keyboard, pointer and other commands on this socket.
             sender.send_best_effort(protocol::accept_shm_lease())?;
+            if flags & protocol::DISPLAY_FLAG_VIDEO != 0
+                && std::env::var_os("VVV_C1_BGRA").is_none()
+            {
+                self.video = Some((sender, Arc::default(), Format::Bgra));
+            }
+        }
+        if let BridgeEvent::LeasedFrame {
+            format, preference, ..
+        } = &mut event
+        {
+            if let Some((sender, wanted, sent)) = &mut self.video {
+                let next = wanted.get();
+                if next != *sent {
+                    sender.send_best_effort(protocol::request_format(next))?;
+                    *sent = next;
+                }
+                *preference = Some(wanted.clone());
+            } else if *format != Format::Bgra {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "unnegotiated video lease",
+                ));
+            }
         }
         Ok(Some(event))
     }
@@ -413,10 +441,14 @@ fn decode_event(
                 .checked_mul(height as usize)
                 .and_then(|n| n.checked_mul(4))
                 .ok_or_else(|| invalid("ShmFrame overflow"))?;
-            if flags == protocol::SHM_FLAG_LEASE && payload.len() == 20 {
+            if let Some(format) = Format::decode(flags)
+                && payload.len() == 20
+            {
                 let lease = fd.ok_or_else(|| invalid("missing SHM lease"))?;
-                vvv_bridge_proto::shm::validate(lease.as_fd(), width, height)?;
+                vvv_bridge_proto::shm::validate_format(lease.as_fd(), width, height, format)?;
                 return Ok(BridgeEvent::LeasedFrame {
+                    format,
+                    preference: None,
                     scanout_id,
                     width,
                     height,

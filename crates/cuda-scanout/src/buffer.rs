@@ -2,6 +2,8 @@
 use crate::{GpuSource, dmabuf::ImportedDmabuf, overlay::Stamp};
 use anyhow::{Result, ensure};
 use std::sync::{Arc, Mutex};
+pub use vvv_bridge_proto::shm::Format;
+use vvv_bridge_proto::shm::{Mapping, Preference};
 
 #[derive(Clone)]
 pub struct DmabufBuffer {
@@ -15,6 +17,11 @@ pub struct DmabufBuffer {
 
 #[derive(Clone)]
 enum Storage {
+    Leased {
+        pixels: Arc<Mapping>,
+        format: Format,
+        preference: Option<Arc<Preference>>,
+    },
     Cpu(Arc<dyn AsRef<[u8]> + Send + Sync>),
     Dmabuf(Arc<ImportedDmabuf>),
     Fitted(Arc<Mutex<crate::Frame>>),
@@ -58,6 +65,60 @@ impl DmabufBuffer {
             lease: None,
             badge: None,
         })
+    }
+
+    pub fn from_lease(
+        width: u32,
+        height: u32,
+        pixels: Mapping,
+        format: Format,
+        preference: Option<Arc<Preference>>,
+    ) -> Result<Self> {
+        ensure!(
+            format.len(width, height) == Some(pixels.as_ref().len()),
+            "invalid scanout lease size"
+        );
+        Ok(Self {
+            width,
+            height,
+            storage: Storage::Leased {
+                pixels: Arc::new(pixels),
+                format,
+                preference,
+            },
+            lease: None,
+            badge: None,
+        })
+    }
+
+    pub fn lease_format(&self) -> Option<Format> {
+        if let Storage::Leased { format, .. } = &self.storage {
+            Some(*format)
+        } else {
+            None
+        }
+    }
+
+    /// Only unmodified, full-size SDR frames can bypass bitmap composition.
+    /// The first frame and any frames in transition may still be BGRA.
+    pub fn video_planes(&self, wanted: Format) -> Option<&[u8]> {
+        let Storage::Leased {
+            pixels,
+            format,
+            preference,
+        } = &self.storage
+        else {
+            return None;
+        };
+        let next = if self.badge.is_some() || wanted.len(self.width, self.height).is_none() {
+            Format::Bgra
+        } else {
+            wanted
+        };
+        if let Some(pref) = preference {
+            pref.set(next);
+        }
+        (*format == next && next != Format::Bgra).then(|| pixels.as_ref().as_ref())
     }
 
     pub fn p3_pq10(&self) -> Result<Vec<u32>> {
@@ -123,7 +184,7 @@ impl DmabufBuffer {
     ) -> Option<Result<T>> {
         let badge = self.badge.as_deref();
         match &self.storage {
-            Storage::Cpu(_) => None,
+            Storage::Cpu(_) | Storage::Leased { .. } => None,
             Storage::Dmabuf(dmabuf) => Some(f(dmabuf.gpu_source(), badge)),
             Storage::Fitted(frame) => {
                 let guard = frame.lock().unwrap();
@@ -158,6 +219,31 @@ impl DmabufBuffer {
         let len = self.width as usize * self.height as usize * 4;
         let owned;
         let pixels = match &self.storage {
+            Storage::Leased {
+                pixels,
+                format,
+                preference,
+            } => {
+                if *format == Format::Bgra && self.badge.is_none() {
+                    pixels.as_ref().as_ref()
+                } else {
+                    if let Some(pref) = preference {
+                        pref.set(Format::Bgra);
+                    }
+                    let mut copy =
+                        format.to_bgra(pixels.as_ref().as_ref(), self.width, self.height);
+                    if let Some(stamp) = &self.badge {
+                        stamp.draw_bitmap(
+                            &mut copy,
+                            self.width as usize,
+                            self.height as usize,
+                            true,
+                        );
+                    }
+                    owned = copy;
+                    &owned[..]
+                }
+            }
             Storage::Cpu(data) => {
                 let data = data.as_ref().as_ref();
                 if let Some(stamp) = &self.badge {

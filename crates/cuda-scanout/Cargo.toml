@@ -6,6 +6,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
+vvv-bridge-proto = { path = "../bridge-proto" }
 vvv-desktop = { path = "../desktop" }
 anyhow = { workspace = true }
 libloading = { workspace = true }

@@ -89,7 +89,7 @@ struct Slot {
 
 pub(super) struct Nvidia {
     format: NV_ENC_BUFFER_FORMAT,
-    input: Option<InputBuffer>,
+    inputs: [Option<InputBuffer>; apple_screen_sharing::encode::TILE_COUNT],
     slots: [Slot; apple_screen_sharing::encode::TILE_COUNT],
     tile_count: u32,
     ltr_enabled: bool,
@@ -232,7 +232,7 @@ impl Nvidia {
                 (false, false) => NV_ENC_BUFFER_FORMAT_NV12,
             },
             driver,
-            input: None,
+            inputs: std::array::from_fn(|_| None),
             slots,
             tile_count,
             ltr_enabled,
@@ -248,15 +248,15 @@ impl Nvidia {
         self.ltr_enabled
     }
 
-    fn ensure_cpu_input(&mut self) -> Result<&mut InputBuffer> {
-        if self.input.is_none() {
-            self.input = Some(self.driver.create_input_buffer(
+    fn ensure_cpu_input(&mut self, index: usize) -> Result<&mut InputBuffer> {
+        if self.inputs[index].is_none() {
+            self.inputs[index] = Some(self.driver.create_input_buffer(
                 self.params.encodeWidth,
                 self.params.encodeHeight,
                 self.format,
             )?);
         }
-        Ok(self.input.as_mut().unwrap())
+        Ok(self.inputs[index].as_mut().unwrap())
     }
 
     pub(super) fn rate(&mut self, bitrate: u32) -> Result<()> {
@@ -300,6 +300,21 @@ impl Nvidia {
         rows: usize,
         pic: &super::TilePic,
     ) -> Result<Vec<u8>> {
+        self.submit_planes(y, u, Some(v), rows, pic, 0)?;
+        self.finish(0)
+    }
+
+    // With no separate V plane, UV is already interleaved for NV12.
+    pub(super) fn submit_planes(
+        &mut self,
+        y: &[u8],
+        u: &[u8],
+        v: Option<&[u8]>,
+        rows: usize,
+        pic: &super::TilePic,
+        index: usize,
+    ) -> Result<()> {
+        ensure!(!self.slots[index].pending, "NVENC input still in use");
         let w = self.params.encodeWidth as usize;
         let h = self.params.encodeHeight as usize;
         let full_chroma = self.format == NV_ENC_BUFFER_FORMAT_YUV444;
@@ -310,10 +325,11 @@ impl Nvidia {
                 && rows % 2 == 0
                 && y.len() >= rows * w
                 && u.len() >= chroma_size
-                && v.len() >= chroma_size,
+                && v.map_or(!full_chroma && u.len() >= 2 * chroma_size, |v| v.len()
+                    >= chroma_size),
             "invalid HEVC tile planes"
         );
-        let input = self.ensure_cpu_input()?;
+        let input = self.ensure_cpu_input(index)?;
         input.with_locked(|lock| {
             let pitch = lock.pitch();
             let total_rows = if full_chroma { 3 * h } else { h + h / 2 };
@@ -324,6 +340,14 @@ impl Nvidia {
                 let dst_off = i * pitch;
                 rows_buf[dst_off..dst_off + w].copy_from_slice(&y[off..off + w]);
             }
+            let Some(v) = v else {
+                for i in 0..h / 2 {
+                    let off = i.min(rows / 2 - 1) * w;
+                    let dst = (h + i) * pitch;
+                    rows_buf[dst..dst + w].copy_from_slice(&u[off..off + w]);
+                }
+                return Ok(());
+            };
             if full_chroma {
                 for (plane, src) in [u, v].into_iter().enumerate() {
                     for i in 0..h {
@@ -344,19 +368,18 @@ impl Nvidia {
             }
             Ok(())
         })?;
-        let input = self.input.as_ref().unwrap();
+        let input = self.inputs[index].as_ref().unwrap();
         Self::encode_slot(
             &self.driver,
             &self.params,
             self.format,
             &mut self.pts,
             &mut self.ltr_pts,
-            &mut self.slots[0],
+            &mut self.slots[index],
             EncodeInput::Cpu(input),
             0,
             pic,
-        )?;
-        self.finish(0)
+        )
     }
 
     /// Encode a PQ strip as 10-bit limited-range YCbCr with a BT.709 matrix.
@@ -373,7 +396,7 @@ impl Nvidia {
             rows >= 2 && rows <= h && rows % 2 == 0 && rgb.len() >= w * rows,
             "invalid PQ tile"
         );
-        let input = self.ensure_cpu_input()?;
+        let input = self.ensure_cpu_input(0)?;
         input.with_locked(|lock| {
             let pitch = lock.pitch();
             let stride = pitch / 2;
@@ -417,7 +440,7 @@ impl Nvidia {
             }
             Ok(())
         })?;
-        let input = self.input.as_ref().unwrap();
+        let input = self.inputs[0].as_ref().unwrap();
         Self::encode_slot(
             &self.driver,
             &self.params,

@@ -85,6 +85,7 @@ impl Frame {
 }
 
 pub(crate) enum SubmitFrame<'a> {
+    Lease(&'a cuda_scanout::buffer::DmabufBuffer),
     Gpu(&'a cuda_scanout::buffer::DmabufBuffer),
     Bitmap(&'a BitmapUpdate),
 }
@@ -92,7 +93,7 @@ pub(crate) enum SubmitFrame<'a> {
 impl SubmitFrame<'_> {
     pub(crate) fn dimensions(&self) -> (u16, u16) {
         match self {
-            Self::Gpu(b) => (b.width as u16, b.height as u16),
+            Self::Gpu(b) | Self::Lease(b) => (b.width as u16, b.height as u16),
             Self::Bitmap(b) => (b.width.get(), b.height.get()),
         }
     }
@@ -104,7 +105,7 @@ impl SubmitFrame<'_> {
     pub(crate) fn bitmap(&self) -> Result<BitmapUpdate> {
         match self {
             Self::Bitmap(f) => Ok((*f).clone()),
-            Self::Gpu(b) => b.with_read(|g| BitmapUpdate {
+            Self::Gpu(b) | Self::Lease(b) => b.with_read(|g| BitmapUpdate {
                 x: 0,
                 y: 0,
                 width: NonZeroU16::new(b.width as u16).unwrap(),
@@ -617,6 +618,7 @@ impl DisplayUpdates for Updates {
                                 self.observer_bitmap = None;
                                 match &frame {
                                     Frame::Gpu(_, buf) if buf.is_gpu() => SubmitFrame::Gpu(buf),
+                                    Frame::Gpu(_, buf) if buf.lease_format().is_some() => SubmitFrame::Lease(buf),
                                     Frame::Gpu(_, buf) => {
                                         let bmp = buf
                                             .with_read(|g| {

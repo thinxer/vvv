@@ -223,6 +223,8 @@ impl GuestCapture {
                 self.cursor(1, 1, &[0; 4], 0, 0, None);
             }
             BridgeEvent::LeasedFrame {
+                format,
+                preference,
                 scanout_id,
                 width,
                 height,
@@ -231,8 +233,10 @@ impl GuestCapture {
             } => {
                 // SAFETY: the local bridge forwards the producer's shared lock.
                 // The mapping owns it until the last screen or encoder clone drops.
-                let pixels = unsafe { vvv_bridge_proto::shm::Mapping::new(lease, width, height)? };
-                let buffer = DmabufBuffer::from_shared_bgrx(width, height, pixels)?;
+                let pixels = unsafe {
+                    vvv_bridge_proto::shm::Mapping::with_format(lease, width, height, format)?
+                };
+                let buffer = DmabufBuffer::from_lease(width, height, pixels, format, preference)?;
                 if self.last_shm_size != Some((width, height)) {
                     tracing::info!(scanout_id, width, height, "received leased SHM scanout");
                     self.last_shm_size = Some((width, height));
