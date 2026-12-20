@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
-"""Measure a moving AppKit window on a logged-in xnulinux test image."""
+"""Measure AppKit motion or Metal IOSurface copies in a logged-in macOS test guest."""
 
 import argparse
+import base64
+from contextlib import contextmanager
+import gzip
 import json
 import math
 import os
 from pathlib import Path
 import re
 import socket
+import statistics
+import subprocess
 import time
 
-from display import frames
+from display import bridge_frames, frames
 
 PROBE = (
     'echo PVG-BEGIN; uptime; '
@@ -83,21 +88,49 @@ def wait(log, pattern, timeout=20):
     deadline = time.monotonic() + timeout
     data = b""
     while time.monotonic() < deadline:
-        data += log.read()
+        chunk = log.read()
+        if chunk == b"" and not log.seekable():
+            raise SystemExit(f"Guest shell exited before {pattern!r}")
+        data += chunk or b""
         if match := re.search(pattern, data):
             return match, data
         time.sleep(0.025)
-    raise SystemExit(f"Serial timeout waiting for {pattern!r}")
+    raise SystemExit(f"Timeout waiting for {pattern!r}")
 
 
 def serial_log_path():
-    return "logs/vm.log" if Path("logs/vm.log").is_file() else "serial.log"
+    for log in ("logs/vm.log", "serial.log", "vm.log"):
+        if Path(log).is_file():
+            return log
+    raise SystemExit("No session console log")
 
 
-def probe():
-    with open(serial_log_path(), "rb") as log:
-        log.seek(0, os.SEEK_END)
-        send(PROBE)
+@contextmanager
+def guest_command(command, shell):
+    if shell is None:
+        with open(serial_log_path(), "rb") as log:
+            log.seek(0, os.SEEK_END)
+            send(command)
+            yield log
+        return
+
+    # Run in the logged-in GUI user's session. Only hold the display awake
+    # for this workload. Keep stdout and stderr together for JXA markers.
+    command = command.replace(b"osascript -l JavaScript", b"caffeinate -du osascript -l JavaScript")
+    with subprocess.Popen([shell, command.decode()], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=0) as guest:
+        try:
+            os.set_blocking(guest.stdout.fileno(), False)
+            yield guest.stdout
+            if guest.wait(timeout=10):
+                raise SystemExit(f"Guest command failed with status {guest.returncode}")
+        finally:
+            if guest.poll() is None:
+                guest.kill()
+
+
+def probe(shell=None):
+    with guest_command(PROBE, shell) as log:
         _, data = wait(log, rb"PVG-END[\r\n]")
         for marker in (b"/WindowServer", b"/Finder", b"/Dock", b"PVG device=Apple Paravirtual",
                        b"PVG status=4", b"PVG bytes=WlpaWlpaWlo="):
@@ -106,7 +139,97 @@ def probe():
     print("Finder, Dock, WindowServer and Metal blit verified", flush=True)
 
 
-def measure(index, background, size):
+def surfaces(index, shell=None):
+    # Keep each input line short enough for the serial console. Feed the
+    # checked-in benchmark to osascript without writing to the guest disk.
+    script = Path(__file__).resolve().parent / "pvg/bench-surfaces.js"
+    encoded = base64.b64encode(gzip.compress(script.read_bytes(), mtime=0))
+    command = b"(\nvvv_js=''\n"
+    for offset in range(0, len(encoded), 384):
+        command += b'vvv_js="$vvv_js"' + encoded[offset:offset + 384] + b"\n"
+    command += (b'printf "%s" "$vvv_js" | base64 -D | gzip -dc | osascript -l JavaScript\n'
+                b"echo PVG-''SURF-END $?\n)\n")
+    with guest_command(command, shell) as log:
+        status, data = wait(log, rb"PVG-SURF-END (\d+)[\r\n]", timeout=50)
+    result = dict(round=index)
+    for kind, mean, median, p90 in re.findall(
+            rb"(reuse|fresh) ms, mean ([\d.]+), p50 ([\d.]+), p90 ([\d.]+)", data):
+        result[kind.decode()] = dict(mean_ms=float(mean), p50_ms=float(median), p90_ms=float(p90))
+    if status[1] != b"0" or not {"fresh", "reuse"} <= result.keys():
+        raise SystemExit("Metal surface test failed. Check the private guest console log")
+    return result
+
+
+def cpu_roots():
+    path = Path("bench-pids.json")
+    if path.is_file():
+        return json.loads(path.read_text())
+    # A supervised development guest has a separate console device process.
+    # Identify the VMM by its PVG socket.
+    lock = Path("supervisor.lock")
+    if not lock.is_file():
+        return None
+    tasks = Path("/proc") / str(int(lock.read_text())) / "task"
+    pids = set()
+    for task in tasks.iterdir():
+        try:
+            pids.update((task / "children").read_text().split())
+        except FileNotFoundError:
+            pass
+    roots = {}
+    for pid in pids:
+        try:
+            args = (Path("/proc") / pid / "cmdline").read_bytes().split(b"\0")
+        except FileNotFoundError:
+            continue
+        name = Path(os.fsdecode(args[0])).name
+        if b"--pvg-socket" in args:
+            roots["vm"] = int(pid)
+        elif name == "vvv-bridge":
+            roots["bridge"] = int(pid)
+        elif name in ("vvv-pvg-c1", "vvv-pvg"):
+            roots["worker"] = int(pid)
+    return roots if len(roots) == 3 else None
+
+
+def cpu_snapshot(roots):
+    # Sum host ticks for each process tree, including renderer subprocesses.
+    # /proc/<pid>/stat already sums threads and includes guest time in utime.
+    if not roots:
+        return None
+
+    def ticks(pid):
+        root = Path("/proc") / str(pid)
+        fields = (root / "stat").read_bytes().rsplit(b") ", 1)[1].split()
+        children = set()
+        for task in (root / "task").iterdir():
+            try:
+                children.update((task / "children").read_text().split())
+            except FileNotFoundError:
+                pass  # a thread retired while sampling
+        return sum(map(int, fields[11:15])) + sum(ticks(child) for child in children)
+
+    return time.monotonic_ns(), {k: ticks(pid) for k, pid in roots.items()}
+
+
+def cpu_delta(first, last, moved):
+    if first is None or last is None:
+        return {}
+    seconds = (last[0] - first[0]) / 1e9
+    hz = os.sysconf("SC_CLK_TCK")
+    cpu = {k: (v - first[1][k]) / hz for k, v in last[1].items()}
+    cpu["total"] = sum(cpu.values())
+    return dict(cpu_seconds=cpu, cpu_window_s=round(seconds, 4),
+                cpu_percent={k: round(100 * v / seconds, 2) for k, v in cpu.items()},
+                cpu_ms_per_move=round(cpu["total"] * 1000 / moved, 2))
+
+
+def p95(values):
+    # Preserve nanosecond resolution for the optional frame-gap threshold.
+    return sorted(values)[math.ceil(.95 * len(values)) - 1]
+
+
+def measure(index, background, size, shell=None, bridge=False):
     motion = MOTION.replace(b"-MOTION", b"-MOTION-%d" % index)
     if not background:
         motion = motion.replace(b"w.orderFrontRegardless;", b"app.setActivationPolicy(0); "
@@ -115,29 +238,40 @@ def measure(index, background, size):
     received = 0
     last_position = last_seq = None
     positions = set()
-    with open(serial_log_path(), "rb") as serial:
-        serial.seek(0, os.SEEK_END)
-        send(motion)
+    roots = cpu_roots()
+    delivery_ms = []
+    with guest_command(motion, shell) as serial:
         wait(serial, rb"BEGIN-MOTION-%d[\r\n]" % index)
         start = time.monotonic_ns() + 10**9
         end = start + 18 * 10**9
-        for width, height, seq, stamp, pixels in frames():
+        first = last = None
+        sampled = False
+        reader = bridge_frames if bridge else frames
+        for width, height, seq, stamp, pixels in reader():
             now = time.monotonic_ns()
             if now >= end:
+                last = cpu_snapshot(roots)
                 break
+            if now >= start and not sampled:
+                first = cpu_snapshot(roots)
+                sampled = True
             if (width, height) != size or (last_seq is not None and seq <= last_seq):
                 raise SystemExit("Invalid mode or repeated frame number")
             last_seq = seq
             position = origin(pixels, width, height)
             if now >= start and stamp >= start:
                 received += 1
+                delivery_ms.append((now - stamp) / 1e6)
                 if position is not None and position != last_position:
                     changed.append(now)
                     positions.add(position)
             if position is not None:
                 last_position = position
+        else:
+            raise SystemExit("Display stream ended during motion")
         match, _ = wait(serial, rb"END-MOTION-%d (\d+)[\r\n]" % index)
     completed = []
+    presents = []
     for line in Path("frames.log").read_bytes().splitlines():
         if len(line.split()) != 5:
             continue
@@ -146,22 +280,31 @@ def measure(index, background, size):
             if (width, height) != size:
                 raise SystemExit("Display mode changed")
             completed.append(guest)
+            presents.append(stamp)
     if not completed or not changed:
         raise SystemExit("No completed moving frames")
     edges = [start, *changed, end]
-    gaps = sorted((b - a) / 1e6 for a, b in zip(edges, edges[1:]))
+    gaps = [(b - a) / 1e6 for a, b in zip(edges, edges[1:])]
+    producer = [(b - a) / 1e6 for a, b in zip(presents, presents[1:])]
     seconds = [sum((t - start) // 10**9 == i for t in changed) for i in range(18)]
     return dict(round=index, size=size, start_ns=start, moves_in_20s=int(match[1]),
+                source="streamer.sock" if bridge else "display.sock",
                 guest_fps=round((completed[-1] - completed[0] + 1) / 18, 2),
                 completed=len(completed), received=received, moved=len(changed),
                 distinct_positions=len(positions), motion_fps=round(len(changed) / 18, 2),
-                slowest_second=min(seconds), p95_ms=round(gaps[math.ceil(.95 * len(gaps))-1], 2),
-                longest_ms=round(gaps[-1], 2))
+                slowest_second=min(seconds), p95_ms=p95(gaps),
+                producer_p95_ms=p95(producer) if producer else None,
+                delivery_p95_ms=p95(delivery_ms), longest_ms=round(max(gaps), 2),
+                **cpu_delta(first, last, len(changed)))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("session", type=Path)
+    parser.add_argument("--guest-shell", type=Path, help="executable accepting one guest shell command")
+    parser.add_argument("--bridge", action="store_true", help="read SHM from streamer.sock")
+    parser.add_argument("--max-p95-ms", type=float, help="also require each motion round to meet this gap")
+    parser.add_argument("--surfaces", action="store_true", help="run verified Metal IOSurface blits")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--background", action="store_true", help="Leave focus on the previous app")
     parser.add_argument("--size", default="3840x2160", help="Expected active mode in pixels")
@@ -171,22 +314,39 @@ def main():
     size = tuple(map(int, args.size.split("x")))
     if args.rounds < 1:
         parser.error("need at least one round")
+    if args.bridge and args.surfaces:
+        parser.error("--bridge requires a motion test")
+    if args.max_p95_ms is not None and (args.surfaces or not 0 < args.max_p95_ms < math.inf):
+        parser.error("--max-p95-ms requires motion and a positive finite time")
+    shell = args.guest_shell.resolve(strict=True) if args.guest_shell else None
     os.umask(0o077)
     os.chdir(args.session)
-    probe()
+    probe(shell)
     results = []
-    path = Path(f"motion-{time.time_ns()}.json")
+    workload = "surfaces" if args.surfaces else "motion"
+    path = Path(f"{workload}-{time.time_ns()}.json")
     print(path.resolve(), flush=True)
     for i in range(1, args.rounds+1):
-        result = measure(i, args.background, size)
+        result = surfaces(i, shell) if args.surfaces else measure(i, args.background, size, shell, args.bridge)
         results.append(result)
         path.write_text(json.dumps(dict(background=args.background, rounds=results), indent=2))
         print(json.dumps(result), flush=True)
         if i < args.rounds:
             time.sleep(2)
+    if args.surfaces:
+        return
     duration = args.rounds * 18
     for field in ("completed", "received", "moved"):
         print(f"{field} {sum(r[field] for r in results) / duration:.2f} fps")
+    if all("cpu_seconds" in r for r in results):
+        elapsed = sum(r["cpu_window_s"] for r in results)
+        cpu = {k: sum(r["cpu_seconds"][k] for r in results)
+               for k in ("vm", "worker", "bridge", "total")}
+        print("CPU (100% per core)", *(f"{k} {v * 100 / elapsed:.2f}%" for k, v in cpu.items()))
+        print(f'{1000 * cpu["total"] / sum(r["moved"] for r in results):.2f} CPU ms per visible move')
+    print(f"Median p95 gap {statistics.median(r['p95_ms'] for r in results):.2f} ms")
+    if args.max_p95_ms is not None and any(r["p95_ms"] > args.max_p95_ms for r in results):
+        raise SystemExit(f"Above {args.max_p95_ms} ms p95 gap in at least one round")
     if any(r["moved"] < 60 * 18 for r in results):
         raise SystemExit("Below 60 visibly moving frames/s in at least one round")
 

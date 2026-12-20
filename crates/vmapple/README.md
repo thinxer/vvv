@@ -354,8 +354,23 @@ tools/vmapple/screen "$session" --size 3840x2160 | ffplay -v error -f rawvideo \
 
 ### Measurement
 
-The benchmark requires an idle shell on the test image's serial console and
-a logged-in GUI session. It checks Finder, Dock and WindowServer and submits
+The benchmark requires a logged-in GUI session. It uses the test image's
+idle serial shell by default. Alternatively, pass `--guest-shell PATH` to
+run each workload through an executable that takes one shell command as
+its argument and returns the guest's output and exit status. Run it as
+the logged-in desktop user.
+
+For a guest producing packed BGRA frames, `--bridge` reads `streamer.sock`
+without joining the input seat. It measures the relay overhead through
+receipt of a full frame. DMA-BUF sessions require the direct display reader.
+Use `--surfaces` separately to time and verify Metal IOSurface blits.
+
+```sh
+tools/vmapple/bench "$session" --bridge --max-p95-ms 16.67
+tools/vmapple/bench "$session" --surfaces --rounds 1
+```
+
+The benchmark checks Finder, Dock and WindowServer and submits
 a Metal blit to the Apple Paravirtual device. The blit must finish with status
 4 and return eight bytes of 0x5a. A guest AppKit application then moves a
 680×490 point teal window for 20 seconds per round. By default it takes
@@ -363,12 +378,17 @@ focus. With `--background` the app orders its window in front and leaves
 focus with the previous app, as in the original QEMU workload.
 
 In each middle 18-second interval the client receives full frames from the
-display socket. It locates a solid teal area on two scanlines and measures
+selected socket. It locates a solid teal area on two scanlines and measures
 the left and upper edges to pixel precision. A frame counts as motion only
 when that position changes. Each round must reach 1,080 changed frames.
 The JSON results separate completed GPU frames, received frames and movement.
 Gaps and slowest seconds use host monotonic time at the client. A round
 average of 60 FPS can still include gaps longer than 16.67 ms.
+With `--max-p95-ms`, each round must also meet the specified p95 gap
+between visible changes, including the interval edges. The JSON reports
+producer gaps and time from presentation to receipt separately. When the
+supervisor's VM, worker and bridge processes are identifiable, their
+combined CPU time is also reported per visible change.
 
 ### GB10 measurements
 
