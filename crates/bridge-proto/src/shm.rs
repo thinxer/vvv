@@ -4,13 +4,13 @@
 use std::{
     fs::File,
     io,
-    os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd},
-    ptr::NonNull,
+    os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
+    ptr::{self, NonNull},
 };
 
 const SEALS: libc::c_int = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_FUTURE_WRITE;
 
-/// SHM flags identify both the lease and its tightly packed SDR layout.
+/// The frame header identifies the layout of the read-only lease.
 /// Only the converted result can be lent. The RGBA16Float input belongs
 /// to the guest and may be reused immediately after the display fence.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -62,26 +62,32 @@ impl Format {
         let n = w * h as usize;
         let mut dst = vec![255; n * 4];
         for (i, pixel) in dst.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let y = i32::from(src[i]);
-            let (u, v) = if self == Self::Yuv444 {
-                (src[n + i], src[2 * n + i])
-            } else {
-                let uv = n + (i / w / 2) * w + ((i % w) & !1);
-                (src[uv], src[uv + 1])
-            };
-            let (u, v) = (i32::from(u) - 128, i32::from(v) - 128);
-            let bgr = if self == Self::Nv12Avc {
-                let l = 298 * (y - 16);
-                [l + 516 * u, l - 100 * u - 208 * v, l + 409 * v]
-            } else {
-                let l = y * 256;
-                [l + 475 * u, l - 48 * u - 120 * v, l + 403 * v]
-            };
-            for (out, value) in pixel.iter_mut().zip(bgr) {
-                *out = ((value + 128) >> 8).clamp(0, 255) as u8;
-            }
+            pixel[..3].copy_from_slice(&self.bgr(src, w, n, i));
         }
         dst
+    }
+
+    /// Sample directly at the output resolution when scaling a preview.
+    pub fn bgr(self, src: &[u8], w: usize, n: usize, i: usize) -> [u8; 3] {
+        if self == Self::Bgra {
+            return src[i * 4..i * 4 + 3].try_into().unwrap();
+        }
+        let y = i32::from(src[i]);
+        let (u, v) = if self == Self::Yuv444 {
+            (src[n + i], src[2 * n + i])
+        } else {
+            let uv = n + (i / w / 2) * w + ((i % w) & !1);
+            (src[uv], src[uv + 1])
+        };
+        let (u, v) = (i32::from(u) - 128, i32::from(v) - 128);
+        let bgr = if self == Self::Nv12Avc {
+            let l = 298 * (y - 16);
+            [l + 516 * u, l - 100 * u - 208 * v, l + 409 * v]
+        } else {
+            let l = y * 256;
+            [l + 475 * u, l - 48 * u - 120 * v, l + 403 * v]
+        };
+        bgr.map(|value| ((value + 128) >> 8).clamp(0, 255) as u8)
     }
 }
 
@@ -96,6 +102,127 @@ impl Preference {
     pub fn set(&self, format: Format) {
         self.0
             .store(format as u8, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Bounded storage for CPU scanouts. All writers run on the producer thread.
+/// A full pool is backpressure: retain only the newest pending frame and retry.
+#[derive(Default)]
+pub struct LeasePool {
+    slots: Vec<Slot>,
+}
+
+struct Slot {
+    file: File,
+    address: NonNull<u8>,
+    len: usize,
+}
+
+// SAFETY: only the owning producer writes, and only after all leases close.
+unsafe impl Send for Slot {}
+
+impl Slot {
+    fn new(len: usize) -> io::Result<Self> {
+        // SAFETY: the name is terminated and a successful call returns an owned fd.
+        let raw = unsafe {
+            libc::memfd_create(
+                c"vvv-scanout".as_ptr(),
+                libc::MFD_CLOEXEC | libc::MFD_ALLOW_SEALING,
+            )
+        };
+        if raw < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let file = unsafe { File::from_raw_fd(raw) };
+        file.set_len(len as u64)?;
+        // SAFETY: the private file is sized above. Establish the only writable
+        // mapping before sealing, and never expose the writer's descriptor.
+        let ptr = unsafe {
+            libc::mmap(
+                ptr::null_mut(),
+                len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                file.as_raw_fd(),
+                0,
+            )
+        };
+        if ptr == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        let Some(address) = NonNull::new(ptr.cast()) else {
+            unsafe { libc::munmap(ptr, len) };
+            return Err(io::Error::other("null scanout mapping"));
+        };
+        let slot = Self { file, address, len };
+        seal(&slot.file)?;
+        Ok(slot)
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        // SAFETY: outstanding readers own independent read-only mappings.
+        unsafe {
+            libc::munmap(self.address.as_ptr().cast(), self.len);
+        }
+    }
+}
+
+impl LeasePool {
+    /// One charge per backing, including idle slots. A reader only holds
+    /// another descriptor for storage already included here.
+    pub fn allocated_bytes(&self) -> usize {
+        self.slots.iter().map(|slot| slot.len).sum()
+    }
+
+    pub fn publish(&mut self, pixels: &[u8]) -> io::Result<Option<OwnedFd>> {
+        self.publish_rows(pixels, pixels.len(), pixels.len())
+    }
+
+    /// Copy the visible part of a strided surface straight into the lease.
+    /// With no free slot the source is never read.
+    pub fn publish_rows(
+        &mut self,
+        pixels: &[u8],
+        stride: usize,
+        row_bytes: usize,
+    ) -> io::Result<Option<OwnedFd>> {
+        const MAX_SLOTS: usize = 4;
+        if row_bytes == 0
+            || stride < row_bytes
+            || pixels.is_empty()
+            || !pixels.len().is_multiple_of(stride)
+        {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let len = (pixels.len() / stride) * row_bytes;
+        let slot = if let Some(slot) = self.slots.iter_mut().find(|s| released(&s.file)) {
+            if slot.len != len {
+                *slot = Slot::new(len)?;
+            }
+            slot
+        } else {
+            if self.slots.len() == MAX_SLOTS {
+                return Ok(None);
+            }
+            self.slots.push(Slot::new(len)?);
+            self.slots.last_mut().unwrap()
+        };
+        // SAFETY: the slot is new or released, the mapping is exactly this long
+        // and the producer has exclusive access until lend succeeds.
+        let dst = unsafe { std::slice::from_raw_parts_mut(slot.address.as_ptr(), len) };
+        if stride == row_bytes {
+            dst.copy_from_slice(pixels);
+        } else {
+            for (to, from) in dst
+                .chunks_exact_mut(row_bytes)
+                .zip(pixels.chunks_exact(stride))
+            {
+                to.copy_from_slice(&from[..row_bytes]);
+            }
+        }
+        lend(&slot.file).map(Some)
     }
 }
 
@@ -230,5 +357,40 @@ impl Drop for Mapping {
     fn drop(&mut self) {
         // SAFETY: this owner unmaps exactly once, before closing the lease.
         unsafe { libc::munmap(self.address.as_ptr().cast(), self.len) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strided_lease_omits_surface_padding() -> io::Result<()> {
+        let mut pool = LeasePool::default();
+        let fd = pool.publish_rows(b"abcd....efgh....", 8, 4)?.unwrap();
+        let map = unsafe { Mapping::new(fd, 1, 2)? };
+        assert_eq!(map.as_ref(), b"abcdefgh");
+        assert!(pool.publish_rows(b"abc", 2, 1).is_err());
+        assert!(pool.publish_rows(b"abc", 1, 2).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn held_readers_bound_storage_and_survive_resize() -> io::Result<()> {
+        let mut pool = LeasePool::default();
+        let mut held = Vec::new();
+        for n in 0..4 {
+            let fd = pool.publish(&[n; 16])?.unwrap();
+            held.push(unsafe { Mapping::new(fd, 2, 2)? });
+        }
+        assert!(pool.publish(&[9; 32])?.is_none());
+        held.pop();
+        let next = pool.publish(&[9; 32])?.unwrap();
+        drop(pool);
+        assert_eq!(unsafe { Mapping::new(next, 4, 2)? }.as_ref(), &[9; 32]);
+        for (i, map) in held.iter().enumerate() {
+            assert_eq!(map.as_ref(), &[i as u8; 16]);
+        }
+        Ok(())
     }
 }
