@@ -14,8 +14,9 @@ covers boot patches, optional timing changes and checks after a guest update.
 
 ## Reproduce on GB10
 
-Use trusted local images of macOS 27.3 or newer for PVG testing. The VMM talks to an isolated graphics worker
-over `pvg.sock`. Only the worker links metal2vulkan.
+Target macOS 27.3 and newer for PVG testing. Use trusted local images.
+The VMM talks to an isolated graphics worker over `pvg.sock`. Only the
+worker links metal2vulkan.
 The original disk and matching auxiliary storage are read-only inputs.
 The serial socket can issue commands as guest root on the test installation.
 Keep session directories, logs, and guest storage private.
@@ -51,6 +52,15 @@ tools/build-fdk-aac.sh
 
 ### Run a vvv session
 
+For an existing [prepared session](../pvg/README.md#use-c1-with-a-saved-session),
+keep its firmware, configuration bundle and disks. A renderer upgrade
+only requires rebuilding the host programs.
+
+For a fresh 26C62 import on a 1 GHz host, set `base` to the offline
+directory containing `disk`, `aux` and the original restore `config.cpio`.
+The restore provides boot settings specific to the guest. Use
+`--restore-bundle PATH` if that file lives elsewhere. An already prepared
+guest has a merged configuration and can be launched directly.
 Use the same shell and workspace Cargo toolchain. The following starts a
 loopback-only session with development credentials. Keep these ports private.
 The test RDP client connects with TLS, NLA off and no password.
@@ -60,8 +70,8 @@ export CARGO_HOME="$main/.local/cargo"
 export PATH="$main/.local/rustup/toolchains/stable-$(uname -m)-unknown-linux-gnu/bin:$PATH"
 cargo build --locked --release -p vvv -p vvv-net -p vvv-bridge -p vvv-vnc -p vvv-rdp
 tools/vmapple/prepare .local/guests/macos --pvg "$artifacts" \
-    --disk "$main/.local/macos/mac.img" --aux "$main/.local/macos/nvram.bin" \
-    --gb10-clock
+    --disk "$base/disk" --aux "$base/aux" \
+    --mach-24mhz
 target/release/vvv up macos --vmapple .local/guests/macos \
     --vnc-listen 127.0.0.1:6090 --media-port 6092 \
     --rdp-listen 127.0.0.1:3399 --dev-login -d
@@ -221,16 +231,15 @@ can still use the host's NVENC encoder.
 
 ### GB10 clock compatibility
 
-For a private **26B123** VMApple guest with a 1 GHz counter, try
-`--mach-24mhz` in place of `--gb10-clock` in the preparation example. Use a
-new guest directory. Ambrosia checks the exact unpacked kernel collection
-before translating the guest's Mach reads and deadlines in memory. Stock
+The optional `--mach-24mhz` mode targets **macOS 27.3 build 26C62**
+on a 1 GHz counter. Use a new guest directory. Ambrosia checks the exact
+unpacked kernel collection before translating the guest's Mach reads and deadlines in memory. Stock
 Linux KVM and the hardware counter stay at 1 GHz. The Swift and scheduler
 workarounds below remain off. See [setup, measurements and limitations](../../docs/vmapple-timebase.md).
 An updated guest with a different collection will fail to boot in this
 mode. Keep the original installation available.
 
-The `tools/vmapple/prepare` example enables `--gb10-clock` for the tested Darwin 27.2 installation.
+The older `--gb10-clock` workaround was developed for Darwin 27.2.
 This experimental option defaults off. On this 1 GHz KVM timer, Swift tasks
 using [24 MHz deadlines](https://github.com/swiftlang/swift/blob/main/stdlib/public/Concurrency/DispatchGlobalExecutor.cpp#L256-L289)
 can repeatedly wake early and keep background services busy.
@@ -468,8 +477,8 @@ tools/vmapple/build fmt --check
 tools/vmapple/build clippy --locked --all-targets --no-deps -- -D warnings
 python3 -m unittest discover -s tools/vmapple
 tools/vmapple/build test --locked -- --ignored
-tools/vmapple/smoke --pvg "$artifacts" \
-    --disk "$main/.local/macos/mac.img" --aux "$main/.local/macos/nvram.bin"
+tools/vmapple/smoke --mach-24mhz --pvg "$artifacts" \
+    --disk "$base/disk" --aux "$base/aux"
 ```
 
 The ignored VMM tests need ARM64 KVM and verify secondary CPU startup

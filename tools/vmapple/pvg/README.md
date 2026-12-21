@@ -28,7 +28,9 @@ It applies [the firmware patch](ambrosia.patch) to
 and runs the [build and tests](compile) in workspace Podman. The
 [KVM GIC configuration](https://github.com/steelbrain/reims-vgpu/blob/d06718de7bf23fa45668bd84c056a1ec6045c893/firmware/ambrosia/kvm.plist)
 is a separate SHA-256-checked input to the firmware bundle.
-Pass `--pvg "$PWD/.cache/pvg"` to `tools/vmapple/prepare`.
+Pass `--pvg "$PWD/.cache/pvg"` to `tools/vmapple/prepare`. For the
+[26C62 clock profile](../../../docs/vmapple-timebase.md), supply the
+original restore `config.cpio` alongside the disk or via `--restore-bundle`.
 
 Set `VVV_PVG_SOURCE` to an optional directory containing an `ambrosia`
 Git mirror. Only the pinned commit is exported. If the pin or patch

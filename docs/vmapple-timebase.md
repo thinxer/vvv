@@ -2,7 +2,7 @@
 
 **The guest can expose 24 million Mach ticks per second with stock Linux
 KVM.** The experimental `--mach-24mhz` option works with the tested macOS
-27.2 VMApple boot kernel collection, build 26B123. It leaves the Arm counter
+27.3 VMApple boot kernel collection, build 26C62. It leaves the Arm counter
 and host timer at 1 GHz. Simply announcing 24 MHz would make 1 real second
 appear to take 41.67 seconds and a 10 ms timer expire in 0.24 ms.
 
@@ -17,9 +17,15 @@ changes the origin of the counter. Its rate stays the same.
 ## Boot the prebuilt kernel in an isolated guest
 
 Build [the VMApple binaries and firmware](../crates/vmapple/README.md).
-If you have an older patched Ambrosia tree in `.cache/pvg/ambrosia`,
-move it aside before rebuilding. Set `base` to a stopped guest directory
-containing `disk` and `aux`. Choose a fresh destination with space for
+Run `tools/vmapple/pvg/bootstrap` when changing the firmware profile.
+A host renderer rebuild does not require new firmware. Keep existing
+restore-specific configuration entries with their original guest.
+Set `base` to the directory with the offline `disk`, `aux` and original
+restore `config.cpio` from build 26C62. If the restore bundle is separate,
+add `--restore-bundle PATH`. Preparation reads the original configuration
+and appends the platform entries. The already merged configuration of
+a prepared guest cannot serve as the original restore input.
+Choose a fresh destination with space for
 private copies of both images.
 
 ```sh
@@ -45,7 +51,7 @@ guest=.local/guests/mach24
 ```
 
 **An OS update can prevent boot.** Firmware requires a real 1 GHz counter
-and the exact SHA-384 of the unpacked 26B123 kernel collection. Preserve
+and the exact SHA-384 of the unpacked 26C62 kernel collection. Preserve
 the base image and use a separate guest directory without the option for
 rollback. Do not combine this mode with `--gb10-clock` or `--swift-clock`.
 The Swift and scheduler workarounds stay off. CoreAudio stays unmodified.
@@ -61,10 +67,8 @@ the ordinary kernel patches. The kernel on disk is unchanged.
   discarded reads still serve as ordering barriers. The 843 sites with
   an immediately following suitable load share helpers. They use that
   load's destination for the return address. The remaining 39 use direct
-  branches back. No direct branch into the middle of a pair was found in
-  this kernel. Branch helpers occupy 3,232 bytes of 3,840 bytes of zero
-  padding in the kernel executable segment. The multiplication fits for
-  over 194 years with a zero-based VM counter.
+  branches back. The helpers use reserved padding in the executable
+  segment. The multiplication fits for over 194 years with a zero-based VM counter.
 * At four positive decrementer writes, compute the Mach deadline using
   the current count, then program `CNTV_CVAL_EL0` with
   `ceil(deadline * 125 / 3)`. This preserves the current fractional tick
@@ -74,6 +78,16 @@ the ordinary kernel patches. The kernel on disk is unchanged.
   counter still see 1 GHz. The boot argument `wfe_events_sec=24000` keeps
   the event stream on the nominal 1,024 ns period of the raw counter.
   We did not directly measure the event rate or the syscall overhead.
+
+## Validation on 27.3
+
+The workspace Podman build produced the same firmware bytes as the
+26C62 development guest. Its five platform entries matched the guest
+bundle and each matched the unpacked collection exactly once. Preserving
+the seven entries from the original restore produced an identical bundle.
+A disposable boot reached 4K scanout with the new worker and reported
+882 reads and four deadlines. These checks cover this build only.
+Use the original guest firmware for existing installations of 26B123.
 
 ## Historical guest validation
 

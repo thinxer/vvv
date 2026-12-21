@@ -60,7 +60,10 @@ impl<W: Write> Uart<W> {
             {
                 self.milestone = Some(Milestone::RootMounted);
             } else if self.milestone == Some(Milestone::RootMounted)
-                && line.contains("mount-complete volume Data,")
+                && line
+                    .split_once("mount-complete volume ")
+                    .and_then(|(_, text)| text.split_once(", requested by:"))
+                    .is_some_and(|(name, _)| name == "Data" || name.ends_with(" - Data"))
                 && line.contains("parent: launchd (pid 1)")
             {
                 self.milestone = Some(Milestone::Userspace);
@@ -124,6 +127,28 @@ impl<W: Write> Uart<W> {
 mod tests {
     use super::*;
     #[test]
+    fn userspace_requires_the_data_volume_to_finish_mounting() -> Result<()> {
+        let mut uart = Uart::new(Vec::new());
+        uart.milestone = Some(Milestone::RootMounted);
+        for event in [
+            "mount-complete volume Preboot",
+            "mount-complete volume Metadata",
+            "mounting volume Macintosh HD - Data",
+            "mount-complete volume Macintosh HD - Data",
+        ] {
+            let line = format!(
+                "disk3s6 {event}, requested by: apfs_boot_util (pid 5); parent: launchd (pid 1)\n"
+            );
+            assert_eq!(uart.milestone, Some(Milestone::RootMounted));
+            for byte in line.bytes() {
+                uart.put(byte)?;
+            }
+        }
+        assert_eq!(uart.milestone, Some(Milestone::Userspace));
+        Ok(())
+    }
+
+    #[test]
     fn root_probe_requires_darwin_and_complete_lines() -> Result<()> {
         let mut uart = Uart::new(Vec::new());
         let probe = b"rooting via boot-uuid from /chosen: test\r\n";
@@ -131,7 +156,7 @@ mod tests {
             uart.put(*byte)?;
         }
         assert_eq!(uart.milestone, None);
-        for byte in b"Darwin Kernel Version 27.2.0" {
+        for byte in b"Darwin Kernel Version 27.3.0" {
             uart.put(*byte)?;
         }
         assert_eq!(uart.milestone, None);

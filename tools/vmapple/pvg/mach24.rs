@@ -1,20 +1,16 @@
 //! Experimental VMApple Mach time conversion, applied to the unpacked Boot KC.
-//! The raw Arm counter remains at 1 GHz. Only Darwin 27.2 build 26B123 is supported.
+//! The raw Arm counter remains at 1 GHz. Only Darwin 27.3 build 26C62 is supported.
 
 use crate::sha384::sha384;
 use alloc::collections::BTreeMap;
 
-// SHA-384 of the complete unmodified, decompressed collection, before any
-// other patches. All code offsets below are relative to that collection.
-const DIGEST: [u8; 48] = [
-    0xbc, 0x04, 0x0a, 0x47, 0x51, 0xd0, 0x6d, 0xb2, 0x2f, 0x2f, 0x84, 0xfb, 0x55, 0x73, 0xa9, 0xa3,
-    0x08, 0x5c, 0xf6, 0xe1, 0xcf, 0x13, 0x8b, 0x78, 0x8a, 0x4f, 0x78, 0x9d, 0x82, 0x26, 0x55, 0xc4,
-    0x42, 0xa2, 0xc0, 0x1e, 0x68, 0x17, 0x25, 0xa5, 0x92, 0xfa, 0x86, 0xdd, 0x4a, 0xe5, 0x59, 0x51,
-];
-const TEXT: core::ops::Range<usize> = 0x2ec8000..0x3851b34;
+// Size and code offsets are for the unpacked 26C62 boot collection.
+// Check the complete image before applying any changes.
+const COLLECTION_SIZE: usize = 0x4e58000;
+const TEXT: core::ops::Range<usize> = 0x2f00000..0x3894d40;
 // Unused __TEXT_EXEC padding above the disk-image compatibility routine.
-const SPACE: core::ops::Range<usize> = 0x3853100..0x3854000;
-const USER_TIMEBASE: usize = 0x30b3034;
+const SPACE: core::ops::Range<usize> = 0x3896300..0x3898000;
+const USER_TIMEBASE: usize = 0x30ee3a0;
 
 fn word(kc: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(kc[at..at + 4].try_into().unwrap())
@@ -95,8 +91,14 @@ impl Code<'_> {
 }
 
 pub(crate) fn apply(kc: &mut [u8]) -> Result<(), &'static str> {
-    if kc.len() != 0x4de4000 || sha384(kc) != DIGEST {
-        return Err("Mach 24 MHz requires the 26B123 VMApple boot collection");
+    const DIGEST: [u8; 48] = [
+        0x0f, 0xff, 0xd4, 0xf1, 0x13, 0x80, 0x34, 0xbb, 0x9e, 0x34, 0xd6, 0xce, 0x44, 0x19, 0xe2,
+        0x2b, 0x8f, 0xed, 0xc5, 0x5c, 0x41, 0xbe, 0x37, 0xb2, 0xe6, 0x22, 0x87, 0x58, 0x2a, 0x2a,
+        0xea, 0x5a, 0x4f, 0xae, 0x07, 0xe8, 0xa6, 0xa5, 0x51, 0x49, 0x63, 0xa3, 0x62, 0xad, 0x4a,
+        0xb7, 0xa8, 0xf8,
+    ];
+    if kc.len() != COLLECTION_SIZE || sha384(kc) != DIGEST {
+        return Err("Mach 24 MHz requires the 26C62 VMApple boot collection");
     }
     if kc[SPACE].iter().any(|&b| b != 0) {
         return Err("Mach clock helper space in use");

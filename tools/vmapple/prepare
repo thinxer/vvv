@@ -18,7 +18,7 @@ def main():
     clocks.add_argument(
         "--mach-24mhz",
         action="store_true",
-        help="Experimental 24 MHz Mach clock on a 1 GHz host (VMApple 26B123 only)",
+        help="Experimental 24 MHz Mach clock on a 1 GHz host (VMApple 27.3 build 26C62 only)",
     )
     clocks.add_argument(
         "--gb10-clock",
@@ -30,6 +30,8 @@ def main():
         action="store_true",
         help="Rebuild ambrosia.bin and config.cpio in an existing prepared guest directory",
     )
+    parser.add_argument("--restore-bundle", type=Path,
+                        help="Original 26C62 restore config.cpio (defaults to the disk directory)")
     args = parser.parse_args()
     os.umask(0o077)
     dest = prepare_guest(
@@ -39,6 +41,7 @@ def main():
         args.aux.resolve(),
         gb10_clock=args.gb10_clock,
         mach24=args.mach_24mhz,
+        restore_bundle=args.restore_bundle,
         refresh_bundle=args.refresh_bundle,
     )
     print(dest)

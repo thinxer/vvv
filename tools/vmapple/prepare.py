@@ -39,7 +39,7 @@ def _sync_and_chmod(path: Path):
         os.fsync(f.fileno())
 
 
-def append_disk_images_patches(config: dict):
+def append_disk_images_patches(config: dict, *, build_26c62: bool = False):
     """Patch XNU copypv and AppleDiskImages2 pageable shared-buffer faults.
 
     DISharedBuffer maps user memory into kernel_map without wiring kernel_pmap
@@ -84,7 +84,8 @@ def append_disk_images_patches(config: dict):
         0xd538d088, 0xb941a109, 0x11000529, 0xb901a109,
     ]
     copypv_replace = list(copypv_find)
-    copypv_replace[4] = 0x941ecfc5  # bl copypv_prefault
+    # The 26C62 boot collection moves the helper and the call site.
+    copypv_replace[4] = 0x941eef6a if build_26c62 else 0x941ecfc5  # bl copypv_prefault
     patches.append(dict(
         Identifier="com.apple.kernel",
         Find=_pack_u32s(copypv_find),
@@ -122,6 +123,8 @@ def append_disk_images_patches(config: dict):
         0xfa409924, 0x1a9f07e0, 0xa9427bfd, 0xa9414ff4,
         0x9100c3ff, 0xd65f0fff,
     ]
+    if build_26c62:
+        isres_find[8:10] = [0x90ffb8c9, 0xf944dd29]
     isres_replace = [
         0xd503245f, 0xf9403408, 0xb4000308, 0xf9401508,
         0xb40002c8, 0xb40002a1, 0xab010109, 0x54000262,
@@ -142,8 +145,17 @@ def append_disk_images_patches(config: dict):
     ))
 
 
+def restore_input(disk: Path, mach24: bool, bundle: Path | None):
+    if mach24:
+        return bundle or disk.with_name("config.cpio")
+    if bundle is not None:
+        raise ValueError("The 26C62 restore bundle requires --mach-24mhz")
+    return None
+
+
 def build_bundle(
     pvg: Path, disk: Path, out_dir: Path, gb10_clock: bool = False, *, mach24: bool = False,
+    restore_bundle: Path | None = None,
 ):
     if gb10_clock and mach24:
         raise ValueError("Choose a single guest clock mode")
@@ -151,11 +163,24 @@ def build_bundle(
     firmware = target / "ambrosia.bin"
     if not firmware.is_file():
         raise FileNotFoundError(f"Missing Ambrosia firmware at {firmware}")
-    if mach24 and b"VMApple Mach timebase 24 MHz over 1 GHz" not in firmware.read_bytes():
-        raise ValueError("Rebuild Ambrosia with Mach 24 MHz support")
+    if mach24 and b"26C62 VMApple boot collection" not in firmware.read_bytes():
+        raise ValueError("Rebuild Ambrosia with 26C62 Mach 24 MHz support")
     config = plistlib.loads((pvg / "kvm.plist").read_bytes())
+    restore = restore_input(disk, mach24, restore_bundle)
+    if restore is not None:
+        # The restore supplies the guest's boot configuration. Append the
+        # host settings once and keep the restore entries in their original order.
+        data = subprocess.check_output([target / "debug/examples/pvg-preflight", "--read-config", restore])
+        original = plistlib.loads(data)
+        patches = original.get("Kernel", {}).get("Patch")
+        if not isinstance(patches, list) or not patches or original.get("BootArgs"):
+            raise ValueError("Expected an original 26C62 restore config.cpio")
+        patches.extend(config["Kernel"]["Patch"])
+        config = original
     config["BootArgs"] = "serial=3 -v keepsyms=1"
-    append_disk_images_patches(config)
+    # Mach preflight verifies the exact 26C62 collection before accepting
+    # these build-specific patches. Keep the unscaled configuration separate.
+    append_disk_images_patches(config, build_26c62=mach24)
     if mach24:
         # XNU selects the hardware WFE event bit from Mach ticks per event.
         # Keep the same bit as 1 GHz / 1,000,000 events per second.
@@ -195,8 +220,13 @@ def build_bundle(
     return ecid, firmware, bundle
 
 
-def boot_args(pvg: Path, disk: Path, aux: Path, work: Path, gb10_clock: bool = False):
-    ecid, firmware, bundle = build_bundle(pvg, disk, work, gb10_clock)
+def boot_args(
+    pvg: Path, disk: Path, aux: Path, work: Path, gb10_clock: bool = False, *, mach24: bool = False,
+    restore_bundle: Path | None = None,
+):
+    ecid, firmware, bundle = build_bundle(
+        pvg, disk, work, gb10_clock, mach24=mach24, restore_bundle=restore_bundle
+    )
     return [
         "--firmware", firmware,
         "--bundle", bundle,
@@ -216,11 +246,17 @@ def prepare_guest(
     bundle_builder=build_bundle,
     *,
     mach24: bool = False,
+    restore_bundle: Path | None = None,
 ) -> Path:
     if gb10_clock and mach24:
         raise ValueError("Choose a single guest clock mode")
     sources = {"disk": disk, "aux": aux}
     expected = {name: identity(path) for name, path in sources.items()}
+    restore = restore_input(disk, mach24, restore_bundle)
+    options = {"mach24": mach24}
+    if restore is not None:
+        expected["restore_bundle"] = identity(restore)
+        options["restore_bundle"] = restore
     dest.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     created = False
     if not dest.exists():
@@ -235,7 +271,7 @@ def prepare_guest(
                 _sync_and_chmod(target)
                 if identity(source) != expected[name]:
                     raise ValueError(f"Base image changed during import: {source}")
-            ecid, firmware, bundle = bundle_builder(pvg, tmp / "disk", tmp, gb10_clock, mach24=mach24)
+            ecid, firmware, bundle = bundle_builder(pvg, tmp / "disk", tmp, gb10_clock, **options)
             fw_dest = tmp / "ambrosia.bin"
             shutil.copyfile(firmware, fw_dest)
             _sync_and_chmod(fw_dest)
@@ -283,7 +319,7 @@ def prepare_guest(
     if refresh_bundle and not created:
         tmp = Path(tempfile.mkdtemp(prefix=".bundle-", dir=dest.parent))
         try:
-            ecid, firmware, bundle = bundle_builder(pvg, dest / "disk", tmp, gb10_clock, mach24=mach24)
+            ecid, firmware, bundle = bundle_builder(pvg, dest / "disk", tmp, gb10_clock, **options)
             if ecid != saved.get("ecid"):
                 raise ValueError(f"Different ECID for {dest}: expected {saved.get('ecid')}, got {ecid}")
             fw_dest = tmp / "ambrosia.bin"

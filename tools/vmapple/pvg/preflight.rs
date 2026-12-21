@@ -8,7 +8,7 @@ use ambrosia::graphics::Framebuffer;
 use ambrosia::tree::Machine;
 use ambrosia::{BlockDevice, files};
 use std::fs::File;
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::fs::FileExt;
 
 const BASE: u64 = 1 << 32;
@@ -48,6 +48,18 @@ impl Memory for Ram {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1).peekable();
+    if args.next_if(|a| a == "--read-config").is_some() {
+        let bytes = std::fs::read(args.next().ok_or("expected restore config.cpio")?)?;
+        let archive = Bundle::parse(&bytes).map_err(|e| e.to_string())?;
+        if args.next().is_some()
+            || archive.files.len() != 1
+            || archive.files[0].path != "config.plist"
+        {
+            return Err("expected a restore bundle containing only config.plist".into());
+        }
+        io::stdout().write_all(archive.config())?;
+        return Ok(());
+    }
     let path = args.next().ok_or("expected a raw disk path")?;
     let metadata = args.next_if(|a| a == "--metadata").is_some();
     let bundle = if args.next_if(|a| a == "--mach-24mhz").is_some() {

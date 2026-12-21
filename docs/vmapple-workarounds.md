@@ -1,6 +1,6 @@
 # VMApple compatibility and workarounds
 
-This inventory covers the tested Darwin 27.2 guest on GB10. See the
+This inventory covers the 27.3 development guest and earlier GB10 measurements. See the
 [guest guide](../crates/vmapple/README.md) for launch commands and
 [architecture](vmapple-architecture.md) for the normal device and frame paths.
 
@@ -14,7 +14,7 @@ The original source image stays unchanged.
 | --- | --- | --- |
 | [KVM GIC configuration](../tools/vmapple/pvg/README.md) | Every Ambrosia boot through the supplied launchers | An unsupported pre-indexed store during interrupt controller setup can panic XNU. The replacement uses plain stores. The pinned configuration expects exactly one match. Check the Ambrosia serial log on boot failure. |
 | [`copypv` / `AppleDiskImages2` pageable buffer fix](../tools/vmapple/prepare.py) | Every Ambrosia boot through the supplied launchers | `DISharedBuffer` maps pageable user memory into `kernel_map` without wiring `kernel_pmap` L3 PTEs, so mounting or reading compressed DMGs can trigger a fatal `Kernel data abort` (`ESR 0x96000007`) in `_memmove` via `bcopy_phys` / `AppleDiskImageDevice::readFromCache` while preemption or pager `vm_fault` is disabled. The patches verify Stage-1 `TTBR1_EL1` residency via `AT S1E1R`/`AT S1E1W` in `DISharedBuffer::isResident` and pre-fault pageable `cppvKmap` buffers before `copypv` increments `preemption_count`. Pinned configuration expects 1 match per patch. |
-| [24 MHz Mach time](vmapple-timebase.md) | `--mach-24mhz` on a 1 GHz timer with the pinned 26B123 kernel collection | Ambrosia converts XNU counter reads and timer deadlines in memory. Verify `sysctl hw.tbfrequency` reports `24000000`. A different kernel collection blocks boot. |
+| [24 MHz Mach time](vmapple-timebase.md) | `--mach-24mhz` on a 1 GHz timer with the pinned 26C62 kernel collection | Ambrosia converts XNU counter reads and timer deadlines in memory. Verify `sysctl hw.tbfrequency` reports `24000000`. A different kernel collection blocks boot. |
 | [Swift deadline conversion](../crates/vmapple/src/swift_clock.rs) | `--gb10-clock` on a 1 GHz timer | Swift assumes 24 MHz and background services can wake too often. The VMM checks resident memory at 18, 30, 60 and 120 seconds, then replaces two instructions only on a page digest and instruction match. A late load or page reload can leave the runtime uncorrected. |
 | [CoreAudio scheduling](../tools/vmapple/prepare.py) | `tools/vmapple/prepare --gb10-clock` | Ambrosia looks for a specific XNU instruction sequence to set the minimum real-time quantum to 1,200 ticks. This affects scheduling across the guest. Test sound playback and responsiveness together. |
 
