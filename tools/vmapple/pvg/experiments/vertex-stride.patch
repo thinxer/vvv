@@ -1,0 +1,74 @@
+--- a/crates/metal2vulkan/src/pipeline/link/vertex.rs
++++ b/crates/metal2vulkan/src/pipeline/link/vertex.rs
+@@ -200,6 +200,15 @@
+         let (vk_format, signed) = class_format(attr.format, numeric, a)?;
+         let fetch = fetch_as(vk_format, layout.step_function, layout.step_rate, p)?;
+         let emitted = binding_stride(fetch, layout);
++        // A stride supplied with the buffer may be unaligned, smaller than an
++        // attribute, or larger than Vulkan's binding limit. The shader can read
++        // at byte granularity and already checks the displacement against the
++        // bound range. Resolve it the same way for projection and pipeline state.
++        let fetch = if emitted.is_none() {
++            AttributeFetch::Pulled
++        } else {
++            fetch
++        };
+         let beyond_stride = match (fetch, emitted) {
+             (AttributeFetch::FixedFunction { format, .. }, Some(stride)) => {
+                 let size = format.block().map_or(u32::MAX, |b| b.size);
+--- a/crates/metal2vulkan-runtime/src/tests/vertex_strides.rs
++++ b/crates/metal2vulkan-runtime/src/tests/vertex_strides.rs
+@@ -1,7 +1,7 @@
+ //! A render pipeline state whose vertex descriptor has a layout of `MTLBufferLayoutStrideDynamic`
+ //! draws each vertex at the stride the encoder bound its buffer with
+-//! (`setVertexBuffer:offset:attributeStride:atIndex:` and its forms), through fixed-function vertex
+-//! input and through the shader's fetch of a state made for indirect command buffers, as an Apple
++//! (`setVertexBuffer:offset:attributeStride:atIndex:` and its forms), with and without indirect command
++//! buffer support, as an Apple
+ //! M3 Max draws it (the conformance crate's `vertex-stride-*` recordings).
+
+ #[cfg(any(m2v_gpu, m2v_cpu_icd))]
+@@ -98,21 +98,22 @@
+     /// Each draw binds `out` at its own segment and the attributes at a stride of its own, by each
+     /// stride-taking bind: 4 and 8 by `set_vertex_buffer_with_attribute_stride`, 12 from bind
+     /// offset 4 by `set_vertex_buffer_offset_with_attribute_stride`, 8 by
+-    /// `set_vertex_bytes_with_attribute_stride`, and 0. Every vertex of every draw writes the
+-    /// element its stride reaches, `(0x10 + (offset + v · stride) / 4, v)`, through fixed-function
+-    /// vertex input and through a state made for indirect command buffers alike.
++    /// `set_vertex_bytes_with_attribute_stride`, 0 and a misaligned stride of 5. Each vertex
++    /// reads the four bytes at the bound byte stride, including cross-word reads.
+     #[test]
+     fn every_device_draws_each_vertex_at_the_stride_its_bind_set() {
+         let Some(library) = library(&engine_dir().join("icb_render_stride_template.ll")) else {
+             return;
+         };
+         // Each draw: its bind offset and stride.
+-        const DRAWS: [(u64, u64); 5] = [(0, 4), (0, 8), (4, 12), (0, 8), (0, 0)];
++        const DRAWS: [(u64, u64); 6] = [(0, 4), (0, 8), (4, 12), (0, 8), (0, 0), (0, 5)];
++        let bytes = attribute_bytes();
+         let mut want = Vec::new();
+         for (at, (offset, stride)) in DRAWS.into_iter().enumerate() {
+             for v in 0..u64::from(VERTICES) {
+-                let element = (offset + v * stride) / 4;
+-                want.extend([0x10 + element as u32, v as u32]);
++                let start = (offset + v * stride) as usize;
++                let word = u32::from_le_bytes(bytes[start..start + 4].try_into().unwrap());
++                want.extend([word, v as u32]);
+             }
+             assert_eq!(want.len() as u64, (at as u64 + 1) * SEGMENT / 4);
+         }
+@@ -151,11 +152,13 @@
+                     draw(e, 3);
+                     ok(&label, attribute_stride(e, 0));
+                     draw(e, 4);
++                    ok(&label, attribute_stride(e, 5));
++                    draw(e, 5);
+                 });
+                 let got = words(&out, want.len());
+                 assert_eq!(got, want, "{label}: each vertex's element and id");
+             }
+-            println!("{name}: each vertex at its bind's stride, fixed-function and pulled");
++            println!("{name}: each vertex at its bind's stride, with and without ICB support");
+         });
+     }
+ }

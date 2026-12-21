@@ -43,7 +43,7 @@ impl PvgBus {
         socket_path: &Path,
         args: &crate::Args,
         exit_tx: mpsc::Sender<Result<ExitCode>>,
-    ) -> Result<(Self, Option<UnixStream>)> {
+    ) -> Result<Self> {
         let mut ram_region = None;
         for region in vm.get_memory().regions() {
             if region.guest_addr.0 == kvm::RAM {
@@ -98,8 +98,6 @@ impl PvgBus {
             ram_shm_offset,
             refresh_hz: args.refresh,
             bridged: args.input_dir.is_some(),
-            shm: args.shm,
-            video: args.videotoolbox,
             touchscreen: args.touchscreen,
             work_dir: canonical_dir,
         };
@@ -113,7 +111,7 @@ impl PvgBus {
                 BorrowedFd::borrow_raw(irq_gpu.as_raw_descriptor()),
             )
         };
-        let video_ready = send_init(
+        send_init(
             &stream,
             &init,
             ram_fd.as_fd(),
@@ -122,18 +120,14 @@ impl PvgBus {
             mmio_shm_fd.as_fd(),
         )
         .context("initializing standalone vvv-pvg daemon")?;
-        if init.video && !video_ready {
-            eprintln!("vvv-pvg lacks VideoToolbox support, continuing with graphics only");
-        }
 
-        let watch_stream = stream.try_clone().context("cloning pvg.sock handle")?;
         let watch_mmio = mmio.clone();
         let watch_exit_tx = exit_tx.clone();
         thread::Builder::new()
             .name("pvg-watch".into())
             .spawn(move || {
                 let mut pfd = libc::pollfd {
-                    fd: watch_stream.as_raw_fd(),
+                    fd: stream.as_raw_fd(),
                     events: 0,
                     revents: 0,
                 };
@@ -158,14 +152,13 @@ impl PvgBus {
                 }
             })?;
 
-        let bus = Self {
+        Ok(Self {
             mmio,
             _irq_iosurface: irq_iosurface,
             _irq_gpu: irq_gpu,
             exit_tx,
             disconnected: false,
-        };
-        Ok((bus, video_ready.then_some(stream)))
+        })
     }
 
     fn report_disconnect(&mut self, err: anyhow::Error) {

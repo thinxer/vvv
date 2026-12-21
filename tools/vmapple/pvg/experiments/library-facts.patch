@@ -1,0 +1,248 @@
+--- a/crates/metal2vulkan-runtime/src/device.rs
++++ b/crates/metal2vulkan-runtime/src/device.rs
+@@ -79,6 +79,85 @@
+     shared: Arc<Shared>,
+ }
+
++/// A library associated with the Metal device which loaded it. Decoded
++/// shader modules can still be shared by multiple devices.
++pub struct DeviceLibrary {
++    owner: Device,
++    library: crate::Library,
++}
++
++/// A device function retains its creation options independently of the
++/// shared AIR. The options describe the request, not a binary archive.
++pub struct DeviceFunction {
++    owner: Device,
++    options: metal2vulkan::metal::FunctionOptions,
++    descriptor: crate::FunctionDescriptor,
++}
++
++impl Device {
++    /// Attach a decoded library to this device.
++    pub fn new_library(&self, library: crate::Library) -> DeviceLibrary {
++        DeviceLibrary {
++            owner: self.clone(),
++            library,
++        }
++    }
++
++    /// Cloned handles share identity even when other devices use the same GPU.
++    pub fn same_device(&self, other: &Device) -> bool {
++        Arc::ptr_eq(&self.shared, &other.shared)
++    }
++}
++
++impl DeviceLibrary {
++    /// The device that loaded the library.
++    pub fn device(&self) -> &Device {
++        &self.owner
++    }
++
++    /// The decoded library.
++    pub fn library(&self) -> &crate::Library {
++        &self.library
++    }
++
++    /// Resolve an entry for this device. Supplying constants, including
++    /// an empty set, specializes the descriptor.
++    pub fn new_function(
++        &self,
++        name: &str,
++        constants: Option<metal2vulkan::library::FunctionConstantValues>,
++        options: metal2vulkan::metal::FunctionOptions,
++    ) -> Result<DeviceFunction, metal2vulkan::error::Error> {
++        let mut descriptor = crate::FunctionDescriptor::new(self.library.function(name)?);
++        if let Some(values) = constants {
++            descriptor.constants = values;
++            descriptor.specialized = true;
++        }
++        Ok(DeviceFunction {
++            owner: self.owner.clone(),
++            options,
++            descriptor,
++        })
++    }
++}
++
++impl DeviceFunction {
++    /// The device of the library from which this function was made.
++    pub fn device(&self) -> &Device {
++        &self.owner
++    }
++
++    /// Function options supplied at creation.
++    pub fn options(&self) -> metal2vulkan::metal::FunctionOptions {
++        self.options
++    }
++
++    /// Function and constant values used for pipeline compilation.
++    pub fn descriptor(&self) -> &crate::FunctionDescriptor {
++        &self.descriptor
++    }
++}
++
+ /// What the device's handles share: the core and the runtime's threads, which hold the core but
+ /// no handle.
+ struct Shared {
+--- a/crates/metal2vulkan-runtime/src/lib.rs
++++ b/crates/metal2vulkan-runtime/src/lib.rs
+@@ -92,7 +92,7 @@
+ #[cfg(windows)]
+ pub use d3d11::D3d11Plane;
+ pub use depth_stencil::DepthStencilState;
+-pub use device::{Device, DeviceOptions, RawDevice};
++pub use device::{Device, DeviceFunction, DeviceLibrary, DeviceOptions, RawDevice};
+ pub use encoder::{ComputeCommandEncoder, Dispatch, DispatchType, Resource, ResourceUsage};
+ pub use error::{
+     AttachmentReadCause, BufferTextureClass, ChromaPairsGap, ChromaPairsRule, DrawInputCause,
+--- a/crates/metal2vulkan-conformance/src/rt_side.rs
++++ b/crates/metal2vulkan-conformance/src/rt_side.rs
+@@ -440,7 +440,7 @@
+ pub struct RtSide<'a> {
+     on: &'a RtDevice,
+     queue: Option<rt::CommandQueue>,
+-    libraries: Vec<rt::Library>,
++    libraries: Vec<rt::DeviceLibrary>,
+     pipelines: Vec<rt::ComputePipelineState>,
+     /// Each buffer, with the block it lies in, which it alone takes.
+     buffers: Vec<(rt::Buffer, rt::Block)>,
+@@ -605,6 +605,10 @@
+     }
+
+     fn held_library(&self, handle: Handle) -> Answer<&rt::Library> {
++        Ok(self.device_library(handle)?.library())
++    }
++
++    fn device_library(&self, handle: Handle) -> Answer<&rt::DeviceLibrary> {
+         (self.libraries.get(handle.0 as usize))
+             .ok_or_else(|| Failure::named("NoSuchHandle", format!("library {}", handle.0)))
+     }
+@@ -804,6 +808,7 @@
+     fn library(&mut self, source: &ShaderSource<'_>) -> Answer<Handle> {
+         let library = rt::Library::from_air(source.bitcode)
+             .map_err(|error| self.on.translation_failure(&error))?;
++        let library = self.on.device().new_library(library);
+         Ok(keep(&mut self.libraries, library))
+     }
+
+--- a/crates/metal2vulkan-conformance/src/rt_side/functions.rs
++++ b/crates/metal2vulkan-conformance/src/rt_side/functions.rs
+@@ -1,16 +1,11 @@
+ //! The rt side's function and library facts: what an `MTLFunction` and an `MTLLibrary` answer of
+ //! themselves.
+ //!
+-//! The runtime's library is the translator's ([`rt::Library`]), and a function is the
+-//! translator's function of it, so this side answers each getter as a consumer holding them reads
+-//! it: the library's functions and type, and a function's reflected properties and constants
+-//! (`Function::properties`, or `Function::specialized_properties` for a function made with
+-//! constant values, whose dictionary the translator states is empty, as Metal answers it). The
+-//! runtime keeps no device on either, so the device relation is a refused field (the consumer's
+-//! own), and a function keeps no `MTLFunctionOptions`, so its options are a refused field too.
++//! Read device ownership and options from the runtime's device objects.
++//! Reflection and specialization use the function's pipeline descriptor.
+
+ use super::RtSide;
+-use crate::case::{Answer, Failure, Field, Handle};
++use crate::case::{Answer, Handle};
+ use crate::function_facts::{
+     attribute, constant_values, ConstantFacts, ConstantValue, FunctionFacts,
+ };
+@@ -21,23 +16,14 @@
+ use metal2vulkan_runtime as rt;
+ use std::collections::BTreeMap;
+
+-/// `device`: neither the runtime's library nor a function of it keeps a device.
+-fn device() -> Field<bool> {
+-    Err(Failure::unavailable("device"))
+-}
+-
+-/// `options`: a function of the runtime's library keeps no `MTLFunctionOptions`.
+-fn options() -> Field<FunctionOptions> {
+-    Err(Failure::unavailable("options"))
+-}
+-
+ impl RtSide<'_> {
+     /// [`crate::case::Side::library_facts`]: the library's functions a program makes by name (a
+     /// Core Image kernel library's extern functions, which the translator lists with their own
+     /// stage, are not among them, as Metal's `functionNames` leaves them out), its type and its
+     /// install name.
+     pub(super) fn library_facts_of(&self, library: Handle) -> Answer<LibraryFacts> {
+-        let held: &rt::Library = self.held_library(library)?;
++        let bound = self.device_library(library)?;
++        let held = bound.library();
+         Ok(LibraryFacts {
+             function_names: (held.functions())
+                 .filter(|info| info.stage != FunctionStage::Extern)
+@@ -45,7 +31,7 @@
+                 .collect(),
+             library_type: held.library_type(),
+             install_name: held.install_name().map(str::to_owned),
+-            device_is_the_cases: device(),
++            device_is_the_cases: Ok(bound.device().same_device(self.on.device())),
+         })
+     }
+
+@@ -57,17 +43,26 @@
+         entry: &str,
+         constants: &[ConstantValue],
+     ) -> Answer<FunctionFacts> {
+-        let function = (self.held_library(library)?.function(entry))
++        let values = (!constants.is_empty()).then(|| constant_values(constants));
++        let bound = self
++            .device_library(library)?
++            .new_function(entry, values, FunctionOptions::NONE)
+             .map_err(|error| self.on.translation_failure(&error))?;
++        self.read_function(&bound)
++    }
++
++    fn read_function(&self, bound: &rt::DeviceFunction) -> Answer<FunctionFacts> {
++        let descriptor = bound.descriptor();
++        let function = &descriptor.function;
+         let budget = Budget::standard();
+-        let (properties, dictionary) = if constants.is_empty() {
++        let (properties, dictionary) = if !descriptor.specialized {
+             (
+                 function.properties(&budget),
+                 function.function_constants_dictionary(),
+             )
+         } else {
+             (
+-                function.specialized_properties(&constant_values(constants), &budget),
++                function.specialized_properties(&descriptor.constants, &budget),
+                 Ok(BTreeMap::new()),
+             )
+         };
+@@ -91,19 +86,26 @@
+                     required: constant.is_required(),
+                 })
+                 .collect(),
+-            options: options(),
+-            device_is_the_cases: device(),
++            options: Ok(bound.options()),
++            device_is_the_cases: Ok(bound.device().same_device(self.on.device())),
+         })
+     }
+
+     /// [`crate::case::Side::function_facts_from_descriptor`]: the function the descriptor names,
+-    /// made with its constant values, as [`RtSide::function_facts_of`] makes one by name. The
+-    /// descriptor's options are kept nowhere, so they reach no answer.
++    /// made with its constant values and options.
+     pub(super) fn described_function_facts(
+         &self,
+         library: Handle,
+         descriptor: &FunctionDescriptorSpec,
+     ) -> Answer<FunctionFacts> {
+-        self.function_facts_of(library, &descriptor.name, &descriptor.constants)
++        let bound = self
++            .device_library(library)?
++            .new_function(
++                &descriptor.name,
++                Some(constant_values(&descriptor.constants)),
++                descriptor.options,
++            )
++            .map_err(|error| self.on.translation_failure(&error))?;
++        self.read_function(&bound)
+     }
+ }

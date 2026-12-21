@@ -1,0 +1,51 @@
+--- a/crates/metal2vulkan-runtime/src/import.rs
++++ b/crates/metal2vulkan-runtime/src/import.rs
+@@ -101,6 +101,8 @@
+ pub(crate) struct DmaBufTypes {
+     /// The host-visible and host-coherent types, one bit each.
+     pub(crate) coherent: u32,
++    /// Plain device-only types when all types share one device-local heap.
++    shared_heap_local: u32,
+     /// The device-local types, one bit each.
+     pub(crate) device_local: u32,
+     /// For each type, the types of its heap, one bit each; 0 past the device's types.
+@@ -125,8 +127,20 @@
+                     .fold(0, |bits, (other, _)| bits | 1 << other)
+             })
+         });
++        let local = vk::MemoryPropertyFlags::DEVICE_LOCAL;
++        let one_heap = types
++            .iter()
++            .all(|ty| ty.heap_index == 0 && ty.property_flags.contains(local));
++        let shared_heap_local = types.iter().enumerate().fold(0, |bits, (i, ty)| {
++            if one_heap && ty.property_flags == local {
++                bits | (1 << i)
++            } else {
++                bits
++            }
++        });
+         DmaBufTypes {
+             coherent: with(COHERENT),
++            shared_heap_local,
+             device_local: with(vk::MemoryPropertyFlags::DEVICE_LOCAL),
+             heaps,
+         }
+@@ -768,6 +782,18 @@
+         )
+         .map_err(Error::Limit)?;
+         check_size(handle, len, &needs)?;
++        // A single fd already has an external CPU mapping. Keep the coherent
++        // type requirement above. On a single local heap, bind the first
++        // offered type if it is plain device memory and the buffer accepts it.
++        // No retry after an allocation error. Verify visibility on each driver.
++        let types = &core.imports.dma_buf_types;
++        let first = offered.trailing_zeros();
++        let index =
++            if types.shared_heap_local & listed & types.heaps[index as usize] & (1 << first) != 0 {
++                first
++            } else {
++                index
++            };
+         // On a device that may lay a texture over the import as an explicit
+         // `DRM_FORMAT_MOD_LINEAR` image, the block's own duplicate of the fd, from which each such
+         // texture's own import is made (`memory::Block::dma_buf`); where the process has no fd to

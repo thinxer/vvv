@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# Build the standalone PVG worker and replay runner against pinned metal2vulkan.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/../../.." && pwd)
+main=$(dirname "$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)")
+out="$root/.cache/pvg-rt"
+rev=2868a1c5a469ece9941a7c93ea940999e08739cd
+case "${1:-}" in
+    build|build-linear|build-timing|build-linear-timing|test|conformance|serve|check|check-linear|jump-flood|inspect|blur|render|render-linear) action=$1; shift ;;
+    *) echo "usage: $0 build | build-linear | build-timing | build-linear-timing | test | conformance [--candidate] [--suite-tests | --runtime-tests | --resource-tests | --import-tests | --graphics-tests | CASE ...] | serve SOCKET | (check|check-linear) [--bench-clear|--bench-draw] | jump-flood DIR [--edges] | inspect DIR [render] | (blur|render|render-linear) DIR [ITERATIONS] [--batch]" >&2; exit 2 ;;
+esac
+if [[ ("$action" == check || "$action" == check-linear) && $# != 0 ]]; then
+    if [[ $# != 1 || ("$1" != --bench-clear && "$1" != --bench-draw) ]]; then
+        echo "usage: $0 $action [--bench-clear|--bench-draw]" >&2
+        exit 2
+    fi
+fi
+export CARGO_HOME="$out/cargo" TMPDIR="$out/tmp"
+export CARGO_TARGET_DIR="$root/crates/pvg/target"
+mkdir -p "$TMPDIR"
+toolchain="$main/.local/rustup/toolchains/stable-$(uname -m)-unknown-linux-gnu/bin"
+if [[ -x "$toolchain/cargo" ]]; then export PATH="$toolchain:$PATH"; fi
+
+if [[ "$action" == conformance ]]; then
+    exec bash "$root/tools/vmapple/pvg/conformance" "$main" "$out" "$rev" "$@"
+fi
+
+# Keep the upstream workspace metadata but skip the validation corpus.
+src="$out/upstream"
+if [[ ! -d "$src" ]]; then
+    tmp=$(mktemp -d "$out/src.XXXXXXXX")
+    git init -q "$tmp"
+    git -C "$tmp" remote add origin https://github.com/steelbrain/metal2vulkan.git
+    git -C "$tmp" fetch --depth=1 --filter=blob:none origin "$rev"
+    git -C "$tmp" sparse-checkout set crates/metal2vulkan crates/metal2vulkan-air crates/metal2vulkan-runtime
+    git -C "$tmp" checkout -q --detach "$rev"
+    mv -T "$tmp" "$src"
+fi
+if [[ $(git -C "$src" rev-parse HEAD) != "$rev" || -n $(git -C "$src" status --porcelain) ]]; then
+    echo "Expected clean metal2vulkan at $rev. Move $src aside to fetch it again." >&2
+    exit 1
+fi
+
+# Keep the pin pristine. The first two fixes also run in candidate conformance.
+# Diagnostics use separate targets.
+project="$root/crates/pvg"
+patches="$root/tools/vmapple/pvg/experiments"
+changes=(
+    "$patches/constant-tables.patch"
+    "$patches/alpha-blit.patch"
+    "$patches/texture-pages.patch"
+    "$patches/gpu-progress.patch"
+    "$patches/renderer-memory.patch"
+)
+case "$action" in
+    build-linear|check-linear|render-linear|build-linear-timing) changes+=("$patches/linear-attachment.patch") ;;
+esac
+if [[ "$action" == *-timing ]]; then changes+=("$patches/copy-timing.patch"); fi
+if [[ "$action" == *-linear* || "$action" == *-timing ]]; then
+    export CARGO_TARGET_DIR="$out/experiments/target"
+    if [[ "$action" == *-timing ]]; then
+        export CARGO_TARGET_DIR="$out/experiments/${action#build-}"
+    fi
+fi
+prepare_source() {
+    local key probe temp copy change
+    key=$(cat "${changes[@]}" "$patches/../renderer_bytes.rs" | sha256sum)
+    probe="$out/experiments/$rev-${key%% *}"
+    if [[ ! -d "$probe" ]]; then
+        mkdir -p "$out/experiments"
+        temp=$(mktemp -d "$out/experiments/build.XXXXXXXX")
+        copy="$temp/.cache/pvg-rt/upstream"
+        mkdir -p "$copy" "$temp/crates/pvg"
+        cp -a --reflink=auto "$src/Cargo.toml" "$src/crates" "$copy/"
+        for change in "${changes[@]}"; do
+            patch -d "$copy" --batch --fuzz=0 -p1 < "$change"
+        done
+        cp "$patches/../renderer_bytes.rs" "$copy/crates/metal2vulkan-runtime/src/"
+        ln -s "$project/src" "$project/tests" "$temp/crates/pvg/"
+        mv -T "$temp" "$probe"
+    fi
+    # Anchor the shared protocol crates in the checkout for workspace inheritance.
+    sed '/^vvv-/s|path = "\.\./|path = "'"$root"'/crates/|' "$project/Cargo.toml" > "$probe/crates/pvg/Cargo.toml"
+    cp "$project/Cargo.lock" "$probe/crates/pvg/"
+    project="$probe/crates/pvg"
+}
+prepare_source
+flags=(--locked --release --manifest-path "$project/Cargo.toml")
+if [[ "$action" == test ]]; then exec cargo test "${flags[@]}" "$@"; fi
+if [[ "$action" == *-linear* ]]; then export RUSTFLAGS="${RUSTFLAGS:-} --cfg pvg_linear"; fi
+if [[ "$action" == *-timing ]]; then export RUSTFLAGS="${RUSTFLAGS:-} --cfg pvg_copy_timing"; fi
+if [[ "$action" == build-* ]]; then
+    exec cargo build "${flags[@]}" --bin vvv-pvg
+elif [[ "$action" == *-linear || "$action" == jump-flood ]]; then
+    cargo build "${flags[@]}" --bin vvv-pvg-replay
+else
+    cargo build "${flags[@]}"
+fi
+if [[ "$action" == build ]]; then exit 0; fi
+
+# Download pinned shader data on demand for replay checks only.
+shader_fixture() {
+    local name=$1 sha=$2 file path tmp
+    local revision=f3cbad7fa3203cce9ae4d66a3e9887ad3c52573c
+    path="${3:-tests/suite/fixtures/shaders}/$name.metallib"
+    file="$out/$name.metallib"
+    if [[ ! -f "$file" ]]; then
+        tmp=$(mktemp "$out/shader.XXXXXXXX") || return 1
+        curl -fsSL "https://raw.githubusercontent.com/steelbrain/reims-vgpu/$revision/$path" -o "$tmp" || return 1
+        echo "$sha  $tmp" | sha256sum --check --status || return 1
+        mv -T "$tmp" "$file" || return 1
+    fi
+    echo "$sha  $file" | sha256sum --check >&2 || return 1
+    printf '%s\n' "$file"
+}
+if [[ ("$action" == check || "$action" == check-linear) && ${1:-} != --bench-clear ]]; then
+    if [[ $# == 0 ]]; then
+        kernel=$(shader_fixture compute_add 327d4cb174a80957ac4d00051457ba1f3fbb656c8637c7198b662eaf432b6c4a)
+        set -- "$kernel"
+    fi
+    vertex=$(shader_fixture render_vdesc 2cd16a55715a1711aa2c53ee8ee0df3065311fbd02a98d754a38585a41d91484)
+    fragment=$(shader_fixture render_color fb901333290df71aec2cc48f58567e536346edd5fb4f97f8ac0ba63bbf0b6276)
+    set -- "$@" "$vertex" "$fragment"
+    if [[ $1 != --bench-draw ]]; then
+        sample=$(shader_fixture compute_sample 69c208536a1a96eecf5be3b70b97653f5b7a2a34a5cecac1682744f7252d25bb)
+        write=$(shader_fixture compute_texwrite 1e5b610aeb91ae239e190dcfca0e70a868d1a5631eef2ee9b39d801c67de81f3)
+        arguments=$(shader_fixture argument_probe 5907a94ead6dbffdb60c1c3b4f3c5bdc2ee0a7a1ae10fad566f19498f6842118 crates/reims-vgpu-vulkan/metallibs)
+        set -- "$@" "$sample" "$write" "$arguments"
+    fi
+fi
+export HOME="$out/home" XDG_CACHE_HOME="$out/home/.cache"
+mkdir -p "$XDG_CACHE_HOME"
+if [[ -z ${VK_DRIVER_FILES:-} && -f /usr/share/vulkan/icd.d/nvidia_icd.json ]]; then
+    export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/nvidia_icd.json
+fi
+if [[ "$action" == serve ]]; then
+    umask 077
+    export VVV_C1_CACHE="${VVV_C1_CACHE:-$out/pipelines}"
+fi
+ulimit -c 0
+exec "$CARGO_TARGET_DIR/release/vvv-pvg-replay" "$action" "$@"

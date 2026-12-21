@@ -1,0 +1,25 @@
+// glslangValidator -V --target-env vulkan1.2 -Os scanout.comp -o scanout.spv
+#version 460
+#extension GL_EXT_buffer_reference : require
+layout(local_size_x=128) in;
+layout(buffer_reference, std430, buffer_reference_align=8) readonly buffer Source { uvec2 pixels[]; };
+layout(buffer_reference, std430, buffer_reference_align=4) writeonly buffer Target { uint pixels[]; };
+layout(buffer_reference, std430, buffer_reference_align=4) readonly buffer Table { uint srgb[]; };
+layout(push_constant) uniform Args {
+    Source src;
+    Target dst;
+    Table lut;
+    uint pitch;
+    uint width;
+} args;
+
+void main() {
+    uint x = gl_GlobalInvocationID.x;
+    uint y = gl_GlobalInvocationID.y;
+    if (x >= args.width) return;
+    uvec2 rg_ba = args.src.pixels[y * args.pitch + x];
+    uint r = args.lut.srgb[rg_ba.x & 65535];
+    uint g = args.lut.srgb[rg_ba.x >> 16];
+    uint b = args.lut.srgb[rg_ba.y & 65535];
+    args.dst.pixels[y * args.width + x] = 0xff000000 | (r << 16) | (g << 8) | b;
+}

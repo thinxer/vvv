@@ -7,7 +7,7 @@ publish = false
 
 # Keep crosvm and its lockfile independent of the standard vvv build.
 [workspace]
-members = [".", "pvg", "pvg-proto"]
+members = [".", "pvg-proto"]
 
 [dependencies]
 anyhow = "1"

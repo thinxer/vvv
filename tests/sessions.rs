@@ -40,6 +40,31 @@ fn hugepages_can_be_enabled_for_saved_vmapple_guests() -> Result<()> {
 }
 
 #[test]
+fn detached_session_keeps_the_explicit_c1_cache_with_the_worker() -> Result<()> {
+    let f = Fixture::new("c1-cache", None)?;
+    let dir = f.session("mac")?;
+    let mut spec = SessionSpec::for_vmapple("mac", f.0.join("apple"));
+    spec.net.enabled = false;
+    spec.save(&dir.join("session.conf"))?;
+    let args = ["up", "mac", "-d"];
+    let worker = f.0.join("vvv-pvg");
+    let cache = f.0.join("shared cache");
+    let status = f
+        .command(&args)?
+        .env("VVV_PVG_BIN", &worker)
+        .env("VVV_C1_CACHE", &cache)
+        .status()?;
+    assert!(status.success());
+    let path = dir.join("systemd.env");
+    let saved = fs::read_to_string(&path)?;
+    assert!(saved.contains(&format!("VVV_PVG_BIN=\"{}\"", worker.display())));
+    assert!(saved.contains(&format!("VVV_C1_CACHE=\"{}\"", cache.display())));
+    f.run(&args)?;
+    assert!(!fs::read_to_string(path)?.contains("VVV_C1_CACHE="));
+    Ok(())
+}
+
+#[test]
 fn start_uses_saved_sessions_without_replacing_the_environment() -> Result<()> {
     let f = Fixture::new("start", None)?;
     let dir = f.session("one")?;

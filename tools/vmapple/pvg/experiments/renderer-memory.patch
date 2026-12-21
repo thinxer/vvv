@@ -1,0 +1,125 @@
+--- a/crates/metal2vulkan-runtime/src/lib.rs
++++ b/crates/metal2vulkan-runtime/src/lib.rs
+@@ -48,4 +48,5 @@
+ mod kept;
+ mod kernel_map;
++pub mod renderer_bytes;
+ mod memory;
+ mod mesh_draw;
+--- a/crates/metal2vulkan-runtime/src/memory.rs
++++ b/crates/metal2vulkan-runtime/src/memory.rs
+@@ -1449,4 +1449,5 @@
+ /// As `vkFreeMemory`: `memory` is `device`'s, and nothing uses it.
+ pub(crate) unsafe fn free(device: &ash::Device, memory: vk::DeviceMemory) {
++    crate::renderer_bytes::release(device, memory);
+     MAKER.with_borrow(|maker| match maker {
+         // SAFETY: the caller's.
+@@ -3740,4 +3741,23 @@
+     site: Option<Site>,
+ ) -> Result<vk::DeviceMemory, Error> {
++    // Includes newly allocated system pages for the private texture pool.
++    // SAFETY: same contract as this function.
++    let memory = unsafe { allocate_raw(device, counters, max, info, site) }?;
++    crate::renderer_bytes::record(device, memory, info.allocation_size);
++    Ok(memory)
++}
++
++/// Allocate a handle without charging a second time for existing backing.
++///
++/// # Safety
++///
++/// Same as allocate.
++pub(crate) unsafe fn allocate_raw(
++    device: &ash::Device,
++    counters: &Counters,
++    max: u32,
++    info: &vk::MemoryAllocateInfo<'_>,
++    site: Option<Site>,
++) -> Result<vk::DeviceMemory, Error> {
+     if !counters.rise_below(Gauge::Blocks, u64::from(max)) {
+         return Err(Error::Limit(Limit::MemoryAllocations { max }));
+@@ -3953,5 +3973,5 @@
+     })?;
+     // SAFETY: the caller's.
+-    let memory = match unsafe { allocate(device, &core.counters, core.max_allocations, info, None) }
++    let memory = match unsafe { allocate_raw(device, &core.counters, core.max_allocations, info, None) }
+     {
+         Ok(memory) => memory,
+@@ -3966,4 +3986,5 @@
+         unsafe {
+             device.destroy_buffer(buffer, None);
++            crate::renderer_bytes::release(device, memory);
+             device.free_memory(memory, None);
+         }
+@@ -4056,5 +4077,5 @@
+     // SAFETY: the caller's.
+     let memory = unsafe {
+-        allocate(
++        allocate_raw(
+             &core.device,
+             &core.counters,
+@@ -4251,4 +4272,5 @@
+         unsafe {
+             device.destroy_buffer(buffer, None);
++            crate::renderer_bytes::release(device, memory);
+             device.free_memory(memory, None);
+         }
+--- a/crates/metal2vulkan-runtime/src/ring.rs
++++ b/crates/metal2vulkan-runtime/src/ring.rs
+@@ -473,4 +473,5 @@
+             unsafe {
+                 device.destroy_buffer(block.buffer, None);
++                crate::renderer_bytes::release(device, block.memory);
+                 device.free_memory(block.memory, None);
+             }
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -5969,5 +5969,5 @@
+     let _ = fd;
+     // SAFETY: the caller's contract.
+-    unsafe { memory::allocate(&core.device, &core.counters, max, info, None) }
++    unsafe { memory::allocate_raw(&core.device, &core.counters, max, info, None) }
+ }
+
+@@ -6498,4 +6498,5 @@
+             match self.backing {
+                 Some(Backing::Own(memory, bytes, spilled)) => {
++                    crate::renderer_bytes::release(device, memory);
+                     device.free_memory(memory, None);
+                     core.counters.fall(Gauge::Blocks);
+@@ -6507,4 +6508,5 @@
+                 Some(Backing::Placed(place)) => core.places.release(core, place),
+                 Some(Backing::OverImport(memory)) => {
++                    crate::renderer_bytes::release(device, memory);
+                     device.free_memory(memory, None);
+                     core.counters.fall(Gauge::Blocks);
+@@ -11165,4 +11167,5 @@
+     if let Backing::Import(memory, bytes) = made.backing {
+         // SAFETY: the image bound to it is destroyed.
++        crate::renderer_bytes::release(&core.device, memory);
+         unsafe { core.device.free_memory(memory, None) };
+         core.counters.fall(Gauge::Blocks);
+--- a/crates/metal2vulkan-runtime/src/surface.rs
++++ b/crates/metal2vulkan-runtime/src/surface.rs
+@@ -1673,4 +1673,5 @@
+             // SAFETY: nothing is bound to the allocation; the imports and the handles hold the
+             // payload ("freeing ... releases that memory object's reference" alone).
++            crate::renderer_bytes::release(device, block);
+             unsafe { device.free_memory(block, None) };
+             core.counters.fall(Gauge::Blocks);
+@@ -1746,5 +1747,5 @@
+             // least the image's requirement and its stated rows.
+             let memory = match unsafe {
+-                memory::allocate(device, &core.counters, core.max_allocations, &info, None)
++                memory::allocate_raw(device, &core.counters, core.max_allocations, &info, None)
+             } {
+                 Ok(memory) => memory,
+--- a/crates/metal2vulkan-runtime/src/d3d11.rs
++++ b/crates/metal2vulkan-runtime/src/d3d11.rs
+@@ -414,5 +414,5 @@
+         // SAFETY: an import of the handle, dedicated to the image, of a type both list.
+         let memory = match unsafe {
+-            memory::allocate(
++            memory::allocate_raw(
+                 device,
+                 &core.counters,

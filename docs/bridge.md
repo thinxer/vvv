@@ -23,12 +23,12 @@ readers, and retains one current frame per display for replay. It never
 maps, copies or converts scanout pixels. Cursor images and audio have
 separate messages.
 
-The [C1 worker](../crates/vmapple/README.md#streaming-from-a-c1-worker)
-lends completed GPU targets directly, including native video planes.
-It uses the same bounded pool as Linux and Reims for CPU output or
-unshareable targets.
+The [C1 worker](../crates/pvg/README.md#bridge-protocol-v2) lends completed
+GPU targets directly, including native video planes. It uses the same
+bounded pool as Linux for CPU output or unshareable targets.
+The diagnostic bitmap stream has its own socket.
 
-With `--shm`, Linux and Reims copy the completed CPU image into a
+With `--shm`, Linux copies the completed CPU image into a
 [pool](../crates/bridge-proto/src/shm.rs) of at most four sealed memfds.
 If all slots are leased, the producer retries the latest image and skips
 intermediate updates. A slow reader can delay new frames until a slot

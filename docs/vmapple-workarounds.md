@@ -12,7 +12,7 @@ The original source image stays unchanged.
 
 | Change | When active | Symptom and check |
 | --- | --- | --- |
-| [Reims KVM GIC patch](../tools/vmapple/pvg/README.md) | Every Ambrosia boot through the supplied launchers | An unsupported pre-indexed store during interrupt controller setup can panic XNU. The replacement uses plain stores. The pinned configuration expects exactly one match. Check the Ambrosia serial log on boot failure. |
+| [KVM GIC configuration](../tools/vmapple/pvg/README.md) | Every Ambrosia boot through the supplied launchers | An unsupported pre-indexed store during interrupt controller setup can panic XNU. The replacement uses plain stores. The pinned configuration expects exactly one match. Check the Ambrosia serial log on boot failure. |
 | [`copypv` / `AppleDiskImages2` pageable buffer fix](../tools/vmapple/prepare.py) | Every Ambrosia boot through the supplied launchers | `DISharedBuffer` maps pageable user memory into `kernel_map` without wiring `kernel_pmap` L3 PTEs, so mounting or reading compressed DMGs can trigger a fatal `Kernel data abort` (`ESR 0x96000007`) in `_memmove` via `bcopy_phys` / `AppleDiskImageDevice::readFromCache` while preemption or pager `vm_fault` is disabled. The patches verify Stage-1 `TTBR1_EL1` residency via `AT S1E1R`/`AT S1E1W` in `DISharedBuffer::isResident` and pre-fault pageable `cppvKmap` buffers before `copypv` increments `preemption_count`. Pinned configuration expects 1 match per patch. |
 | [24 MHz Mach time](vmapple-timebase.md) | `--mach-24mhz` on a 1 GHz timer with the pinned 26B123 kernel collection | Ambrosia converts XNU counter reads and timer deadlines in memory. Verify `sysctl hw.tbfrequency` reports `24000000`. A different kernel collection blocks boot. |
 | [Swift deadline conversion](../crates/vmapple/src/swift_clock.rs) | `--gb10-clock` on a 1 GHz timer | Swift assumes 24 MHz and background services can wake too often. The VMM checks resident memory at 18, 30, 60 and 120 seconds, then replaces two instructions only on a page digest and instruction match. A late load or page reload can leave the runtime uncorrected. |
@@ -35,18 +35,11 @@ confirm that the separate Swift memory change succeeded.
 
 ## Graphics and interaction
 
-* **Reims.** The [PVG patch](../tools/vmapple/pvg/reims.patch) accounts for
-  16 KiB guest pages, caches IOSurface views only for the current mapping,
-  increases Linux Vulkan FIFO worker stacks to at least 8 MiB for shader
-  compilation and exports zero-copy `DMA_BUF_EXT` BGRA8 scanout targets
-  directly from Reims's `VkDevice`. Check repeated mode changes for stale surfaces.
-* **metal2vulkan.** The [runtime patch](../tools/vmapple/pvg/metal2vulkan.patch)
-  defers refresh of unused read-only mirrors. `vvv-pvg` enables
-  a 384 MiB recycler limit for UHD workloads. Some blended color outputs
-  still have reduced precision.
-* **Display.** A 320 × 220 mm virtual panel encourages Retina scaling.
-  macOS chooses the logical scale. Reims rows are aligned to 256 bytes,
-  so test a width such as 2732 pixels to exercise stride padding.
+* **C1 and metal2vulkan.** The [worker](../crates/pvg/README.md) preserves
+  guest page order when importing IOSurfaces. The [runtime patches](../tools/vmapple/pvg/README.md)
+  include a GB10 texture allocation fallback and GPU progress checks.
+  Test repeated mode changes, mixed native video and BGRA readers, and
+  a width such as 2732 pixels to exercise stride padding.
 * **Input.** `ApplePointerStream` in [`pci_bus.rs`](../crates/vmapple/src/pci_bus.rs)
   swaps secondary and middle buttons for Darwin's `AppleVirtIOInput` driver. Pointer
   streams feed crosvm's `virtio-input` devices (`AppleVirtIOInputTrackpad`
@@ -66,10 +59,10 @@ confirm that the separate Swift memory change succeeded.
   Without this association, WindowServer logs `targetIDAtScreenLocation: null displayUUID`
   and touches fail to reach apps. Recheck taps and pinch zoom after guest updates.
 
-  With the Reims UUID unset, macOS 27.3 changed `IOMFBUUID` on all four
+  Without a fixed UUID, macOS 27.3 changed `IOMFBUUID` on all four
   tested resizes, leaving the HID service bound to the old panel. The
-  [Reims patch](../tools/vmapple/pvg/reims.patch) lets the PVG worker set
-  a fixed UUID for the single touch panel. It persisted across three boots.
+  [C1 worker](../crates/pvg/src/live.rs) supplies a fixed UUID when
+  the VMM sets the touchscreen flag. Earlier tests used the same UUID.
   The HID service still needed the helper once each boot. At the default
   120 Hz panel setting, taps opened the Apple menu after all seven steps
   from 3840×2160 through 1920×1080, 2560×1440, 1984×1344, 864×1024,

@@ -15,6 +15,7 @@ TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 bench = runpy.run_path(str(TOOLS / "bench"))
 p95 = bench["p95"]
+gap_stats = bench["gap_stats"]
 
 
 def encoder_probe():
@@ -26,8 +27,6 @@ def encoder_probe():
 
 
 def summarize(rows, start, end, first, last):
-    # Score completed access units in the wall-clock window. Keep partial
-    # boundary gaps just like the motion reader.
     frames = [r for r in rows if start <= r[4] < end and r[2] > 0]
     if len(frames) < 2:
         raise SystemExit("Insufficient complete HEVC frames")
@@ -35,14 +34,19 @@ def summarize(rows, start, end, first, last):
     presents = [t for t in completed if start <= t < end]
     if len(presents) < 2:
         raise SystemExit("Insufficient scanouts")
-    output = [start, *(r[4] for r in frames), end]
+    output = [r[4] for r in frames]
+    producer_mean, producer_p95, producer_late = gap_stats(presents)
+    output_mean, output_p95, output_late = gap_stats(output, (output[0] - start, end - output[-1]))
     interval = (end - start) / 1e9
     summary = dict(start_ns=start, completed=len(presents), encoded=len(frames),
                    formats=dict(Counter(r[1] for r in frames)),
                    fps=round(len(frames) / interval, 2),
                    bytes=sum(r[7] for r in frames),
-                   producer_p95_ms=p95([(b-a)/1e6 for a, b in zip(presents, presents[1:])]),
-                   output_p95_ms=p95([(b-a)/1e6 for a, b in zip(output, output[1:])]),
+                   producer_mean_ms=producer_mean, producer_p95_ms=producer_p95,
+                   producer_60hz_miss_percent=producer_late,
+                   output_mean_ms=output_mean, output_p95_ms=output_p95,
+                   output_60hz_miss_percent=output_late,
+                   delivery_mean_ms=statistics.mean(r[4]-r[2] for r in frames)/1e6,
                    delivery_p95_ms=p95([(r[4]-r[2])/1e6 for r in frames]),
                    convert_mean_ms=statistics.mean(r[5] for r in frames)/1e6,
                    encode_mean_ms=statistics.mean(r[6] for r in frames)/1e6)

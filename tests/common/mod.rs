@@ -50,9 +50,9 @@ fi
         Ok(dir)
     }
 
-    pub fn invoke(&self, args: &[&str]) -> Result<Output> {
-        Ok(Command::new(env!("CARGO_BIN_EXE_vvv"))
-            .env_clear()
+    pub fn command(&self, args: &[&str]) -> Result<Command> {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_vvv"));
+        cmd.env_clear()
             .current_dir(&self.0)
             .env("VVV_ROOT", &self.0)
             .env("XDG_CONFIG_HOME", self.0.join("config"))
@@ -63,8 +63,12 @@ fi
                 std::env::join_paths([self.0.as_path(), "/usr/bin".as_ref()])?,
             )
             .args(self.1)
-            .args(args)
-            .output()?)
+            .args(args);
+        Ok(cmd)
+    }
+
+    pub fn invoke(&self, args: &[&str]) -> Result<Output> {
+        Ok(self.command(args)?.output()?)
     }
 
     pub fn run(&self, args: &[&str]) -> Result<String> {

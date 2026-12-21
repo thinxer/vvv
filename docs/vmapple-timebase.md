@@ -26,11 +26,10 @@ private copies of both images.
 tools/vmapple/prepare .local/guests/mach24 --pvg "$PWD/.cache/pvg" \
     --disk "$base/disk" --aux "$base/aux" --mach-24mhz
 target/release/vvv up mach24 --vmapple .local/guests/mach24 \
-    --cpus 16 --mem 8G --net --streamers vnc --dev-login
+    --cpus 8 --mem 8G --net --streamers vnc --dev-login
 ```
 
-This example uses the default VideoToolbox device and starts loopback
-Screen Sharing with development credentials. Check the two lines in
+This example starts loopback Screen Sharing with development credentials. Check the two lines in
 `.local/sessions/mach24/logs/vm.log` showing the raw 1 GHz timer and
 `VMApple Mach timebase 24 MHz over 1 GHz, 882 reads and 4 deadlines`.
 Inside macOS, `sysctl hw.tbfrequency` should report `24000000`.
@@ -76,9 +75,9 @@ the ordinary kernel patches. The kernel on disk is unchanged.
   the event stream on the nominal 1,024 ns period of the raw counter.
   We did not directly measure the event rate or the syscall overhead.
 
-## Guest validation
+## Historical guest validation
 
-Two isolated boots used 16 vCPUs, 8 GiB RAM, an NVIDIA GB10 and the
+Before the removal of the guest video device, two isolated boots used 16 vCPUs, 8 GiB RAM, an NVIDIA GB10 and the
 VideoToolbox backend. Both reported 24 MHz. The second boot converted
 24,000,000 audio ticks to 1,000,000,000 ns and back with unmodified system
 libraries. A 3.1 s sleep took 3.191 s by the guest wall clock. Mach

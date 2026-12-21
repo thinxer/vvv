@@ -5,7 +5,7 @@ It uses crosvm's unmodified `devices`, `resources`, `vm_control`, `vmm_vhost`,
 `hypervisor`, `vm_memory`, `base` and `kvm_sys` libraries (`Bus`, `PciRoot`,
 `VirtioPciDevice`, `VhostUserFrontend`, and `virtio::input`) with an Ambrosia /
 VMApple board, forwarding Apple paravirtual graphics (`0x3020_0000..0x3022_0000`)
-over `pvg.sock` to the standalone `vvv-pvg` daemon (Reims + `metal2vulkan`).
+over `pvg.sock` to the standalone `vvv-pvg` daemon ([C1](../pvg) and `metal2vulkan`).
 Run it under the vvv supervisor for remote access or standalone for local measurements. No QEMU process is involved.
 
 See [VMApple architecture](../../docs/vmapple-architecture.md) for device
@@ -14,9 +14,8 @@ covers boot patches, optional timing changes and checks after a guest update.
 
 ## Reproduce on GB10
 
-Use trusted local images. `crosvm-vmapple` runs pure Rust without linking Reims
-or Vulkan; the standalone `vvv-pvg` daemon runs Reims + `metal2vulkan` in an
-isolated worker process connected over `pvg.sock`.
+Use trusted local images of macOS 27.3 or newer for PVG testing. The VMM talks to an isolated graphics worker
+over `pvg.sock`. Only the worker links metal2vulkan.
 The original disk and matching auxiliary storage are read-only inputs.
 The serial socket can issue commands as guest root on the test installation.
 Keep session directories, logs, and guest storage private.
@@ -35,17 +34,17 @@ git -C "$CROSVM_SRC" fetch --depth 1 https://github.com/google/crosvm.git \
 ```
 
 Run from the worktree root with access to KVM and NVIDIA Vulkan. The
-workspace Podman build uses pinned Ambrosia, Reims and metal2vulkan sources
-and patches in [tools/vmapple/pvg](../../tools/vmapple/pvg). `tools/vmapple/build-pvg`
-builds pure-Rust `crosvm-vmapple` and links Reims solely into the standalone
-`vvv-pvg` daemon. Use the same Rust compiler for both builds (tested with
-1.100.0). For a binary-only rebuild, pass the existing artifacts directory
-to `tools/vmapple/build-pvg`. Apple High Performance audio also requires
+[firmware build](../../tools/vmapple/pvg) uses workspace Podman and
+is only needed to prepare or update a guest. `tools/vmapple/build-pvg`
+builds the VMM and C1 from their locked sources and installs both
+under `.cache/vmapple/`. Rebuild them together before the next launch
+when upgrading a checkout with existing binaries. Apple High Performance audio also requires
 the workspace AAC library or `VVV_FDK_AAC_LIB`.
 
 ```sh
 main=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
 artifacts="$PWD/.cache/pvg"
+tools/vmapple/pvg/bootstrap
 tools/vmapple/build-pvg
 tools/build-fdk-aac.sh
 ```
@@ -135,10 +134,6 @@ tools/vmapple/remote-smoke --size 2752x2048
 tools/vmapple/bench .local/sessions/macos --size 2752x2048 --rounds 3
 ```
 
-The VMM uses a 256-byte row alignment for Reims. It renders only the active
-width and exports the padded stride to DMA-BUF consumers. Reims omits row
-padding in both the local bitmap and the read-only SHM lease.
-
 A supervised macOS guest starts at 30 Hz. The controlling viewer selects
 the refresh rate with its layout (60 Hz by default, up to 120 Hz). When
 the last viewer leaves, the display keeps its size and returns to 30 Hz.
@@ -162,10 +157,8 @@ to a single PVG display. The keyboard and both pointer devices remain
 available. On macOS 27.3 (26C62) a tap opened menus and a two-finger
 spread over the Screen Sharing protocol zoomed an image in Preview.
 
-With `--touchscreen`, the VMM asks `vvv-pvg` to give the single Reims
-panel a fixed UUID across mode changes and boots. Rebuild both binaries
-with `tools/vmapple/build-pvg` using the updated Reims patch. An older
-worker ignores the new flag and macOS can assign a new UUID on resize.
+With `--touchscreen`, the VMM asks `vvv-pvg` to give the single PVG
+panel a fixed UUID across mode changes and boots.
 
 WindowServer reads `displayUUID` when the digitizer appears. Each boot
 creates a new HID service, so the guest helper still runs once per boot.
@@ -218,68 +211,13 @@ The reset briefly disconnects the virtual touchscreen.
 To remove the helper, delete `/Library/LaunchDaemons/org.vvv.touch.plist`
 in the guest and shut it down. Omit `VVV_VMAPPLE_TOUCH` on the next start.
 
-### VideoToolbox acceleration
+### Video in the guest
 
-PVG-backed macOS guests get the VideoToolbox device by default. This
-includes `vvv up` sessions and standalone boots with `--pvg-socket`.
-If an older `vvv-pvg` worker only supports graphics, the VMM logs a
-warning and boots without the video device. Rebuild both binaries with
-`tools/vmapple/build-pvg` to enable acceleration.
-
-To disable the device for a session, start the stopped guest with
-
-```sh
-VVV_VMAPPLE_VIDEO=0 target/release/vvv up macos --vmapple .local/guests/macos
-```
-
-The supervisor forwards the setting to detached sessions. It does
-not affect viewer stream encoding.
-
-The device exposes the Reims VideoToolbox backend. Use it with trusted
-guests. On GB10 it uses NVDEC for decoding and NVENC for encoding.
-Driver capabilities and application choices determine which streams use
-hardware. Software decoding remains possible. Hardware decoding
-alone did not resolve the Safari timeline jumps observed on macOS 27.2.
-
-#### Hardware encoding
-
-Applications can request a hardware compression session for H.264 or HEVC
-with the default PVG worker. To verify both codecs, copy
-[`check-encode.c`](../../tools/vmapple/check-encode.c) into an isolated
-macOS test guest with Command Line Tools. Compile and run it there.
-
-```sh
-xcrun clang -Wall -O2 check-encode.c -framework VideoToolbox -framework CoreVideo \
-    -framework CoreMedia -framework CoreFoundation -o check-encode
-./check-encode
-```
-
-The probe requires hardware, checks the selected encoder, and submits
-60 textured 1080p NV12 IOSurfaces per codec. It decodes each sample and
-checks the timestamp and position of a moving stripe. Expect 60 encoded
-and 60 verified for each codec. In the host session's `logs/gpu.log`,
-look for `NVIDIA encoder closed: 60 frames encoded, 0 failed` twice.
-This passed on an isolated macOS 27.2 guest on GB10.
-
-#### Hardware decoding
-
-To check capabilities in the guest, copy
-[`check-videotoolbox.js`](../../tools/vmapple/check-videotoolbox.js) there
-and run it with `osascript -l JavaScript check-videotoolbox.js`. The probe
-registers the supplemental VP9 decoder for its own process. Pass absolute
-paths to short SDR clips to also require a hardware session for each format
-and read up to 120 frames through AVFoundation.
-
-```sh
-osascript -l JavaScript check-videotoolbox.js "$PWD/avc.mp4" "$PWD/av1.mp4"
-```
-
-Check `grep videotoolbox: .local/sessions/macos/logs/gpu.log` on the host.
-The hardware-only probe opens a session without submitting frames. The
-separate AVAssetReader pass should produce a decoder close entry with a
-positive frame count, zero failures and matching output count. For browser
-tests, close the tab to flush the session statistics. Chrome also reports
-`VideoToolboxVideoDecoder` in `chrome://media-internals` when selected.
+C1 provides Metal graphics. The VMM no longer exposes the guest
+VideoToolbox device or the `--videotoolbox` option. Remove any
+`VVV_VMAPPLE_VIDEO` setting and explicit `VVV_PVG_BIN` overrides that
+point to older binaries when upgrading. [Remote streaming](#streaming-from-a-c1-worker)
+can still use the host's NVENC encoder.
 
 ### GB10 clock compatibility
 
@@ -323,22 +261,49 @@ tools/vmapple/install-clipboard --remove .local/sessions/macos
 
 ### GB10 desktop scheduling
 
-After login on the 20-core GB10 test host, run `tools/vmapple/gb10` to
-restrict the running macos session's first eight vCPU threads and existing
-graphics workers to the ten 3.9 GHz cores. The remaining vCPUs can still
-use all cores. Use this on the default, unrestricted session.
-`tools/vmapple/gb10 --restore` allows all 20 cores again. These changes
-last until the VM exits and make no system-wide scheduler changes.
+New `vvv up --vmapple` sessions use eight vCPUs. Existing sessions keep
+their saved count. To update a stopped session, run
+`target/release/vvv up macos --cpus 8 -d`. Use `--cpus 16` when reproducing
+the older benchmarks on a host with enough idle cores.
+
+VMApple inherits the launcher's CPU mask. This lets two busy eight-vCPU
+guests use both core types on the 20-core GB10. In `session.conf`,
+`homogeneous_cpus = true` requests the ten X925 cores. An explicit
+`cpu_affinity` list takes precedence. Allow headroom for other guests,
+the renderer and the streamer when choosing a CPU pool.
+
+On macOS 27.3 with C1 at 2752×2064, limiting 16 vCPUs to ten host cores
+reproduced a 7.70 s gap during a local Safari download and Spotlight.
+The guest logged an 8.1 s Safari input delay and a scheduler spin warning.
+Each vCPU spent 2.8–3.0 s runnable but waiting for a core during the
+gap. The C1 dispatch thread was asleep in all 303 samples. SSH timed out
+before a five-second CPU load could start. With eight vCPUs on the same
+ten cores, the load ran and the longest gaps in two 16 s test windows
+were 203 ms and 108 ms. A moving window kept the desktop active during
+the test. On an idle desktop long gaps between frames are normal.
+
+After login on the 20-core GB10, an unrestricted eight-vCPU C1 session
+can use separate CPU pools for guest execution and rendering.
+
+```sh
+tools/vmapple/gb10 --split macos-273
+tools/vmapple/gb10 --restore macos-273
+```
+
+`--split` puts the eight vCPU threads on the ten X925 cores and the
+live C1 worker, including its driver threads, on the ten A725 cores.
+The supervisor, bridge and mux retain their affinity. The command checks
+the existing masks before changing them and refuses custom placements.
+`--restore` allows all 20 cores again. These settings apply to the
+running threads only. Reapply after a restart or worker replacement.
+See the [4K measurements](../pvg/README.md#eight-vcpu-placement-on-gb10).
 
 ### Streaming from a C1 worker
 
-Reims remains the default. Both Reims and C1 need the same
-[bridge protocol v2](../../docs/bridge.md) as the bridge and streamers.
-The experimental C1 worker is available separately on `codex/pvg-arch`.
-Revision `d57f988` implements v2. Build it in that checkout with
-`tools/vmapple/pvg/rt build`. Set `VVV_PVG_BIN` to the absolute path of
-`crates/pvg/target/release/vvv-pvg-c1` when starting a stopped session
-from this checkout. Keep this checkout's v2 bridge and streamers.
+[The C1 worker](../pvg/README.md#use-c1-with-a-saved-session) is the
+only PVG renderer. Use [bridge protocol v2](../../docs/bridge.md) for
+the bridge, streamers and mux. A regular launch needs no binary overrides.
+C1 always publishes leases. Leave `--shm` off for the default NVENC path.
 
 The streamer requests a video layout through the bridge. C1 reads the
 guest's RGBA16Float surface on the GPU and lends the finished SDR planes
@@ -359,17 +324,6 @@ layout after the other reader disconnects. HDR and AVC444 use their existing
 conversion paths. Set `VVV_C1_BGRA=1` on a streamer to force BGRA leases.
 Grid and Observe previews accept every native layout without changing
 the format requested by other viewers.
-
-To check a live preview, point `VVV_BENCH_SCANOUT` at the guest's
-`streamer.sock`. The replay test browses away and back without joining a
-seat. The format test adds a viewer and cycles through all four layouts.
-Run that test on a desktop with frame updates and no other viewers.
-
-```sh
-export VVV_BENCH_SCANOUT="$PWD/.local/sessions/macos/streamer.sock"
-cargo test --locked --release -p vvv-mux --lib live_c1_preview_replays -- --ignored --nocapture
-cargo test --locked --release -p vvv-mux --lib live_c1_preview_never_votes -- --ignored --nocapture
-```
 
 For a local comparison, leave one reader on a C1 guest with NVENC available.
 The following commands each start their own reader, so disconnect other
@@ -417,7 +371,7 @@ the logged-in desktop user.
 
 For a guest producing BGRA leases, `--bridge` reads `streamer.sock`
 without joining the input seat. It measures the relay overhead through
-receipt of the frame descriptor. DMA-BUF sessions require the direct display reader.
+receipt of the frame descriptor.
 Use `--surfaces` separately to time and verify Metal IOSurface blits.
 
 ```sh
@@ -444,6 +398,20 @@ between visible changes, including the interval edges. The JSON reports
 producer gaps and time from presentation to receipt separately. When the
 supervisor's VM, worker and bridge processes are identifiable, their
 combined CPU time is also reported per visible change.
+
+On Linux the optional `host_memory` object covers the entire round,
+including setup and teardown. It reports changes in the host's
+`compact_stall`, `compact_success` and `compact_fail` counters, pages
+scanned for migration during compaction (`compact_migrate_scanned`),
+Linux OOM kills (`oom_kill`) and full memory pressure time in microseconds.
+NVIDIA can report `NV_ERR_NO_MEMORY` even when `oom_kill` stays at zero.
+Check the kernel log for driver errors during the same interval. The two
+free-byte counts are snapshots before and after the round, across all
+Normal zones. `normal_free_ge_2m_bytes` counts bytes in free blocks
+of at least 2 MiB. A shortage can be transient. For long stalls,
+sample `/proc/buddyinfo` during the stall and correlate the counters
+with [the renderer's stack](../pvg/README.md#gb10-memory-compaction).
+Other processes on the host also contribute to these counters.
 
 ### GB10 measurements
 
@@ -492,8 +460,10 @@ macOS may show Keyboard Setup Assistant.
 ## Tests
 
 ```sh
-tools/vmapple/build
-tools/vmapple/build test --locked
+tools/vmapple/build-pvg
+tools/vmapple/pvg/rt test -- --include-ignored --test-threads=1
+tools/vmapple/pvg/rt check
+tools/vmapple/build test --workspace --locked
 tools/vmapple/build fmt --check
 tools/vmapple/build clippy --locked --all-targets --no-deps -- -D warnings
 python3 -m unittest discover -s tools/vmapple
@@ -502,8 +472,8 @@ tools/vmapple/smoke --pvg "$artifacts" \
     --disk "$main/.local/macos/mac.img" --aux "$main/.local/macos/nvram.bin"
 ```
 
-The ignored test needs ARM64 KVM and verifies secondary CPU startup with
-a synthetic guest. The single-vCPU storage smoke test checks Darwin startup,
+The ignored VMM tests need ARM64 KVM and verify secondary CPU startup
+and restart with a synthetic guest. The single-vCPU storage smoke test checks Darwin startup,
 PCI discovery, both disk roles, root hash verification and the launchd Data
 mount. The non-graphics binary also accepts `--until darwin`, `root-probe`,
 `root-mounted` or `userspace` with verbose serial boot enabled.

@@ -1,0 +1,108 @@
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -7899,6 +7899,23 @@
+     /// ID written into bytes.
+     pub fn gpu_resource_id(&self) -> ResourceId {
+         TextureObject::gpu_resource_id(self)
++    }
++
++    /// `MTLTexture.usage` for the created texture. Resolve `Unknown` before
++    /// removing descriptor-only bits. A request of 0x8 answers zero, while
++    /// a request of zero answers the four ordinary usages. The recorded
++    /// R32Uint texture with ShaderRead and ShaderAtomic answers ShaderRead.
++    ///
++    /// The original descriptor and the access checks stay separate. In
++    /// particular, BlockWritesOnly permits a write without adding ShaderWrite
++    /// here. Views retain the base usage, including the known swizzle gap
++    /// described on [`Self::descriptor`].
++    pub fn usage(&self) -> TextureUsage {
++        let descriptor = self.descriptor();
++        if descriptor.usage.is_empty() {
++            return usage_taken(descriptor);
++        }
++        descriptor.usage.without_dropped().difference(TextureUsage::SHADER_ATOMIC)
+     }
+
+     /// `textureType`, `pixelFormat`, `width` and the rest, as made. A view's `usage` is its base
+--- a/crates/metal2vulkan-conformance/src/rt_side.rs
++++ b/crates/metal2vulkan-conformance/src/rt_side.rs
+@@ -739,7 +739,7 @@
+     d
+ }
+
+-/// What a texture the runtime made answers of itself, read of its descriptor: each `MTLTexture`
++/// What a texture the runtime made answers through its usage getter and descriptor: each `MTLTexture`
+ /// getter the runtime's descriptor states, and at `cpuCacheMode`, `hazardTrackingMode` and
+ /// `allowGPUOptimizedContents`, which it does not, the consumer's own.
+ fn texture_facts(texture: &rt::Texture) -> crate::buffer_texture::BufferTextureFacts {
+@@ -761,7 +761,7 @@
+         mipmap_level_count: d.mipmap_level_count.into(),
+         array_length: d.array_length.into(),
+         sample_count: d.sample_count.into(),
+-        usage: u64::from(d.usage.as_raw()),
++        usage: u64::from(texture.usage().as_raw()),
+         storage_mode: storage_mode(d.storage_mode),
+         cpu_cache_mode: consumers(),
+         hazard_tracking_mode: consumers(),
+@@ -2082,9 +2082,7 @@
+     }
+
+     fn texture_usage(&mut self, texture: Handle) -> Answer<u64> {
+-        Ok(u64::from(
+-            self.held_texture(texture)?.descriptor().usage.as_raw(),
+-        ))
++        Ok(u64::from(self.held_texture(texture)?.usage().as_raw()))
+     }
+
+     /// The bytes of the buffer a texture over a surface's planes lies over, whole: where the
+--- a/crates/metal2vulkan-runtime/src/encoder.rs
++++ b/crates/metal2vulkan-runtime/src/encoder.rs
+@@ -580,6 +580,11 @@
+ }
+
+ impl ComputeCommandEncoder {
++    /// `MTLComputeCommandEncoder.dispatchType`, from the state used to order dispatches.
++    pub fn dispatch_type(&self) -> DispatchType {
++        if self.serial { DispatchType::Serial } else { DispatchType::Concurrent }
++    }
++
+     fn building(&mut self) -> &mut Building {
+         recording(&mut self.building)
+     }
+--- a/crates/metal2vulkan-conformance/src/rt_side/compute.rs
++++ b/crates/metal2vulkan-conformance/src/rt_side/compute.rs
+@@ -4,9 +4,7 @@
+ //! A step the runtime has no counterpart of answers `Unavailable` with its Metal call, and the
+ //! pass goes on with the steps after it, as Metal's encoder keeps the commands around one it
+ //! drops. A range setter is its slots set one by one, which is what Metal's range call is. Both
+-//! barrier forms are the runtime's one barrier (`memory_barrier`), and the encoder's
+-//! `dispatchType` is the consumer's own: the runtime takes it as the encoder's argument and keeps
+-//! no getter.
++//! barrier forms are the runtime's one barrier (`memory_barrier`).
+
+ use super::{waited_for, RtSide, WAIT};
+ use crate::case::{Answer, Failure, Handle};
+@@ -237,6 +235,10 @@
+             Dispatching::Concurrent => rt::DispatchType::Concurrent,
+         }))
+         .map_err(of_rt)?;
++        let dispatch_type = Value::unit_variant(match encoder.dispatch_type() {
++            rt::DispatchType::Serial => "Serial",
++            rt::DispatchType::Concurrent => "Concurrent",
++        });
+         let mut refused = Vec::with_capacity(pass.steps.len());
+         let mut set = Vec::new();
+         for step in pass.steps {
+@@ -249,12 +251,6 @@
+         encoder.end_encoding();
+         command_buffer.commit().map_err(of_rt)?;
+         self.dispatched.extend(set);
+-        let dispatch_type = Failure::named(
+-            "TheConsumers",
+-            "an encoder's dispatchType is the argument it was made with: metal2vulkan-runtime keeps no \
+-             getter and leaves it to its consumer",
+-        )
+-        .recorded();
+         let Some(word) = waited_for(&command_buffer, WAIT) else {
+             return Ok(ComputePassOutcome {
+                 refused,

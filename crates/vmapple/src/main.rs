@@ -3,7 +3,6 @@
 mod apple_aes;
 mod apple_blk;
 mod apple_pci;
-mod apple_video;
 mod bdif;
 mod irqchip;
 mod kvm;
@@ -62,17 +61,11 @@ struct Args {
     /// Unix socket bound by standalone `vvv-pvg` daemon (`pvg.sock`)
     #[arg(long)]
     pvg_socket: Option<PathBuf>,
-    /// Enable VideoToolbox (on with --pvg-socket unless VVV_VMAPPLE_VIDEO=0)
-    #[arg(
-        long, env = "VVV_VMAPPLE_VIDEO",
-        default_value_if("pvg_socket", clap::builder::ArgPredicate::IsPresent, "true"),
-        value_parser = clap::builder::BoolishValueParser::new()
-    )]
-    videotoolbox: bool,
     /// Private boot directory for `display.sock` and `frames.log`
     #[arg(long, default_value = ".")]
     pvg: PathBuf,
-    #[arg(long)]
+    // Accepted from the common launcher. PVG always uses bridge v2 leases.
+    #[arg(long, hide = true)]
     shm: bool,
     /// Advertised 4K display refresh rate in Hz
     #[arg(long, default_value_t = 144, value_parser = clap::value_parser!(u16).range(1..))]
@@ -510,10 +503,6 @@ impl BusDevice for ConfigQueryStub {
 fn check_devices(args: &Args) -> Result<()> {
     // Clap's "requires" also triggers for explicit environment overrides of 0.
     ensure!(
-        !args.videotoolbox || args.pvg_socket.is_some(),
-        "--videotoolbox requires --pvg-socket"
-    );
-    ensure!(
         !args.touchscreen || args.input_dir.is_some(),
         "--touchscreen requires --input-dir"
     );
@@ -575,10 +564,8 @@ fn main() -> Result<std::process::ExitCode> {
     let mmio_bus = Arc::new(Bus::new(BusType::Mmio));
     let io_bus = Arc::new(Bus::new(BusType::Io));
 
-    let mut video_control = None;
     if let Some(pvg_sock) = args.pvg_socket.as_ref() {
-        let (proxy, control) = pvg_proxy::PvgBus::connect(&vm, pvg_sock, &args, tx.clone())?;
-        video_control = control;
+        let proxy = pvg_proxy::PvgBus::connect(&vm, pvg_sock, &args, tx.clone())?;
         mmio_bus.insert(
             Arc::new(CrosvmMutex::new(proxy)),
             PVG_MMIO_BASE,
@@ -661,9 +648,6 @@ fn main() -> Result<std::process::ExitCode> {
     }
     if let Some(input_dir) = &args.input_dir {
         pci_builder.add_inputs(input_dir, args.touchscreen)?;
-    }
-    if let Some(control) = video_control {
-        pci_builder.add_apple_video(control)?;
     }
 
     let (irq_tubes, memory_tubes, device_tubes) =
@@ -930,29 +914,10 @@ mod tests {
     }
 
     #[test]
-    fn videotoolbox_defaults_to_pvg_availability() {
-        use clap::{CommandFactory, FromArgMatches};
-        let parse = |extra: &[&str]| {
-            // Ignore any video override in the test runner's environment.
-            let matches = Args::command()
-                .mut_arg("videotoolbox", |arg| arg.env(None::<&str>))
-                .get_matches_from(
-                    ["vmm", "--guest-dir", "."]
-                        .into_iter()
-                        .chain(extra.iter().copied()),
-                );
-            Args::from_arg_matches(&matches).unwrap().videotoolbox
-        };
-        assert!(!parse(&[]));
-        assert!(parse(&["--pvg-socket", "pvg.sock"]));
-    }
-
-    #[test]
     fn touchscreen_is_opt_in_and_needs_the_bridge() {
         use clap::{CommandFactory, FromArgMatches};
         let parse = |extra: &[&str]| -> Result<bool> {
             let matches = Args::command()
-                .mut_arg("videotoolbox", |arg| arg.env(None::<&str>))
                 .mut_arg("touchscreen", |arg| arg.env(None::<&str>))
                 .try_get_matches_from(
                     ["vmm", "--guest-dir", "."]

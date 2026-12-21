@@ -1,0 +1,210 @@
+--- a/crates/metal2vulkan-runtime/src/lib.rs
++++ b/crates/metal2vulkan-runtime/src/lib.rs
+@@ -22,4 +22,5 @@
+ mod complete;
+ mod copy_out;
++pub mod copy_probe;
+ mod counters;
+ #[cfg(windows)]
+--- /dev/null
++++ b/crates/metal2vulkan-runtime/src/copy_probe.rs
+@@ -0,0 +1,128 @@
++//! C1 diagnostic only. Pairs belong to the device and are reused after
++//! the consumer has retired every command buffer at a display boundary.
++use crate::{Device, texture::OverCopy, times};
++use ash::vk;
++use std::collections::HashSet;
++
++/// The identity and size of one image transfer, without retaining its handles.
++pub struct Transfer {
++    /// Descriptor and placement reason from the regular counters.
++    pub kind: crate::OverCopyKind,
++    /// Payload without row padding.
++    pub bytes: u64,
++    /// The backing bytes are host visible.
++    pub shared: bool,
++    /// This image handle already appeared in this direction since the last swap.
++    pub repeated: bool,
++}
++
++/// GPU transfers inside a single pair of barriers.
++pub enum Transfers {
++    /// Buffer to image.
++    Restore(Vec<Transfer>),
++    /// Image to buffer.
++    Write(Vec<Transfer>),
++    /// Attachment to shadow image, counted in regions and bytes.
++    Fetch(u64, u64),
++}
++
++/// A completed measurement.
++pub struct Batch {
++    /// Every transfer covered by this timestamp pair.
++    pub transfers: Transfers,
++    /// Elapsed GPU nanoseconds, absent if the pair was unavailable.
++    pub ns: Option<u64>,
++}
++
++const MAX: usize = 2048;
++
++#[derive(Default)]
++pub(crate) struct CopyProbe {
++    pool: vk::QueryPool,
++    active: bool,
++    batches: Vec<Batch>,
++    seen: HashSet<(bool, vk::Image)>,
++}
++
++impl CopyProbe {
++    pub(crate) fn reserve(&mut self, into: bool, copies: &[OverCopy]) -> Option<times::Pair> {
++        if !self.active || self.batches.len() == MAX {
++            return None;
++        }
++        let copies = copies
++            .iter()
++            .map(|c| Transfer {
++                kind: c.kind,
++                bytes: c.bytes,
++                shared: c.shared,
++                repeated: !self.seen.insert((into, c.image)),
++            })
++            .collect();
++        self.push(if into { Transfers::Restore(copies) } else { Transfers::Write(copies) })
++    }
++
++    pub(crate) fn fetch(&mut self, count: u64, bytes: u64) -> Option<times::Pair> {
++        if !self.active || self.batches.len() == MAX || count == 0 {
++            return None;
++        }
++        self.push(Transfers::Fetch(count, bytes))
++    }
++
++    fn push(&mut self, transfers: Transfers) -> Option<times::Pair> {
++        let first = self.batches.len() as u32 * 2;
++        self.batches.push(Batch { transfers, ns: None });
++        Some(times::Pair {
++            pool: self.pool,
++            first,
++        })
++    }
++
++    pub(crate) fn destroy(&mut self, device: &ash::Device) {
++        // SAFETY: called at device teardown after all commands have retired.
++        unsafe { device.destroy_query_pool(self.pool, None) };
++    }
++}
++
++impl Device {
++    /// Read the last interval's batches and GPU durations.
++    /// None for an uninstrumented interval or, for a duration, an unavailable pair.
++    ///
++    /// # Safety
++    /// All command buffers, including uploads, referencing this probe must
++    /// have retired or been discarded. No new recordings until this returns.
++    pub unsafe fn copy_times(&self, enable: bool) -> Result<Option<Vec<Batch>>, vk::Result> {
++        let core = self.core();
++        let device = &core.device;
++        let mut probe = core.counters.copy_probe.lock().unwrap();
++        if enable && probe.pool == vk::QueryPool::null() {
++            let info = vk::QueryPoolCreateInfo::default()
++                .query_type(vk::QueryType::TIMESTAMP)
++                .query_count(2 * MAX as u32);
++            // SAFETY: the new pool has no references yet.
++            probe.pool = unsafe { device.create_query_pool(&info, None)? };
++            times::reset(device, probe.pool, 0, 2 * MAX as u32);
++        }
++        let result = if probe.active {
++            let pool = probe.pool;
++            let count = probe.batches.len() as u32 * 2;
++            probe.seen.clear();
++            let mut rows = std::mem::take(&mut probe.batches);
++            for (i, batch) in rows.iter_mut().enumerate() {
++                let pair = times::Pair {
++                    pool,
++                    first: i as u32 * 2,
++                };
++                // SAFETY: the caller drained submissions. No waiting for
++                // queries of command buffers discarded before commit.
++                batch.ns = unsafe { pair.times(device, &core.counters) }
++                    .map(|(start, end)| core.ticks.span(start, end));
++            }
++            times::reset(device, pool, 0, count);
++            Some(rows)
++        } else {
++            None
++        };
++        probe.active = enable;
++        Ok(result)
++    }
++}
+--- a/crates/metal2vulkan-runtime/src/counters.rs
++++ b/crates/metal2vulkan-runtime/src/counters.rs
+@@ -1052,4 +1052,5 @@
+ #[derive(Clone)]
+ pub struct Counters {
++    pub(crate) copy_probe: Arc<Mutex<crate::copy_probe::CopyProbe>>,
+     atomics: Arc<Atomics>,
+ }
+@@ -1512,4 +1513,5 @@
+         Counters {
+             atomics: Arc::default(),
++            copy_probe: Arc::default(),
+         }
+     }
+--- a/crates/metal2vulkan-runtime/src/device.rs
++++ b/crates/metal2vulkan-runtime/src/device.rs
+@@ -2566,4 +2566,5 @@
+         #[cfg(unix)]
+         self.imports.destroy(&self.device);
++        self.counters.copy_probe.lock().unwrap().destroy(&self.device);
+         self.stamps.destroy(&self.device, &self.counters);
+         self.occlusion.destroy(&self.device, &self.counters);
+--- a/crates/metal2vulkan-runtime/src/over.rs
++++ b/crates/metal2vulkan-runtime/src/over.rs
+@@ -538,4 +538,5 @@
+     }
+     counters.count(Metric::OverCopyBatches);
++    let timing = counters.copy_probe.lock().unwrap().reserve(into, copies);
+     let access = match into {
+         true => A::TRANSFER_WRITE,
+@@ -597,4 +598,9 @@
+     // texture's creation.
+     unsafe {
++        // Both stamps use ALL_COMMANDS. The opening barrier already
++        // orders this copy after prior work. Include both image transitions.
++        if let Some(pair) = timing {
++            device.cmd_write_timestamp2(command, S::ALL_COMMANDS, pair.pool, pair.first);
++        }
+         device.cmd_pipeline_barrier2(
+             command,
+@@ -637,4 +643,7 @@
+                 .image_memory_barriers(&back),
+         );
++        if let Some(pair) = timing {
++            device.cmd_write_timestamp2(command, S::ALL_COMMANDS, pair.pool, pair.first + 1);
++        }
+     }
+     counters.count(cause);
+--- a/crates/metal2vulkan-runtime/src/render_encoder.rs
++++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
+@@ -3509,5 +3509,10 @@
+             // a colour level and layer of its shadow, in the transfer destination layout, which
+             // no region of the copies reaches.
++            let timing = core.counters.copy_probe.lock().unwrap().fetch(count, copied_bytes.bytes());
++            let stage = vk::PipelineStageFlags2::ALL_COMMANDS;
+             unsafe {
++                if let Some(pair) = timing {
++                    device.cmd_write_timestamp2(command, stage, pair.pool, pair.first);
++                }
+                 device.cmd_pipeline_barrier2(
+                     command,
+@@ -3525,6 +3530,9 @@
+                     command,
+                     &vk::DependencyInfo::default().image_memory_barriers(&back),
+                 );
++                if let Some(pair) = timing {
++                    device.cmd_write_timestamp2(command, stage, pair.pool, pair.first + 1);
++                }
+             }
+             building.count(Metric::OtherBarriers);
+             building.count(Metric::OtherBarriers);

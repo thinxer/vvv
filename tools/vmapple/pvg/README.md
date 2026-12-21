@@ -1,40 +1,40 @@
-# VMApple graphics sources
+# VMApple graphics and firmware
 
-Run `tools/vmapple/build-pvg` from the repository root. The [bootstrap
-script](bootstrap) exports these revisions, applies the corresponding patches
-and runs the [build and tests](compile) in Podman.
+From the checkout root, run `tools/vmapple/build-pvg` to build and install
+`.cache/vmapple/crosvm-vmapple` and `.cache/vmapple/vvv-pvg`. Rebuild both
+after upgrading. C1 is the only PVG renderer. See the
+[guest guide](../../../crates/vmapple/README.md) and
+[worker and replay guide](../../../crates/pvg/README.md) for launch and verification.
 
-| Source | Local changes |
-| --- | --- |
-| [Ambrosia](https://github.com/steelbrain/ambrosia/tree/1b924d95f077b6e84f300f40fe1dbd1788772f69) | Firmware and boot display setup |
-| [Reims vGPU](https://github.com/steelbrain/reims-vgpu/tree/f3cbad7fa3203cce9ae4d66a3e9887ad3c52573c) | PVG display, IOSurface handling and Linux host integration |
-| [metal2vulkan](https://github.com/steelbrain/metal2vulkan/tree/fa07d59e81580a8f1378077a1f2e38da0cc90b9a) | Translation runtime and resource reuse |
+## Renderer
 
-Each pinned Cargo workspace declares `GPL-2.0-or-later OR LGPL-3.0-or-later`.
-Refer to the license files in each exported source tree. The build also
-downloads the [Reims KVM configuration](https://github.com/steelbrain/reims-vgpu/blob/d06718de7bf23fa45668bd84c056a1ec6045c893/firmware/ambrosia/kvm.plist)
-and verifies its SHA-256 before use.
+The [runtime wrapper](rt) fetches the product crates at
+[metal2vulkan 2868a1c](https://github.com/steelbrain/metal2vulkan/tree/2868a1c5a469ece9941a7c93ea940999e08739cd).
+It preserves the checkout in `.cache/pvg-rt/upstream` and builds a separate
+copy keyed by revision and patch contents using [the worker lockfile](../../../crates/pvg/Cargo.lock).
+The standard build applies patches for [constant tables](experiments/constant-tables.patch),
+[two-plane copies](experiments/alpha-blit.patch), [texture memory](experiments/texture-pages.patch),
+[GPU progress](experiments/gpu-progress.patch) and
+[memory reporting](experiments/renderer-memory.patch).
+Linear attachments and copy timing require explicit experimental builds.
+`tools/vmapple/pvg/rt check` downloads six pinned shader fixtures on demand
+and verifies their SHA-256 hashes. Building the worker requires no fixtures.
 
-Set `VVV_PVG_SOURCE` to an optional local directory of Git repositories
-named `ambrosia`, `reims` and `metal2vulkan`. Only committed source at
-the pinned revisions is exported. If a revision or patch changes, move
-the corresponding exported directory under `.cache/pvg/` aside before
-rebuilding. See the [guest guide](../../../crates/vmapple/README.md) for
-prerequisites, launch instructions and limitations.
+## Firmware
 
-## Reusing GPU imports on Linux
+Run `tools/vmapple/pvg/bootstrap` before preparing or refreshing firmware.
+It applies [the firmware patch](ambrosia.patch) to
+[Ambrosia 1b924d9](https://github.com/steelbrain/ambrosia/tree/1b924d95f077b6e84f300f40fe1dbd1788772f69)
+and runs the [build and tests](compile) in workspace Podman. The
+[KVM GIC configuration](https://github.com/steelbrain/reims-vgpu/blob/d06718de7bf23fa45668bd84c056a1ec6045c893/firmware/ambrosia/kvm.plist)
+is a separate SHA-256-checked input to the firmware bundle.
+Pass `--pvg "$PWD/.cache/pvg"` to `tools/vmapple/prepare`.
 
-For a writable IOSurface that maps multiple runs of guest pages, Reims counts
-successful pointer-backed buffer creations at offset zero. On the 16th use it
-tries once to keep the GPU import alive between guest buffers. This avoids
-retaining imports for most short-lived surfaces created during resizes.
-
-A private buffer outside the guest GPU address space holds the mapping.
-It releases its reference when the surface dies, so a guest buffer can
-outlive the surface and finish using the pages safely. There is no global
-budget or eviction pass. Memory held by the driver can grow with the number
-and size of live surfaces that cross the threshold. If retention fails,
-guest buffers continue to import and release the pages as usual.
+Set `VVV_PVG_SOURCE` to an optional directory containing an `ambrosia`
+Git mirror. Only the pinned commit is exported. If the pin or patch
+changes, move `.cache/pvg/ambrosia` aside before rebuilding it.
+Both upstream Cargo workspaces declare `GPL-2.0-or-later OR LGPL-3.0-or-later`.
+See the license files in the exported source trees.
 
 ## Guest graphics checks
 
@@ -60,31 +60,3 @@ BGRA blit through command completion. It first reuses the destination for
 samples. Each series skips five warmups and checks the last copy against
 the source outside the timed section. Allow about 1.5 GiB for the fresh
 destinations if the guest retains them all.
-
-The difference includes guest allocation, mapping and texture setup.
-Measure presentation separately. WebKit can issue more animation callbacks
-than the renderer presents frames.
-
-Open [bench-webgl.html](bench-webgl.html) in the guest and select
-**Run fullscreen**. The test draws one 2752 × 2064 WebGL 2 canvas for
-20 seconds. Launch the renderer with
-`REIMS_VGPU_LOG=warn,reims_vgpu_core::iosurface::table=debug` and count
-` made, IOSurface ` lines during the run, excluding the initial fullscreen
-transition. This counts new mappings of all sizes across the desktop.
-In `frames.log`, compare the changes in columns 2 and 5 (completed desktop
-frames and guest presents) over the elapsed nanoseconds in column 1.
-
-For pacing, set `REIMS_VGPU_TRACE` to a separate file for each run.
-A display swap (`cmd` opcode 8) can name a graphics FIFO and stamp it
-needs. Compare the time from `cmd` to `bar` (dependencies satisfied) with
-the time from `presented` to frame export. On Linux the trace uses
-`CLOCK_MONOTONIC_RAW` and `frames.log` uses `CLOCK_MONOTONIC`. Sample both
-clocks throughout the run to align timestamps. An `imp 6` event records
-a buffer over a surface's base address. Several such buffers can share
-one Vulkan import while their lifetimes overlap.
-
-Record the guest WebKit build with the results.
-[WebKit change 323882](https://github.com/WebKit/WebKit/commit/33bdc3c5ad47961c02aeca80ca80a5029ef002e9)
-keeps up to two retired WebGL surfaces and reuses them when the compositor
-releases them. The browser controls that decision. Reims cannot substitute
-an old surface for a fresh allocation backed by different guest pages.

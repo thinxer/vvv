@@ -4,6 +4,7 @@
 import argparse
 import base64
 from contextlib import contextmanager
+import csv
 import gzip
 import json
 import math
@@ -164,6 +165,59 @@ def surfaces(index, shell=None):
     return result
 
 
+def host_memory(proc=Path("/proc"), page_size=os.sysconf("SC_PAGE_SIZE")):
+    """Measure host compaction and contiguous free memory outside the frame loop."""
+    result = {}
+    try:
+        for line in (proc / "vmstat").read_text().splitlines():
+            name, value = line.split()
+            if name in ("compact_stall", "compact_fail", "compact_success",
+                        "compact_migrate_scanned", "oom_kill"):
+                result[name] = int(value)
+    except (OSError, ValueError):
+        pass
+    try:
+        for line in (proc / "pressure/memory").read_text().splitlines():
+            if line.startswith("full "):
+                result["memory_full_us"] = int(line.split("total=")[-1])
+    except (OSError, ValueError):
+        pass
+    try:
+        # Each column counts blocks of 2**order base pages. Sum across
+        # NUMA nodes, excluding zones reserved for restricted allocations.
+        free = large = 0
+        normal = False
+        for line in (proc / "buddyinfo").read_text().splitlines():
+            fields = line.split()
+            if fields[2:4] != ["zone", "Normal"]:
+                continue
+            normal = True
+            for order, count in enumerate(fields[4:]):
+                size = page_size << order
+                free += int(count) * size
+                if size >= 2 << 20:
+                    large += int(count) * size
+        if normal:
+            result.update(normal_free_bytes=free, normal_free_ge_2m_bytes=large)
+    except (OSError, ValueError):
+        pass
+    return result
+
+
+def host_memory_delta(first, last):
+    # Free memory is a snapshot. Counters belong to the entire host and
+    # can change while other guests are active.
+    result = {}
+    for name, value in first.items():
+        if name not in last:
+            continue
+        if name.startswith("normal_free_"):
+            result[name] = dict(before=value, after=last[name])
+        elif last[name] >= value:
+            result[name] = last[name] - value
+    return result
+
+
 def cpu_roots():
     path = Path("bench-pids.json")
     if path.is_file():
@@ -191,7 +245,7 @@ def cpu_roots():
             roots["vm"] = int(pid)
         elif name == "vvv-bridge":
             roots["bridge"] = int(pid)
-        elif name in ("vvv-pvg-c1", "vvv-pvg"):
+        elif name == "vvv-pvg":
             roots["worker"] = int(pid)
     return roots if len(roots) == 3 else None
 
@@ -233,7 +287,17 @@ def p95(values):
     return sorted(values)[math.ceil(.95 * len(values)) - 1]
 
 
-def measure(index, background, size, shell=None, bridge=False):
+def gap_stats(stamps, boundary=()):
+    """Return mean and p95 in ms, plus percent of full gaps exceeding 60 Hz."""
+    gaps = [b - a for a, b in zip(stamps, stamps[1:])]
+    # Include partial boundary gaps only for the existing output p95 check.
+    samples = [*gaps, *boundary]
+    return (statistics.mean(gaps) / 1e6 if gaps else None,
+            p95(samples) / 1e6 if samples else None,
+            100 * sum(gap * 60 > 1_000_000_000 for gap in gaps) / len(gaps) if gaps else None)
+
+
+def measure(index, background, size, shell=None, bridge=False, trace=None):
     motion = MOTION.replace(b"-MOTION", b"-MOTION-%d" % index)
     if not background:
         motion = motion.replace(b"w.orderFrontRegardless;", b"app.setActivationPolicy(0); "
@@ -259,15 +323,20 @@ def measure(index, background, size, shell=None, bridge=False):
             if now >= start and not sampled:
                 first = cpu_snapshot(roots)
                 sampled = True
-            if (width, height) != size or (last_seq is not None and seq <= last_seq):
-                raise SystemExit("Invalid mode or repeated frame number")
+            if (width, height) != size:
+                raise SystemExit(f"Frame {seq} is {width}x{height}, expected {size[0]}x{size[1]}")
+            if last_seq is not None and seq <= last_seq:
+                raise SystemExit(f"Frame {seq} followed frame {last_seq}, expected an increase")
             last_seq = seq
             position = origin(pixels, width, height)
             if now >= start and stamp >= start:
                 received += 1
                 leased += isinstance(pixels, mmap.mmap)
                 delivery_ms.append((now - stamp) / 1e6)
-                if position is not None and position != last_position:
+                moved = position is not None and position != last_position
+                if trace is not None:
+                    trace.append((seq, stamp, now, *(position or (None, None)), int(moved)))
+                if moved:
                     changed.append(now)
                     positions.add(position)
             if position is not None:
@@ -292,17 +361,21 @@ def measure(index, background, size, shell=None, bridge=False):
     if not completed or not changed:
         raise SystemExit("No completed moving frames")
     edges = [start, *changed, end]
-    gaps = [(b - a) / 1e6 for a, b in zip(edges, edges[1:])]
-    producer = [(b - a) / 1e6 for a, b in zip(presents, presents[1:])]
+    longest = max(b - a for a, b in zip(edges, edges[1:]))
+    visible_mean, visible_p95, visible_late = gap_stats(changed, (changed[0] - start, end - changed[-1]))
+    producer_mean, producer_p95, producer_late = gap_stats(presents)
     seconds = [sum((t - start) // 10**9 == i for t in changed) for i in range(18)]
     return dict(round=index, size=size, start_ns=start, moves_in_20s=int(match[1]),
                 source="streamer.sock" if bridge else "display.sock",
                 guest_fps=round((completed[-1] - completed[0] + 1) / 18, 2),
                 completed=len(completed), received=received, leased=leased, moved=len(changed),
                 distinct_positions=len(positions), motion_fps=round(len(changed) / 18, 2),
-                slowest_second=min(seconds), p95_ms=p95(gaps),
-                producer_p95_ms=p95(producer) if producer else None,
-                delivery_p95_ms=p95(delivery_ms), longest_ms=round(max(gaps), 2),
+                slowest_second=min(seconds), p95_ms=visible_p95,
+                visible_mean_ms=visible_mean, visible_60hz_miss_percent=visible_late,
+                producer_mean_ms=producer_mean, producer_p95_ms=producer_p95,
+                producer_60hz_miss_percent=producer_late,
+                delivery_mean_ms=statistics.mean(delivery_ms),
+                delivery_p95_ms=p95(delivery_ms), longest_ms=round(longest / 1e6, 2),
                 **cpu_delta(first, last, len(changed)))
 
 
@@ -312,6 +385,7 @@ def main():
     parser.add_argument("--guest-shell", type=Path, help="executable accepting one guest shell command")
     parser.add_argument("--bridge", action="store_true", help="read BGRA leases from streamer.sock")
     parser.add_argument("--max-p95-ms", type=float, help="also require each motion round to meet this gap")
+    parser.add_argument("--trace-motion", action="store_true", help="write frame times and window edges to CSV per round")
     parser.add_argument("--surfaces", action="store_true", help="run verified Metal IOSurface blits")
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--background", action="store_true", help="Leave focus on the previous app")
@@ -324,6 +398,8 @@ def main():
         parser.error("need at least one round")
     if args.bridge and args.surfaces:
         parser.error("--bridge requires a motion test")
+    if args.trace_motion and args.surfaces:
+        parser.error("--trace-motion requires a motion test")
     if args.max_p95_ms is not None and (args.surfaces or not 0 < args.max_p95_ms < math.inf):
         parser.error("--max-p95-ms requires motion and a positive finite time")
     shell = args.guest_shell.resolve(strict=True) if args.guest_shell else None
@@ -335,7 +411,19 @@ def main():
     path = Path(f"{workload}-{time.time_ns()}.json")
     print(path.resolve(), flush=True)
     for i in range(1, args.rounds+1):
-        result = surfaces(i, shell) if args.surfaces else measure(i, args.background, size, shell, args.bridge)
+        trace = [] if args.trace_motion else None
+        before = host_memory()
+        result = surfaces(i, shell) if args.surfaces else measure(
+            i, args.background, size, shell, args.bridge, trace)
+        if memory := host_memory_delta(before, host_memory()):
+            result["host_memory"] = memory
+        if trace is not None:
+            output = path.with_name(f"{path.stem}-{i}.csv")
+            with output.open("x", newline="") as stream:
+                writer = csv.writer(stream)
+                writer.writerow(("sequence", "present_ns", "received_ns", "left_px", "top_px", "moved"))
+                writer.writerows(trace)
+            result["trace"] = output.name
         results.append(result)
         path.write_text(json.dumps(dict(background=args.background, rounds=results), indent=2))
         print(json.dumps(result), flush=True)
@@ -353,6 +441,11 @@ def main():
         print("CPU (100% per core)", *(f"{k} {v * 100 / elapsed:.2f}%" for k, v in cpu.items()))
         print(f'{1000 * cpu["total"] / sum(r["moved"] for r in results):.2f} CPU ms per visible move')
     print(f"Median p95 gap {statistics.median(r['p95_ms'] for r in results):.2f} ms")
+    for label, tail, mean in (("Producer", "producer_p95_ms", "producer_mean_ms"),
+                              ("Visible motion", "p95_ms", "visible_mean_ms")):
+        if all(r[mean] is not None for r in results):
+            delta = statistics.median(r[tail] - r[mean] for r in results)
+            print(f"{label} median p95 minus mean {delta:.2f} ms")
     if args.max_p95_ms is not None and any(r["p95_ms"] > args.max_p95_ms for r in results):
         raise SystemExit(f"Above {args.max_p95_ms} ms p95 gap in at least one round")
     if any(r["moved"] < 60 * 18 for r in results):

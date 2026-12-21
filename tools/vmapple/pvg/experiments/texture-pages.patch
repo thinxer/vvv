@@ -1,0 +1,762 @@
+--- a/crates/metal2vulkan-runtime/src/device.rs
++++ b/crates/metal2vulkan-runtime/src/device.rs
+@@ -527,6 +527,7 @@
+     #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+     pub(crate) placed_past: u64,
+     pub(crate) pool: Pool,
++    pub(crate) texture_pages: memory::scattered::Policy,
+     /// The runtime's `vkQueueSubmit2` calls inside the driver, which the block-maker thread waits
+     /// out after each of its memory calls.
+     pub(crate) submit_calls: Arc<SubmitCalls>,
+@@ -1019,6 +1020,7 @@
+         // structures.
+         unsafe { vk_instance.get_physical_device_properties2(raw, &mut properties) };
+         answer(&mut properties.properties.limits);
++        let texture_pages = memory::scattered::Policy::new(&properties.properties);
+         let max_allocations = properties.properties.limits.max_memory_allocation_count;
+         let granularity = properties.properties.limits.buffer_image_granularity;
+         let atom = properties.properties.limits.non_coherent_atom_size;
+@@ -1197,6 +1199,7 @@
+         let core = Arc::new(Core {
+             instance,
+             physical: raw,
++            texture_pages,
+             device,
+             family,
+             extensions,
+@@ -2451,7 +2454,7 @@
+         len: u64,
+         site: Site,
+     ) -> Result<Memory, Error> {
+-        self.pool.take(self, class, len, self.max_block_len, site)
++        self.pool.take(self, class, len, site, false)
+     }
+
+     /// Quiesced or torn down.
+--- a/crates/metal2vulkan-runtime/src/memory.rs
++++ b/crates/metal2vulkan-runtime/src/memory.rs
+@@ -6,6 +6,8 @@
+ //! zeroes nothing ahead of need. A buffer reads zero where
+ //! [`Device::new_buffer`](crate::Device::new_buffer) zeroes its range.
+
++pub(crate) mod scattered;
++
+ use crate::counters::{Counters, Gauge, Metric, Part, Site};
+ use crate::device::{lock, Core};
+ use crate::error::{Error, Limit};
+@@ -847,6 +849,8 @@
+ /// One `VkDeviceMemory` of a class, the `VkBuffer` that spans it, and the ranges of it no block
+ /// holds.
+ struct Allocation {
++    // This allocation may serve only dma-buf-compatible texture blocks.
++    external: bool,
+     id: AllocationId,
+     class: MemoryClass,
+     memory: vk::DeviceMemory,
+@@ -896,10 +900,15 @@
+         self.len <= ALLOCATION_LEN
+     }
+
++    // A texture-only allocation cannot serve an ordinary private take.
++    fn reserve(&self) -> bool {
++        self.unit() && !self.external && !self.retiring && self.live == 0
++    }
++
+     /// Whether a take of `len` bytes may land in it: a unit allocation for any take, a long one
+     /// for a take of exactly its length.
+-    fn serves(&self, len: u64) -> bool {
+-        !self.retiring && (self.unit() || self.len == len)
++    fn serves(&self, len: u64, external: bool) -> bool {
++        (!self.external || external) && !self.retiring && (self.unit() || self.len == len)
+     }
+ }
+
+@@ -2165,16 +2174,19 @@
+         core: &Core,
+         class: MemoryClass,
+         len: u64,
+-        max: u64,
+         site: Site,
++        external: bool,
+     ) -> Result<Memory, Error> {
++        debug_assert!(
++            !external || (class == MemoryClass::Private && matches!(site, Site::TextureBlock))
++        );
+         let started = crate::host_time();
+-        let (len, align) = self.shape(len, max)?;
+-        let id = match self.land(class, len, align, site, started)? {
++        let (len, align) = self.shape(len, core.max_block_len)?;
++        let id = match self.land(class, len, align, site, started, external)? {
+             Ok(memory) => return Ok(memory),
+             Err(id) => id,
+         };
+-        let memory = self.own(core, class, len, align, id, site)?;
++        let memory = self.own(core, class, len, align, id, site, external)?;
+         let mut state = self.lock();
+         self.settle(&mut state, class);
+         self.wake(&mut state);
+@@ -2202,6 +2214,7 @@
+         align: u64,
+         site: Site,
+         started: u64,
++        external: bool,
+     ) -> Result<Result<Memory, BlockId>, Error> {
+         let index = class.index();
+         let mut state = self.lock();
+@@ -2224,7 +2237,9 @@
+         let due = events >= self.due_events.load(Ordering::SeqCst);
+         let quiet = self.quiet.swap(false, Ordering::SeqCst);
+         let texture = matches!(site, Site::TextureBlock);
+-        if let Some((carve, idle_since, long, ahead)) = state.fit(class, len, align, texture) {
++        if let Some((carve, idle_since, long, ahead)) =
++            state.fit(class, len, align, texture, external)
++        {
+             if ahead {
+                 self.counters.site_take_ahead(site, len);
+             }
+@@ -2263,7 +2278,7 @@
+             MemoryClass::Shared => Site::SharedTake,
+             MemoryClass::Private => Site::PrivateTake,
+         };
+-        self.land(class, len, align, site, crate::host_time())
++        self.land(class, len, align, site, crate::host_time(), false)
+             .ok()?
+             .ok()
+     }
+@@ -2278,6 +2293,7 @@
+         for _ in 0..count {
+             let id = allocation_number(&mut state);
+             state.push(Allocation {
++                external: false,
+                 id,
+                 class,
+                 memory: vk::DeviceMemory::from_raw(id.0),
+@@ -2313,10 +2329,11 @@
+         align: u64,
+         id: BlockId,
+         site: Site,
++        external: bool,
+     ) -> Result<Memory, Error> {
+         let started = crate::host_time();
+         let length = len.max(ALLOCATION_LEN);
+-        let mut allocation = make_allocation(core, class, length, Some(site))?;
++        let mut allocation = make_allocation(core, class, length, Some(site), external)?;
+         let made = crate::host_time();
+         allocation.made = (started, made.saturating_sub(started));
+         let bytes = allocation.len;
+@@ -2732,8 +2749,7 @@
+     /// unit, the 16 MiB ones among them, lands in memory made ahead once the block-maker thread
+     /// has made it, the take that ends a quiet second among them.
+     fn whole(&self, class: MemoryClass) -> bool {
+-        (self.allocations[class.index()].iter())
+-            .any(|allocation| allocation.unit() && !allocation.retiring && allocation.live == 0)
++        (self.allocations[class.index()].iter()).any(Allocation::reserve)
+     }
+
+     /// The allocation of `class` whose memory is `memory`.
+@@ -2753,10 +2769,21 @@
+         len: u64,
+         align: u64,
+         texture: bool,
++        external: bool,
+     ) -> Option<(Carve, Option<Stamp>, bool, bool)> {
+         let index = class.index();
++        // Do not consume the universal reserve and immediately trigger
++        // another native allocation on the maker thread during pressure.
++        let keep = if external && len == ALLOCATION_LEN {
++            self.allocations[index]
++                .iter()
++                .rfind(|a| a.reserve())
++                .map(|a| a.id)
++        } else {
++            None
++        };
+         let (allocation, base) = (self.allocations[index].iter_mut())
+-            .filter(|allocation| allocation.serves(len))
++            .filter(|allocation| Some(allocation.id) != keep && allocation.serves(len, external))
+             .find_map(|allocation| {
+                 let base = allocation.free.take(len, align)?;
+                 Some((allocation, base))
+@@ -2793,7 +2820,7 @@
+             .filter(|allocation| allocation.live == 0 && !allocation.retiring);
+         let in_use = self.shares[index].in_use > 0;
+         let reserve =
+-            (idle.clone().rfind(|allocation| allocation.unit())).filter(|_| !quiet || in_use);
++            (idle.clone().rfind(|allocation| allocation.reserve())).filter(|_| !quiet || in_use);
+         let mut weighed: Vec<(Stamp, vk::DeviceMemory)> = idle
+             .filter(|allocation| reserve.is_none_or(|reserve| reserve.memory != allocation.memory))
+             .map(|allocation| (allocation.idle_since, allocation.memory))
+@@ -2934,7 +2961,7 @@
+ /// limit refused it ([`Limit::HostMemory`]).
+ fn ahead(core: &Core, class: MemoryClass) -> Result<Allocation, Option<u64>> {
+     let started = crate::host_time();
+-    let mut allocation = match make_allocation(core, class, ALLOCATION_LEN, None) {
++    let mut allocation = match make_allocation(core, class, ALLOCATION_LEN, None, false) {
+         Ok(allocation) => allocation,
+         Err(Error::Limit(Limit::HostMemory { held, .. })) => return Err(Some(held)),
+         Err(_) => return Err(None),
+@@ -3748,41 +3775,25 @@
+     class: MemoryClass,
+     len: u64,
+     site: Option<Site>,
++    external: bool,
+ ) -> Result<Allocation, Error> {
+     let device = &core.device;
+     let (id, freed_at) = {
+         let mut state = core.pool.lock();
+         (allocation_number(&mut state), state.freed_at[class.index()])
+     };
+-    let info = vk::BufferCreateInfo::default()
+-        .size(len)
+-        .usage(floor::BUFFER_USAGE)
+-        .sharing_mode(vk::SharingMode::EXCLUSIVE);
+-    // SAFETY: the device is live, and the create info valid: `len` is at most its
+-    // `maxBufferSize`.
+-    let buffer =
+-        unsafe { device.create_buffer(&info, None) }.map_err(Error::vulkan("vkCreateBuffer"))?;
+-    // SAFETY: the buffer is the device's.
+-    let requirements = unsafe { device.get_buffer_memory_requirements(buffer) };
+-    let mut flags =
+-        vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
+-    let allocate_info = vk::MemoryAllocateInfo::default()
+-        .allocation_size(requirements.size.max(len))
+-        .memory_type_index(core.memory_type(class))
+-        .push_next(&mut flags);
+-    let bits = requirements.memory_type_bits;
+-    // SAFETY: the floor chose the memory type for buffers of this usage on this device, and
+-    // `bufferDeviceAddress` is enabled; a spill takes a type the buffer's requirements allow.
+-    let (memory, spilled) =
+-        match unsafe { allocate_spilling(core, class, bits, &allocate_info, len, site) } {
+-            Ok(made) => made,
+-            Err(error) => {
+-                // SAFETY: the buffer is unused.
+-                unsafe { device.destroy_buffer(buffer, None) };
+-                return Err(error);
+-            }
+-        };
++    let imported = if external {
++        scattered::block(core, len, site)?
++    } else {
++        None
++    };
++    let (buffer, memory, spilled) = if let Some((b, m)) = imported {
++        (b, m, false)
++    } else {
++        native_block(core, class, len, site)?
++    };
+     let mut allocation = Allocation {
++        external: imported.is_some(),
+         id,
+         class,
+         memory,
+@@ -4605,8 +4616,8 @@
+     if allocation.spilled {
+         core.counters.fall_by(Gauge::SpilledBytes, allocation.len);
+     }
+-    // The host charge its making took ([`allocate_spilling`]).
+-    if allocation.class == MemoryClass::Shared || allocation.spilled {
++    // The host charge taken by allocate_spilling or scattered::block.
++    if allocation.class == MemoryClass::Shared || allocation.spilled || allocation.external {
+         core.counters.fall_by(Gauge::HostBytes, allocation.len);
+     }
+ }
+@@ -4694,3 +4705,41 @@
+         free_allocation(core, allocation);
+     }
+ }
++
++fn native_block(
++    core: &Core,
++    class: MemoryClass,
++    len: u64,
++    site: Option<Site>,
++) -> Result<(vk::Buffer, vk::DeviceMemory, bool), Error> {
++    let device = &core.device;
++    let info = vk::BufferCreateInfo::default()
++        .size(len)
++        .usage(floor::BUFFER_USAGE)
++        .sharing_mode(vk::SharingMode::EXCLUSIVE);
++    // SAFETY: the device is live, and the create info valid: `len` is at most its
++    // `maxBufferSize`.
++    let buffer =
++        unsafe { device.create_buffer(&info, None) }.map_err(Error::vulkan("vkCreateBuffer"))?;
++    // SAFETY: the buffer is the device's.
++    let requirements = unsafe { device.get_buffer_memory_requirements(buffer) };
++    let mut flags =
++        vk::MemoryAllocateFlagsInfo::default().flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
++    let allocate_info = vk::MemoryAllocateInfo::default()
++        .allocation_size(requirements.size.max(len))
++        .memory_type_index(core.memory_type(class))
++        .push_next(&mut flags);
++    let bits = requirements.memory_type_bits;
++    // SAFETY: the floor chose the memory type for buffers of this usage on this device, and
++    // `bufferDeviceAddress` is enabled; a spill takes a type the buffer's requirements allow.
++    let (memory, spilled) =
++        match unsafe { allocate_spilling(core, class, bits, &allocate_info, len, site) } {
++            Ok(made) => made,
++            Err(error) => {
++                // SAFETY: the buffer is unused.
++                unsafe { device.destroy_buffer(buffer, None) };
++                return Err(error);
++            }
++        };
++    Ok((buffer, memory, spilled))
++}
+--- /dev/null
++++ b/crates/metal2vulkan-runtime/src/memory/scattered.rs
+@@ -0,0 +1,315 @@
++//! GB10 private texture storage under physical memory fragmentation.
++//!
++//! A native allocation may compact memory synchronously under the NVIDIA
++//! driver lock. A fresh, unshared memfd exported as a dma-buf can instead
++//! supply ordinary pages. These pages are never mapped by the CPU and no
++//! other process accesses their contents.
++
++use super::{vk, Core, Error, Gauge, MemoryClass, Site};
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
++
++pub(crate) const HANDLE: vk::ExternalMemoryHandleTypeFlags =
++    vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT;
++
++pub(crate) struct Policy {
++    enabled: bool,
++    forced: bool,
++    active: AtomicBool,
++    next: AtomicU64,
++    imports: AtomicU64,
++}
++
++impl Policy {
++    pub(crate) fn new(properties: &vk::PhysicalDeviceProperties) -> Self {
++        let mode = std::env::var_os("VVV_C1_TEXTURE_MEMORY");
++        let enabled = cfg!(target_os = "linux")
++            && (properties.vendor_id, properties.device_id) == (0x10de, 0x2e12)
++            && mode.as_deref() != Some(std::ffi::OsStr::new("driver"));
++        Self {
++            enabled,
++            forced: mode.as_deref() == Some(std::ffi::OsStr::new("system")),
++            active: AtomicBool::new(false),
++            next: AtomicU64::new(0),
++            imports: AtomicU64::new(0),
++        }
++    }
++
++    pub(crate) fn active(&self, core: &Core) -> bool {
++        #[cfg(not(target_os = "linux"))]
++        return false;
++        #[cfg(target_os = "linux")]
++        {
++            if !self.enabled || core.imports.dma_buf.is_none() {
++                return false;
++            }
++            if self.forced {
++                return true;
++            }
++            let now = crate::host_time();
++            let next = self.next.load(Relaxed);
++            if now >= next
++                && self
++                    .next
++                    .compare_exchange(next, now.saturating_add(100_000_000), Relaxed, Relaxed)
++                    .is_ok()
++            {
++                // SAFETY: sysconf reads one process constant.
++                let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
++                let prior = self.active.load(Relaxed);
++                let use_system = std::fs::read_to_string("/proc/buddyinfo")
++                    .ok()
++                    .and_then(|s| scarce(&s, size.try_into().ok()?, prior))
++                    .unwrap_or(false);
++                if self.active.swap(use_system, Relaxed) != use_system {
++                    eprintln!("C1 GB10 texture storage: system pages={use_system}");
++                }
++            }
++            self.active.load(Relaxed)
++        }
++    }
++
++    pub(super) fn imported(&self, len: u64) {
++        let n = self.imports.fetch_add(1, Relaxed) + 1;
++        if n.is_power_of_two() {
++            eprintln!("C1 GB10 private DMA-BUF blocks={n} last_bytes={len}");
++        }
++    }
++}
++
++// The largest block handled here is 64 MiB. Switch as the reserve
++// falls below four such allocations, with a higher threshold for switching back.
++// Unknown accounting or global exhaustion leaves the native path in charge.
++fn scarce(text: &str, page: u64, active: bool) -> Option<bool> {
++    if !page.is_power_of_two() || page > 2 << 20 {
++        return None;
++    }
++    let mut free = 0u64;
++    let mut large = 0u64;
++    for line in text.lines() {
++        let mut parts = line.split_ascii_whitespace().skip(2);
++        if parts.next() != Some("zone") || parts.next() != Some("Normal") {
++            continue;
++        }
++        let mut size = page;
++        for column in parts {
++            let bytes = column.parse::<u64>().ok()?.checked_mul(size)?;
++            free = free.checked_add(bytes)?;
++            if size >= 2 << 20 {
++                large = large.checked_add(bytes)?;
++            }
++            size = size.checked_mul(2)?;
++        }
++        if size <= 2 << 20 {
++            return None;
++        }
++    }
++    Some(free >= 2 << 30 && large < if active { 512 << 20 } else { 256 << 20 })
++}
++
++#[cfg(target_os = "linux")]
++fn export(len: u64) -> Option<std::os::fd::OwnedFd> {
++    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
++    // Linux <linux/udmabuf.h> UDMABUF_CREATE.
++    #[repr(C)]
++    struct Create {
++        memfd: u32,
++        flags: u32,
++        offset: u64,
++        size: u64,
++    }
++    const CREATE: libc::c_ulong = 0x4018_7542;
++    const CLOEXEC: u32 = 1;
++    let dev = std::fs::OpenOptions::new()
++        .read(true)
++        .write(true)
++        .open("/dev/udmabuf")
++        .ok()?;
++    // SAFETY: the name is NUL terminated. Each successful call returns a fresh descriptor.
++    let raw = unsafe {
++        libc::memfd_create(
++            c"c1-texture".as_ptr(),
++            libc::MFD_ALLOW_SEALING | libc::MFD_CLOEXEC,
++        )
++    };
++    if raw < 0 {
++        return None;
++    }
++    // SAFETY: this successful memfd_create transferred a new descriptor.
++    let file = unsafe { std::fs::File::from_raw_fd(raw) };
++    file.set_len(len).ok()?;
++    // SAFETY: the file allows seals, and stays open through the ioctl.
++    if unsafe {
++        libc::fcntl(
++            raw,
++            libc::F_ADD_SEALS,
++            libc::F_SEAL_SHRINK | libc::F_SEAL_GROW,
++        )
++    } != 0
++    {
++        return None;
++    }
++    let request = Create {
++        memfd: raw as u32,
++        flags: CLOEXEC,
++        offset: 0,
++        size: len,
++    };
++    // SAFETY: request has the Linux ABI and refers to exactly the sealed file.
++    let fd = unsafe { libc::ioctl(dev.as_raw_fd(), CREATE, &request) };
++    // SAFETY: a successful UDMABUF_CREATE transfers a new descriptor.
++    (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
++}
++
++pub(super) fn block(
++    core: &Core,
++    len: u64,
++    site: Option<Site>,
++) -> Result<Option<(vk::Buffer, vk::DeviceMemory)>, Error> {
++    #[cfg(not(target_os = "linux"))]
++    return Ok(None);
++    #[cfg(target_os = "linux")]
++    {
++        use std::os::fd::{AsRawFd, IntoRawFd};
++        let Some(fds) = core.imports.dma_buf.as_ref() else {
++            return Ok(None);
++        };
++        if !(super::ALLOCATION_LEN..=64 << 20).contains(&len) || !len.is_multiple_of(65536) {
++            return Ok(None);
++        }
++        // The general imports check accepts dedicated buffers too. A pool
++        // allocation is shared by the buffer and one or more images.
++        let query = vk::PhysicalDeviceExternalBufferInfo::default()
++            .usage(super::floor::BUFFER_USAGE)
++            .handle_type(HANDLE);
++        let mut answer = vk::ExternalBufferProperties::default();
++        // SAFETY: this physical device belongs to the instance.
++        unsafe {
++            core.instance
++                .vk()
++                .get_physical_device_external_buffer_properties(core.physical, &query, &mut answer)
++        };
++        let props = answer.external_memory_properties;
++        if !props.compatible_handle_types.contains(HANDLE)
++            || props
++                .external_memory_features
++                .contains(vk::ExternalMemoryFeatureFlags::DEDICATED_ONLY)
++        {
++            return Ok(None);
++        }
++        let index = core.memory_type(MemoryClass::Private);
++        let need = super::import_requirements(core, len, HANDLE);
++        if need.size > len || need.memory_type_bits & (1 << index) == 0 {
++            return Ok(None);
++        }
++        // Charge before pinning even one page. This is private device memory,
++        // but the memfd also consumes the consumer's host-memory budget.
++        if super::charge_host(core, len).is_err() {
++            return Ok(None);
++        }
++        let result = (|| {
++            let Some(fd) = export(len) else {
++                return Ok(None);
++            };
++            let mut props = vk::MemoryFdPropertiesKHR::default();
++            // SAFETY: fd is an open dma-buf; the query does not consume it.
++            if unsafe { fds.get_memory_fd_properties(HANDLE, fd.as_raw_fd(), &mut props) }.is_err()
++                || props.memory_type_bits & (1 << index) == 0
++            {
++                return Ok(None);
++            }
++            let mut ext = vk::ExternalMemoryBufferCreateInfo::default().handle_types(HANDLE);
++            let create = vk::BufferCreateInfo::default()
++                .size(len)
++                .usage(super::floor::BUFFER_USAGE)
++                .sharing_mode(vk::SharingMode::EXCLUSIVE)
++                .push_next(&mut ext);
++            // SAFETY: the device imports dma-bufs with this buffer usage.
++            let buffer = unsafe { core.device.create_buffer(&create, None) }
++                .map_err(Error::vulkan("vkCreateBuffer"))?;
++            let mut import = vk::ImportMemoryFdInfoKHR::default()
++                .handle_type(HANDLE)
++                .fd(fd.as_raw_fd());
++            let mut flags = vk::MemoryAllocateFlagsInfo::default()
++                .flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
++            let info = vk::MemoryAllocateInfo::default()
++                .allocation_size(len)
++                .memory_type_index(index)
++                .push_next(&mut flags)
++                .push_next(&mut import);
++            // SAFETY: fd offers the Private type, the buffer accepts it, and the
++            // device address feature is enabled. Only success transfers fd.
++            match unsafe {
++                super::allocate(
++                    &core.device,
++                    &core.counters,
++                    core.max_allocations,
++                    &info,
++                    site,
++                )
++            } {
++                Ok(memory) => {
++                    let _ = fd.into_raw_fd();
++                    core.texture_pages.imported(len);
++                    Ok(Some((buffer, memory)))
++                }
++                Err(err) => {
++                    // SAFETY: the buffer is unused.
++                    unsafe { core.device.destroy_buffer(buffer, None) };
++                    match err {
++                        Error::Vulkan {
++                            result:
++                                vk::Result::ERROR_INVALID_EXTERNAL_HANDLE
++                                | vk::Result::ERROR_OUT_OF_DEVICE_MEMORY,
++                            ..
++                        } => Ok(None),
++                        _ => Err(err),
++                    }
++                }
++            }
++        })();
++        if !matches!(result, Ok(Some(_))) {
++            core.counters.fall_by(Gauge::HostBytes, len);
++        }
++        result
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::scarce;
++
++    #[test]
++    fn detects_fragmentation_at_the_host_page_size() {
++        let low = "Node 0, zone Normal 1048576 0 0 0 0 0 0 0 0 0 0";
++        assert_eq!(scarce(low, 4096, false), Some(true));
++        let reserve = |count| format!("Node 0, zone Normal 1048576 0 0 0 0 0 0 0 0 {count} 0");
++        for (count, enter, stay) in [
++            (127, true, true),
++            (128, false, true),
++            (255, false, true),
++            (256, false, false),
++        ] {
++            assert_eq!(scarce(&reserve(count), 4096, false), Some(enter));
++            assert_eq!(scarce(&reserve(count), 4096, true), Some(stay));
++        }
++        assert_ne!(scarce(low, 0, false), Some(true));
++        assert_ne!(
++            scarce("Node 0, zone Normal 1024000 0 0 -1 0 0", 65536, true),
++            Some(true)
++        );
++        let mid = "Node 0, zone Normal 65536 0 0 0 0 160";
++        assert_eq!(scarce(mid, 65536, false), Some(false));
++        assert_eq!(scarce(mid, 65536, true), Some(true));
++        let high = format!("{mid}\n{mid}");
++        assert_eq!(scarce(&high, 65536, true), Some(false));
++        assert_ne!(scarce("Node 0, zone Normal 0 1 1", 4096, false), Some(true));
++        assert_ne!(
++            scarce("Node 0, zone DMA 1234567 0 0 0 0 0", 65536, false),
++            Some(true)
++        );
++        assert_ne!(
++            scarce("Node 0, zone Normal 2048 1 0 0 0 0", 65536, false),
++            Some(true)
++        );
++    }
++}
+--- a/crates/metal2vulkan-runtime/src/places.rs
++++ b/crates/metal2vulkan-runtime/src/places.rs
+@@ -34,6 +34,8 @@
+ }
+
+ struct PlaceBlock {
++    // Only images created for the dma-buf handle may share this block.
++    external: bool,
+     memory: Memory,
+     free: Ranges,
+     /// The places taken in it.
+@@ -126,12 +128,16 @@
+         core: &Core,
+         len: u64,
+         align: u64,
++        external: bool,
+     ) -> Result<(Place, Memory), Error> {
+         // A place no longer than the block length goes in a block of that length; a longer one
+         // only in an empty block, the one taken for it, whose bytes past it then stay free.
+-        let serves = |block: &PlaceBlock| match len <= BLOCK_LEN {
+-            true => block.memory.len == BLOCK_LEN,
+-            false => block.live == 0,
++        let serves = |block: &PlaceBlock| {
++            (!block.external || external)
++                && match len <= BLOCK_LEN {
++                    true => block.memory.len == BLOCK_LEN,
++                    false => block.live == 0,
++                }
+         };
+         let mut blocks = lock(&self.blocks);
+         loop {
+@@ -148,8 +154,13 @@
+                 }
+             }
+             drop(blocks);
+-            let taken =
+-                core.take_memory(MemoryClass::Private, len.max(BLOCK_LEN), Site::TextureBlock);
++            let taken = core.pool.take(
++                core,
++                MemoryClass::Private,
++                len.max(BLOCK_LEN),
++                Site::TextureBlock,
++                external,
++            );
+             let memory = match taken {
+                 Ok(memory) => memory,
+                 // Its spill, which would hold no place, refused by the consumer's host-memory
+@@ -169,6 +180,7 @@
+             core.counters
+                 .rise_by(Gauge::TextureBlockHeldBytes, memory.len);
+             blocks.push(PlaceBlock {
++                external,
+                 memory,
+                 free: Ranges::new(memory.len),
+                 live: 0,
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -6223,6 +6223,51 @@
+     }
+ }
+
++// The ordinary image query does not cover an external-memory handle.
++// Check the actual usage, flags, view list and dimensions for the import.
++fn accepts_dma_buf(core: &Core, info: &vk::ImageCreateInfo<'_>, plan: &Plan) -> bool {
++    let handle = crate::memory::scattered::HANDLE;
++    let mut ext = vk::PhysicalDeviceExternalImageFormatInfo::default().handle_type(handle);
++    let mut list = plan.format_list();
++    let mut query = vk::PhysicalDeviceImageFormatInfo2::default()
++        .format(info.format)
++        .ty(info.image_type)
++        .tiling(info.tiling)
++        .usage(info.usage)
++        .flags(info.flags)
++        .push_next(&mut ext);
++    if !plan.view_formats.is_empty() {
++        query = query.push_next(&mut list);
++    }
++    let mut answer = vk::ExternalImageFormatProperties::default();
++    let mut properties = vk::ImageFormatProperties2::default().push_next(&mut answer);
++    // SAFETY: the instance owns this device and the dma-buf extension is enabled.
++    if unsafe {
++        core.instance
++            .vk()
++            .get_physical_device_image_format_properties2(core.physical, &query, &mut properties)
++    }
++    .is_err()
++    {
++        return false;
++    }
++    let props = properties.image_format_properties;
++    let memory = answer.external_memory_properties;
++    memory.compatible_handle_types.contains(handle)
++        && memory
++            .external_memory_features
++            .contains(vk::ExternalMemoryFeatureFlags::IMPORTABLE)
++        && !memory
++            .external_memory_features
++            .contains(vk::ExternalMemoryFeatureFlags::DEDICATED_ONLY)
++        && props.sample_counts.contains(info.samples)
++        && info.extent.width <= props.max_extent.width
++        && info.extent.height <= props.max_extent.height
++        && info.extent.depth <= props.max_extent.depth
++        && info.mip_levels <= props.max_mip_levels
++        && info.array_layers <= props.max_array_layers
++}
++
+ /// What [`make`] has made so far.
+ #[derive(Default)]
+ struct Made {
+@@ -6246,6 +6291,9 @@
+         let device = &core.device;
+         let mut list = plan.format_list();
+         let info = image_info(d, shape, plan, &mut list);
++        let dma = matches!(bind, Bind::Pooled)
++            && core.texture_pages.active(core)
++            && accepts_dma_buf(core, &info, plan);
+         let mut external = vk::ExternalMemoryImageCreateInfo::default();
+         let planes = explicit_planes(bind);
+         let mut explicit = vk::ImageDrmFormatModifierExplicitCreateInfoEXT::default();
+@@ -6254,6 +6302,10 @@
+                 dma_buf: Some(_), ..
+             } => explicit_info(info, plan, &planes, &mut external, &mut explicit),
+             Bind::InPlace { handle, .. } => linear_info(info, plan, handle, &mut external),
++            Bind::Pooled if dma => {
++                external.handle_types = crate::memory::scattered::HANDLE;
++                info.push_next(&mut external)
++            }
+             Bind::Pooled | Bind::Heap { .. } => info,
+         };
+         let started = crate::host_time();
+@@ -6284,7 +6336,8 @@
+             && bits & (1 << core.memory_type(MemoryClass::Private)) != 0;
+         // Where the device-local memory has no texture block left, memory of its own.
+         let pooled = match placed && matches!(bind, Bind::Pooled) {
+-            true => match (core.places).place(core, requirements.size, requirements.alignment) {
++            true => match (core.places).place(core, requirements.size, requirements.alignment, dma)
++            {
+                 Ok(found) => Some(found),
+                 Err(error) if error.is_out_of_device_memory() => None,
+                 Err(error) => return Err(error.into()),

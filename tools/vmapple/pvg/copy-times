@@ -1,0 +1,162 @@
+#!/usr/bin/env python3
+"""Join the C1 Vulkan copy probe to completed frames and AppKit motion windows."""
+import argparse
+import json
+import math
+from pathlib import Path
+import statistics
+
+MIB = 1 << 20
+SECONDS = 18  # Same fixed motion window as tools/vmapple/bench.
+
+
+def sample(log, frames):
+    """Each swap closes the interval since the preceding swap on the same queue."""
+    last = max(frames, default=0)
+    prior = None
+    for line in log:
+        if not line.startswith("copy_frame "):
+            continue
+        now = {k: int(v) for k, v in (pair.split("=") for pair in line.split()[1:])}
+        old, prior = prior, now.copy()
+        if old is None:
+            continue
+        n = now["frame"]
+        # The worker may keep presenting after the benchmark finishes.
+        if n > last:
+            break
+        if old["frame"] != n - 1 or n not in frames or n - 1 not in frames:
+            raise ValueError(f"discontinuous probe log at frame {n}")
+        now["start"], now["end"] = frames[n - 1], frames[n]
+        if now["start"] >= now["end"]:
+            raise ValueError(f"non-monotonic present at frame {n}")
+        now["gap_ms"] = (now["end"] - now["start"]) / 1e6
+        counters = ["total_batches", "total_copies", "total_bytes", "total_submits",
+                    "stash_copies", "stash_bytes"]
+        # Logs from the first probe contain only backing transfers.
+        fetch = {"fetch_copies", "fetch_bytes", "fetch_ns", "total_fetch_copies", "total_fetch_bytes"}
+        if fetch.intersection(now) or fetch.intersection(old):
+            if not fetch.issubset(now) or not fetch.issubset(old):
+                raise ValueError(f"incomplete attachment counters at frame {n}")
+            counters.extend(("total_fetch_copies", "total_fetch_bytes"))
+        for key in counters:
+            now[key] -= old[key]
+        yield now
+
+
+def check(row):
+    # Setup of an in-place image may copy the underlying buffer to scratch
+    # and back. Only the image transfers run through over::record_side.
+    if row["missing"]:
+        raise ValueError(f"unavailable timestamps at frame {row['frame']}")
+    for key in ("batches", "copies", "bytes"):
+        got = row["restore_" + key] + row["write_" + key]
+        expected = row["total_" + key] - row.get("stash_" + key, 0)
+        if got != expected:
+            raise ValueError(f"frame {row['frame']} {key}: measured {got}, runtime {expected}")
+    if "fetch_ns" in row:
+        for key in ("fetch_copies", "fetch_bytes"):
+            if row[key] != row["total_" + key]:
+                raise ValueError(f"frame {row['frame']} {key}: measured {row[key]}, runtime {row['total_' + key]}")
+
+
+def distribution(values):
+    ordered = sorted(values)
+    return dict(mean=round(statistics.mean(values), 4),
+                median=round(statistics.median(values), 4),
+                p95=round(ordered[math.ceil(0.95 * len(ordered)) - 1], 4))
+
+
+def summarize(rows, timed, full_size):
+    if not rows:
+        return None
+    result = dict(frames=len(rows), gap_ms=distribution([r["gap_ms"] for r in rows]),
+                  submits=round(statistics.mean(r["total_submits"] for r in rows), 3),
+                  copies=round(statistics.mean(r["total_copies"] - r["stash_copies"] for r in rows), 3),
+                  mib=round(statistics.mean(r["total_bytes"] - r["stash_bytes"] for r in rows) / MIB, 3))
+    if "fetch_ns" in rows[0]:
+        result["fetch_mib"] = round(statistics.mean(r["total_fetch_bytes"] for r in rows) / MIB, 3)
+        result["fetch_copies"] = round(statistics.mean(r["total_fetch_copies"] for r in rows), 3)
+    if timed:
+        for row in rows:
+            check(row)
+        for side in ("restore", "write"):
+            result[side + "_ms"] = distribution([r[side + "_ns"] / 1e6 for r in rows])
+            result[side + "_mib"] = round(statistics.mean(r[side + "_bytes"] for r in rows) / MIB, 3)
+            # The initial timing probe reported only direction and payload.
+            if side + "_full_bytes" in rows[0]:
+                detail = dict(full_copies=distribution(
+                    [r[side + "_full_bytes"] / full_size for r in rows]))
+                for field in ("full", "shared", "repeat"):
+                    size = statistics.mean(r[side + "_" + field + "_bytes"] for r in rows)
+                    detail[field + "_mib"] = round(size / MIB, 3)
+                for field in ("full", "mixed"):
+                    ns = statistics.mean(r[side + "_" + field + "_ns"] for r in rows)
+                    detail[field + "_ms"] = round(ns / 1e6, 4)
+                result[side + "_detail"] = detail
+        durations = [(r["restore_ns"] + r["write_ns"]) / 1e6 for r in rows]
+        result["copy_ms"] = distribution(durations)
+        total = sum(r["gap_ms"] for r in rows)
+        result["gpu_copy_share_pct"] = round(100 * sum(durations) / total, 2)
+        if "fetch_ns" in rows[0]:
+            fetch = [r["fetch_ns"] / 1e6 for r in rows]
+            combined = [a + b for a, b in zip(durations, fetch)]
+            result["fetch_ms"] = distribution(fetch)
+            result["combined_ms"] = distribution(combined)
+            result["gpu_combined_share_pct"] = round(100 * sum(combined) / total, 2)
+    return result
+
+
+def analyze(path):
+    windows = json.loads(path.read_text())["rounds"]
+    session = path.parent
+    if not windows:
+        raise ValueError("no motion rounds")
+    width, height = windows[0]["size"]
+    full_size = width * height * 8  # RGBA16Float
+    stop = windows[-1]["start_ns"] + SECONDS * 10**9
+    frames = {}
+    with (session / "frames.log").open() as src:
+        for line in src:
+            stamp, n, _, _, _ = map(int, line.split())
+            if stamp >= stop:
+                break
+            if n in frames:
+                raise ValueError("multiple boots in one frame log")
+            frames[n] = stamp
+    all_rows = []
+    with (session / "worker.log").open() as src:
+        records = list(sample(src, frames))
+
+    def groups(records):
+        return dict(timed=summarize([r for r in records if r["timed"]], True, full_size),
+                    control=summarize([r for r in records if not r["timed"]], False, full_size))
+
+    rounds = []
+    for win in windows:
+        start = win["start_ns"]
+        end = start + SECONDS * 10**9
+        # Retain complete intervals only. The first present in each
+        # window has a predecessor outside it, so exactly one is excluded.
+        rows = [r for r in records if start <= r["start"] < r["end"] < end]
+        count = sum(start <= stamp < end for stamp in frames.values())
+        if count != win["completed"] or len(rows) != count - 1 or win["size"] != [width, height]:
+            raise ValueError(f"round {win['round']}: incomplete or mismatched frame log")
+        all_rows.extend(rows)
+        rounds.append(dict(round=win["round"], visible_fps=win["motion_fps"], **groups(rows)))
+    result = groups(all_rows)
+    if not result["timed"]:
+        raise ValueError("no timed frames")
+    return dict(**result,
+                visible_fps=round(sum(r["moved"] for r in windows) / (SECONDS * len(windows)), 3),
+                rounds=rounds)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("motion", type=Path, help="motion-*.json from tools/vmapple/bench")
+    args = parser.parse_args()
+    try:
+        print(json.dumps(analyze(args.motion), indent=2))
+    except (OSError, ValueError, KeyError) as err:
+        parser.error(str(err))

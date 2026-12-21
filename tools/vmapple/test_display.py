@@ -38,8 +38,53 @@ class DesktopTest(unittest.TestCase):
         self.assertEqual(result["formats"], {1: 1, 3: 1})
         self.assertEqual(result["completed"], 3)
         self.assertEqual(result["bytes"], 10)
+        self.assertAlmostEqual(result["producer_mean_ms"], 7.5e-6)
+        self.assertAlmostEqual(result["output_mean_ms"], 15e-6)
+        self.assertAlmostEqual(result["delivery_mean_ms"], 8.5e-6)
+        self.assertAlmostEqual(result["delivery_p95_ms"], 9e-6)
+        self.assertEqual(result["producer_60hz_miss_percent"], 0)
+        self.assertEqual(result["output_60hz_miss_percent"], 0)
         self.assertAlmostEqual(result["output_p95_ms"], 15e-6)
         self.assertAlmostEqual(result["scan_mean_ms"], 3e-6)
+
+    def test_gap_budget_uses_complete_intervals_and_exact_60hz(self):
+        mean, p95, late = bench["gap_stats"](
+            [0, 16_666_666, 33_333_333], (0, 25_000_000))
+        self.assertAlmostEqual(mean, 16.6666665)
+        self.assertEqual(p95, 25)
+        self.assertEqual(late, 50)
+
+    def test_single_frame_has_only_boundary_gaps(self):
+        self.assertEqual(bench["gap_stats"]([123]), (None, None, None))
+        self.assertEqual(bench["gap_stats"]([123], (123, 25_000_000)), (None, 25, None))
+
+    def test_trace_motion_keeps_missing_and_repeated_positions(self):
+        start = 1_000_000_000
+        times = [start - 10, start, start + 10, start + 20, start + 30, start + 18_000_000_000]
+        positions = [(1, 2), (1, 2), None, (1, 2), (3, 4), None]
+        trace = []
+        measure = bench["measure"]
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            (root / "frames.log").write_text("".join(
+                f"{t} {i} 8 8 {i}\n" for i, t in enumerate(times)))
+            with (patch.dict(measure.__globals__,
+                             Path=lambda file: root / file,
+                             guest_command=lambda *_: io.BytesIO(),
+                             wait=lambda *_: ((None, b"5"), None),
+                             cpu_roots=lambda: {}, cpu_snapshot=lambda _: None,
+                             frames=lambda: ((8, 8, i, t, positions[i]) for i, t in enumerate(times)),
+                             origin=lambda p, *_: p),
+                  patch.object(bench["time"], "monotonic_ns", side_effect=[0, *(t + 1 for t in times)])):
+                result = measure(1, False, (8, 8), trace=trace)
+        self.assertEqual(result["received"], 4)
+        self.assertEqual(result["moved"], 1)
+        self.assertEqual(trace, [
+            (1, start, start + 1, 1, 2, 0),
+            (2, start + 10, start + 11, None, None, 0),
+            (3, start + 20, start + 21, 1, 2, 0),
+            (4, start + 30, start + 31, 3, 4, 1),
+        ])
 
     def read(self, wire):
         with patch("display.socket.socket") as sock:
@@ -99,6 +144,37 @@ class DesktopTest(unittest.TestCase):
             at = (row*w + 313) * 4
             data[at:at+len(stripe)] = stripe
         self.assertEqual(origin(data, w, h), (313, 203))
+
+    def test_benchmark_host_memory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            proc = Path(directory)
+            snapshot = bench["host_memory"]
+            delta = bench["host_memory_delta"]
+            self.assertEqual(snapshot(proc), {})
+            (proc / "pressure").mkdir()
+            (proc / "pressure/memory").write_text("some total=100\nfull avg10=0.00 total=12\n")
+            (proc / "vmstat").write_text(
+                "compact_stall 4\ncompact_fail 2\npgfree 77\n"
+                "compact_migrate_scanned 10000000000\noom_kill 0\n")
+            (proc / "buddyinfo").write_text(
+                "Node 0, zone DMA 0 0 0 0 0 99\n"
+                "Node 0, zone Normal 1 0 0 0 0 1\n"
+                "Node 1, zone Normal 0 0 0 0 0 0 1\n")
+            first = snapshot(proc, 65536)
+            self.assertEqual(first["normal_free_bytes"], (6 << 20) + 65536)
+            self.assertEqual(first["normal_free_ge_2m_bytes"], 6 << 20)
+            (proc / "pressure/memory").write_text("full avg10=0.00 total=123\n")
+            (proc / "vmstat").write_text(
+                "compact_stall 9\ncompact_fail 1\n"
+                "compact_migrate_scanned 10000123456\noom_kill 0\n")
+            (proc / "buddyinfo").write_text("Node 0, zone Normal 1 0 0 0 0 0 0 0 12 0\n")
+            last = snapshot(proc, 4096)
+            self.assertEqual(delta(first, last), dict(
+                compact_stall=5, compact_migrate_scanned=123456, oom_kill=0, memory_full_us=111,
+                normal_free_bytes=dict(before=(6 << 20) + 65536, after=(12 << 20) + 4096),
+                normal_free_ge_2m_bytes=dict(before=6 << 20, after=0)))
+            self.assertEqual(delta(first, {}), {})
+            self.assertEqual(delta(first, {"oom_kill": 1}), {"oom_kill": 1})
 
     def test_gap_percentile_keeps_submillisecond_precision(self):
         samples = [90.0, 16.670001] + [12.0] * 18

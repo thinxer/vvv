@@ -1,0 +1,71 @@
+--- a/crates/metal2vulkan-conformance/src/rt_side/compute.rs
++++ b/crates/metal2vulkan-conformance/src/rt_side/compute.rs
+@@ -24,7 +24,7 @@
+ /// The runtime's usage for the raw bits a case states: `MTLResourceUsageRead`, `Write` and
+ /// `Sample`, a refusal of any other bit, and `Unavailable` for
+ /// no bit, a usage the runtime's type does not state.
+-fn usage(bits: u64) -> Answer<rt::ResourceUsage> {
++pub(super) fn usage(bits: u64) -> Answer<rt::ResourceUsage> {
+     if bits & !7 != 0 {
+         return Err(Failure::named("NoSuchResourceUsage", format!("{bits:#x}")));
+     }
+--- a/crates/metal2vulkan-conformance/src/rt_side/render.rs
++++ b/crates/metal2vulkan-conformance/src/rt_side/render.rs
+@@ -10,7 +10,7 @@
+ use crate::case::{Answer, Failure, Handle, PassOutcome};
+ use crate::render::{
+     AttachmentPlace, RenderPass, RenderPipelineSpec, RenderStep, RenderWork, ScissorBox,
+-    StageFunction, TargetSpec, ViewportRect,
++    StageFunction, StepResource, TargetSpec, ViewportRect,
+ };
+ use crate::transcript::{Negative, Value};
+ use crate::values::{
+@@ -481,6 +481,13 @@
+         encoded
+     }
+
++    fn render_resource(&self, named: &StepResource) -> Answer<rt::Resource<'_>> {
++        Ok(match named {
++            StepResource::Buffer(handle) => rt::Resource::Buffer(self.held(*handle)?),
++            StepResource::Texture(handle) => rt::Resource::Texture(self.held_texture(*handle)?),
++        })
++    }
++
+     /// One step of a pass on `encoder`.
+     fn step(&self, encoder: &mut rt::RenderCommandEncoder, step: &RenderStep) -> Answer<()> {
+         let buffer = |handle: Handle| self.held(handle);
+@@ -853,6 +860,34 @@
+                 ))
+                 .map_err(of_rt)
+             }
++            // The runtime retains resources across every stage of the render encoder.
++            RenderStep::UseResource { resource, usage }
++            | RenderStep::UseResourceInStages {
++                resource, usage, ..
++            } => encoder
++                .use_resource(
++                    self.render_resource(resource)?,
++                    super::compute::usage(u64::from(usage.as_raw()))?,
++                )
++                .map_err(of_rt),
++            RenderStep::UseResources { resources, usage }
++            | RenderStep::UseResourcesInStages {
++                resources, usage, ..
++            } => {
++                let usage = super::compute::usage(u64::from(usage.as_raw()))?;
++                for resource in resources {
++                    encoder
++                        .use_resource(self.render_resource(resource)?, usage)
++                        .map_err(of_rt)?;
++                }
++                Ok(())
++            }
++            RenderStep::BarrierResources { resources, .. } => {
++                for resource in resources {
++                    self.render_resource(resource)?;
++                }
++                encoder.memory_barrier().map_err(of_rt)
++            }
+             // The scope and the stages only narrow what Metal orders: the runtime's barrier orders
+             // every access of the encoder's draws so far before its later ones.
+             RenderStep::BarrierScope { .. } => encoder.memory_barrier().map_err(of_rt),

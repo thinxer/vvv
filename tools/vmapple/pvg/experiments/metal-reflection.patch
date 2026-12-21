@@ -1,0 +1,344 @@
+--- a/crates/metal2vulkan-conformance/src/rt_side.rs
++++ b/crates/metal2vulkan-conformance/src/rt_side.rs
+@@ -53,6 +53,7 @@
+ mod heap_sizes;
+ mod managed_naming;
+ mod mesh;
++mod reflected;
+ mod render;
+ mod state_facts;
+ mod states;
+@@ -1162,46 +1163,47 @@
+         ))
+     }
+
+-    /// The consumer's own: a compute pipeline's bindings are its reflection's
+-    /// (`reflection_is_the_consumers`).
+     fn compute_pipeline_bindings(
+         &mut self,
+-        _library: Handle,
+-        _entry: &str,
++        library: Handle,
++        entry: &str,
+     ) -> Answer<Vec<crate::function_bindings::BindingFacts>> {
+-        Err(reflection_is_the_consumers())
++        self.reflect_compute(library, entry, 1)?
++            .bindings
++            .ok_or_else(|| Failure::named("NoReflection", entry.to_owned()))
+     }
+
+-    /// The consumer's own (`reflection_is_the_consumers`).
+     fn compute_pipeline_under_options(
+         &mut self,
+-        _library: Handle,
+-        _entry: &str,
+-        _options: u64,
++        library: Handle,
++        entry: &str,
++        options: u64,
+     ) -> Answer<crate::pipeline_options::OptionOutcome> {
+-        Err(reflection_is_the_consumers())
++        let found = self.reflect_compute(library, entry, options)?;
++        Ok(crate::pipeline_options::OptionOutcome {
++            reflected: found.bindings.is_some(),
++            stages: vec![(crate::pipeline_options::KERNEL_STAGE, found.bindings)],
++        })
+     }
+
+-    /// The consumer's own (`reflection_is_the_consumers`).
+     fn render_pipeline_under_options(
+         &mut self,
+-        _library: Handle,
+-        _vertex: &str,
+-        _fragment: &str,
+-        _attachment: PixelFormat,
+-        _options: u64,
++        library: Handle,
++        vertex: &str,
++        fragment: &str,
++        attachment: PixelFormat,
++        options: u64,
+     ) -> Answer<crate::pipeline_options::OptionOutcome> {
+-        Err(reflection_is_the_consumers())
++        self.reflect_render(library, vertex, fragment, attachment, options)
+     }
+
+-    /// The consumer's own (`reflection_is_the_consumers`).
+     fn compute_pipeline_reflection_under(
+         &mut self,
+-        _library: Handle,
+-        _entry: &str,
+-        _options: u64,
++        library: Handle,
++        entry: &str,
++        options: u64,
+     ) -> Answer<crate::pipeline_option_reflection::UnderOptions> {
+-        Err(reflection_is_the_consumers())
++        self.reflect_compute(library, entry, options)
+     }
+
+     /// The consumer's own for a compute pipeline's two creation paths, which compare the
+@@ -1916,15 +1918,13 @@
+         self.mesh_descriptor(library, spec)
+     }
+
+-    /// The consumer's own: a mesh pipeline's bindings are its reflection's
+-    /// (`reflection_is_the_consumers`).
+     fn mesh_pipeline_bindings(
+         &mut self,
+-        _library: Handle,
+-        _spec: &crate::case::MeshReflectionSpec<'_>,
+-        _options: u64,
++        library: Handle,
++        spec: &crate::case::MeshReflectionSpec<'_>,
++        options: u64,
+     ) -> Answer<crate::function_bindings::StageReflection> {
+-        Err(reflection_is_the_consumers())
++        self.reflect_mesh(library, spec, options)
+     }
+
+     fn mesh_command_buffer(&mut self, commands: &[crate::case::MeshCommand]) -> Answer<Handle> {
+--- /dev/null
++++ b/crates/metal2vulkan-conformance/src/rt_side/reflected.rs
+@@ -0,0 +1,241 @@
++//! Reflect the same descriptor used to create each runtime pipeline.
++//! Creation must succeed before the consumer asks the translator for bindings.
++
++use super::RtSide;
++use crate::case::{Answer, Handle, MeshReflectionSpec};
++use crate::function_bindings::{
++    ArrayFacts, BindingFacts, BufferFacts, MemberFacts, PayloadFacts, PointerFacts, ReferenceFacts,
++    StageBindings, StageReflection, StructFacts, TextureFacts, ThreadgroupFacts, TypeFacts, DEPTH,
++};
++use crate::pipeline_option_reflection::UnderOptions;
++use crate::pipeline_options::{OptionOutcome, FRAGMENT_STAGE, VERTEX_STAGE};
++use metal2vulkan::{reflection as r, Budget};
++use metal2vulkan_runtime as rt;
++
++fn structure(s: &r::StructType, depth: u32) -> StructFacts {
++    let found_by_name = s.members().iter().all(|m| {
++        s.member_by_name(m.name())
++            .is_some_and(|v| v.name() == m.name())
++    });
++    let members = s
++        .members()
++        .iter()
++        .map(|m| MemberFacts {
++            name: m.name().to_owned(),
++            offset: m.offset(),
++            argument_index: m.argument_index(),
++            data_type: m.data_type(),
++            kind: detail(
++                m.struct_type(),
++                m.array_type(),
++                m.texture_reference_type(),
++                m.pointer_type(),
++                depth,
++            ),
++        })
++        .collect();
++    StructFacts {
++        members,
++        found_by_name,
++    }
++}
++
++fn pointer(p: &r::PointerType, depth: u32) -> PointerFacts {
++    PointerFacts {
++        element_type: p.element_type(),
++        access: p.access(),
++        alignment: p.alignment(),
++        data_size: p.data_size(),
++        element_is_argument_buffer: p.element_is_argument_buffer(),
++        element: detail(
++            p.element_struct_type(),
++            p.element_array_type(),
++            None,
++            None,
++            depth,
++        ),
++    }
++}
++
++fn detail(
++    s: Option<&r::StructType>,
++    a: Option<&r::ArrayType>,
++    t: Option<&r::TextureReferenceType>,
++    p: Option<&r::PointerType>,
++    depth: u32,
++) -> TypeFacts {
++    let Some(next) = depth.checked_sub(1) else {
++        return TypeFacts::Deeper;
++    };
++    if let Some(s) = s {
++        TypeFacts::Struct(structure(s, next))
++    } else if let Some(a) = a {
++        TypeFacts::Array(Box::new(ArrayFacts {
++            element_type: a.element_type(),
++            array_length: a.array_length(),
++            stride: a.stride(),
++            argument_index_stride: a.argument_index_stride(),
++            element: detail(
++                a.element_struct_type(),
++                a.element_array_type(),
++                a.element_texture_reference_type(),
++                a.element_pointer_type(),
++                next,
++            ),
++        }))
++    } else if let Some(t) = t {
++        TypeFacts::TextureReference(ReferenceFacts {
++            data_type: t.texture_data_type(),
++            texture_type: t.texture_type(),
++            access: t.access(),
++            depth: t.is_depth_texture(),
++        })
++    } else if let Some(p) = p {
++        TypeFacts::Pointer(Box::new(pointer(p, next)))
++    } else {
++        TypeFacts::Plain
++    }
++}
++
++fn bindings(held: &[r::Binding]) -> Vec<BindingFacts> {
++    held.iter()
++        .map(|b| BindingFacts {
++            name: b.name().to_owned(),
++            binding_type: b.binding_type(),
++            access: b.access(),
++            index: b.index(),
++            used: b.is_used(),
++            argument: b.is_argument(),
++            buffer: b.buffer().map(|v| BufferFacts {
++                alignment: v.buffer_alignment(),
++                data_size: v.buffer_data_size(),
++                data_type: v.buffer_data_type(),
++                struct_type: v.buffer_struct_type().map(|s| structure(s, DEPTH)),
++                pointer_type: v.buffer_pointer_type().map(|p| pointer(p, DEPTH)),
++            }),
++            threadgroup: b.threadgroup().map(|v| ThreadgroupFacts {
++                alignment: v.threadgroup_memory_alignment(),
++                data_size: v.threadgroup_memory_data_size(),
++            }),
++            texture: b.texture().map(|v| TextureFacts {
++                texture_type: v.texture_type(),
++                data_type: v.texture_data_type(),
++                depth: v.is_depth_texture(),
++                array_length: v.array_length(),
++            }),
++            payload: b.object_payload().map(|v| PayloadFacts {
++                alignment: v.object_payload_alignment(),
++                data_size: v.object_payload_data_size(),
++            }),
++        })
++        .collect()
++}
++
++// The recorded Metal calls return a reflection for every nonzero
++// options word, even an archive-miss flag alone or an unknown bit.
++fn requested(options: u64) -> bool {
++    options != 0
++}
++
++impl RtSide<'_> {
++    pub(super) fn reflect_compute(
++        &self,
++        library: Handle,
++        entry: &str,
++        options: u64,
++    ) -> Answer<UnderOptions> {
++        let desc = rt::ComputePipelineDescriptor::new(self.kernel(library, entry)?);
++        let on = self.on;
++        let _state = on
++            .device
++            .new_compute_pipeline_state(&desc, |s| Ok(on.sampler_ids(s)))
++            .map_err(|err| on.failure(&err))?;
++        let found = if requested(options) {
++            let reflection = desc
++                .reflection(&Budget::standard())
++                .map_err(|err| on.translation_failure(&err))?;
++            Some(bindings(reflection.bindings()))
++        } else {
++            None
++        };
++        Ok(UnderOptions {
++            refused: false,
++            bindings: found,
++        })
++    }
++
++    pub(super) fn reflect_render(
++        &self,
++        library: Handle,
++        vertex: &str,
++        fragment: &str,
++        attachment: rt::PixelFormat,
++        options: u64,
++    ) -> Answer<OptionOutcome> {
++        let mut desc = rt::RenderPipelineDescriptor::new(self.kernel(library, vertex)?);
++        desc.fragment = Some(self.kernel(library, fragment)?);
++        desc.color_attachments[0] = Some(rt::ColorAttachmentDescriptor::new(attachment));
++        let on = self.on;
++        let _state = on
++            .device
++            .new_render_pipeline_state(&desc, |s| Ok(on.sampler_ids(s)))
++            .map_err(|err| on.failure(&err))?;
++        if !requested(options) {
++            return Ok(OptionOutcome::without_reflection(&[
++                VERTEX_STAGE,
++                FRAGMENT_STAGE,
++            ]));
++        }
++        let reflection = desc
++            .reflection(&Budget::standard())
++            .map_err(|err| on.translation_failure(&err))?;
++        Ok(OptionOutcome {
++            reflected: true,
++            stages: vec![
++                (VERTEX_STAGE, Some(bindings(reflection.vertex_bindings()))),
++                (
++                    FRAGMENT_STAGE,
++                    Some(bindings(reflection.fragment_bindings())),
++                ),
++            ],
++        })
++    }
++
++    pub(super) fn reflect_mesh(
++        &self,
++        library: Handle,
++        spec: &MeshReflectionSpec<'_>,
++        options: u64,
++    ) -> Answer<StageReflection> {
++        let mut desc = rt::MeshPipelineDescriptor::new(self.kernel(library, spec.mesh)?);
++        desc.object = spec.object.map(|s| self.kernel(library, s)).transpose()?;
++        desc.fragment = Some(self.kernel(library, spec.fragment)?);
++        for (i, &format) in spec.attachments.iter().enumerate() {
++            let slot = desc.color_attachments.get_mut(i).ok_or_else(|| {
++                crate::case::Failure::named("NoSuchAttachment", format!("color {i}"))
++            })?;
++            *slot = Some(rt::ColorAttachmentDescriptor::new(format));
++        }
++        let on = self.on;
++        let _state = on
++            .device
++            .new_mesh_render_pipeline_state(&desc, |s| Ok(on.sampler_ids(s)))
++            .map_err(|err| on.failure(&err))?;
++        if !requested(options) {
++            return Ok(StageReflection {
++                refused: false,
++                stages: None,
++            });
++        }
++        let reflection = desc
++            .reflection(&Budget::standard())
++            .map_err(|err| on.translation_failure(&err))?;
++        Ok(StageReflection::reflected(StageBindings {
++            vertex: bindings(reflection.vertex_bindings()),
++            fragment: bindings(reflection.fragment_bindings()),
++            tile: bindings(reflection.tile_bindings()),
++            mesh: bindings(reflection.mesh_bindings()),
++            object: bindings(reflection.object_bindings()),
++        }))
++    }
++}

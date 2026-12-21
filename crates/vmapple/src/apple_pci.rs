@@ -1,4 +1,4 @@
-//! Apple PCI identities over crosvm's virtio BARs, ioeventfds and MSI-X.
+//! Apple block PCI identity over crosvm's virtio BARs, ioeventfds and MSI-X.
 use base::{RawDescriptor, SharedMemory};
 use devices::{
     BarRange, IrqLevelEvent, PciAddress, PciBarConfiguration, PciBarIndex, PciDevice,
@@ -6,32 +6,14 @@ use devices::{
 };
 use resources::SystemAllocator;
 
-enum Kind {
-    Block,
-    Video,
-}
-
 pub struct AppleVirtioPci {
     inner: VirtioPciDevice,
-    kind: Kind,
     caps: Option<(usize, usize)>,
 }
 
 impl AppleVirtioPci {
-    pub fn block(inner: VirtioPciDevice) -> Self {
-        Self {
-            inner,
-            kind: Kind::Block,
-            caps: None,
-        }
-    }
-
-    pub fn video(inner: VirtioPciDevice) -> Self {
-        Self {
-            inner,
-            kind: Kind::Video,
-            caps: None,
-        }
+    pub fn new(inner: VirtioPciDevice) -> Self {
+        Self { inner, caps: None }
     }
 }
 
@@ -85,9 +67,6 @@ impl PciDevice for AppleVirtioPci {
 
     fn register_device_capabilities(&mut self) -> std::result::Result<(), PciDeviceError> {
         self.inner.register_device_capabilities()?;
-        if matches!(self.kind, Kind::Video) {
-            return Ok(());
-        }
         // Only AppleVirtIOBlockStorage needs the 14-byte Apple vendor capability.
         let cfg_byte = |offset: usize| -> u8 {
             self.inner.read_config_register(offset / 4).to_le_bytes()[offset % 4]
@@ -117,13 +96,6 @@ impl PciDevice for AppleVirtioPci {
     }
 
     fn read_config_register(&self, reg_idx: usize) -> u32 {
-        if matches!(self.kind, Kind::Video) {
-            return match reg_idx {
-                0 | 11 => 0x1a03_106b,
-                2 => 0x1200_0001, // Processing accelerator, rev 1
-                _ => self.inner.read_config_register(reg_idx),
-            };
-        }
         match (reg_idx, self.caps) {
             (0, _) => 0x1a00_106b,
             (2, _) => 0x0100_0001, // SCSI mass storage controller, rev 1

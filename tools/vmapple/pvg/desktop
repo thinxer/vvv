@@ -1,0 +1,115 @@
+#!/usr/bin/env python3
+"""Boot a disposable VMApple desktop using C1 and a local SHM bridge."""
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import tempfile
+import time
+
+
+ROOT = Path(__file__).resolve().parents[3]
+RT = ROOT / "tools/vmapple/pvg/rt"
+WORKER = ROOT / "crates/pvg/target/release/vvv-pvg"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("guest", type=Path, help="prepared guest with firmware and guest.json")
+    parser.add_argument("--storage", type=Path, help="inactive matching copy with disk and aux")
+    parser.add_argument("--vmm", type=Path, help="path to crosvm-vmapple")
+    parser.add_argument("--bridge", type=Path, help="path to vvv-bridge")
+    parser.add_argument("--strict", action="store_true", help="stop on the first queue fault")
+    parser.add_argument("--worker", type=Path, help="override the default C1 daemon for comparisons")
+    parser.add_argument("--benchmark", action="store_true",
+                        help="16 CPUs, 120 Hz, graphics only, private guest serial input for bench")
+    args = parser.parse_args()
+    vmm = (args.vmm or ROOT / ".cache/vmapple/crosvm-vmapple").resolve()
+    bridge = (args.bridge or ROOT / "target/release/vvv-bridge").resolve()
+    worker = args.worker.resolve() if args.worker else WORKER
+    for exe in (vmm, bridge) + ((worker,) if args.worker else ()):
+        if not os.access(exe, os.X_OK):
+            parser.error(f"missing executable {exe}")
+    guest = args.guest.resolve()
+    storage = (args.storage or guest).resolve()
+    meta = json.loads((guest / "guest.json").read_text())
+    if meta["ecid"] != json.loads((storage / "guest.json").read_text())["ecid"]:
+        parser.error("firmware and storage require the same ECID")
+
+    # The VMM takes exclusive locks for persistent boots. Never read a disk
+    # being modified by another session or pass --guest-dir (writable).
+    with (storage / "disk").open("rb") as disk, (storage / "aux").open("rb") as aux:
+        for file in (disk, aux):
+            try:
+                fcntl.flock(file, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                parser.error(f"{file.name} is in use")
+        if not args.worker:
+            subprocess.run([RT, "build"], check=True)
+        work = Path(tempfile.mkdtemp(prefix="desktop-", dir=ROOT / ".cache/pvg-rt"))
+        print(f"Session directory {work}", flush=True)
+        cpus, hz = ("16", "120") if args.benchmark else ("8", "60")
+        vm = [vmm, "--firmware", guest / "ambrosia.bin", "--bundle", guest / "config.cpio",
+              "--ecid", str(meta["ecid"]), "--disk", disk.name, "--aux", aux.name,
+              "--cpus", cpus, "--memory-gib", "8", "--refresh", hz, "--pvg-socket",
+              "pvg.sock", "--pvg", ".", "--input-dir", "."]
+        if args.benchmark:
+            vm.extend(["--serial-input", "uart.sock"])
+        if meta.get("swift_clock"):
+            vm.append("--swift-clock")
+        if args.strict:
+            os.environ["VVV_C1_STRICT"] = "1"
+        os.environ.setdefault("VVV_C1_CACHE", str(ROOT / ".cache/pvg-rt/pipelines"))
+        os.environ["TMPDIR"] = str(work)
+        run(work, bridge, worker, vm)
+
+
+def run(work, bridge, worker, vm):
+    processes = []
+
+    def launch(log, cmd, ready=None):
+        with (work / log).open("xb") as out:
+            child = subprocess.Popen(cmd, cwd=work, stdout=out, stderr=subprocess.STDOUT)
+        processes.append((child, log))
+        if ready:
+            deadline = time.monotonic() + 20
+            while not (work / ready).is_socket():
+                if child.poll() is not None or time.monotonic() >= deadline:
+                    raise SystemExit(f"{ready} unavailable, see {work / log}")
+                time.sleep(0.05)
+
+    try:
+        launch("bridge.log", [bridge, ".", "--persistent"], "streamer.sock")
+        launch("worker.log", [worker, ".", "--persistent"], "pvg.sock")
+        launch("vm.log", vm)
+        if "--serial-input" in vm:
+            roots = {Path(log).stem: child.pid for child, log in processes}
+            (work / "bench-pids.json").write_text(json.dumps(roots))
+        while True:
+            for child, log in reversed(processes):
+                if child.poll() is not None:
+                    if log == "vm.log" and child.returncode == 0:
+                        return
+                    raise SystemExit(f"{log} exited with {child.returncode}, see {work / log}")
+            time.sleep(0.2)
+    finally:
+        for child, _ in reversed(processes):
+            if child.poll() is None:
+                child.terminate()
+                try:
+                    child.wait(3)
+                except subprocess.TimeoutExpired:
+                    child.kill()
+                    child.wait()
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass

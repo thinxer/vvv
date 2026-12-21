@@ -174,9 +174,9 @@ Venus  56474d3101030000 0000004000000000 0000000002000000 0000000800000000
 C1     56474d3103020000 0000000000000000 0000000000000000 0000002000000000
 ```
 
-In [vvv-gpu](../crates/gpu/src/main.rs) add the listener to the existing
-stats poll loop. In [vvv-pvg](../crates/vmapple/pvg/src/lib.rs) share a
-reporter between the two bridged workers, scoped to the per-boot worker.
+[vvv-gpu](../crates/gpu/src/main.rs) uses its existing stats poll loop.
+In [vvv-pvg](../crates/pvg/src/report.rs) a reporter runs for the
+lifetime of each bridged worker.
 Bind in the mux's session directory even when the boot working directory
 differs. Recover a stale listener on startup and remove only the socket
 owned by that instance on exit. Use nonblocking sends. A bind failure

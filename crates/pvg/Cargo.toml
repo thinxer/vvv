@@ -1,0 +1,27 @@
+[package]
+name = "vvv-pvg"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT"
+
+# Keep the pinned metal2vulkan dependencies separate from the launcher and VMM.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+ash = { version = "0.38", default-features = false }
+libc = "0.2"
+rustix = { version = "1", features = ["event", "net", "stdio"] }
+vvv-pvg-proto = { path = "../vmapple/pvg-proto" }
+vvv-bridge-proto = { path = "../bridge-proto" }
+metal2vulkan = { path = "../../.cache/pvg-rt/upstream/crates/metal2vulkan" }
+metal2vulkan-air = { path = "../../.cache/pvg-rt/upstream/crates/metal2vulkan-air" }
+metal2vulkan-runtime = { path = "../../.cache/pvg-rt/upstream/crates/metal2vulkan-runtime" }
+
+[profile.dev]
+debug = 0
+
+# The wrapper only sets these flags for the corresponding isolated builds.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(pvg_linear)', 'cfg(pvg_copy_timing)'] }

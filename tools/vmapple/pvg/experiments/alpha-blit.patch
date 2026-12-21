@@ -1,0 +1,356 @@
+--- a/crates/metal2vulkan-runtime/src/blit.rs
++++ b/crates/metal2vulkan-runtime/src/blit.rs
+@@ -255,11 +255,63 @@
+             let pixel_format = sides.0.descriptor.pixel_format;
+             return Err(Error::Unsupported(Gap::OverlappingCopy { pixel_format }));
+         }
++
++        // A texture-to-texture copy moves the alpha bytes too (the recorded
++        // two-plane-heap-blits cases). Buffer copies only move colour words.
++        let moves = copy.moves(source, destination);
++        let alpha = if formats::second_plane(sides.0.descriptor.pixel_format).is_some() {
++            let (read, write) = copy.layouts();
++            let mut plane = moves;
++            let missing = || {
++                Error::Unsupported(Gap::TextureCopy {
++                    source: sides.0.descriptor.pixel_format,
++                    destination: sides.1.descriptor.pixel_format,
++                })
++            };
++            // The colour slabs also describe a self-copy of the same alpha
++            // image. Different surfaces can alias at unrelated byte offsets.
++            // Do not apply the colour ordering to overlapping alpha storage.
++            if !same {
++                let alpha_span = |t: &Texture| t.object().alpha_plane().and_then(|p| p.bound());
++                let a = alpha_span(source);
++                let b = alpha_span(destination);
++                let overlaps = |(a, b): (Span, Span)| a.meets(b);
++                if a.zip(b).is_some_and(overlaps)
++                    || a.zip(sides.1.bound).is_some_and(overlaps)
++                    || b.zip(sides.0.bound).is_some_and(overlaps)
++                {
++                    return Err(Error::Refused(Refusal::AliasingCopy {
++                        pixel_format: sides.0.descriptor.pixel_format,
++                    }));
++                }
++            }
++            plane.retarget(0, source.object().alpha_copy(read).ok_or_else(missing)?);
++            if !copy.shared {
++                plane.retarget(
++                    1,
++                    destination.object().alpha_copy(write).ok_or_else(missing)?,
++                );
++            }
++            Some(plane)
++        } else {
++            None
++        };
+         // The copy's segment marks what it does, in a new one past a signal.
+         building.open_segment()?;
+         building.keep_texture(source);
+         building.keep_texture(destination);
+         building.wrote_texture_managed(destination);
++        let alpha_target = destination.object().alpha_plane();
++        if alpha.is_some() {
++            if let Some(plane) = source.object().alpha_plane() {
++                building.keep_texture(plane);
++            }
++            if let Some(plane) = alpha_target {
++                building.keep_texture(plane);
++                building.wrote_texture_managed(plane);
++            }
++        }
++
+         // A heap texture it writes that an alias's write left stale moves from undefined first
+         // (`crate::alias`).
+         if building.aliased() {
+@@ -279,49 +331,56 @@
+         let command = building.ordered_command()?;
+         // Marked after `ordered_command`, as in `buffer_copy`: the host reads a texture over a
+         // Shared buffer's bytes in the buffer.
+-        if destination.host_reads() {
++        if destination.host_reads() || alpha_target.is_some_and(|plane| plane.host_reads()) {
+             building.wrote_host();
+         }
+         building.wrote_shared_texture(destination);
+-        building.overs_after(overs, false);
+-        let (read, write) = copy.layouts();
++        // overs_before follows both planes. After the blit, explicitly name
++        // each written image so a copied alpha plane reaches its buffer.
++        let written = alpha_target.map(|plane| {
++            building.wrote_shared_texture(plane);
++            (Reached::Texture(plane.object()), Access::Write)
++        });
++        building.overs_after(overs.into_iter().chain(written), false);
+         let earlier = [memory_barrier(Reach::Commands)];
+-        let moves = copy.moves(source, destination);
+-        let (away, back) = (moves.away(), moves.back());
+-        let between = [between()];
+-        let device = &core.device;
+-        let (named_read, named_write) = (source.copy_layout(read), destination.copy_layout(write));
+-        // SAFETY: the command buffer records outside any render pass and keeps both images until
+-        // it retires; each subresource is in its home layout between commands, and in its copy
+-        // layout between the barriers: two subresources, or one in the general layout; each
+-        // slab's two regions share no byte (`texture_copy`), and lie in both.
+-        unsafe {
+-            device.cmd_pipeline_barrier2(
+-                command,
+-                &vk::DependencyInfo::default()
+-                    .memory_barriers(&earlier)
+-                    .image_memory_barriers(away),
+-            );
+-            for (n, region) in copy.regions().enumerate() {
+-                if n > 0 {
+-                    let dependency = vk::DependencyInfo::default().memory_barriers(&between);
+-                    device.cmd_pipeline_barrier2(command, &dependency);
+-                    building.count(Metric::BlitBarriers);
+-                }
+-                device.cmd_copy_image(
++        for moves in std::iter::once(&moves).chain(alpha.as_ref()) {
++            let (away, back) = (moves.away(), moves.back());
++            let between = [between()];
++            let device = &core.device;
++            let src = &away[0];
++            let dst = &away[away.len() - 1];
++            // SAFETY: the command buffer records outside any render pass and keeps both images until
++            // it retires; each subresource is in its home layout between commands, and in its copy
++            // layout between the barriers: two subresources, or one in the general layout; each
++            // slab's two regions share no byte (`texture_copy`), and lie in both.
++            unsafe {
++                device.cmd_pipeline_barrier2(
+                     command,
+-                    source.image(),
+-                    named_read,
+-                    destination.image(),
+-                    named_write,
+-                    &[region],
++                    &vk::DependencyInfo::default()
++                        .memory_barriers(&earlier)
++                        .image_memory_barriers(away),
+                 );
++                for (n, region) in copy.regions().enumerate() {
++                    if n > 0 {
++                        let dependency = vk::DependencyInfo::default().memory_barriers(&between);
++                        device.cmd_pipeline_barrier2(command, &dependency);
++                        building.count(Metric::BlitBarriers);
++                    }
++                    device.cmd_copy_image(
++                        command,
++                        src.image,
++                        src.new_layout,
++                        dst.image,
++                        dst.new_layout,
++                        &[region],
++                    );
++                }
++                close(core, command, back);
+             }
+-            close(core, command, back);
++            building.count(Metric::BlitBarriers);
++            building.count(Metric::BlitBarriers);
++            building.count_by(Metric::HomeMoves, home_moves(away) + home_moves(back));
+         }
+-        building.count(Metric::BlitBarriers);
+-        building.count(Metric::BlitBarriers);
+-        building.count_by(Metric::HomeMoves, home_moves(away) + home_moves(back));
+         Ok(())
+     }
+
+@@ -1615,6 +1674,7 @@
+
+ /// The layout moves of a copy between textures ([`ImageCopy::moves`]): for each of its one or two
+ /// subresources, the move away from home before the copy and the move back after it.
++#[derive(Clone, Copy)]
+ pub(crate) struct Moves {
+     away: [vk::ImageMemoryBarrier2<'static>; 2],
+     back: [vk::ImageMemoryBarrier2<'static>; 2],
+@@ -1622,6 +1682,23 @@
+ }
+
+ impl Moves {
++    /// Same texels, mip, slice and access scopes as the colour image. The plane
++    /// can have a different home, including the attachment feedback layout.
++    fn retarget(
++        &mut self,
++        index: usize,
++        (image, home, layout): (vk::Image, vk::ImageLayout, vk::ImageLayout),
++    ) {
++        self.away[index] = self.away[index]
++            .image(image)
++            .old_layout(home)
++            .new_layout(layout);
++        self.back[index] = self.back[index]
++            .image(image)
++            .old_layout(layout)
++            .new_layout(home);
++    }
++
+     /// The moves from home, the source's first where there are two.
+     pub(crate) fn away(&self) -> &[vk::ImageMemoryBarrier2<'static>] {
+         &self.away[..self.count]
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -3327,13 +3327,12 @@
+     /// those its swizzle reads alpha into, the translator's `lower::texture::extended_unorm`);
+     /// where a pass renders it, of the color attachment usage; at home in the attachment feedback
+     /// layout, of its usage, under `plane_loop`, else shader-read-only where shaders read it and
+-    /// the attachment layout where they do not; cleared in its move home, and no other view or
+-    /// use.
++    /// the attachment layout where they do not. Image copies also transfer this plane.
+     fn second_plane(&self, format: vk::Format, components: vk::ComponentMapping) -> Plan {
+         let render = self.usage.contains(vk::ImageUsageFlags::COLOR_ATTACHMENT);
+         let looped = render && self.plane_loop;
+         let sampled = self.read || looped;
+-        let mut usage = vk::ImageUsageFlags::TRANSFER_DST;
++        let mut usage = vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::TRANSFER_SRC;
+         if sampled {
+             usage |= vk::ImageUsageFlags::SAMPLED;
+         }
+@@ -6725,6 +6724,27 @@
+             .map(|planes| &planes.plane)
+     }
+
++    /// The alpha image of an XR texture, its home layout and the layout a blit uses.
++    /// A surface has a texture for the plane. An ordinary image owns its plane directly.
++    pub(crate) fn alpha_copy(
++        &self,
++        layout: vk::ImageLayout,
++    ) -> Option<(vk::Image, vk::ImageLayout, vk::ImageLayout)> {
++        let image = match self.alpha_plane() {
++            Some(alpha) => alpha.object().imaged().as_ref(),
++            None => self.imaged().plane.as_deref()?,
++        };
++        let required = match layout {
++            vk::ImageLayout::TRANSFER_SRC_OPTIMAL => vk::ImageUsageFlags::TRANSFER_SRC,
++            vk::ImageLayout::TRANSFER_DST_OPTIMAL => vk::ImageUsageFlags::TRANSFER_DST,
++            _ => vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST,
++        };
++        if !image.made_usage.contains(required) {
++            return None;
++        }
++        Some((image.image, image.home, image.copy_layout(layout)))
++    }
++
+     /// Whether it is a two-plane YCbCr texture held as its planes ([`Buffer::new_ycbcr_texture`]),
+     /// whose texels its two planes hold: a texture over a surface's two planes without an alpha
+     /// plane of its own.
+@@ -6741,7 +6761,8 @@
+
+     /// Whether a copy of its bytes moves its own image alone: every texture's but a two-plane
+     /// YCbCr texture's, whose texels its two planes hold. A texture of a format with a second
+-    /// plane of its own moves its colour words alone, as Metal's copies do, over a surface too.
++    /// plane of its own moves its colour words alone for buffer copies. Image blits also
++    /// transfer the alpha plane with the same region.
+     fn copies_own_image(&self) -> bool {
+         !self.held_as_planes()
+     }
+--- a/crates/metal2vulkan-runtime/src/tests/labels.rs
++++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
+@@ -1053,6 +1053,7 @@
+     TiledNotShared = "tiled_not_shared",
+     TiledSegments = "tiled_segments",
+     TiledWrites = "tiled_writes",
++    TwoPlaneCopy = "two_plane_copy",
+     TwoPlaneHandleEdge = "two_plane_handle_edge",
+     TwoPlaneHeapAlias = "two_plane_heap_alias",
+     TwoPlaneHeapTarget = "two_plane_heap_target",
+--- a/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs
++++ b/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs
+@@ -39,7 +39,7 @@
+ //!
+ //! The targets are made with shader-read usage too, and their alpha planes are read as Metal reads
+ //! them, by a kernel's read of each texel (`fpv_swizzled_reads`' `fpv_swz_read`), whose alpha is
+-//! the plane's byte over 255: `getBytes` and a blit of the format move its colour words alone.
++//! the plane's byte over 255: `getBytes` and buffer blits move its colour words alone.
+ //! `llvm-as` assembles the fixtures; without it the test skips visibly.
+
+ #[cfg(any(m2v_gpu, m2v_cpu_icd))]
+@@ -175,6 +175,88 @@
+         (device.new_texture(&d, Some(index))).unwrap_or_else(|e| panic!("{TWO:?}: {e}"))
+     }
+
++    /// Read the alpha through a shader. A texture-to-buffer copy cannot see it.
++    #[test]
++    fn texture_copies_move_the_alpha_region_including_overlapping_slabs() {
++        let Some(reads) = library(&engine_dir().join("fpv_swizzled_reads.ll")) else {
++            return;
++        };
++        each_device(Label::TwoPlaneCopy, |name, _, device| {
++            let _grant = device
++                .grant_indices(IndexClass::Texture, 1, 4)
++                .expect("texture indices");
++            let source = target(&device, 1);
++            let destination = target(&device, 2);
++            let queue = device.new_command_queue(1).expect("queue");
++            let cb = queue.command_buffer().expect("command buffer");
++            for (texture, alpha) in [(&source, 1.), (&destination, 0.)] {
++                let p = pass(&[Some(texture)], Some([0., 0., 0., alpha]));
++                cb.render_command_encoder(&p).expect("clear").end_encoding();
++            }
++            let at = |x, y| TexturePlace {
++                origin: [x, y, 0],
++                ..TexturePlace::default()
++            };
++            let mut blit = cb.blit_command_encoder().expect("blit");
++            blit.copy_from_texture(&source, at(3, 2), [4, 3, 1], &destination, at(1, 3))
++                .expect("partial copy");
++            blit.end_encoding();
++            run(name, &cb);
++            let check = |start| {
++                let bytes = plane_bytes(name, &device, &reads, &destination);
++                for y in 0..SIDE {
++                    for x in 0..SIDE {
++                        let inside = (start..start + 4).contains(&x) && (3..6).contains(&y);
++                        assert_eq!(
++                            bytes[(y * SIDE + x) as usize],
++                            if inside { 255 } else { 0 },
++                            "{name}: ({x}, {y})"
++                        );
++                    }
++                }
++            };
++            check(1);
++            let cb = queue.command_buffer().expect("command buffer");
++            let mut blit = cb.blit_command_encoder().expect("blit");
++            blit.copy_from_texture(&destination, at(0, 3), [6, 3, 1], &destination, at(1, 3))
++                .expect("overlapping copy");
++            blit.end_encoding();
++            run(name, &cb);
++            check(2);
++            let cb = queue.command_buffer().expect("command buffer");
++            let mut blit = cb.blit_command_encoder().expect("blit");
++            blit.copy_from_texture(&source, at(0, 0), [SIDE, SIDE, 1], &destination, at(0, 0))
++                .expect("whole copy");
++            blit.end_encoding();
++            run(name, &cb);
++            assert_eq!(
++                plane_bytes(name, &device, &reads, &destination),
++                vec![255; (SIDE * SIDE) as usize]
++            );
++            // Surface planes may have different pitches and home layouts.
++            // Copy nonuniform alpha out of the surface and opaque alpha back.
++            let expected: Vec<_> = (0..SIDE)
++                .flat_map(|y| (0..SIDE).map(move |x| surface_texel(x, y).1))
++                .collect();
++            for placement in [(3, false), (4, true)] {
++                let (_buffer, surface) = surface_texture(name, &device, TARGET, placement);
++                let cb = queue.command_buffer().expect("command buffer");
++                let mut blit = cb.blit_command_encoder().expect("blit");
++                blit.copy_from_texture(&surface, at(0, 0), [SIDE, SIDE, 1], &destination, at(0, 0))
++                    .expect("from surface");
++                blit.copy_from_texture(&source, at(0, 0), [SIDE, SIDE, 1], &surface, at(0, 0))
++                    .expect("to surface");
++                blit.end_encoding();
++                run(name, &cb);
++                assert_eq!(plane_bytes(name, &device, &reads, &destination), expected);
++                assert_eq!(
++                    plane_bytes(name, &device, &reads, &surface),
++                    vec![255; (SIDE * SIDE) as usize]
++                );
++            }
++        });
++    }
++
+     /// A pass of `colors` by index, each cleared to `clear` where given, else loaded.
+     fn pass(colors: &[Option<&Texture>], clear: Option<[f64; 4]>) -> RenderPassDescriptor {
+         let mut d = RenderPassDescriptor::default();

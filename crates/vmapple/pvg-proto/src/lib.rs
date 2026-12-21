@@ -1,10 +1,8 @@
 //! Wire protocol between `crosvm-vmapple` and the standalone `vvv-pvg` daemon over `pvg.sock`.
 //!
 //! Startup passes guest RAM, the shared MMIO page and two KVM interrupt eventfds
-//! (`0x10` IOSurface, `0x11` PVG) via `SCM_RIGHTS`. Once Reims initializes, graphics-only
-//! workers reply `b"OK\0\0"`. The VMM requires `b"VT01"` before passing video
-//! queue endpoints over this socket. Runtime MMIO uses the shared page.
-pub mod video;
+//! (`0x10` IOSurface, `0x11` PVG) via `SCM_RIGHTS`. The worker replies
+//! `b"OK\0\0"` when ready. Runtime MMIO uses the shared page.
 
 use std::{
     io::{self, Read, Write},
@@ -14,7 +12,8 @@ use std::{
         unix::net::UnixStream,
     },
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU32, AtomicU64, Ordering, fence},
+    sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence},
+    time::Duration,
 };
 
 pub const PVG_MMIO_BASE: u64 = 0x3020_0000;
@@ -22,23 +21,23 @@ pub const PVG_MMIO_SIZE: u64 = 0x0002_0000;
 pub const SPI_IOSURFACE: u32 = 0x10;
 pub const SPI_PVG: u32 = 0x11;
 
+/// Stable single-panel identity for macOS touchscreen association.
+pub const TOUCH_DISPLAY_UUID: &str = "8F040D72-362F-448A-9454-0B7E64C9EB46";
+
 const INIT_MAGIC: [u8; 4] = *b"PVG1";
 const READY_ACK: [u8; 4] = *b"OK\0\0";
-const VIDEO_ACK: [u8; 4] = *b"VT01";
 const INIT_HEADER_LEN: usize = 34;
 const MAX_WORK_DIR_LEN: usize = 4096;
 
 pub const FLAG_BRIDGED: u8 = 1 << 0;
-pub const FLAG_SHM: u8 = 1 << 1;
-const FLAG_VIDEO: u8 = 1 << 2;
+// Bits 1 and 2 are retired. Ignore them from older VMMs.
 const FLAG_TOUCHSCREEN: u8 = 1 << 3;
 
 pub const OP_READ: u8 = 1;
 pub const OP_WRITE: u8 = 2;
 pub const OP_WRITE_POSTED: u8 = 3;
 
-/// Returns true if an MMIO write to `address` is a pure no-op in Reims (`TraceMarker`)
-/// and can be dropped locally in the VMM without touching `pvg.sock`.
+/// The trace marker has no device side effects. Drop it before MMIO dispatch.
 pub const fn is_noop_mmio_write(address: u64) -> bool {
     address == PVG_MMIO_BASE + 0x1038
 }
@@ -63,9 +62,7 @@ pub struct PvgInit {
     pub ram_shm_offset: u64,
     pub refresh_hz: u16,
     pub bridged: bool,
-    pub video: bool,
     pub touchscreen: bool,
-    pub shm: bool,
     pub work_dir: PathBuf,
 }
 
@@ -195,7 +192,7 @@ union CmsgSpace4 {
     align: libc::cmsghdr,
 }
 
-/// Returns whether the worker accepted the VideoToolbox device.
+/// Wait for the worker to initialize before starting the guest.
 pub fn send_init(
     mut stream: &UnixStream,
     init: &PvgInit,
@@ -203,7 +200,7 @@ pub fn send_init(
     irq_iosurface_fd: BorrowedFd<'_>,
     irq_gpu_fd: BorrowedFd<'_>,
     mmio_shm_fd: BorrowedFd<'_>,
-) -> io::Result<bool> {
+) -> io::Result<()> {
     let dir_str = init
         .work_dir
         .to_str()
@@ -224,12 +221,6 @@ pub fn send_init(
     let mut flags = 0u8;
     if init.bridged {
         flags |= FLAG_BRIDGED;
-    }
-    if init.shm {
-        flags |= FLAG_SHM;
-    }
-    if init.video {
-        flags |= FLAG_VIDEO;
     }
     if init.touchscreen {
         flags |= FLAG_TOUCHSCREEN;
@@ -292,9 +283,7 @@ pub fn send_init(
     let mut ack = [0u8; 4];
     stream.read_exact(&mut ack)?;
     match ack {
-        // Older workers ignore FLAG_VIDEO and still provide graphics.
-        READY_ACK => Ok(false),
-        VIDEO_ACK if init.video => Ok(true),
+        READY_ACK => Ok(()),
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "unexpected readiness reply from vvv-pvg",
@@ -406,21 +395,15 @@ pub fn recv_init(mut stream: &UnixStream) -> io::Result<(PvgInit, PvgInitFds)> {
         ram_size: u64::from_le_bytes(header[12..20].try_into().unwrap()),
         ram_shm_offset: u64::from_le_bytes(header[20..28].try_into().unwrap()),
         refresh_hz: u16::from_le_bytes([header[28], header[29]]),
-        video: (flags & FLAG_VIDEO) != 0,
         touchscreen: (flags & FLAG_TOUCHSCREEN) != 0,
         bridged: (flags & FLAG_BRIDGED) != 0,
-        shm: (flags & FLAG_SHM) != 0,
         work_dir,
     };
     Ok((init, fds))
 }
 
-fn ready_ack(video: bool) -> [u8; 4] {
-    if video { VIDEO_ACK } else { READY_ACK }
-}
-
-pub fn send_ready_ack(mut stream: &UnixStream, video: bool) -> io::Result<()> {
-    stream.write_all(&ready_ack(video))
+pub fn send_ready_ack(mut stream: &UnixStream) -> io::Result<()> {
+    stream.write_all(&READY_ACK)
 }
 
 pub fn mmio_read(mut stream: &UnixStream, address: u64, data: &mut [u8]) -> io::Result<()> {
@@ -569,7 +552,11 @@ struct MmioShmPage {
 
 const _: () = assert!(size_of::<MmioShmPage>() <= MMIO_SHM_SIZE);
 
-fn futex_wait(word: &AtomicU32, expected: u32) {
+fn futex_wait(word: &AtomicU32, expected: u32, timeout: Option<Duration>) {
+    let timeout = timeout.map(|d| libc::timespec {
+        tv_sec: d.as_secs().try_into().unwrap_or(libc::time_t::MAX),
+        tv_nsec: d.subsec_nanos().into(),
+    });
     // SAFETY: `word` points to a valid 4-byte aligned atomic in shared memory.
     // Use `FUTEX_WAIT` (not `FUTEX_WAIT_PRIVATE`) because the page is shared across processes.
     unsafe {
@@ -578,7 +565,9 @@ fn futex_wait(word: &AtomicU32, expected: u32) {
             word.as_ptr(),
             libc::FUTEX_WAIT,
             expected,
-            std::ptr::null::<libc::timespec>(),
+            timeout
+                .as_ref()
+                .map_or(std::ptr::null(), std::ptr::from_ref),
             std::ptr::null::<u32>(),
             0u32,
         );
@@ -603,6 +592,8 @@ fn futex_wake_all(word: &AtomicU32) {
 /// Cross-process lock-free shared-memory MMIO channel (`memfd` + `FUTEX_WAIT`/`FUTEX_WAKE`).
 pub struct MmioShm {
     ptr: *mut MmioShmPage,
+    // Local to the worker. Does not change the shared page ABI.
+    host_pending: AtomicBool,
 }
 
 // SAFETY: `MmioShm` owns a page-aligned `MAP_SHARED` mapping whose fields are exclusively
@@ -652,6 +643,7 @@ impl MmioShm {
         }
         Ok(Self {
             ptr: mapped.cast::<MmioShmPage>(),
+            host_pending: AtomicBool::new(false),
         })
     }
 
@@ -741,7 +733,7 @@ impl MmioShm {
                 p.vcpu_sleeping.store(0, Ordering::Relaxed);
                 return Err(io::Error::from(io::ErrorKind::BrokenPipe));
             }
-            futex_wait(&p.resp_seq, prev);
+            futex_wait(&p.resp_seq, prev, None);
         }
     }
 
@@ -761,15 +753,53 @@ impl MmioShm {
     }
 
     /// Server-side dispatch loop: drains posted writes strictly before servicing each sync op.
-    pub fn serve<R, W>(&self, mut on_read: R, mut on_write: W)
+    pub fn serve<R, W>(&self, on_read: R, on_write: W)
     where
         R: FnMut(u64, u8) -> u64,
         W: FnMut(u64, u8, u64),
+    {
+        self.serve_with_events(on_read, on_write, || {});
+    }
+
+    /// Wake this mapping's server even when guest MMIO is idle. Multiple
+    /// requests can coalesce, so publish the latest state before notifying.
+    pub fn notify_host_event(&self) {
+        self.host_pending.store(true, Ordering::Release);
+        Self::wake_server_if_sleeping(self.page());
+    }
+
+    pub fn serve_with_events<R, W, H>(&self, on_read: R, on_write: W, on_host: H)
+    where
+        R: FnMut(u64, u8) -> u64,
+        W: FnMut(u64, u8, u64),
+        H: FnMut(),
+    {
+        self.serve_with_timer(on_read, on_write, on_host, || None);
+    }
+
+    /// Service a local timer after each dispatch batch and just before
+    /// sleeping. The timer returns the time left until its next deadline,
+    /// or None to block indefinitely. It must tolerate early wakeups.
+    pub fn serve_with_timer<R, W, H, T>(
+        &self,
+        mut on_read: R,
+        mut on_write: W,
+        mut on_host: H,
+        mut timer: T,
+    ) where
+        R: FnMut(u64, u8) -> u64,
+        W: FnMut(u64, u8, u64),
+        H: FnMut(),
+        T: FnMut() -> Option<Duration>,
     {
         let p = self.page();
         let mut idle_spins = 0u32;
         loop {
             let mut did_work = false;
+            // The client publishes preceding writes before req_seq. Snapshot
+            // the request first, so a request arriving during dispatch waits
+            // for the next ring snapshot and cannot overtake those writes.
+            let req = p.req_seq.load(Ordering::Acquire);
             // 1. Drain all posted writes in strict FIFO order.
             let mut tail = p.ring_tail.load(Ordering::Relaxed);
             let head = p.ring_head.load(Ordering::Acquire);
@@ -784,7 +814,6 @@ impl MmioShm {
                 did_work = true;
             }
             // 2. Service pending synchronous read/write after all preceding posted writes.
-            let req = p.req_seq.load(Ordering::Acquire);
             let resp = p.resp_seq.load(Ordering::Relaxed);
             if req != resp {
                 let op = p.sync_op.load(Ordering::Relaxed) as u8;
@@ -808,7 +837,14 @@ impl MmioShm {
                 did_work = true;
             }
 
+            if self.host_pending.load(Ordering::Acquire)
+                && self.host_pending.swap(false, Ordering::AcqRel)
+            {
+                on_host();
+                did_work = true;
+            }
             if did_work {
+                timer();
                 idle_spins = 0;
                 continue;
             }
@@ -821,19 +857,21 @@ impl MmioShm {
                 continue;
             }
 
+            let timeout = timer();
             let w = p.wake_word.load(Ordering::Acquire);
             p.pvg_sleeping.store(1, Ordering::Release);
             fence(Ordering::SeqCst);
             let has_work = p.ring_tail.load(Ordering::Relaxed)
                 != p.ring_head.load(Ordering::Acquire)
                 || p.req_seq.load(Ordering::Acquire) != p.resp_seq.load(Ordering::Relaxed)
+                || self.host_pending.load(Ordering::Acquire)
                 || p.closed.load(Ordering::Acquire) != 0;
             if has_work {
                 p.pvg_sleeping.store(0, Ordering::Relaxed);
                 idle_spins = 0;
                 continue;
             }
-            futex_wait(&p.wake_word, w);
+            futex_wait(&p.wake_word, w, timeout);
             p.pvg_sleeping.store(0, Ordering::Relaxed);
             idle_spins = 0;
         }
@@ -884,24 +922,17 @@ mod tests {
 
     #[test]
     fn handshake_eventfd_and_mmio_roundtrip() -> io::Result<()> {
-        handshake(false, false, false)?;
-        handshake(true, true, false)?;
-        handshake(false, false, true)?;
-        handshake(true, true, true)
+        handshake(false, READY_ACK)?;
+        handshake(true, READY_ACK)
     }
 
     #[test]
-    fn older_worker_keeps_graphics_without_video() -> io::Result<()> {
-        handshake(true, false, false)
-    }
-
-    #[test]
-    fn reject_unsolicited_video() {
-        let err = handshake(false, true, false).unwrap_err();
+    fn reject_unknown_ready_ack() {
+        let err = handshake(false, *b"????").unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 
-    fn handshake(video: bool, worker_video: bool, touchscreen: bool) -> io::Result<()> {
+    fn handshake(touchscreen: bool, reply: [u8; 4]) -> io::Result<()> {
         let (client, server) = UnixStream::pair()?;
         let memfd_raw =
             unsafe { libc::memfd_create(c"pvg-proto-test".as_ptr(), libc::MFD_CLOEXEC) };
@@ -918,9 +949,7 @@ mod tests {
             ram_shm_offset: 0x4000,
             refresh_hz: 144,
             bridged: true,
-            video,
             touchscreen,
-            shm: false,
             work_dir: PathBuf::from("/tmp/boot-test"),
         };
         let expected_srv = expected.clone();
@@ -935,10 +964,10 @@ mod tests {
             f.read_to_end(&mut contents)?;
             assert_eq!(contents, b"guest-ram");
             signal_eventfd(fds.irq_gpu_fd.as_fd())?;
-            send_ready_ack(&server, worker_video)?;
-            if worker_video && !init.video {
-                return Ok(());
+            if reply != READY_ACK {
+                return (&server).write_all(&reply);
             }
+            send_ready_ack(&server)?;
 
             let req1 = recv_mmio_req(&server)?.unwrap();
             assert_eq!(
@@ -965,7 +994,7 @@ mod tests {
             Ok(())
         });
 
-        let video_ready = send_init(
+        send_init(
             &client,
             &expected,
             ram_file.as_fd(),
@@ -973,7 +1002,6 @@ mod tests {
             irq1.as_fd(),
             mmio_fd.as_fd(),
         )?;
-        assert_eq!(video_ready, worker_video);
         drop(mmio_shm);
         assert!(!drain_eventfd(irq0.as_fd())?);
         assert!(drain_eventfd(irq1.as_fd())?);
@@ -1043,6 +1071,109 @@ mod tests {
         assert_eq!(u64::from_le_bytes(out), (250 * 251) / 2 + 10);
         client_shm.close();
         srv.join().unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn sync_read_cannot_overtake_writes_posted_during_dispatch() -> io::Result<()> {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let (client, fd) = MmioShm::create()?;
+        let server = MmioShm::map(fd.as_fd())?;
+        let (entered, started) = mpsc::channel();
+        let srv = thread::spawn(move || {
+            let last = std::cell::Cell::new(0);
+            server.serve(
+                |_, _| last.get(),
+                |_, _, value| {
+                    last.set(value);
+                    if value == 1 {
+                        // Hold the first callback until the client has posted
+                        // another write and published the synchronous request.
+                        entered.send(()).unwrap();
+                        while server.page().req_seq.load(Ordering::Acquire) == 0 {
+                            thread::yield_now();
+                        }
+                    }
+                },
+            );
+        });
+        client.write_posted(0x3020_1020, &1u32.to_le_bytes())?;
+        started.recv_timeout(Duration::from_secs(2)).unwrap();
+        client.write_posted(0x3020_1020, &2u32.to_le_bytes())?;
+        let mut out = [0; 4];
+        client.mmio_read(0x3020_1018, &mut out)?;
+        client.close();
+        srv.join().unwrap();
+        assert_eq!(u32::from_le_bytes(out), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn idle_timer_wakes_without_host_or_guest_traffic() -> io::Result<()> {
+        use std::{cell::Cell, sync::mpsc, time::Instant};
+
+        let (client, fd) = MmioShm::create()?;
+        let server = MmioShm::map(fd.as_fd())?;
+        let (tx, rx) = mpsc::channel();
+        let srv = thread::spawn(move || {
+            let deadline = Cell::new(None);
+            server.serve_with_timer(
+                |_, _| u64::from(deadline.get().is_some()),
+                |_, _, _| deadline.set(Some(Instant::now() + Duration::from_millis(20))),
+                || panic!("timer expiry is not a host event"),
+                || {
+                    let remaining = deadline.get()?.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        deadline.set(None);
+                        tx.send(()).unwrap();
+                        None
+                    } else {
+                        Some(remaining)
+                    }
+                },
+            );
+        });
+        let start = Instant::now();
+        client.mmio_write(0x3020_1020, &1u32.to_le_bytes())?;
+        let fired = rx.recv_timeout(Duration::from_secs(2));
+        let elapsed = start.elapsed();
+        let mut out = [0; 4];
+        client.mmio_read(0x3020_1018, &mut out)?;
+        client.close();
+        srv.join().unwrap();
+        assert!(fired.is_ok() && elapsed >= Duration::from_millis(20));
+        assert_eq!(u32::from_le_bytes(out), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn idle_server_wakes_for_local_events_and_coalesces_pending_requests() -> io::Result<()> {
+        use std::sync::{Arc, mpsc};
+        use std::time::Duration;
+        let (client, fd) = MmioShm::create()?;
+        let server = Arc::new(MmioShm::map(fd.as_fd())?);
+        let (tx, rx) = mpsc::channel();
+        server.notify_host_event();
+        server.notify_host_event();
+        let worker = server.clone();
+        let srv = thread::spawn(move || {
+            worker.serve_with_events(
+                |_, _| 0,
+                |_, _, _| {},
+                || {
+                    tx.send(()).unwrap();
+                },
+            )
+        });
+        let first = rx.recv_timeout(Duration::from_secs(2));
+        let duplicate = rx.recv_timeout(Duration::from_millis(20));
+        server.notify_host_event();
+        let second = rx.recv_timeout(Duration::from_secs(2));
+        client.close();
+        srv.join().unwrap();
+        assert!(first.is_ok() && duplicate.is_err() && second.is_ok());
         Ok(())
     }
 }

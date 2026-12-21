@@ -1,0 +1,148 @@
+--- a/crates/metal2vulkan-conformance/src/rt_side/work.rs
++++ b/crates/metal2vulkan-conformance/src/rt_side/work.rs
+@@ -7,10 +7,9 @@
+ //! storage that its buffers and textures are placed in. A texture a shader reaches takes the next
+ //! texture index.
+ //!
+-//! A step the runtime has no counterpart of answers `Unavailable` with its Metal call: the two
+-//! fills (Apple SPI, whose Metal answers are carried), the whole-texture and slice copies,
+-//! the two optimize calls, `synchronizeTexture:slice:level:`, and a
+-//! copy with a depth, stencil or PVRTC blit option. A heap other than Private or Shared, and a
++//! Whole texture and slice copies use the region command for each subresource.
++//! Steps with no counterpart include the two fills, the two optimize calls,
++//! and the row-linear PVRTC option. A heap other than Private or Shared, and a
+ //! buffer of Memoryless storage, which Metal makes no buffer of, are unavailable too.
+
+ use super::{gpu_times, waited_for, RtDevice, WAIT};
+@@ -431,7 +430,77 @@
+     })
+ }
+
++fn slices(d: &rt::TextureDescriptor) -> u32 {
++    match d.texture_type {
++        rt::TextureType::Cube | rt::TextureType::CubeArray => d.array_length * 6,
++        rt::TextureType::Type3D => 1,
++        _ => d.array_length,
++    }
++}
++
++fn extent(d: &rt::TextureDescriptor, level: u32) -> [u32; 3] {
++    [d.width, d.height, d.depth].map(|n| n.checked_shr(level).unwrap_or(0).max(1))
++}
++
+ impl Run<'_> {
++    /// Check both complete ranges before recording anything. The zero-count
++    /// form consumes no slice or level, even when the origins would be invalid.
++    fn copy_levels(
++        &mut self,
++        from: (usize, u64, u64),
++        to: (usize, u64, u64),
++        counts: Option<(u64, u64)>,
++    ) -> Answer<()> {
++        if matches!(counts, Some((0, _) | (_, 0))) {
++            return Ok(());
++        }
++        let src = self.texture(from.0)?;
++        let dst = self.texture(to.0)?;
++        let (a, b) = (src.descriptor(), dst.descriptor());
++        let (layers, levels) = match counts {
++            Some((n, m)) => (narrow(n, "slice count")?, narrow(m, "level count")?),
++            None => (slices(a), a.mipmap_level_count),
++        };
++        let start = |d: &rt::TextureDescriptor, (_, slice, level)| {
++            let slice = narrow(slice, "slice")?;
++            let level = narrow(level, "level")?;
++            if !slice.checked_add(layers).is_some_and(|n| n <= slices(d))
++                || !level
++                    .checked_add(levels)
++                    .is_some_and(|n| n <= d.mipmap_level_count)
++            {
++                return Err(Failure::named(
++                    "TextureRange",
++                    "slice or level exceeds the texture",
++                ));
++            }
++            Ok((slice, level))
++        };
++        let (sa, la) = start(a, from)?;
++        let (sb, lb) = start(b, to)?;
++        if (0..levels).any(|i| extent(a, la + i) != extent(b, lb + i)) {
++            return Err(Failure::named("TextureRange", "level dimensions differ"));
++        }
++        let enc = self.encoder()?;
++        for i in 0..layers {
++            for j in 0..levels {
++                let at = rt::TexturePlace {
++                    slice: sa + i,
++                    level: la + j,
++                    origin: [0; 3],
++                };
++                let into = rt::TexturePlace {
++                    slice: sb + i,
++                    level: lb + j,
++                    origin: [0; 3],
++                };
++                enc.copy_from_texture(&src, at, extent(a, la + j), &dst, into)
++                    .map_err(of_rt)?;
++            }
++        }
++        Ok(())
++    }
++
+     fn buffer(&self, at: usize) -> Answer<rt::Buffer> {
+         match self.made.get(at) {
+             Some(Made::Buffer { buffer, .. }) => Ok(buffer.clone()),
+@@ -664,13 +733,23 @@
+                     .copy_from_texture(&source, at, size, &destination, into))
+                 .map_err(of_rt)
+             }
+-            Step::CopyWholeTexture { .. } => {
+-                Err(Failure::unavailable("copyFromTexture:toTexture:"))
++            Step::CopyWholeTexture { from, to } => {
++                self.copy_levels((*from, 0, 0), (*to, 0, 0), None)
+             }
+-            Step::CopyTextureSlices { .. } => Err(Failure::unavailable(
+-                "copyFromTexture:sourceSlice:sourceLevel:toTexture:destinationSlice:\
+-                 destinationLevel:sliceCount:levelCount:",
+-            )),
++            Step::CopyTextureSlices {
++                from,
++                from_slice,
++                from_level,
++                to,
++                to_slice,
++                to_level,
++                slice_count,
++                level_count,
++            } => self.copy_levels(
++                (*from, *from_slice, *from_level),
++                (*to, *to_slice, *to_level),
++                Some((*slice_count, *level_count)),
++            ),
+             Step::GenerateMipmaps { texture } => {
+                 let texture = self.texture(*texture)?;
+                 (self.encoder()?.generate_mipmaps(&texture)).map_err(of_rt)
+@@ -703,8 +782,21 @@
+                 }
+                 .map_err(of_rt)
+             }
+-            Step::SynchronizeTexture { .. } => {
+-                Err(Failure::unavailable("synchronizeTexture:slice:level:"))
++            Step::SynchronizeTexture {
++                texture,
++                slice,
++                level,
++            } => {
++                let held = self.texture(*texture)?;
++                let d = held.descriptor();
++                // Whole-resource synchronization has exactly the requested
++                // footprint only for a single-subresource texture.
++                if *slice != 0 || *level != 0 || slices(d) != 1 || d.mipmap_level_count != 1 {
++                    return Err(Failure::unavailable("synchronizeTexture:slice:level:"));
++                }
++                self.encoder()?
++                    .synchronize_resource(rt::Resource::Texture(&held))
++                    .map_err(of_rt)
+             }
+             Step::CopyBufferToBuffer {
+                 from,

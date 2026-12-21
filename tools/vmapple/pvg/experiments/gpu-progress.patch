@@ -1,0 +1,288 @@
+--- a/crates/metal2vulkan-runtime/src/device.rs
++++ b/crates/metal2vulkan-runtime/src/device.rs
+@@ -251,6 +251,8 @@
+ pub(crate) struct Core {
+     pub(crate) instance: Instance,
+     pub(crate) physical: vk::PhysicalDevice,
++    /// Recheck in-flight work when a driver fault leaves the wait asleep.
++    pub(crate) check_progress: bool,
+     pub(crate) device: ash::Device,
+     /// The family of the device's queue, which ownership transfers name as the device's own.
+     pub(crate) family: u32,
+@@ -1021,6 +1023,10 @@
+         unsafe { vk_instance.get_physical_device_properties2(raw, &mut properties) };
+         answer(&mut properties.properties.limits);
+         let texture_pages = memory::scattered::Policy::new(&properties.properties);
++        let ids = (
++            properties.properties.vendor_id,
++            properties.properties.device_id,
++        );
+         let max_allocations = properties.properties.limits.max_memory_allocation_count;
+         let granularity = properties.properties.limits.buffer_image_granularity;
+         let atom = properties.properties.limits.non_coherent_atom_size;
+@@ -1199,6 +1205,7 @@
+         let core = Arc::new(Core {
+             instance,
+             physical: raw,
++            check_progress: cfg!(target_os = "linux") && ids == (0x10de, 0x2e12),
+             texture_pages,
+             device,
+             family,
+--- a/crates/metal2vulkan-runtime/src/complete.rs
++++ b/crates/metal2vulkan-runtime/src/complete.rs
+@@ -93,6 +93,8 @@
+     /// ([`Done::enter`], [`Done::stall`]).
+     #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+     step: Mutex<String>,
++    #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
++    pub(crate) pending_tag: AtomicU64,
+ }
+
+ struct DoneState {
+@@ -284,6 +286,8 @@
+             completed: AtomicU64::new(0),
+             #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+             step: Mutex::new("none yet".to_owned()),
++            #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
++            pending_tag: AtomicU64::new(0),
+         })
+     }
+
+@@ -859,6 +863,57 @@
+     }
+ }
+
++/// Only this thread retires submitted commands and recycles their timestamp pairs. Release
++/// the flight lock before touching command buffers, the driver or stderr. A timestamp can
++/// become available late, so its status never decides completion.
++#[cold]
++fn report_stall(core: &Core, target: u64) -> Option<u64> {
++    use std::io::Write;
++    let _ = writeln!(
++        std::io::stderr(),
++        "PVG waiting for GPU progress {target} after 1 s"
++    );
++    for command in fault::recent(core) {
++        let _ = writeln!(std::io::stderr(), "PVG {command}");
++    }
++    let pending: Vec<_> = core
++        .done
++        .lock()
++        .flight
++        .iter()
++        .filter_map(|entry| match &entry.item {
++            Item::Command {
++                cb,
++                written: 2,
++                error: None,
++                ..
++            } if !entry.lost => Some((entry.value, Arc::clone(cb))),
++            _ => None,
++        })
++        .take(32)
++        .collect();
++    for (value, cb) in pending {
++        let (tag, Some(pair)) = cb.progress_probe() else {
++            continue;
++        };
++        let began = times::host_time();
++        // SAFETY: the command belongs to this device and only this thread retires its pair.
++        let stamps = unsafe { crate::readback::stamp_availability(&core.device, pair) };
++        let _ = writeln!(
++            std::io::stderr(),
++            "PVG submitted progress={value} tag={tag:#x} start/end available={stamps:?}"
++        );
++        if stamps == Err(vk::Result::ERROR_DEVICE_LOST) {
++            return Some(began);
++        }
++        #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
++        if let Ok([_, false]) = stamps {
++            core.done.pending_tag.store(tag, Ordering::Relaxed);
++        }
++    }
++    None
++}
++
+ /// The completion thread, until it is stopped.
+ pub(crate) fn run(core: Arc<Core>) {
+     let done = &core.done;
+@@ -883,6 +938,7 @@
+     // A value the counter read and the host wait then reported not reached: the next wait is for
+     // it, so the thread sleeps until the wait agrees rather than reading the counter again.
+     let mut behind: Option<u64> = None;
++    let mut reported = None;
+     let mut state = done.lock();
+     loop {
+         let mut retire = std::mem::take(&mut state.ended);
+@@ -1189,10 +1245,28 @@
+             .values(&values);
+         // The wait's start, which a loss at it names: how long the failing wait was in the driver
+         // (`LossTiming::call_nanos`), a read at the loss alone giving its end.
+-        let began = times::host_time();
++        let mut began = times::host_time();
++        let mut call = "vkWaitSemaphores";
++        // GB10 can leave an infinite ANY wait asleep after Xid 13. Return to
++        // the ordinary progress check periodically while work is in flight.
++        // A timeout neither retires work nor establishes device loss. Event-only
++        // waits still sleep until signalled.
++        let timeout = if core.check_progress && target.is_some() {
++            1_000_000_000
++        } else {
++            u64::MAX
++        };
+         // SAFETY: every semaphore is a timeline semaphore of the device, live while the state
+         // holds its event or the core lives.
+-        let result = unsafe { device.wait_semaphores(&wait, u64::MAX) };
++        let mut result = unsafe { device.wait_semaphores(&wait, timeout) };
++        if result == Err(vk::Result::TIMEOUT) && target != reported {
++            reported = target;
++            if let Some(start) = report_stall(&core, values[0]) {
++                began = start;
++                call = "vkGetQueryPoolResults";
++                result = Err(vk::Result::ERROR_DEVICE_LOST);
++            }
++        }
+         // For the device tests: the wait fails as out of host memory once the driver's call
+         // returned (`Core::fail_gpu_waits`).
+         #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+@@ -1216,10 +1290,8 @@
+                 let met_free = None;
+                 state.lose(&core, Some(Timed { nanos, met_free }));
+                 drop(state);
+-                core.work.lose(fault::report(
+-                    &core,
+-                    DeviceLoss::of("vkWaitSemaphores")(result),
+-                ));
++                core.work
++                    .lose(fault::report(&core, DeviceLoss::of(call)(result)));
+                 state = done.lock();
+             }
+         }
+--- a/crates/metal2vulkan-runtime/src/command.rs
++++ b/crates/metal2vulkan-runtime/src/command.rs
+@@ -2789,6 +2789,11 @@
+         lock(&self.state).times.kernel_start
+     }
+
++    /// For the completion thread while this command buffer still awaits retirement.
++    pub(crate) fn progress_probe(&self) -> (u64, Option<Pair>) {
++        (self.tag.load(Relaxed), lock(&self.state).stamps)
++    }
++
+     /// Its start and end timestamps, once its submission signalled having recorded both: none
+     /// where it took no pair, or where its pair reads as not available ([`Pair::times`]).
+     pub(crate) fn stamps(&self, core: &Core) -> Option<(u64, u64)> {
+--- a/crates/metal2vulkan-runtime/src/readback.rs
++++ b/crates/metal2vulkan-runtime/src/readback.rs
+@@ -46,6 +46,28 @@
+     read.ok().map(|()| (values[0], values[1]))
+ }
+
++/// Availability of the start and end timestamps of an in-flight command buffer.
++/// The two results each have a 64-bit timestamp and a 64-bit availability word.
++///
++/// Bound: only the availability bits reach the stall log. Neither timestamp is used.
++/// Only a driver error can report a lost device.
++///
++/// # Safety
++///
++/// The pair belongs to this device. Its retirement must not reset either query during the read.
++pub(crate) unsafe fn stamp_availability(
++    device: &ash::Device,
++    pair: crate::times::Pair,
++) -> Result<[bool; 2], vk::Result> {
++    let mut results = [[0_u64; 2]; 2];
++    let flags = vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WITH_AVAILABILITY;
++    // SAFETY: by the caller. The result stride includes the availability word.
++    match unsafe { device.get_query_pool_results(pair.pool, pair.first, &mut results, flags) } {
++        Ok(()) | Err(vk::Result::NOT_READY) => Ok(results.map(|[_, available]| available != 0)),
++        Err(error) => Err(error),
++    }
++}
++
+ /// Copies `runs` (each an offset in `bytes`, one in `staging`, and a length) from a span of the
+ /// staging region the GPU copied a texture's bytes into, for `Texture::get_bytes`.
+ ///
+--- a/crates/metal2vulkan-runtime/src/tests/labels.rs
++++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
+@@ -481,6 +481,8 @@
+     FaultLossTiming = "fault_loss_timing",
+     FaultLossTrail = "fault_loss_trail",
+     FaultLossWait = "fault_loss_wait",
++    C1StallLoss = "c1_stall_loss",
++    C1StallSuccess = "c1_stall_success",
+     FaultRecent = "fault_recent",
+     FaultRecentRead = "fault_recent_read",
+     FenceEmptyWait = "fence_empty_wait",
+--- a/crates/metal2vulkan-runtime/src/tests/fault.rs
++++ b/crates/metal2vulkan-runtime/src/tests/fault.rs
+@@ -995,6 +995,69 @@
+         });
+     }
+
++    /// Leave progress unsignalled through a timeout. The next wait must observe
++    /// an injected failure without needing a signal from the stalled queue.
++    #[test]
++    fn c1_rechecks_stalled_progress_without_retiring_the_command() {
++        check_stalled_progress(Label::C1StallLoss, true);
++    }
++
++    #[test]
++    fn c1_stalled_progress_can_complete_normally() {
++        check_stalled_progress(Label::C1StallSuccess, false);
++    }
++
++    fn check_stalled_progress(label: Label, fail: bool) {
++        each_device(label, |name, _, device| {
++            let core = device.core();
++            if !core.check_progress {
++                return;
++            }
++            let mut arena = Arena::new(&device);
++            let x = arena.buffer();
++            let queue = device.new_command_queue(4).expect("a queue");
++            let gate = Busy::new(&device);
++            let held = queue.command_buffer().expect("a command buffer");
++            held.set_tag(0x1234);
++            fill(&held, &x, 1);
++            held.commit().expect("a commit");
++            waited(name, &device, "a progress wait", || {
++                core.done.gpu_wait().is_some_and(|values| values.len() == 2)
++            });
++            waited(
++                name,
++                &device,
++                "the submitted command's pending end timestamp",
++                || core.done.pending_tag.load(Relaxed) == 0x1234,
++            );
++            assert!(device.loss().is_none());
++            assert!(recent(core)
++                .iter()
++                .any(|cb| cb.tag == 0x1234 && !cb.retired));
++            if !fail {
++                gate.open();
++                finished(name, &held);
++                assert!(device.loss().is_none());
++                assert_eq!(held.error(), None);
++                return;
++            }
++            core.fail_gpu_waits.store(1, Relaxed);
++            let deadline = Instant::now() + Duration::from_secs(3);
++            while core.fail_gpu_waits.load(Relaxed) != 0 && Instant::now() < deadline {
++                thread::sleep(Duration::from_millis(5));
++            }
++            let observed = core.fail_gpu_waits.load(Relaxed) == 0;
++            gate.open();
++            finished(name, &held);
++            assert!(observed, "{name}: no recheck while progress was stalled");
++            assert_eq!(device.loss().expect("the loss").call, "vkWaitSemaphores");
++            assert_eq!(
++                held.error(),
++                Some(CommandBufferError::DeviceLost { in_flight: true })
++            );
++        });
++    }
++
+     /// A loss at the completion thread's GPU wait: a command buffer held on the GPU behind a gate,
+     /// the completion thread waiting on the GPU for it, and the wait made to fail as out of host
+     /// memory once it returns (the tests' stand-in, `Core::fail_gpu_waits`), when the gate opens

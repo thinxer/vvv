@@ -1,0 +1,163 @@
+#!/usr/bin/env bash
+# Invoked by rt. Keep the full Metal recordings out of the sparse worker build.
+set -euo pipefail
+main=$1 out=$2 rev=$3
+shift 3
+base="$out/conformance"
+src="$base/$rev"
+mkdir -p "$base"
+if [[ ! -d $src ]]; then
+    tmp=$(mktemp -d "$base/source.XXXXXXXX")
+    curl -fsSL "https://codeload.github.com/steelbrain/metal2vulkan/tar.gz/$rev" -o "$tmp/source.tar.gz"
+    echo "27122aad4812333a92ae2eb538ff8616f2ace9fdc53232752aa4a5aa7ae0de92  $tmp/source.tar.gz" | sha256sum --check
+    tar -xzf "$tmp/source.tar.gz" -C "$tmp"
+    mv -T "$tmp/metal2vulkan-$rev" "$src"
+    unlink "$tmp/source.tar.gz"
+    rmdir "$tmp"
+fi
+
+# The public AIR fixtures use LLVM's captures(none) attribute. Copy the
+# assembler and its loader together so the host libc can be older.
+if [[ -z ${METAL2VULKAN_LLVM_AS:-} ]]; then
+    llvm="$base/llvm21"
+    if [[ ! -x $llvm/assemble ]]; then
+        tmp=$(mktemp -d "$base/llvm.XXXXXXXX")
+        "${VVV_PODMAN:-$main/tools/podman}" run --rm --network host -v "$tmp:/out" \
+            docker.io/library/debian:sid-slim sh -ec '
+                apt-get update
+                DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends llvm-21
+                cp -L /usr/bin/llvm-as-21 /out/llvm-as
+                ldd /out/llvm-as | while read -r name arrow file rest; do
+                    case "$name" in
+                        /*) cp -L "$name" /out/loader ;;
+                        *) if [ "$arrow" = "=>" ]; then cp -L "$file" /out/; fi ;;
+                    esac
+                done'
+        cat > "$tmp/assemble" <<'EOF'
+#!/bin/sh
+dir=$(dirname "$0")
+exec "$dir/loader" --library-path "$dir" "$dir/llvm-as" "$@"
+EOF
+        chmod +x "$tmp/assemble"
+        "$tmp/assemble" --version
+        mv -T "$tmp" "$llvm"
+    fi
+    export METAL2VULKAN_LLVM_AS="$llvm/assemble"
+fi
+
+export CARGO_TARGET_DIR="$base/target"
+variant=stock
+if [[ ${1:-} == --candidate ]]; then
+    variant=candidate
+    shift
+    experiments="$(dirname "$0")/experiments"
+    changes=(
+        "$experiments/constant-tables.patch"
+        "$experiments/alpha-blit.patch"
+        "$experiments/vertex-stride.patch"
+        "$experiments/metal-getters.patch"
+        "$experiments/library-facts.patch"
+        "$experiments/pipeline-facts.patch"
+        "$experiments/metal-reflection.patch"
+        "$experiments/pipeline-handlers.patch"
+        "$experiments/uma-import.patch"
+        "$experiments/metal-blit.patch"
+        "$experiments/render-residency.patch"
+        "$experiments/shared-heap.patch"
+        "$experiments/function-lists.patch"
+    )
+    key=$(cat "${changes[@]}" | sha256sum)
+    candidate="$base/$rev-${key%% *}"
+    if [[ ! -d $candidate ]]; then
+        tmp=$(mktemp -d "$base/candidate.XXXXXXXX")
+        cp -a --reflink=auto "$src/." "$tmp/"
+        for change in "${changes[@]}"; do
+            patch --batch --fuzz=0 -d "$tmp" -p1 < "$change"
+        done
+        mv -T "$tmp" "$candidate"
+    fi
+    src=$candidate
+    export CARGO_TARGET_DIR="$base/target-$variant"
+fi
+export HOME="$out/home" XDG_CACHE_HOME="$out/home/.cache"
+mkdir -p "$XDG_CACHE_HOME"
+if [[ -z ${VK_DRIVER_FILES:-} && -f /usr/share/vulkan/icd.d/nvidia_icd.json ]]; then
+    export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/nvidia_icd.json
+fi
+ulimit -c 0
+filters=()
+case ${1:-} in
+    --suite-tests|--runtime-tests)
+        filters=("") ;;
+    --resource-tests)
+        filters=(tests::texture_rows:: tests::sampler:: tests::storage_element:: tests::argument_tier::) ;;
+    --import-tests)
+        filters=(tests::import::) ;;
+    --graphics-tests)
+        filters=(tests::compute:: tests::draw:: tests::blit:: tests::sampling:: tests::vertex_strides::
+                 tests::two_plane_targets::) ;;
+esac
+if (( ${#filters[@]} )); then
+    if [[ $# != 1 ]]; then
+        echo "Use rt conformance [--candidate] $1 without other arguments" >&2
+        exit 2
+    fi
+    if [[ -z ${VK_LAYER_PATH:-} ]]; then
+        layer="$base/validation"
+        manifest=VkLayer_khronos_validation.json
+        if [[ ! -f "$layer/$manifest" ]]; then
+            tmp=$(mktemp -d "$base/validation.XXXXXXXX")
+            "${VVV_PODMAN:-$main/tools/podman}" run --rm --network host -v "$tmp:/out" \
+                docker.io/library/debian:sid-slim sh -ec '
+                    apt-get update
+                    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends vulkan-validationlayers
+                    cp -L /usr/lib/*/libVkLayer_khronos_validation.so /out/
+                    cp /usr/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json /out/'
+            sed -i -E 's#"library_path": *"[^"]*"#"library_path": "./libVkLayer_khronos_validation.so"#' "$tmp/$manifest"
+            mv -T "$tmp" "$layer"
+        fi
+        export VK_LAYER_PATH="$layer"
+    fi
+    export RUSTFLAGS="--cfg m2v_gpu" CARGO_TARGET_DIR="$base/target-gpu"
+    if [[ $variant != stock ]]; then
+        export CARGO_TARGET_DIR="$base/target-gpu-$variant"
+    fi
+    if [[ $1 == --suite-tests ]]; then
+        export CARGO_TARGET_DIR="$base/target-suite-$variant"
+        exec cargo test --locked --release --manifest-path "$src/Cargo.toml" \
+            -p metal2vulkan-conformance --all-features -- --test-threads=1
+    fi
+    # The validation log and the driver's Vulkan instance are process-local.
+    # A single libtest process can fail to reopen the driver after many devices.
+    binary=$(cargo test --locked --release --manifest-path "$src/Cargo.toml" -p metal2vulkan-runtime \
+        --lib --no-run --message-format=json-render-diagnostics | python3 -c '
+import json, sys
+binary, = [row["executable"] for row in map(json.loads, sys.stdin)
+           if row.get("executable") and row["profile"]["test"]]
+print(binary)')
+    # Libtest lists helper processes too. Run them only through their
+    # parent, which supplies the device and the measurement channel.
+    tests=$("$binary" --list "${filters[@]}" | sed -n 's/: test$//p')
+    helpers=$("$binary" --list --ignored "${filters[@]}" | sed -n 's/: test$//p')
+    [[ -n $tests ]] || { echo "No matching runtime tests" >&2; exit 1; }
+    passed=0 failed=0 ignored=0
+    while read -r name; do
+        if grep -Fxq "$name" <<< "$helpers"; then
+            echo "Ignored by upstream libtest: $name"
+            ((ignored+=1))
+        elif "$binary" --exact "$name" --nocapture; then
+            ((passed+=1))
+        else
+            rc=$?
+            echo "Failed: $name (exit $rc)" >&2
+            # Stop on the upstream GPU hang tripwire or a signal.
+            if (( rc == 86 || rc >= 128 )); then exit "$rc"; fi
+            ((failed+=1))
+        fi
+    done <<< "$tests"
+    echo "${1#--} ($variant) passed $passed, failed $failed, ignored $ignored"
+    exit "$((failed > 0 || passed == 0))"
+fi
+cargo build --locked --release --manifest-path "$src/Cargo.toml" -p metal2vulkan-conformance --bin conformance
+cd "$src"
+exec "$CARGO_TARGET_DIR/release/conformance" replay "$@"

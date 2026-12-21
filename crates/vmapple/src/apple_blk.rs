@@ -540,7 +540,7 @@ mod tests {
             VmMemoryClient::new(io_dev),
             ctrl_dev,
         )?;
-        let mut dev = AppleVirtioPci::block(vpci);
+        let mut dev = AppleVirtioPci::new(vpci);
         let mut alloc = crate::pci_bus::create_system_allocator()?;
         dev.allocate_address(&mut alloc)?;
         dev.allocate_io_bars(&mut alloc)?;
