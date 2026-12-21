@@ -28,6 +28,8 @@ pub struct VramBudget {
     fd: OwnedFd,
     ptr: *mut SharedBudgetPage,
     slot: Option<usize>,
+    // Owned by the parent process. Never charged against the guest limit.
+    transport: AtomicU64,
 }
 
 // SAFETY: `SharedBudgetPage` is a fixed `MAP_SHARED` mapping whose mutable
@@ -62,8 +64,7 @@ impl VramBudget {
 
     /// Creates a new shared VRAM budget. A zero cap tracks usage without limiting it.
     pub fn create(limit_bytes: u64) -> Result<Arc<Self>, i32> {
-        let raw_fd =
-            unsafe { libc::memfd_create(c"vkr-vram-budget".as_ptr(), libc::MFD_CLOEXEC) };
+        let raw_fd = unsafe { libc::memfd_create(c"vkr-vram-budget".as_ptr(), libc::MFD_CLOEXEC) };
         if raw_fd < 0 {
             return Err(last_neg_errno());
         }
@@ -94,6 +95,7 @@ impl VramBudget {
         Ok(Arc::new(Self {
             fd,
             ptr: page,
+            transport: AtomicU64::new(0),
             slot: Some(0),
         }))
     }
@@ -116,6 +118,7 @@ impl VramBudget {
         Ok(Arc::new(Self {
             fd,
             ptr: mapped.cast::<SharedBudgetPage>(),
+            transport: AtomicU64::new(0),
             slot: (slot < MAX_VRAM_BUDGET_SLOTS).then_some(slot),
         }))
     }
@@ -138,6 +141,27 @@ impl VramBudget {
     #[inline]
     pub fn total_used(&self) -> u64 {
         self.page().total_used.load(Ordering::Acquire)
+    }
+
+    pub fn host_gpu_bytes(&self) -> u64 {
+        self.transport.load(Ordering::Relaxed)
+    }
+
+    /// Only the blob-ID-zero branch of create_resource_inner creates new
+    /// transport storage. SHM exported from Vulkan already has a reservation.
+    pub(crate) fn track_blob(
+        self: &Arc<Self>,
+        args: &venus_backend::CreateBlobArgs,
+    ) -> Option<TransportCharge> {
+        if args.blob_id != 0 || args.blob_flags != venus_backend::BLOB_FLAG_USE_MAPPABLE {
+            return None;
+        }
+        let bytes = crate::resources::align_up_u64(args.size, crate::resources::page_size() as u64);
+        self.transport.fetch_add(bytes, Ordering::Relaxed);
+        Some(TransportCharge {
+            budget: self.clone(),
+            bytes,
+        })
     }
 
     /// Attempts to reserve `bytes` against the session-wide VRAM budget.
@@ -210,6 +234,19 @@ impl Drop for VramBudget {
     }
 }
 
+pub(crate) struct TransportCharge {
+    budget: Arc<VramBudget>,
+    bytes: u64,
+}
+
+impl Drop for TransportCharge {
+    fn drop(&mut self) {
+        self.budget
+            .transport
+            .fetch_sub(self.bytes, Ordering::Relaxed);
+    }
+}
+
 /// RAII guard holding reserved VRAM bytes; releases automatically on drop.
 pub struct VramReservation {
     budget: Arc<VramBudget>,
@@ -226,6 +263,34 @@ impl Drop for VramReservation {
 mod tests {
     use super::*;
     use crate::resources::clone_fd;
+
+    #[test]
+    fn transport_is_page_rounded_and_outside_the_cap() {
+        let budget = VramBudget::create(1).unwrap();
+        let mut args = venus_backend::CreateBlobArgs {
+            res_handle: 1,
+            ctx_id: 1,
+            blob_mem: venus_backend::BLOB_MEM_HOST3D,
+            blob_flags: venus_backend::BLOB_FLAG_USE_MAPPABLE,
+            blob_id: 0,
+            size: 1,
+            iovecs: std::ptr::null(),
+            num_iovs: 0,
+        };
+        let charge = budget.track_blob(&args).unwrap();
+        assert_eq!(
+            budget.host_gpu_bytes(),
+            crate::resources::page_size() as u64
+        );
+        assert_eq!(budget.total_used(), 0);
+        args.blob_id = 1;
+        assert!(budget.track_blob(&args).is_none());
+        let _guest = budget.try_reserve(1).unwrap();
+        assert!(budget.try_reserve(1).is_none());
+        drop(charge);
+        assert_eq!(budget.host_gpu_bytes(), 0);
+        assert_eq!(budget.total_used(), 1);
+    }
 
     #[test]
     fn uncapped_usage_includes_workers_and_recovers_on_exit() {

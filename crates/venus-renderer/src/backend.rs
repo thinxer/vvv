@@ -244,6 +244,7 @@ impl VenusBackend for RustVenusBackend {
             self.resources.insert(
                 args.res_handle,
                 GlobalResource {
+                    _transport: None,
                     size: args.size,
                     alloc_size: None,
                     fd_type: None,
@@ -264,6 +265,7 @@ impl VenusBackend for RustVenusBackend {
         self.resources.insert(
             args.res_handle,
             GlobalResource {
+                _transport: self.vram_budget.as_ref().and_then(|b| b.track_blob(args)),
                 size: args.size,
                 alloc_size,
                 fd_type: Some(fd_type),

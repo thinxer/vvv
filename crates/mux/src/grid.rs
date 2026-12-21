@@ -65,7 +65,7 @@ impl Grid {
         let px = |value: f32| (value * scale).round() as u32;
         let (margin, gap, top, bottom) = (px(44.), px(22.), px(96.), px(72.));
         let pad = px(7.);
-        let caption = if h < 320 { px(54.) } else { px(62.).max(46) };
+        let caption = if h < 320 { px(54.) } else { px(74.).max(49) };
         let mut grid = Self {
             size,
             first,
@@ -162,7 +162,7 @@ impl Grid {
             x: card.x + pad,
             y: card.y + pad,
             width: card.width - 2 * pad,
-            height: card.height - pad - px(62.).max(46),
+            height: card.height - pad - px(74.).max(49),
         };
         grid
     }
@@ -468,7 +468,7 @@ impl Grid {
             let left = preview.x + px(8.);
             let top = preview.y + preview.height;
             let caption = card.y + card.height - top;
-            let baseline = top + (caption * 42 / 100);
+            let baseline = top + (caption * 37 / 100);
             let size = (19. * s).min(caption as f32 * 0.36);
             label(
                 &mut image,
@@ -758,69 +758,88 @@ fn label(
 }
 
 // Caption text has its own rows so even the bottom of the desktop is visible.
-fn paint_memory(image: &mut Pixmap, rect: Rect, scale: f32, memory: &Memory) -> bool {
+fn paint_memory(
+    image: &mut Pixmap,
+    rect: Rect,
+    scale: f32,
+    memory: &Memory,
+    expanded: bool,
+) -> bool {
     let missing = if font().is_some() { "—" } else { "-" };
-    let mut values = [
-        memory.ram.as_deref().unwrap_or(missing).to_owned(),
-        memory.vram.as_deref().unwrap_or(missing).to_owned(),
-    ];
-    let labels = ["RAM", "VRAM"];
+    let mut fields = vec![("RAM", memory.ram.as_deref().unwrap_or(missing).to_owned())];
+    if !memory.unified {
+        fields.push(("VRAM", memory.vram.as_deref().unwrap_or(missing).to_owned()));
+    }
+    fields.push((
+        "Host GPU",
+        memory.host_gpu.as_deref().unwrap_or(missing).to_owned(),
+    ));
+    if expanded && let Some(sum) = &memory.accounted {
+        fields.push(("Accounted", sum.clone()));
+    }
     let pad = (9. * scale).round() as u32;
-    let size = (14. * scale).max(9.);
-    let measure = |values: &[String; 2]| {
-        [0, 1].map(|i| text_width(labels[i], size * 0.9) + pad / 2 + text_width(&values[i], size))
-    };
-    let mut widths = measure(&values);
-    if widths[0] + widths[1] + 3 * pad > rect.width {
-        for value in &mut values {
-            *value = value
-                .replace(" / ", "/")
-                .replace(" GiB", "G")
-                .replace(" MiB", "M");
+    // Reserve space for typical values while waiting for a sample. Wrap
+    // whole fields, never one half of a used/cap pair.
+    for rows in 1..=fields.len() {
+        let cols = fields.len().div_ceil(rows);
+        for compact in [false, true] {
+            let size = (14. * scale)
+                .max(9.)
+                .min((rect.height as f32 / (rows as f32 * 1.14)).floor());
+            if size < 6. {
+                continue;
+            }
+            let mut widths = [0; 4];
+            let mut values = Vec::new();
+            for (i, (name, value)) in fields.iter().enumerate() {
+                let value = if compact {
+                    value
+                        .replace(" / ", "/")
+                        .replace(" GiB", "G")
+                        .replace(" MiB", "M")
+                } else {
+                    value.clone()
+                };
+                let reserve = match (*name, compact) {
+                    ("RAM" | "VRAM", false) => "12.1 / 15.6 GiB",
+                    ("RAM" | "VRAM", true) => "12.1G/15.6G",
+                    (_, false) => "512 MiB",
+                    (_, true) => "512M",
+                };
+                let width = text_width(name, size * 0.9)
+                    + pad / 2
+                    + text_width(&value, size).max(text_width(reserve, size));
+                widths[i % cols] = widths[i % cols].max(width);
+                values.push(value);
+            }
+            let available = rect.width.saturating_sub(widths.iter().sum());
+            if available < (cols as u32 + 1) * pad {
+                continue;
+            }
+            let gap = ((available - 2 * pad) / (cols as u32).saturating_sub(1).max(1)).min(4 * pad);
+            let line = (size * 1.14).floor() as u32;
+            let top = rect.y + (rect.height - line * rows as u32) / 2;
+            for (i, ((name, _), value)) in fields.iter().zip(&values).enumerate() {
+                let col = i % cols;
+                let x = rect.x + pad + widths[..col].iter().sum::<u32>() + col as u32 * gap;
+                let y = top + (i / cols) as u32 * line + (size * 0.89).round() as u32;
+                let label_size = size * 0.9;
+                let offset = text_width(name, label_size) + pad / 2;
+                label(image, name, x, y, label_size, offset, [166, 186, 209]);
+                label(
+                    image,
+                    value,
+                    x + offset,
+                    y,
+                    size,
+                    widths[col] - offset,
+                    [212, 225, 240],
+                );
+            }
+            return true;
         }
-        widths = measure(&values);
     }
-    let (second, dy, size) = if widths[0] + widths[1] + 3 * pad <= rect.width {
-        (
-            (widths[0] + 4 * pad).min(rect.width - pad - widths[1]),
-            0,
-            size,
-        )
-    } else if widths[0].max(widths[1]) + 2 * pad <= rect.width {
-        let size = size.min((rect.height as f32 / 2.15).floor());
-        (pad, (size * 1.15).round() as u32, size)
-    } else {
-        return false;
-    };
-    let height = size.ceil() as u32 + dy;
-    if rect.height < height {
-        return false;
-    }
-    for (i, x) in [pad, second].into_iter().enumerate() {
-        let baseline =
-            rect.y + (rect.height - height) / 2 + (size * 0.85).round() as u32 + i as u32 * dy;
-        let label_size = size * 0.9;
-        label(
-            image,
-            labels[i],
-            rect.x + x,
-            baseline,
-            label_size,
-            widths[i],
-            [166, 186, 209],
-        );
-        let x = x + text_width(labels[i], label_size) + pad / 2;
-        label(
-            image,
-            &values[i],
-            rect.x + x,
-            baseline,
-            size,
-            widths[i],
-            [212, 225, 240],
-        );
-    }
-    true
+    false
 }
 
 pub fn pointer() -> CursorImage {
@@ -913,7 +932,7 @@ impl Renderer {
                 }
                 let rect = grid.memory_rect(i);
                 panel(image, rect, 0., grid.card_color(i, focus));
-                paint_memory(image, rect, grid.scale, sample);
+                paint_memory(image, rect, grid.scale, sample, grid.expanded);
             }
             self.memory = memory.to_vec();
             self.pool.clear();
@@ -1105,6 +1124,7 @@ mod tests {
                 socket: Default::default(),
                 shm: true,
                 max_fps: 60,
+                vmapple: Some(false),
                 supervisor_pid: i,
             })
             .collect();
@@ -1151,6 +1171,8 @@ mod tests {
         let memory = Memory {
             ram: Some("12.1 / 15.6 GiB".into()),
             vram: Some("550 MiB / 8 GiB".into()),
+            host_gpu: Some("1023 MiB".into()),
+            ..Default::default()
         };
         for size in [
             (640, 360),
@@ -1165,9 +1187,22 @@ mod tests {
             assert!(rect.y >= preview.y + preview.height);
             let mut image = Pixmap::new(size.0.into(), size.1.into()).unwrap();
             assert!(
-                paint_memory(&mut image, rect, grid.scale, &memory),
+                paint_memory(&mut image, rect, grid.scale, &memory, false),
                 "{size:?}"
             );
+            let expanded = Grid::expanded(size, PAGE, 0);
+            let rect = expanded.memory_rect(0);
+            for unified in [true, false] {
+                let full = Memory {
+                    unified,
+                    accounted: Some("13.6 GiB".into()),
+                    ..memory.clone()
+                };
+                assert!(
+                    paint_memory(&mut image, rect, expanded.scale, &full, true),
+                    "{size:?}"
+                );
+            }
         }
     }
 
@@ -1303,6 +1338,7 @@ mod tests {
                 socket: Default::default(),
                 shm: false,
                 max_fps: 60,
+                vmapple: Some(false),
                 supervisor_pid: 5,
             })
             .collect();

@@ -40,6 +40,7 @@ pub struct Guest {
     pub shm: bool,
     pub max_fps: u32,
     pub supervisor_pid: i32,
+    pub vmapple: Option<bool>,
 }
 
 struct Preview {
@@ -50,12 +51,10 @@ struct Preview {
 
 impl Preview {
     fn sample(&self, guest: &Guest, now: Instant) -> memory::Memory {
-        guest
-            .socket
-            .parent()
-            .map_or_else(memory::Memory::default, |dir| {
-                self.memory.lock().unwrap().sample(dir, now)
-            })
+        guest.socket.parent().map_or_else(
+            || memory::Memory::empty(guest.vmapple),
+            |dir| self.memory.lock().unwrap().sample(dir, now),
+        )
     }
 }
 
@@ -87,7 +86,7 @@ impl Mux {
         let p = Arc::new(Preview {
             screen,
             capture,
-            memory: Mutex::default(),
+            memory: Mutex::new(memory::Sampler::new(guest.vmapple)),
         });
         previews.insert(guest.clone(), Arc::downgrade(&p));
         Ok(p)
@@ -319,7 +318,7 @@ impl Worker {
             .map(|g| {
                 previews
                     .get(g)
-                    .map_or_else(memory::Memory::default, |p| p.sample(g, now))
+                    .map_or_else(|| memory::Memory::empty(g.vmapple), |p| p.sample(g, now))
             })
             .collect();
         let mut renderer = Renderer::default();
@@ -561,9 +560,10 @@ impl Worker {
             let memory: Vec<_> = visible
                 .iter()
                 .map(|guest| {
-                    previews
-                        .get(guest)
-                        .map_or_else(memory::Memory::default, |p| p.sample(guest, start))
+                    previews.get(guest).map_or_else(
+                        || memory::Memory::empty(guest.vmapple),
+                        |p| p.sample(guest, start),
+                    )
                 })
                 .collect();
             let rendered = renderer.render(&grid, &guests, focus, &frames, &memory);
@@ -666,6 +666,7 @@ mod tests {
                     socket,
                     shm: true,
                     max_fps: 60,
+                    vmapple: Some(false),
                     supervisor_pid: 2,
                 },
             })
@@ -798,6 +799,7 @@ mod tests {
             shm: true,
             max_fps: 60,
             supervisor_pid: 1,
+            vmapple: Some(true),
         })
     }
 

@@ -1,4 +1,5 @@
 //! Framed `streamer.sock` IPC protocol, DMA-BUF metadata, virtio-input, and SPICE `vdagent` encoding.
+pub mod gmem;
 pub mod input;
 pub mod protocol;
 pub mod shm;

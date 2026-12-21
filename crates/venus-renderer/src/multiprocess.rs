@@ -390,6 +390,7 @@ struct WorkerHandle {
 }
 
 struct MpGlobalResource {
+    pub(crate) _transport: Option<crate::vram_budget::TransportCharge>,
     size: u64,
     alloc_size: Option<u64>,
     fd_type: Option<BlobFdType>,
@@ -865,6 +866,7 @@ impl VenusBackend for ProcessVenusBackend {
             self.resources.insert(
                 args.res_handle,
                 MpGlobalResource {
+                    _transport: None,
                     size: args.size,
                     alloc_size: None,
                     fd_type: None,
@@ -908,6 +910,7 @@ impl VenusBackend for ProcessVenusBackend {
         self.resources.insert(
             args.res_handle,
             MpGlobalResource {
+                _transport: self.vram_budget.as_ref().and_then(|b| b.track_blob(args)),
                 size: args.size,
                 alloc_size,
                 fd_type: Some(fd_type),

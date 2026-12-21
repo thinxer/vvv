@@ -508,6 +508,7 @@ mod tests {
             socket: "streamer.sock".into(),
             shm: true,
             max_fps: 60,
+            vmapple: Some(false),
             supervisor_pid: 7,
         };
         state.remember_guest("alice".into(), Some(guest.clone()), now);

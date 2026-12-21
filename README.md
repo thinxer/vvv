@@ -133,11 +133,13 @@ If the guest stopped or restarted, the mux opens the grid. Choosing **Disconnect
 
 ### Memory on the grid
 
-Each tile shows **RAM** and **VRAM** below the guest name. Mux samples visible sessions every 500 ms and shares the readings across viewers of the same streamer. A dash means the reading is unavailable.
+Mux samples visible sessions every 500 ms and shares the readings across viewers of the same streamer. A dash means the reading is unavailable.
 
 - **RAM** shows the host’s allocation for guest memory alongside the configured size. Both Linux and macOS work without guest changes. Linux free-page reporting lets the host reclaim unused pages, so this number can drop as the guest frees memory.
-- **Linux VRAM** shows the Rust Venus renderer’s guest Vulkan allocations and the `--vram` cap when set. Existing Linux sessions need a new `vvv-gpu` process to report VRAM.
-- **macOS VRAM** shows the Vulkan driver’s estimate for the session’s PVG worker, including renderer overhead. PVG has no per-session cap. See [VMApple memory reporting](docs/vmapple-architecture.md#mux-memory-reporting) for upgrade instructions.
+- **VRAM** appears on Linux. It shows the Rust Venus renderer’s guest Vulkan reservations and the `--vram` cap when set. macOS uses unified guest memory and has no separate VRAM budget.
+- **Host GPU** shows additional graphics storage owned by the renderer on either platform. Importing the same guest pages again adds nothing.
+
+Expanded Observe shows **Accounted** when all applicable readings are available. The sum estimates attributable backing allocations. Driver overhead, streamer buffers and physical residency can differ. See [mux memory accounting](docs/mux-memory.md) for scope and compatibility.
 
 ## Hardware encoding inside a guest
 

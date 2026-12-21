@@ -28,6 +28,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
         else {
             return GpuReply::Err(VIRTIO_GPU_RESP_ERR_OUT_OF_MEMORY);
         };
+        self.pixel_bytes += bytes as u64;
         self.resources.insert(
             cmd.resource_id,
             Resource::TwoD(TwoDResource {
@@ -50,6 +51,9 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
         let Some(res) = self.resources.remove(&res_id) else {
             return GpuReply::Err(VIRTIO_GPU_RESP_ERR_INVALID_RESOURCE_ID);
         };
+        if let Resource::TwoD(image) = &res {
+            self.pixel_bytes -= image.pixels.len() as u64;
+        }
         if self.scanout_resource == Some(res_id) {
             self.scanout_resource = None;
             sink.scanout_removed(0);

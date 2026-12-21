@@ -20,6 +20,7 @@ use venus_renderer::VramBudget;
 use vhost_gpu::{DisplaySink, DmabufInfo, VenusBackend, VhostGpuServer};
 use vvv_bridge_proto::{
     Dmabuf,
+    gmem::{self, Backend as GraphicsBackend, Snapshot},
     protocol::{self, DecodeFrame, OutMsg, StreamerCommand},
 };
 
@@ -122,6 +123,27 @@ impl ScanoutConn {
             || !self.pending_presents.is_empty()
             || (!self.waiting_for_lease && !self.pending_shm.is_empty())
             || self.pending_cursor.is_some()
+    }
+
+    // Only payloads still owned by the renderer. Imported scanouts
+    // refer to existing backing and are never added to this sum.
+    fn retained_pixels(&self) -> u64 {
+        let frames = self
+            .pending_shm
+            .values()
+            .map(|(_, _, _, v)| v.capacity() as u64)
+            .sum::<u64>();
+        let cursor = match &self.pending_cursor {
+            Some(PendingCursor::Shm { pixels, .. }) => pixels.capacity() as u64,
+            _ => 0,
+        };
+        // Only the front message can be a partially written pixel payload.
+        let queued = self
+            .out_queue
+            .front()
+            .filter(|m| m.bytes.first() == Some(&protocol::TAG_CURSOR_SHM))
+            .map_or(0, |m| m.bytes.capacity() as u64);
+        frames + cursor + queued + self.leases.allocated_bytes() as u64
     }
 
     fn pop_next_msg(&mut self) -> Option<OutMsg> {
@@ -566,14 +588,17 @@ impl VramStats {
     }
 }
 
-type Backend = Box<dyn VenusBackend + Send>;
+struct Renderer {
+    backend: Box<dyn VenusBackend + Send>,
+    budget: Option<Arc<VramBudget>>,
+}
 
-fn open_venus_backend(
-    dir: &Path,
-    vram_limit_bytes: Option<u64>,
-) -> Result<(Backend, Option<VramStats>), Box<dyn Error>> {
+fn open_venus_backend(vram_limit_bytes: Option<u64>) -> Result<Renderer, Box<dyn Error>> {
     let in_process = match env::var("VVV_VENUS_BACKEND").as_deref() {
-        Ok("virgl") => return Ok((Box::new(vhost_gpu::VirglVenusBackend::new()?), None)),
+        Ok("virgl") => return Ok(Renderer {
+            backend: Box::new(vhost_gpu::VirglVenusBackend::new()?),
+            budget: None,
+        }),
         Ok("rust-inproc") => true,
         Ok("rust" | "rust-mp") | Err(env::VarError::NotPresent) => false,
         Ok(val) => return Err(format!(
@@ -583,7 +608,7 @@ fn open_venus_backend(
     };
     let budget = VramBudget::create(vram_limit_bytes.unwrap_or(0))
         .map_err(|rc| format!("VRAM accounting init failed: {rc}"))?;
-    let backend: Backend = if in_process {
+    let backend: Box<dyn VenusBackend + Send> = if in_process {
         Box::new(
             venus_renderer::RustVenusBackend::with_vram_budget(Some(budget.clone()))
                 .map_err(|rc| format!("RustVenusBackend init failed: {rc}"))?,
@@ -594,10 +619,10 @@ fn open_venus_backend(
                 .map_err(|rc| format!("ProcessVenusBackend init failed: {rc}"))?,
         )
     };
-    let stats = VramStats::bind(dir, budget)
-        .inspect_err(|err| eprintln!("vvv-gpu: VRAM stats unavailable: {err}"))
-        .ok();
-    Ok((backend, stats))
+    Ok(Renderer {
+        backend,
+        budget: Some(budget),
+    })
 }
 
 fn run_daemon(
@@ -618,7 +643,18 @@ fn run_daemon(
     let gpu_path = dir.join("gpu.sock");
     let scanout_path = (!no_scanout).then(|| dir.join("scanout.sock"));
     let vram_limit_bytes = vram_mib.map(|m| u64::from(m) * 1024 * 1024);
-    let (backend, stats) = open_venus_backend(&dir, vram_limit_bytes)?;
+    let Renderer { backend, budget } = open_venus_backend(vram_limit_bytes)?;
+    let stats = budget.as_ref().and_then(|budget| {
+        VramStats::bind(&dir, budget.clone())
+            .inspect_err(|err| eprintln!("vvv-gpu: VRAM stats unavailable: {err}"))
+            .ok()
+    });
+    let graphics = budget.as_ref().and_then(|budget| {
+        gmem::Listener::bind(&dir)
+            .inspect_err(|err| eprintln!("vvv-gpu: graphics stats unavailable: {err}"))
+            .ok()
+            .map(|listener| (listener, budget))
+    });
     let mut vhost_gpu = VhostGpuServer::bind_with_backend(gpu_path.clone(), backend, shm)?;
     let _cleanup = SocketCleanup(gpu_path);
 
@@ -642,8 +678,13 @@ fn run_daemon(
             let mut fds = Vec::with_capacity(8);
             vhost_gpu.push_poll_fds(&mut fds);
             let scanout_idx = sink.poll_fd(&mut fds);
+            let legacy_idx = fds.len();
             if let Some(stats) = &stats {
                 fds.push(PollFd::new(&stats.listener, PollFlags::IN));
+            }
+            let memory_idx = fds.len();
+            if let Some((listener, _)) = &graphics {
+                fds.push(PollFd::new(&listener.fd, PollFlags::IN));
             }
             // Flock releases have no pollable fd. Retry the last pending frame
             // even when the guest stops presenting, without spinning on POLLOUT.
@@ -663,9 +704,21 @@ fn run_daemon(
                 return Err(err.into());
             }
             if let Some(stats) = &stats
-                && fds.last().unwrap().revents().contains(PollFlags::IN)
+                && fds[legacy_idx].revents().contains(PollFlags::IN)
             {
                 stats.reply();
+            }
+            if let Some((listener, budget)) = &graphics
+                && fds[memory_idx].revents().contains(PollFlags::IN)
+            {
+                let host = budget.host_gpu_bytes()
+                    + vhost_gpu.pixel_bytes()
+                    + sink.conn.as_ref().map_or(0, ScanoutConn::retained_pixels);
+                listener.reply(Snapshot {
+                    backend: GraphicsBackend::Venus,
+                    vram: Some((budget.total_used(), budget.limit_bytes())),
+                    host_gpu: Some(host),
+                });
             }
             match scanout_idx.and_then(|idx| fds.get(idx)) {
                 Some(pfd) => {
@@ -854,8 +907,10 @@ mod tests {
         assert_eq!(held.len(), 4);
         let conn = sink.conn.as_ref().unwrap();
         assert!(conn.waiting_for_lease && !conn.has_pending_output());
+        assert_eq!(conn.retained_pixels(), 4 * 8 + 8);
         held.pop();
         sink.handle_io(false, false);
+        assert_eq!(sink.conn.as_ref().unwrap().retained_pixels(), 4 * 8);
         let mut latest = drain_frames(&rx)?;
         assert_eq!(latest.len(), 1);
         let (tag, _, header, lease) = latest.pop().unwrap();

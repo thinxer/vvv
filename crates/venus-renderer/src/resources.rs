@@ -297,6 +297,7 @@ impl ContextResource {
 }
 
 pub struct GlobalResource {
+    pub(crate) _transport: Option<crate::vram_budget::TransportCharge>,
     pub size: u64,
     pub alloc_size: Option<u64>,
     pub fd_type: Option<BlobFdType>,

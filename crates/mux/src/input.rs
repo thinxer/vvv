@@ -738,6 +738,7 @@ mod tests {
                     socket: Default::default(),
                     shm: true,
                     max_fps: 60,
+                    vmapple: Some(false),
                     supervisor_pid: 1,
                 })
                 .into(),

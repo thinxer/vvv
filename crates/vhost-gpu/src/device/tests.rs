@@ -271,6 +271,9 @@ fn twod_transfer_swizzle_and_blob_formats() {
     );
     assert_eq!(sink.shm_frames.len(), 1);
     assert_eq!(&sink.shm_frames[0].3[..4], &[0x33, 0x22, 0x11, 0xff]);
+    assert_eq!(dev.pixel_bytes, 16);
+    dev.cmd_unref(1, None, &mut sink);
+    assert_eq!(dev.pixel_bytes, 0);
 
     // Venus blob scanouts with all 4 formats including XB24 (R8G8B8X8).
     for (idx, (fmt, fourcc)) in [

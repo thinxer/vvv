@@ -51,6 +51,7 @@ fn discover(root: &Path, max_fps: u32) -> Result<Vec<Guest>> {
             name,
             socket,
             supervisor_pid,
+            vmapple: spec.as_ref().map(|s| s.vmapple.is_some()),
             shm: spec.as_ref().is_some_and(|s| s.shm),
             max_fps: spec.map_or(max_fps, |s| s.max_fps.min(max_fps)),
         });
@@ -87,6 +88,7 @@ mod tests {
             [Guest {
                 name: "demo".into(),
                 socket,
+                vmapple: Some(false),
                 supervisor_pid: pid as i32,
                 shm: true,
                 max_fps: 60,

@@ -309,6 +309,7 @@ pub struct VirtioGpuDevice<B: VenusBackend> {
     pub(super) cursor_hot: (u32, u32),
     pub(super) next_dmabuf_id: u64,
     pub(super) resources: HashMap<u32, Resource>,
+    pub(super) pixel_bytes: u64,
     pub(super) pending_fences: Vec<PendingFence>,
     pub(super) completed_fences: HashMap<(u32, u32), u64>,
 }
@@ -329,6 +330,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
             cursor_hot: (0, 0),
             next_dmabuf_id: 1,
             resources: HashMap::new(),
+            pixel_bytes: 0,
             pending_fences: Vec::new(),
             completed_fences: HashMap::new(),
         }
@@ -364,6 +366,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
     ) {
         self.pending_fences.clear();
         self.completed_fences.clear();
+        self.pixel_bytes = 0;
         let old = std::mem::take(&mut self.resources);
         for (_, res) in old {
             if let Resource::Blob(blob) = res {

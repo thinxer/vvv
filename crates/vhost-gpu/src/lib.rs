@@ -40,6 +40,10 @@ impl<B: VenusBackend> VhostGpuServer<B> {
         self.device.display_config()
     }
 
+    pub fn pixel_bytes(&self) -> u64 {
+        self.device.pixel_bytes
+    }
+
     pub fn guest_exited(&self) -> bool {
         self.guest_exited
     }
