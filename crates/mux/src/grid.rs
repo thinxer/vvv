@@ -865,6 +865,11 @@ pub struct Renderer {
 type Preview = Option<(u64, Arc<DmabufBuffer>)>;
 
 impl Renderer {
+    /// Discard an unpublished composition while retaining the canvas pool.
+    pub fn invalidate(&mut self) {
+        self.background = None;
+    }
+
     pub fn render(
         &mut self,
         grid: &Grid,
@@ -1034,24 +1039,63 @@ fn bitmap_tile(buffer: &DmabufBuffer, rect: Rect) -> Result<Vec<u8>> {
     let (w, h) = (rect.width as usize, rect.height as usize);
     let (sw, sh) = (buffer.width as usize, buffer.height as usize);
     let (left, top, fw, fh) = viewport(sw, sh, w, h);
-    buffer.with_read(|read| {
+    let scale = |bytes: &[u8], stride: usize, format: cuda_scanout::buffer::Format| {
         let mut tile = [16, 19, 24, 255].repeat(w * h);
         for y in 0..fh {
-            let row = y * sh / fh * read.stride;
+            let row = y * sh / fh * stride;
             for x in 0..fw {
-                let src = row + x * sw / fw * 4;
+                let src = row + x * sw / fw;
+                let [b, g, r] = format.bgr(bytes, sw, sw * sh, src);
                 let dst = 4 * ((y + top) * w + x + left);
-                let bgr = &read.bytes()[src..src + 3];
-                tile[dst..dst + 4].copy_from_slice(&[bgr[2], bgr[1], bgr[0], 255]);
+                tile[dst..dst + 4].copy_from_slice(&[r, g, b, 255]);
             }
         }
         tile
-    })
+    };
+    if let Some((format, bytes)) = buffer.preview_planes() {
+        Ok(scale(bytes, sw, format))
+    } else {
+        buffer.with_read(|read| {
+            scale(
+                read.bytes(),
+                read.stride / 4,
+                cuda_scanout::buffer::Format::Bgra,
+            )
+        })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn scaled_native_tiles_match_full_conversion() -> Result<()> {
+        use vvv_bridge_proto::shm::{Format, LeasePool, Mapping};
+        let mut pool = LeasePool::default();
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            width: 4,
+            height: 3,
+        };
+        for format in [Format::Bgra, Format::Nv12, Format::Nv12Avc, Format::Yuv444] {
+            let bytes: Vec<u8> = (0..format.len(12, 8).unwrap())
+                .map(|i| (37 * i) as u8)
+                .collect();
+            let fd = pool.publish(&bytes)?.unwrap();
+            // SAFETY: the pool reuses this slot only after the mapping drops.
+            let pixels = unsafe { Mapping::with_format(fd, 12, 8, format)? };
+            let native = DmabufBuffer::from_lease(12, 8, pixels, format, None)?;
+            let converted = DmabufBuffer::from_bgrx(12, 8, format.to_bgra(&bytes, 12, 8))?;
+            assert_eq!(
+                bitmap_tile(&native, rect)?,
+                bitmap_tile(&converted, rect)?,
+                "{format:?}"
+            );
+        }
+        Ok(())
+    }
+
     #[test]
     fn memory_only_updates_change_the_caption_and_keep_the_background() -> Result<()> {
         let grid = Grid::new((1280, 720), 10, 9);

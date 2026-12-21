@@ -360,6 +360,17 @@ conversion paths. Set `VVV_C1_BGRA=1` on a streamer to force BGRA leases.
 Grid and Observe previews accept every native layout without changing
 the format requested by other viewers.
 
+To check a live preview, point `VVV_BENCH_SCANOUT` at the guest's
+`streamer.sock`. The replay test browses away and back without joining a
+seat. The format test adds a viewer and cycles through all four layouts.
+Run that test on a desktop with frame updates and no other viewers.
+
+```sh
+export VVV_BENCH_SCANOUT="$PWD/.local/sessions/macos/streamer.sock"
+cargo test --locked --release -p vvv-mux --lib live_c1_preview_replays -- --ignored --nocapture
+cargo test --locked --release -p vvv-mux --lib live_c1_preview_never_votes -- --ignored --nocapture
+```
+
 For a local comparison, leave one reader on a C1 guest with NVENC available.
 The following commands each start their own reader, so disconnect other
 viewers first. Match `--size` to the current mode.

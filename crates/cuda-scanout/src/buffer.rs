@@ -91,6 +91,17 @@ impl DmabufBuffer {
         })
     }
 
+    /// Unmodified native planes for a format-neutral preview. Reading these
+    /// must not feed an encoder preference back to the producer.
+    pub fn preview_planes(&self) -> Option<(Format, &[u8])> {
+        match &self.storage {
+            Storage::Leased { pixels, format, .. } if self.badge.is_none() => {
+                Some((*format, pixels.as_ref().as_ref()))
+            }
+            _ => None,
+        }
+    }
+
     pub fn lease_format(&self) -> Option<Format> {
         if let Storage::Leased { format, .. } = &self.storage {
             Some(*format)

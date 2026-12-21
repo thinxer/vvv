@@ -292,8 +292,7 @@ impl Worker {
         Ok(last)
     }
 
-    // Animate the same card and caption in both directions. Keep only
-    // the expanded guest's subscription once the other cards recede.
+    // Snapshot the visible frames for the duration of the card animation.
     fn expand_card(
         &self,
         grid: &Grid,
@@ -311,6 +310,9 @@ impl Worker {
                 Some((f.seq, f.buffer))
             })
             .collect();
+        if frames[focus - small.first].is_none() {
+            return;
+        }
         let now = Instant::now();
         let memory: Vec<_> = visible
             .iter()
@@ -357,8 +359,11 @@ impl Worker {
         mut outgoing: Option<(Guest, Arc<DmabufBuffer>)>,
     ) -> Option<(Guest, Option<Zoom>)> {
         let mut next_scan = Instant::now();
+        // Page membership keeps buffer imports warm. Visibility alone drives
+        // frame delivery, shared across viewers of the same preview.
         let mut previews = HashMap::<Guest, Arc<Preview>>::new();
         let mut interests = HashMap::new();
+        let mut warm_page = None;
         let mut renderer = Renderer::default();
         let mut pressed_at = None;
         let c = &self.controls;
@@ -379,7 +384,8 @@ impl Worker {
             } else {
                 None
             };
-            let (grid, guests, focus, view, confirm, animate, interval) = {
+            let rescan = scan.is_some();
+            let (grid, guests, focus, view, browsing, confirm, animate, interval) = {
                 let mut state = c.state.lock().unwrap();
                 if state.stop {
                     return None;
@@ -430,6 +436,7 @@ impl Worker {
                     state.guests.clone(),
                     state.focus,
                     state.view.clone(),
+                    state.browsing,
                     confirm,
                     animate,
                     interval,
@@ -453,15 +460,21 @@ impl Worker {
             if animate && grid.expanded {
                 self.expand_card(&grid, &guests, focus, &previews);
             }
+            let first = grid.first / grid::PAGE * grid::PAGE;
+            let page = &guests[first..(first + grid::PAGE).min(guests.len())];
             interests.retain(|g, _| {
                 visible.contains(g) && previews.get(g).is_some_and(|p| !p.capture.finished())
             });
-            // An observed capture that ends mid-animation must bring us
-            // back to the grid on the next tick, even if the name is reused.
-            previews.retain(|guest, p| {
-                visible.contains(guest) && (grid.expanded || !p.capture.finished())
+            previews.retain(|g, p| {
+                page.contains(g)
+                    && ((grid.expanded && visible.contains(g)) || !p.capture.finished())
             });
-            for guest in visible {
+            // On a new page ask for the focused guest first. Warm the other
+            // sockets without asking for frames, retrying failures only on scan.
+            let warm = rescan || warm_page != Some(first);
+            warm_page = Some(first);
+            let hidden = page.iter().filter(|g| warm && !visible.contains(g));
+            for guest in visible.iter().chain(hidden) {
                 if !previews.contains_key(guest) {
                     match self.mux.preview(guest) {
                         Ok(p) => {
@@ -472,6 +485,9 @@ impl Worker {
                             continue;
                         }
                     }
+                }
+                if !visible.contains(guest) {
+                    continue;
                 }
                 let interest = interests
                     .entry(guest.clone())
@@ -484,16 +500,25 @@ impl Worker {
                 .iter()
                 .map(|guest| {
                     let screen = &previews.get(guest)?.screen;
-                    let frame = screen.next_frame(0, Duration::ZERO)?;
+                    // Short interruptible-by-frame wait only on a switch. No input
+                    // lock is held. Other tiles never block each other.
+                    let wait = if browsing.is_some() {
+                        Duration::from_millis(8)
+                    } else {
+                        Duration::ZERO
+                    };
+                    let frame = screen.next_frame(0, wait)?;
                     Some((frame.seq, frame.buffer))
                 })
                 .collect();
             // Give all newly opened previews a shared, short deadline so
             // the other desktops can fade in behind the departing one.
-            if let Some((previous, _)) = &outgoing {
+            if outgoing.is_some() || (animate && !grid.expanded) {
                 let deadline = start + Duration::from_millis(35);
                 for (guest, frame) in visible.iter().zip(&mut frames) {
-                    if guest != previous
+                    if outgoing
+                        .as_ref()
+                        .is_none_or(|(previous, _)| guest != previous)
                         && frame.is_none()
                         && let Some(p) = previews.get(guest)
                     {
@@ -517,6 +542,19 @@ impl Worker {
                 next_scan = Instant::now();
                 continue;
             }
+            // Keep the previous composition (including its label) until we
+            // have a frame. A stalled guest must not trap the viewer here.
+            if let Some(since) = browsing
+                && frames[0].is_none()
+            {
+                if since.elapsed() >= Duration::from_secs(2) {
+                    let mut state = c.state.lock().unwrap();
+                    if state.view == view && state.browsing == browsing {
+                        state.switch_to(View::Grid);
+                    }
+                }
+                continue;
+            }
             if animate && !grid.expanded {
                 self.expand_card(&grid, &guests, focus, &previews);
             }
@@ -528,38 +566,52 @@ impl Worker {
                         .map_or_else(memory::Memory::default, |p| p.sample(guest, start))
                 })
                 .collect();
-            match renderer.render(&grid, &guests, focus, &frames, &memory) {
-                Ok(Some(buffer)) => {
-                    if let Some((tile, desktop)) = returning {
-                        self.zoom(
-                            &Zoom {
-                                background: buffer.clone(),
-                                desktop,
-                                tile,
-                            },
-                            false,
-                        );
+            let rendered = renderer.render(&grid, &guests, focus, &frames, &memory);
+            drop(frames);
+            if let Ok(Some(buffer)) = &rendered {
+                if let Some((tile, desktop)) = returning {
+                    self.zoom(
+                        &Zoom {
+                            background: buffer.clone(),
+                            desktop,
+                            tile,
+                        },
+                        false,
+                    );
+                }
+                outgoing = None;
+            }
+            let mut state = c.state.lock().unwrap();
+            if state.view != view
+                || state.browsing != browsing
+                || state.size() != grid.size
+                || state.stop
+            {
+                renderer.invalidate();
+                continue;
+            }
+            match rendered {
+                Ok(buffer) => {
+                    if let Some(buffer) = buffer {
+                        self.screen.publish(buffer, monotonic_now());
+                        state.painted = Some(grid.size);
+                        if grid.pressed != pressed_at.map(|(target, _)| target) {
+                            pressed_at = grid.pressed.map(|target| (target, Instant::now()));
+                        }
+                        c.wake.notify_all();
                     }
-                    outgoing = None;
-                    let mut state = c.state.lock().unwrap();
-                    if state.size() != grid.size {
-                        renderer = Renderer::default();
+                    // A rapid round trip may already have the exact requested
+                    // composition on screen, so no new publication is needed.
+                    state.browsing = None;
+                }
+                Err(e) => {
+                    tracing::warn!("cannot render session grid: {e:#}");
+                    renderer.invalidate();
+                    if browsing.is_some() {
+                        state.switch_to(View::Grid);
                         continue;
                     }
-                    self.screen.publish(buffer, monotonic_now());
-                    state.painted = Some(grid.size);
-                    if grid.pressed != pressed_at.map(|(target, _)| target) {
-                        pressed_at = grid.pressed.map(|target| (target, Instant::now()));
-                    }
-                    c.wake.notify_all();
                 }
-                Ok(None) => {}
-                Err(e) => tracing::warn!("cannot render session grid: {e:#}"),
-            }
-            drop(frames);
-            let mut state = c.state.lock().unwrap();
-            if state.view != view || state.size() != grid.size || state.stop {
-                continue;
             }
             if confirm {
                 if let Some((_, since)) = pressed_at {
@@ -734,6 +786,201 @@ mod tests {
         deferred.with_read(|p| assert_eq!(p.bytes(), pixels))?;
         drop(deferred);
         assert!(shm::released(&owner));
+        Ok(())
+    }
+
+    fn live_c1_guest() -> Result<Guest> {
+        let socket = std::env::var_os("VVV_BENCH_SCANOUT")
+            .ok_or_else(|| anyhow::anyhow!("set VVV_BENCH_SCANOUT to a live C1 streamer.sock"))?;
+        Ok(Guest {
+            name: "C1".into(),
+            socket: socket.into(),
+            shm: true,
+            max_fps: 60,
+            supervisor_pid: 1,
+        })
+    }
+
+    #[tokio::test]
+    #[ignore = "requires VVV_BENCH_SCANOUT pointing at a live C1 session"]
+    async fn live_c1_preview_replays_after_browsing() -> Result<()> {
+        use protocol::PreviewRequest::{Next, Pause, Replay};
+        let live = live_c1_guest()?;
+        let other = Bridge::new("other")?;
+        let list = vec![live.clone(), other.guest.clone()];
+        let mux = Mux::new(move || Ok(list.clone()));
+        let grid = Desktop::new(mux.clone());
+        grid.activate()?;
+        let mut mock = other.connect([0, 0, 255, 255], false)?;
+        expect_request(&mut mock, Next)?;
+        let preview = mux.preview(&live)?;
+        until(|| preview.screen.next_frame(0, Duration::ZERO));
+        let press = |code| {
+            assert!(grid.controls.key(code, true));
+            assert!(grid.controls.key(code, false));
+        };
+        let observed = |guest: &Guest| {
+            until(|| {
+                let s = grid.controls.state.lock().unwrap();
+                (s.view == View::Observe(guest.clone()) && s.browsing.is_none() && !s.transitioning)
+                    .then_some(())
+            });
+        };
+        press(57);
+        observed(&live);
+        expect_request(&mut mock, Pause)?;
+        mock.write_all(&protocol::next_frame(Pause).bytes)?;
+        press(106);
+        expect_request(&mut mock, Replay)?;
+        frame(&mut mock, [0, 0, 255, 255])?;
+        observed(&other.guest);
+        until(|| (preview.screen.size() == (0, 0)).then_some(()));
+        press(105);
+        observed(&live);
+        let resumed = preview.screen.next_frame(0, Duration::ZERO).unwrap();
+        let format = resumed.buffer.lease_format().expect("C1 scanout lease");
+        eprintln!(
+            "C1 preview resumed at {:?} in {format:?}",
+            preview.screen.size()
+        );
+        drop(resumed);
+        press(57);
+        until(|| {
+            let s = grid.controls.state.lock().unwrap();
+            (s.view == View::Grid && !s.transitioning).then_some(())
+        });
+
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires VVV_BENCH_SCANOUT pointing at an updating C1 session with no other viewers"]
+    async fn live_c1_preview_never_votes_on_video_format() -> Result<()> {
+        use vvv_bridge_proto::shm::{self, Format};
+        let live = live_c1_guest()?;
+        let guest = live.clone();
+        let mux = Mux::new(move || Ok(vec![guest.clone()]));
+        let grid = Desktop::new(mux.clone());
+        grid.activate()?;
+        let preview = mux.preview(&live)?;
+        until(|| preview.screen.next_frame(0, Duration::ZERO));
+        // A separate viewer can select a native layout while the grid
+        // scales the same frames. Neither connection needs to join a seat.
+        let mut viewer = UnixStream::connect(&live.socket)?;
+        viewer.set_read_timeout(Some(Duration::from_secs(6)))?;
+        viewer.write_all(&protocol::subscribe(protocol::Subscription::Viewer).bytes)?;
+        for format in [Format::Nv12, Format::Nv12Avc, Format::Yuv444, Format::Bgra] {
+            viewer.write_all(&protocol::request_format(format).bytes)?;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                anyhow::ensure!(Instant::now() < deadline, "waiting for {format:?}");
+                let (tag, flags, data, fd) = protocol::read_frame(viewer.as_fd())?.unwrap();
+                if tag == protocol::TAG_SHM_FRAME && flags == format as u8 {
+                    let w = u32::from_le_bytes(data[4..8].try_into()?);
+                    let h = u32::from_le_bytes(data[8..12].try_into()?);
+                    shm::validate_format(fd.unwrap().as_fd(), w, h, format)?;
+                    break;
+                }
+            }
+            until(|| {
+                let frame = preview.screen.next_frame(0, Duration::ZERO)?;
+                (frame.buffer.lease_format() == Some(format)).then_some(())
+            });
+            eprintln!("Viewer and grid received {format:?}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn observe_switch_keeps_picture_and_ignores_canceled_replies() -> Result<()> {
+        use protocol::PreviewRequest::{Next, Pause, Replay};
+        let a = Bridge::new("switch-a")?;
+        let b = Bridge::new("switch-b")?;
+        let c = Bridge::new("switch-c")?;
+        let list = vec![a.guest.clone(), b.guest.clone(), c.guest.clone()];
+        let mux = Mux::new(move || Ok(list.clone()));
+        let desktop = Desktop::new(mux.clone());
+        let controls = &desktop.controls;
+        let press = |key| {
+            assert!(controls.key(key, true));
+            assert!(controls.key(key, false));
+        };
+        let observed = |g: &Guest| {
+            until(|| {
+                let s = controls.state.lock().unwrap();
+                (s.view == View::Observe(g.clone()) && s.browsing.is_none() && !s.transitioning)
+                    .then_some(())
+            });
+        };
+        let picture = || -> Result<_> {
+            let frame = desktop.screen.next_frame(0, Duration::ZERO).unwrap();
+            let color = frame.buffer.with_read(|p| {
+                let offset = 360 * p.stride + 640 * 4;
+                [
+                    p.bytes()[offset],
+                    p.bytes()[offset + 1],
+                    p.bytes()[offset + 2],
+                ]
+            })?;
+            Ok((frame.seq, color))
+        };
+        desktop.activate()?;
+        let mut first = a.connect([0, 0, 255, 255], false)?;
+        let mut second = b.connect([255, 0, 0, 255], false)?;
+        let mut third = c.connect([0, 255, 0, 255], false)?;
+        for stream in [&mut first, &mut second, &mut third] {
+            expect_request(stream, Next)?;
+        }
+        press(57);
+        observed(&a.guest);
+        expect_request(&mut second, Pause)?;
+        expect_request(&mut third, Pause)?;
+        let hidden = mux.previews.lock().unwrap()[&b.guest].upgrade().unwrap();
+        assert_eq!(hidden.screen.size(), (0, 0));
+        let red = picture()?;
+        assert_eq!(red.1, [0, 0, 255]);
+        press(106);
+        expect_request(&mut second, Replay)?;
+        press(28);
+        // A late reply to the grid request must not satisfy the new replay.
+        frame(&mut second, [255, 0, 0, 255])?;
+        second.write_all(&protocol::next_frame(Pause).bytes)?;
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(picture()?, red);
+        assert_eq!(hidden.screen.size(), (0, 0));
+        press(106);
+        expect_request(&mut second, Pause)?;
+        expect_request(&mut third, Replay)?;
+        frame(&mut second, [255, 0, 0, 255])?;
+        second.write_all(&protocol::next_frame(Pause).bytes)?;
+        third.write_all(&protocol::next_frame(Pause).bytes)?;
+        assert_eq!(picture()?, red);
+        assert!(controls.pointer(640, 360, Some(true), None));
+        frame(&mut third, [0, 255, 0, 255])?;
+        observed(&c.guest);
+        assert!(controls.pointer(640, 360, Some(false), None));
+        assert_eq!(picture()?.1, [0, 255, 0]);
+        press(105);
+        expect_request(&mut second, Replay)?;
+        frame(&mut second, [255, 0, 0, 255])?;
+        observed(&b.guest);
+        assert_eq!(picture()?.1, [255, 0, 0]);
+        // Expire the wait without another response from the selected guest.
+        press(106);
+        {
+            let mut state = controls.state.lock().unwrap();
+            *state.browsing.as_mut().unwrap() -= Duration::from_secs(2);
+        }
+        until(|| {
+            let s = controls.state.lock().unwrap();
+            (s.view == View::Grid && !s.transitioning && s.browsing.is_none()).then_some(())
+        });
+        for bridge in [a, b, c] {
+            assert_eq!(
+                bridge.listener.accept().unwrap_err().kind(),
+                std::io::ErrorKind::WouldBlock
+            );
+        }
         Ok(())
     }
 

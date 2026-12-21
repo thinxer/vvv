@@ -204,6 +204,9 @@ pub(crate) struct State {
     pub previous: Option<Guest>,
     pub view: View,
     pub transitioning: bool,
+    /// Browsing stays interactive while the old picture is still displayed.
+    /// Only allow joining once we have published the requested identity.
+    pub browsing: Option<Instant>,
     pub layout: Option<DisplayLayout>,
     pub painted: Option<(u16, u16)>,
     taps: Taps,
@@ -235,6 +238,7 @@ impl State {
     }
 
     pub fn switch_to(&mut self, view: View) {
+        self.browsing = None;
         self.view = view;
         self.transitioning = true;
         self.grid.disconnect_focused = false;
@@ -277,6 +281,7 @@ impl State {
 
     fn choose(&mut self, pick: Pick, secondary: bool) {
         match pick {
+            Pick::Card(..) if !secondary && self.browsing.is_some() => {}
             Pick::Card(index, guest) => {
                 self.focus = index;
                 self.switch_to(if !secondary {
@@ -335,6 +340,9 @@ impl State {
         {
             self.focus = index;
             self.switch_to(View::Observe(guest));
+            self.transitioning = false;
+            self.browsing = Some(Instant::now());
+            self.reflow();
         }
     }
 
@@ -394,7 +402,7 @@ impl State {
             match key {
                 ESC | SPACE => self.switch_to(View::Grid),
                 105 | 106 => self.browse(key == 106),
-                28 | 96 => self.switch_to(View::Open(guest.clone())),
+                28 | 96 if self.browsing.is_none() => self.switch_to(View::Open(guest.clone())),
                 _ => {}
             }
             return;
@@ -549,7 +557,10 @@ impl Controls {
                     s.choose(pick, old[1]);
                 }
             } else if old == [false, false] && buttons[0] != buttons[1] {
-                s.click = pick.filter(|p| !buttons[1] || p.target() != Target::Disconnect);
+                s.click = pick.filter(|p| match p {
+                    Pick::Card(..) => buttons[1] || s.browsing.is_none(),
+                    Pick::Control(target) => !buttons[1] || *target != Target::Disconnect,
+                });
                 s.grid.pressed = s.click.as_ref().map(Pick::target);
             } else {
                 s.click = None;
@@ -590,11 +601,13 @@ impl Controls {
                     s.click = None;
                 }
                 let tap = first.and_then(|start| {
-                    s.touch_pick(start).map(|pick| Tap {
-                        pick,
-                        start,
-                        since: now,
-                    })
+                    s.touch_pick(start)
+                        .filter(|p| s.browsing.is_none() || !matches!(p, Pick::Card(..)))
+                        .map(|pick| Tap {
+                            pick,
+                            start,
+                            since: now,
+                        })
                 });
                 let hold = (s.view != View::Grid).then(Hold::default);
                 let swipe = first

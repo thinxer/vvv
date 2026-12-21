@@ -30,18 +30,25 @@ leaves. Observe stays outside the guest's input seat, so it stays
 read-only through that change. Anyone with the regular mux login can
 still open the guest. Observe does not restrict account permissions.
 
-The mux keeps the selected tile's shared `Preview` alive and releases
-this viewer's other subscriptions. It redraws when a frame arrives or
-the viewer resizes, including when the guest is idle. The preview
-capture receives display frames only. It ignores audio and separate
-guest cursor events.
+The mux keeps one [preview connection](bridge.md) per guest on the
+current page, shared by viewers in the same streamer. A hidden tile
+keeps its GPU imports. Once the last viewer hides it, the capture
+releases its frame and cancels any pending request. Hidden tiles do
+no pixel reads, conversion or composition. The bridge still forwards
+buffer lifecycle changes.
 
-With a compatible bridge, the capture can acknowledge a shared memory
-offer and hold a read-only frame through the last render. That exchange
-uses the preview socket and sends no seat or input commands.
-Grid and Observe compositing use BGRA. On a C1 guest, a concurrent
-[native video stream](../crates/vmapple/README.md#streaming-from-a-c1-worker)
-can temporarily switch to BGRA while that preview is active.
+The grid requests updates at up to 10 Hz. Observe uses the lower of
+the viewer refresh rate and the guest's frame rate limit. The first
+request after a pause replays the latest frame even on an idle guest.
+Subsequent requests wait for a change. The mux samples native YUV
+planes at tile resolution and leaves the encoder's format choice alone.
+
+While browsing, the previous picture and caption stay together until
+the new frame is ready. Arrows and swipes can change the target again.
+Enter, clicks and taps during the wait cannot open a guest. If the
+selected capture closes or produces no frame within two seconds, the
+mux returns to the grid.
+
 The worker keeps the viewer's input sender and clipboard detached. The displayed
 frame has no guest input coordinates. Both VNC and RDP save a selection
 for reconnect through `Controls::current_guest()`, which returns no
@@ -64,3 +71,6 @@ under the same name, the mux returns to the grid.
    Verify the opening gesture never reaches the guest.
 4. Drop the connection while observing, and separately restart a guest
    under the same name. Both cases should return to the grid.
+5. Browse rapidly between idle guests. Check that pictures and names
+   switch together, with no empty tile between them. Keep a full-size
+   native video stream open and verify its format stays the same.
