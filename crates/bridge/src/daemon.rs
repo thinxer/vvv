@@ -1366,6 +1366,35 @@ mod tests {
     }
 
     #[test]
+    fn late_viewer_receives_removal_until_a_new_scanout_is_live() {
+        let mut core = BridgeCore::<u32>::new();
+        let present = |core: &mut BridgeCore<u32>, fd| {
+            core.publish(
+                0,
+                (2, 1),
+                None,
+                protocol::lease_with_format(0, 2, 1, 555, fd, vvv_bridge_proto::shm::Format::Bgra),
+            );
+        };
+        present(&mut core, 1);
+        core.scanout_removed(0);
+        let viewer = core.connect_viewer();
+        let messages = drain_core(&mut core, viewer);
+        assert_eq!(
+            messages.iter().map(|m| m.bytes[0]).collect::<Vec<_>>(),
+            [protocol::TAG_DISPLAY_CONFIG, protocol::TAG_SCANOUT_REMOVED]
+        );
+        present(&mut core, 2);
+        assert_eq!(core.next_outbound(viewer).unwrap().fd, Some(2));
+        let next = core.connect_viewer();
+        let messages = drain_core(&mut core, next);
+        assert_eq!(
+            messages.iter().map(|m| m.bytes[0]).collect::<Vec<_>>(),
+            [protocol::TAG_DISPLAY_CONFIG, protocol::TAG_SHM_FRAME]
+        );
+    }
+
+    #[test]
     fn sans_io_bridge_core_shm_cursor_and_malformed_streamer_disconnect() {
         let mut core = BridgeCore::<u32>::new();
         let c1 = core.connect_viewer();

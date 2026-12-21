@@ -727,6 +727,7 @@ mod tests {
         }
     }
 
+    #[track_caller]
     fn until<T>(mut check: impl FnMut() -> Option<T>) -> T {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -1195,6 +1196,57 @@ mod tests {
         until(|| stale.controls.state.lock().unwrap().painted);
         assert!(stale.controls.current_guest().is_none());
         assert!(stale.screen.viewport().is_none());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn display_sleep_clears_the_tile_and_blanks_an_attached_viewer() -> Result<()> {
+        let bridge = Bridge::new("sleep")?;
+        let guest = bridge.guest.clone();
+        let mux = Mux::new(move || Ok(vec![guest.clone()]));
+        let grid = Desktop::new(mux.clone());
+        let attached = Desktop::new(mux.clone());
+        let _viewer = attached.seat.join("RDP", || {}, |_| {});
+        grid.activate()?;
+        let red = [0, 0, 255, 255];
+        let mut preview = bridge.connect(red, false)?;
+        expect_request(&mut preview, protocol::PreviewRequest::Next)?;
+        let shared = mux.preview(&bridge.guest)?;
+        attached.activate()?;
+        until(|| attached.controls.state.lock().unwrap().painted);
+        assert!(attached.controls.key(28, true));
+        let mut viewer = bridge.connect(red, true)?;
+        until(|| attached.screen.viewport());
+        let center = |desktop: &Desktop, expected: [u8; 3]| {
+            until(|| {
+                let f = desktop.screen.next_frame(0, Duration::ZERO)?;
+                f.buffer
+                    .with_read(|p| {
+                        let i = p.stride * (f.buffer.height / 2) as usize
+                            + 4 * (f.buffer.width / 2) as usize;
+                        (p.bytes()[i..i + 3] == expected).then_some(())
+                    })
+                    .unwrap()
+            });
+        };
+        center(&attached, [0, 0, 255]);
+        let before = grid.screen.next_frame(0, Duration::ZERO).unwrap();
+        let removed = protocol::encode_scanout_removed(3);
+        preview.write_all(&removed.bytes)?;
+        viewer.write_all(&removed.bytes)?;
+        until(|| (shared.screen.size() == (0, 0)).then_some(()));
+        until(|| grid.screen.next_frame(before.seq, Duration::ZERO));
+        center(&attached, [0; 3]);
+        assert!(!attached.controls.handles_input());
+        assert_eq!(attached.screen.viewport().unwrap().guest, (64, 64));
+
+        // The preview still has a Next outstanding. Both connections resume
+        // without another subscription, resize, or input event.
+        let green = [0, 255, 0, 255];
+        frame(&mut preview, green)?;
+        frame(&mut viewer, green)?;
+        until(|| shared.screen.next_frame(0, Duration::ZERO));
+        center(&attached, [0, 255, 0]);
         Ok(())
     }
 

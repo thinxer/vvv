@@ -68,7 +68,8 @@ impl Device {
                 let mut count = [0; 8];
                 r.read(a + 0xf98, &mut count)?;
                 let count = u64::from_le_bytes(count).wrapping_add(1);
-                if id != 0 {
+                // Keep acknowledging swaps while the guest has the display off.
+                if id != 0 && !self.screen.asleep {
                     let s = self
                         .surfaces
                         .surfaces
@@ -94,7 +95,14 @@ impl Device {
                     vvv_pvg_proto::signal_eventfd(self.irq.as_fd())?;
                 }
             }
-            9 => r.write(a + 0xfb8, p.get(4..5).context("short sleep state")?)?,
+            9 => {
+                let asleep = *p.get(4).context("short sleep state")?;
+                r.write(a + 0xfb8, &[asleep])?;
+                self.screen.asleep = asleep != 0;
+                if self.screen.asleep {
+                    self.screen.front.remove_scanout();
+                }
+            }
             10 => {
                 let count = word(p, 4)? as usize;
                 ensure!(p.len() == 8 + 56 * count, "bad color matrix list");
@@ -137,6 +145,7 @@ use std::{
 
 pub struct Screen {
     front: Arc<Output>,
+    pub(super) asleep: bool,
     sequence: u64,
     stats: File,
     scan_times: Option<File>,
@@ -156,6 +165,7 @@ impl Screen {
     ) -> Result<Self> {
         Ok(Self {
             front: Output::new(dir, bridge, mmio)?,
+            asleep: false,
             sequence: 0,
             spare: Pixels::default(),
             scanout: if std::env::var_os("VVV_C1_CPU_SCANOUT").is_some() {

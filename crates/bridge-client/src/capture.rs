@@ -289,10 +289,8 @@ impl GuestCapture {
                 );
             }
             BridgeEvent::ScanoutRemoved { scanout_id } => {
-                if self.preview.is_some() {
-                    self.screen.release_preview();
-                }
-                self.screen.remove_scanout(scanout_id);
+                self.screen
+                    .remove_scanout(scanout_id, self.preview.is_some())?;
             }
             BridgeEvent::CursorDmabuf {
                 buf_id,

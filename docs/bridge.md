@@ -23,6 +23,12 @@ readers, and retains one current frame per display for replay. It never
 maps, copies or converts scanout pixels. Cursor images and audio have
 separate messages.
 
+`ScanoutRemoved` discards the display's replay frame. When the last display
+goes away, the bridge also sends its removal to viewers joining before the
+next present. This lets them blank the viewer canvas while keeping input
+connected. A preview with no frame shows **Waiting for display**. Pending
+preview requests remain valid for the first fresh frame.
+
 The [C1 worker](../crates/pvg/README.md#bridge-protocol-v2) lends completed
 GPU targets directly, including native video planes. It uses the same
 bounded pool as Linux for CPU output or unshareable targets.

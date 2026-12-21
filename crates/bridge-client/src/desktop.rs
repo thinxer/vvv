@@ -218,11 +218,38 @@ impl Screen {
         self.latest.lock().unwrap().take();
     }
 
-    pub fn remove_scanout(&self, id: u32) {
+    pub(crate) fn remove_scanout(&self, id: u32, preview: bool) -> Result<()> {
         let mut handoff = self.displays.lock().unwrap();
-        if handoff.active == Some(id) {
-            handoff.active = None;
+        if !handoff.accepts(id) {
+            return Ok(());
         }
+        handoff.active = None;
+        if preview {
+            // An absent frame paints the mux's waiting tile. Leave any
+            // outstanding Next request in place for the first wake frame.
+            self.release_preview();
+            return Ok(());
+        }
+
+        // A connected client keeps displaying the last encoded picture until
+        // we publish another one. Preserve its input coordinates while blank.
+        let (w, h) = *self.configured_size.lock().unwrap();
+        let pixels = usize::from(w) * usize::from(h);
+        anyhow::ensure!(
+            pixels
+                <= usize::from(vvv_desktop::MAX_DISPLAY_WIDTH)
+                    * usize::from(vvv_desktop::MAX_DISPLAY_HEIGHT),
+            "invalid blank display size"
+        );
+        let blank = DmabufBuffer::from_bgrx(w.into(), h.into(), vec![0; pixels * 4])?;
+        if let Some(canvas) = &self.compositor {
+            let mut compositor = canvas.lock().unwrap();
+            compositor.source = Some(blank);
+            self.compose(&mut compositor, monotonic_now())?;
+        } else {
+            self.publish(blank, monotonic_now());
+        }
+        Ok(())
     }
 
     pub(crate) fn reset_scanouts(&self) {

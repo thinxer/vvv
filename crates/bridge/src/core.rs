@@ -243,6 +243,8 @@ pub(crate) struct BridgeCore<F> {
     next_seat_id: u64,
     live_dmabufs: BTreeMap<u64, LiveDmabuf<F>>,
     live_scanouts: BTreeMap<u32, LiveScanout<F>>,
+    // A viewer joining after the last removal must also blank its canvas.
+    last_removal: Option<u32>,
     live_cursor: Option<LiveCursor>,
     display_config: (u32, u32, u32, u32),
     seat_members: Vec<SeatMemberWire>,
@@ -266,6 +268,7 @@ impl<F: Clone> BridgeCore<F> {
             next_seat_id: 0,
             live_dmabufs: BTreeMap::new(),
             live_scanouts: BTreeMap::new(),
+            last_removal: None,
             live_cursor: None,
             display_config: (1280, 720, 96, 60),
             seat_members: Vec::new(),
@@ -455,6 +458,10 @@ impl<F: Clone> BridgeCore<F> {
         }
         conn.dirty.extend(self.live_scanouts.keys().copied());
         if conn.viewer() {
+            if let Some(id) = self.last_removal {
+                conn.out_queue
+                    .push_back(protocol::encode_scanout_removed(id).cast_no_fd().into());
+            }
             conn.pending_cursor = self.live_cursor.clone();
         }
     }
@@ -607,6 +614,7 @@ impl<F: Clone> BridgeCore<F> {
         buf_id: Option<u64>,
         msg: OutMsg<F>,
     ) -> Vec<VirtioWrite> {
+        self.last_removal = None;
         self.live_scanouts.insert(
             display,
             LiveScanout {
@@ -726,6 +734,9 @@ impl<F: Clone> BridgeCore<F> {
 
     pub(crate) fn begin_scanout_removed(&mut self, display: u32) -> Option<OutMsg<F>> {
         self.live_scanouts.remove(&display);
+        if self.live_scanouts.is_empty() {
+            self.last_removal = Some(display);
+        }
         if self.streamers.is_empty() {
             return None;
         }

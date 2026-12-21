@@ -699,6 +699,7 @@ impl Device {
     }
 
     fn connect_display(&mut self) -> Result<()> {
+        self.screen.asleep = false;
         let a = self.display;
         let r = &self.ram;
         r.offset(a, PAGE as usize)?;

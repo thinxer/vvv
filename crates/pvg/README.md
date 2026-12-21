@@ -56,6 +56,13 @@ the latest request. It announces the actual frame size to the viewer.
 The requested viewer rate can be lower than the guest refresh rate.
 C1 uses leased frames for all remote output. Guest VideoToolbox acceleration is unavailable.
 
+On display sleep (PVG command 9), C1 drops the current frame, sends
+`ScanoutRemoved` and hides the cursor. It acknowledges swaps while asleep
+without exporting them. The first present after wake restores the picture.
+Opening the mux or requesting a resize leaves display power under macOS
+control. A static desktop stays visible until macOS actually puts the
+display to sleep.
+
 For an existing test harness, set `root` to the checkout and run
 `"$root/tools/vmapple/pvg/rt" serve pvg.sock` in a fresh private session
 directory. Pass `--pvg-socket pvg.sock --pvg .` to the VMM. For input,

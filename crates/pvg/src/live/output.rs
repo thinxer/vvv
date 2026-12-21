@@ -43,6 +43,8 @@ pub(super) struct Frame {
 #[derive(Default)]
 struct Latest {
     frame: Option<Arc<Frame>>,
+    // Stays blank through wake until the guest presents a fresh surface.
+    removed: bool,
     retired: VecDeque<Arc<Frame>>,
     cursor: Option<Arc<[u8]>>,
     hidden: bool,
@@ -106,8 +108,18 @@ impl Output {
         Ok(front)
     }
 
+    pub fn remove_scanout(&self) {
+        let mut latest = self.latest.lock().unwrap();
+        latest.removed = true;
+        let old = latest.frame.take();
+        drop(latest);
+        self.ready.notify_all();
+        drop(old);
+    }
+
     pub fn present(&self, frame: Frame) -> Pixels {
         let mut latest = self.latest.lock().unwrap();
+        latest.removed = false;
         if let Some(old) = latest.frame.replace(Arc::new(frame)) {
             latest.retired.push_back(old);
         }
@@ -286,6 +298,7 @@ impl Output {
         closed: &AtomicBool,
     ) -> io::Result<()> {
         let (mut last, mut cursor) = (0, 0);
+        let mut blanked = false;
         let mut cpu = shm::LeasePool::default();
         let mut cpu_charge = crate::report::Charge::default();
         let pace = std::env::var("VVV_C1_PACE").as_deref() == Ok("1");
@@ -299,6 +312,9 @@ impl Output {
                     !closed.load(Ordering::Relaxed)
                         && s.frame.as_ref().is_none_or(|f| f.sequence == last)
                         && bridge.is_none_or(|hz| {
+                            if s.removed {
+                                return blanked;
+                            }
                             s.version == cursor
                                 && (s.frame.is_none() || s.requested.map_or(hz, |m| m.2) == mode.2)
                         })
@@ -324,6 +340,19 @@ impl Output {
                     }
                 }
             }
+            // Sleep can interrupt a paced write. Discard its held frame too.
+            if s.removed {
+                drop(s);
+                if bridge.is_some() {
+                    stream.write_all(&wire::encode_scanout_removed(0).bytes)?;
+                    stream.write_all(&wire::encode_cursor_hide().bytes)?;
+                    blanked = true;
+                    cursor = 0;
+                    sent = None;
+                }
+                continue;
+            }
+            blanked = false;
             let shape = if bridge.is_some() && s.version != cursor {
                 cursor = s.version;
                 if s.hidden {
@@ -728,6 +757,51 @@ mod tests {
             }
             Ok(())
         })
+    }
+
+    #[test]
+    fn sleep_removes_the_replay_frame_until_the_next_present() -> io::Result<()> {
+        let _guard = crate::gpu::TEST_DEVICE.lock().unwrap();
+        let output = latest();
+        output.cursor(1, 1, 0, &[1, 2, 3, 255]);
+        for reconnect in [false, true] {
+            let (server, client) = UnixStream::pair()?;
+            client.set_read_timeout(Some(Duration::from_secs(2)))?;
+            thread::scope(|scope| {
+                scope.spawn(|| output.send(server, Some(60)).unwrap());
+                let read = || wire::read_frame(client.as_fd()).unwrap().unwrap();
+                if !reconnect {
+                    assert_eq!(read().0, wire::TAG_DISPLAY_CONFIG);
+                    assert_eq!(read().0, wire::TAG_CURSOR_SHM);
+                    assert_eq!(read().0, wire::TAG_SHM_FRAME);
+                    output.remove_scanout();
+                }
+                let (tag, _, data, _) = read();
+                assert_eq!(
+                    (tag, data.as_slice()),
+                    (wire::TAG_SCANOUT_REMOVED, &[0; 4][..])
+                );
+                assert_eq!(read().0, wire::TAG_CURSOR_HIDE);
+                assert!(output.latest.lock().unwrap().frame.is_none());
+                if reconnect {
+                    output.present(Frame {
+                        width: 1,
+                        height: 1,
+                        sequence: 3,
+                        ns: 30,
+                        pixels: Pixels::Host(vec![3; 4], Default::default()),
+                        loans: Default::default(),
+                    });
+                    assert_eq!(read().0, wire::TAG_DISPLAY_CONFIG);
+                    assert_eq!(read().0, wire::TAG_CURSOR_SHM);
+                    let (tag, _, data, _) = read();
+                    assert_eq!(tag, wire::TAG_SHM_FRAME);
+                    assert_eq!(wire::decode_u64(&data[12..]), 30);
+                }
+                drop(client);
+            });
+        }
+        Ok(())
     }
 
     #[test]
