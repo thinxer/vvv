@@ -15,20 +15,20 @@ use std::{
     time::Duration,
 };
 use vvv_bridge_proto::{
-    shm::Format,
     Dmabuf,
     protocol::{
         self as wire, CURSOR_FLAG_HOTSPOT, IMPORT_FLAG_OPAQUE_OPTIMAL, OutMsg, TAG_CURSOR_DMABUF,
         TAG_CURSOR_HIDE, TAG_CURSOR_SHM, TAG_DESTROY_DMABUF, TAG_DISPLAY_CONFIG, TAG_IMPORT_DMABUF,
         TAG_PRESENT, TAG_SCANOUT_REMOVED, TAG_SHM_FRAME, decode_i32, decode_u32, decode_u64,
     },
+    shm::Format,
 };
 
 const MAX_EVENTS_PER_POLL: usize = 64;
 
 enum ScanoutEvent {
     DisplayConfig {
-        offer: u8,
+        video: bool,
         width: u32,
         height: u32,
         dpi: u32,
@@ -69,37 +69,31 @@ enum ScanoutEvent {
         scanout_id: u32,
         width: u32,
         height: u32,
-        frame: Vec<u8>,
-        lease: Option<OwnedFd>,
+        format: Format,
+        timestamp_ns: u64,
+        lease: OwnedFd,
     },
 }
 
 fn decode_scanout_event(
     tag: u8,
     flags: u8,
-    frame: &mut Vec<u8>,
+    payload: &[u8],
     fd: Option<OwnedFd>,
 ) -> io::Result<ScanoutEvent> {
-    let payload = &frame[wire::HEADER_LEN..];
     let invalid = |msg: &str| io::Error::new(io::ErrorKind::InvalidData, msg);
     match tag {
-        TAG_DISPLAY_CONFIG => match payload.len() {
-            12 => Ok(ScanoutEvent::DisplayConfig {
-                offer: 0,
-                width: decode_u32(&payload[0..4]),
-                height: decode_u32(&payload[4..8]),
-                dpi: decode_u32(&payload[8..12]),
-                refresh_hz: 60,
-            }),
-            16 => Ok(ScanoutEvent::DisplayConfig {
-                offer: flags,
+        TAG_DISPLAY_CONFIG
+            if payload.len() == 16 && flags & !wire::DISPLAY_FLAG_VIDEO == 0 && fd.is_none() =>
+        {
+            Ok(ScanoutEvent::DisplayConfig {
+                video: flags & wire::DISPLAY_FLAG_VIDEO != 0,
                 width: decode_u32(&payload[0..4]),
                 height: decode_u32(&payload[4..8]),
                 dpi: decode_u32(&payload[8..12]),
                 refresh_hz: decode_u32(&payload[12..16]),
-            }),
-            _ => Err(invalid("bad DisplayConfig payload size")),
-        },
+            })
+        }
         TAG_IMPORT_DMABUF => {
             let opaque_size = match (flags, payload.len()) {
                 (0, 36) => None,
@@ -192,43 +186,26 @@ fn decode_scanout_event(
             }
             Ok(ScanoutEvent::CursorHide)
         }
-        TAG_SHM_FRAME => {
-            if payload.len() < 20 {
-                return Err(invalid("bad ShmFrame payload size"));
-            }
-            let scanout_id = decode_u32(&payload[0..4]);
+        TAG_SHM_FRAME if payload.len() == 20 => {
+            let lease = fd.ok_or_else(|| invalid("missing scanout lease"))?;
+            let format = Format::decode(flags).ok_or_else(|| invalid("unknown scanout format"))?;
             let width = decode_u32(&payload[4..8]);
             let height = decode_u32(&payload[8..12]);
-            let expected = (width as usize)
-                .checked_mul(height as usize)
-                .and_then(|px| px.checked_mul(4))
-                .ok_or_else(|| invalid("ShmFrame pixel overflow"))?;
-            match (flags, fd.as_ref()) {
-                (0, None) if payload.len() - 20 == expected => {}
-                (flags, Some(lease)) if payload.len() == 20 => {
-                    let format =
-                        Format::decode(flags).ok_or_else(|| invalid("unknown frame format"))?;
-                    vvv_bridge_proto::shm::validate_format(lease.as_fd(), width, height, format)?;
-                }
-                _ => return Err(invalid("invalid ShmFrame pixels or lease")),
-            }
+            vvv_bridge_proto::shm::validate_format(lease.as_fd(), width, height, format)?;
             Ok(ScanoutEvent::ShmFrame {
-                scanout_id,
+                scanout_id: decode_u32(&payload[0..4]),
                 width,
                 height,
-                frame: std::mem::take(frame),
-                lease: fd,
+                format,
+                timestamp_ns: decode_u64(&payload[12..20]),
+                lease,
             })
         }
         _ => Err(invalid("unexpected tag from scanout producer")),
     }
 }
 
-fn recv_scanout_nonblocking(
-    stream: &UnixStream,
-    frame: &mut Vec<u8>,
-    progress: impl FnMut(),
-) -> io::Result<Option<ScanoutEvent>> {
+fn recv_scanout_nonblocking(stream: &UnixStream) -> io::Result<Option<ScanoutEvent>> {
     let ts = Timespec {
         tv_sec: 0,
         tv_nsec: 0,
@@ -240,20 +217,18 @@ fn recv_scanout_nonblocking(
         Err(rustix::io::Errno::INTR) => return Ok(None),
         Err(err) => return Err(err.into()),
     }
-    let Some((tag, flags, fd)) = wire::read_frame_into(stream.as_fd(), frame, progress)? else {
+    let Some((tag, flags, payload, fd)) = wire::read_frame(stream.as_fd())? else {
         return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
     };
-    decode_scanout_event(tag, flags, frame, fd).map(Some)
+    decode_scanout_event(tag, flags, &payload, fd).map(Some)
 }
 
 struct ProducerConn {
     stream: UnixStream,
     pending_out: Option<OutMsg>,
-    accept_lease: bool,
-    offered: bool,
+    queued_resize: Option<OutMsg>,
     video: bool,
     format: Format,
-    spare: Vec<u8>,
     buffers: BTreeSet<u64>,
     scanouts: BTreeSet<u32>,
 }
@@ -285,7 +260,7 @@ impl ScanoutServer {
         out.push(PollFd::new(&self.listener, PollFlags::IN));
         if let Some(conn) = &self.conn {
             let mut flags = PollFlags::IN;
-            if conn.pending_out.is_some() || conn.accept_lease {
+            if conn.pending_out.is_some() {
                 flags |= PollFlags::OUT;
             }
             out.push(PollFd::new(&conn.stream, flags));
@@ -296,14 +271,18 @@ impl ScanoutServer {
         let mode = (width, height, dpi, refresh_hz);
         self.requested_mode = Some(mode);
         if let Some(conn) = &mut self.conn {
+            let resize = wire::encode_resize(width, height, dpi, refresh_hz);
             if conn
                 .pending_out
                 .as_ref()
                 .is_none_or(|m| m.offset == 0 && m.bytes[0] == wire::TAG_RESIZE)
             {
-                conn.pending_out = Some(wire::encode_resize(width, height, dpi, refresh_hz));
+                conn.pending_out = Some(resize);
+            } else {
+                // Finish a partial write or format request before the latest resize.
+                conn.queued_resize = Some(resize);
             }
-            let _ = Self::flush_pending_out(conn, self.requested_mode);
+            let _ = Self::flush_pending_out(conn);
         }
     }
 
@@ -330,15 +309,7 @@ impl ScanoutServer {
         }
     }
 
-    fn flush_pending_out(
-        conn: &mut ProducerConn,
-        requested_mode: Option<(u32, u32, u32, u32)>,
-    ) -> io::Result<()> {
-        // Never interleave the acknowledgement with a partial resize.
-        if conn.pending_out.is_none() && conn.accept_lease {
-            conn.accept_lease = false;
-            conn.pending_out = Some(wire::accept_shm_lease());
-        }
+    fn flush_pending_out(conn: &mut ProducerConn) -> io::Result<()> {
         if let Some(msg) = &mut conn.pending_out {
             match send(
                 &conn.stream,
@@ -350,10 +321,7 @@ impl ScanoutServer {
                 Err(e) => return Err(e.into()),
             }
             if msg.offset == msg.bytes.len() {
-                conn.pending_out = requested_mode.and_then(|(w, h, dpi, hz)| {
-                    let latest = wire::encode_resize(w, h, dpi, hz);
-                    (msg.bytes != latest.bytes).then_some(latest)
-                });
+                conn.pending_out = conn.queued_resize.take();
             }
         }
         Ok(())
@@ -393,15 +361,13 @@ impl ScanoutServer {
             let mut conn = ProducerConn {
                 stream,
                 pending_out,
-                accept_lease: false,
-                offered: false,
+                queued_resize: None,
                 video: false,
                 format: Format::Bgra,
-                spare: Vec::new(),
                 buffers: BTreeSet::new(),
                 scanouts: BTreeSet::new(),
             };
-            let _ = Self::flush_pending_out(&mut conn, self.requested_mode);
+            let _ = Self::flush_pending_out(&mut conn);
             self.conn = Some(conn);
             self.producer_exited = false;
         }
@@ -413,15 +379,14 @@ impl ScanoutServer {
         let Some(conn) = &mut self.conn else {
             return Ok(());
         };
-        // Serialize changes behind partial commands and the initial ack.
-        if conn.video && !conn.accept_lease && conn.pending_out.is_none() {
+        if conn.video && conn.pending_out.is_none() {
             let wanted = st.core.scanout_format();
             if conn.format != wanted {
                 conn.pending_out = Some(wire::request_format(wanted));
                 conn.format = wanted;
             }
         }
-        if let Err(err) = Self::flush_pending_out(conn, self.requested_mode) {
+        if let Err(err) = Self::flush_pending_out(conn) {
             eprintln!("vvv-bridge: scanout producer disconnected on write: {err}");
             self.detach_producer(st);
             self.producer_exited = true;
@@ -432,11 +397,7 @@ impl ScanoutServer {
             let Some(conn) = &mut self.conn else {
                 break;
             };
-            let event = match recv_scanout_nonblocking(&conn.stream, &mut conn.spare, || {
-                if st.core.has_any_pending_output() {
-                    st.flush_all_streamers();
-                }
-            }) {
+            let event = match recv_scanout_nonblocking(&conn.stream) {
                 Ok(Some(ev)) => ev,
                 Ok(None) => break,
                 Err(err) => {
@@ -450,17 +411,13 @@ impl ScanoutServer {
             };
             match event {
                 ScanoutEvent::DisplayConfig {
-                    offer,
+                    video,
                     width,
                     height,
                     dpi,
                     refresh_hz,
                 } => {
-                    if offer & wire::DISPLAY_FLAG_SHM_LEASE != 0 && !conn.offered {
-                        conn.video = offer & wire::DISPLAY_FLAG_VIDEO != 0;
-                        conn.offered = true;
-                        conn.accept_lease = true;
-                    }
+                    conn.video = video;
                     self.producer_mode = Some((width, height, dpi, refresh_hz));
                     st.set_display_config(width, height, dpi, refresh_hz);
                 }
@@ -491,12 +448,23 @@ impl ScanoutServer {
                     scanout_id,
                     width,
                     height,
-                    frame,
+                    format,
+                    timestamp_ns,
                     lease,
                 } => {
                     conn.scanouts.insert(scanout_id);
-                    let lease = lease.map(|fd| SharedFd(Arc::new(fd)));
-                    conn.spare = st.frame_shm(scanout_id, width, height, frame, lease);
+                    st.frame_shm(
+                        scanout_id,
+                        (width, height),
+                        wire::lease_with_format(
+                            scanout_id,
+                            width,
+                            height,
+                            timestamp_ns,
+                            SharedFd(Arc::new(lease)),
+                            format,
+                        ),
+                    );
                 }
                 ScanoutEvent::ScanoutRemoved { scanout_id } => {
                     if let Some(c) = &mut self.conn {
@@ -585,7 +553,7 @@ mod tests {
         let mut server = ScanoutServer::bind(&sock_path)?;
         let mut st = BridgeState::new();
         let (streamer_tx, streamer_rx) = UnixStream::pair()?;
-        st.connect_streamer(streamer_tx)?;
+        st.connect_viewer(streamer_tx)?;
         let _ = drain_available(&streamer_rx)?;
 
         // Viewer requests a mode before any producer attaches.
@@ -678,7 +646,7 @@ mod tests {
     }
 
     #[test]
-    fn video_requires_agreement_and_late_bitmap_readers_get_bgra() -> io::Result<()> {
+    fn native_lease_replay_preserves_bytes_timestamp_and_last_reader() -> io::Result<()> {
         use vvv_bridge_proto::shm;
         let dir = env::temp_dir().join(format!("vvv-video-{}", std::process::id()));
         fs::create_dir_all(&dir)?;
@@ -689,27 +657,23 @@ mod tests {
         producer.set_read_timeout(Some(Duration::from_secs(2)))?;
         wire::send_msg_blocking(producer.as_fd(), wire::encode_video_offer(4, 2, 96, 60))?;
         server.poll_once(&mut st)?;
-        server.poll_once(&mut st)?;
+        let (tx, video) = UnixStream::pair()?;
+        let id = st.connect_viewer(tx)?;
+        drain_available(&video)?;
+        server.request_resize(1280, 720, 96, 60);
         assert_eq!(
             wire::read_frame(producer.as_fd())?.unwrap().0,
-            wire::TAG_ACCEPT_SHM_LEASE
+            wire::TAG_RESIZE
         );
-        let (tx, video) = UnixStream::pair()?;
-        let id = st.connect_streamer(tx)?;
-        drain_available(&video)?;
-        let request = wire::request_format(Format::Nv12);
-        st.core.feed_streamer_bytes(id, &request.bytes, 0);
-        assert_eq!(st.core.scanout_format(), Format::Bgra);
         st.core
-            .feed_streamer_bytes(id, &wire::accept_shm_lease().bytes, 0);
-        st.core.feed_streamer_bytes(id, &request.bytes, 0);
+            .feed_streamer_bytes(id, &wire::request_format(Format::Nv12).bytes, 0);
         server.poll_once(&mut st)?;
         let msg = wire::read_frame(producer.as_fd())?.unwrap();
+        assert!(server.conn.as_ref().unwrap().pending_out.is_none());
         assert_eq!(
             (msg.0, msg.1),
             (wire::TAG_SCANOUT_FORMAT, Format::Nv12 as u8)
         );
-        // SAFETY: memfd_create returns a new owned file description.
         let raw = unsafe {
             libc::memfd_create(
                 c"video".as_ptr(),
@@ -719,175 +683,40 @@ mod tests {
         assert!(raw >= 0);
         let mut writer = unsafe { fs::File::from_raw_fd(raw) };
         writer.write_all(&[128; 12])?;
+        assert!(shm::validate_format(shm::lend(&writer)?.as_fd(), 4, 2, Format::Nv12).is_err());
         shm::seal(&writer)?;
-        let fd = shm::lend(&writer)?;
-        assert!(shm::validate_format(fd.as_fd(), 4, 2, Format::Yuv444).is_err());
-        wire::send_msg_blocking(
-            producer.as_fd(),
-            wire::lease_with_format(0, 4, 2, 77, fd, Format::Nv12),
-        )?;
-        server.poll_once(&mut st)?;
-        let msg = drain_available(&video)?.pop().unwrap();
-        assert_eq!(msg.1, Format::Nv12 as u8);
-        assert!(msg.3.is_some());
-        let (tx, legacy) = UnixStream::pair()?;
-        let other = st.connect_streamer(tx)?;
-        let msg = drain_available(&legacy)?.pop().unwrap();
-        assert_eq!(msg.1, 0);
-        assert!(msg.3.is_none());
-        assert_eq!(&msg.2[20..], &[128, 128, 128, 255].repeat(8));
-        server.poll_once(&mut st)?;
-        assert_eq!(
-            wire::read_frame(producer.as_fd())?.unwrap().1,
-            Format::Bgra as u8
-        );
-        let _ = st.core.disconnect_streamer(other, 0);
-        assert_eq!(st.core.scanout_format(), Format::Nv12);
-        fs::remove_dir_all(dir)?;
-        Ok(())
-    }
-
-    #[test]
-    fn leased_scanout_supports_mixed_clients_and_releases_on_last_close() -> io::Result<()> {
-        use vvv_bridge_proto::shm;
-        let dir = env::temp_dir().join(format!("vvv-lease-{}", std::process::id()));
-        fs::create_dir_all(&dir)?;
-        let path = dir.join("scanout.sock");
-        let mut server = ScanoutServer::bind(&path)?;
-        let mut st = BridgeState::new();
-        let producer = UnixStream::connect(&path)?;
-        producer.set_read_timeout(Some(Duration::from_secs(2)))?;
-        wire::send_msg_blocking(producer.as_fd(), wire::encode_shm_offer(640, 480, 96, 60))?;
-        server.poll_once(&mut st)?;
-        server.poll_once(&mut st)?;
-        let ack = wire::read_frame(producer.as_fd())?.unwrap();
-        assert_eq!(
-            (ack.0, ack.1, ack.2.len()),
-            (wire::TAG_ACCEPT_SHM_LEASE, 0, 0)
-        );
-        let (tx, legacy) = UnixStream::pair()?;
-        st.connect_streamer(tx)?;
-        let (tx, modern) = UnixStream::pair()?;
-        let id = st.connect_streamer(tx)?;
-        assert_eq!(
-            drain_available(&modern)?[0].1,
-            wire::DISPLAY_FLAG_SHM_LEASE | wire::DISPLAY_FLAG_VIDEO
-        );
-        drain_available(&legacy)?;
-        st.core
-            .feed_streamer_bytes(id, &wire::accept_shm_lease().bytes, 0);
-        // SAFETY: memfd_create returns a new, owned descriptor.
-        let raw = unsafe {
-            libc::memfd_create(
-                c"lease".as_ptr(),
-                libc::MFD_ALLOW_SEALING | libc::MFD_CLOEXEC,
-            )
-        };
-        assert!(raw >= 0);
-        let mut writer = unsafe { fs::File::from_raw_fd(raw) };
-        writer.write_all(&[5; 16])?;
-        let unsealed = shm::lend(&writer)?;
-        assert!(shm::validate(unsealed.as_fd(), 2, 2).is_err());
-        drop(unsealed);
-        shm::seal(&writer)?;
-        assert!(shm::validate(writer.as_fd(), 2, 2).is_err());
-        let msg = wire::leased_frame(0, 2, 2, 77, shm::lend(&writer)?);
-        assert!(shm::validate(msg.fd.as_ref().unwrap().as_fd(), 2, 3).is_err());
+        assert!(shm::validate_format(writer.as_fd(), 4, 2, Format::Nv12).is_err());
+        assert!(shm::validate_format(shm::lend(&writer)?.as_fd(), 4, 2, Format::Yuv444).is_err());
+        let lease = wire::lease_with_format(0, 4, 2, 77, shm::lend(&writer)?, Format::Nv12);
         assert!(
-            decode_scanout_event(
-                TAG_SHM_FRAME,
-                wire::SHM_FLAG_LEASE,
-                &mut msg.bytes.clone(),
-                None
-            )
-            .is_err()
+            decode_scanout_event(TAG_SHM_FRAME, lease.bytes[1], &lease.bytes[8..], None).is_err()
         );
-        wire::send_msg_blocking(producer.as_fd(), msg)?;
-        assert!(!shm::released(&writer));
+        wire::send_msg_blocking(producer.as_fd(), lease)?;
         server.poll_once(&mut st)?;
-        let (tag, flags, data, fd) = drain_available(&legacy)?.pop().unwrap();
-        assert_eq!((tag, flags), (TAG_SHM_FRAME, 0));
-        assert!(fd.is_none());
-        assert_eq!(&data[20..], &[5; 16]);
-        let (tag, flags, header, fd) = drain_available(&modern)?.pop().unwrap();
-        assert_eq!((tag, flags), (TAG_SHM_FRAME, wire::SHM_FLAG_LEASE));
-        assert_eq!(header, &data[..20]);
-        let lease = fd.unwrap();
-        let copy = lease.try_clone()?;
-        // SAFETY: the test controls the producer and honors the lock.
-        let map = unsafe { shm::Mapping::new(lease, 2, 2)? };
+        let first = drain_available(&video)?.pop().unwrap();
+        assert_eq!(
+            (first.0, first.1, first.2.len()),
+            (TAG_SHM_FRAME, Format::Nv12 as u8, 20)
+        );
+        assert_eq!(decode_u64(&first.2[12..]), 77);
+        drop(first);
         let (tx, late) = UnixStream::pair()?;
-        st.connect_streamer(tx)?;
-        assert_eq!(drain_available(&late)?.pop().unwrap().2, data);
+        let preview = st.connect_streamer(tx)?;
+        let mut commands = wire::subscribe(wire::Subscription::Preview).bytes;
+        commands.extend(wire::next_frame(wire::PreviewRequest::Replay).bytes);
+        st.core.feed_streamer_bytes(preview, &commands, 0);
+        st.flush_all_streamers();
+        let msg = drain_available(&late)?.pop().unwrap();
+        assert_eq!(msg.1, Format::Nv12 as u8);
+        assert_eq!(st.core.scanout_format(), Format::Nv12);
+        let map = unsafe { shm::Mapping::with_format(msg.3.unwrap(), 4, 2, Format::Nv12)? };
         drop(producer);
         server.poll_once(&mut st)?;
-        assert_eq!(map.as_ref(), &[5; 16]);
         assert!(!shm::released(&writer));
+        assert_eq!(map.as_ref(), &[128; 12]);
         drop(map);
-        assert!(!shm::released(&writer));
-        drop(copy);
         assert!(shm::released(&writer));
         fs::remove_dir_all(dir)?;
-        Ok(())
-    }
-
-    #[test]
-    fn shm_relay_reuses_storage_and_preserves_wire_timestamp() -> io::Result<()> {
-        let (producer, relay) = UnixStream::pair()?;
-        let mut storage = vec![0; 4096];
-        let base = storage.as_ptr();
-        for width in [12, 4, 24] {
-            let data = vec![width as u8; width as usize * 8];
-            let msg = wire::encode_shm_frame(1, width, 2, 12345, &data);
-            let expected = msg.bytes.clone();
-            wire::send_msg_blocking(producer.as_fd(), msg)?;
-            let Some(ScanoutEvent::ShmFrame { frame, .. }) =
-                recv_scanout_nonblocking(&relay, &mut storage, || {})?
-            else {
-                panic!("missing SHM frame");
-            };
-            assert_eq!(frame.as_ptr(), base);
-            assert_eq!(frame, expected);
-            storage = frame;
-        }
-        wire::send_msg_blocking(producer.as_fd(), wire::encode_shm_frame(0, 1, 1, 0, &[1]))?;
-        assert!(
-            matches!(recv_scanout_nonblocking(&relay, &mut storage, || {}), Err(e)
-            if e.kind() == io::ErrorKind::InvalidData)
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn relay_can_flush_a_previous_frame_before_the_next_frame_is_complete() -> io::Result<()> {
-        use std::sync::mpsc;
-        let (mut producer, relay) = UnixStream::pair()?;
-        relay.set_read_timeout(Some(Duration::from_secs(3)))?;
-        let data = vec![0x5a; 1024 * 512 * 4];
-        let msg = wire::encode_shm_frame(1, 1024, 512, 6789, &data);
-        let split = wire::HEADER_LEN + wire::SHM_RELAY_CHUNK;
-        let (resume, wait) = mpsc::channel();
-        producer.write_all(&msg.bytes[..wire::HEADER_LEN])?;
-        let writer = std::thread::spawn(move || -> io::Result<()> {
-            producer.write_all(&msg.bytes[wire::HEADER_LEN..split])?;
-            // Withhold the rest of the frame until the relay services output.
-            wait.recv_timeout(Duration::from_secs(2)).unwrap();
-            producer.write_all(&msg.bytes[split..])
-        });
-        let mut flushes = 0;
-        let mut storage = Vec::new();
-        let event = recv_scanout_nonblocking(&relay, &mut storage, || {
-            if flushes == 0 {
-                resume.send(()).unwrap();
-            }
-            flushes += 1;
-        })?;
-        writer.join().unwrap()?;
-        let Some(ScanoutEvent::ShmFrame { frame, .. }) = event else {
-            panic!("missing SHM frame");
-        };
-        assert!(flushes > 0);
-        assert_eq!(&frame[wire::HEADER_LEN + 20..], &data);
         Ok(())
     }
 

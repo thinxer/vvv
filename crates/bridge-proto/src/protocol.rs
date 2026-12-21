@@ -1,4 +1,4 @@
-//! Framed AF_UNIX stream protocol with SCM_RIGHTS FD passing between `vvv-bridge` and `vvv-remote`.
+//! AF_UNIX frames and SCM_RIGHTS on the bridge producer and streamer sockets.
 use crate::{
     Dmabuf,
     vdagent::{ClipboardFormat, MAX_CLIPBOARD_PAYLOAD},
@@ -11,7 +11,7 @@ use std::{
 };
 
 pub const HEADER_LEN: usize = 8;
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 pub const MIN_DISPLAY_WIDTH: u32 = 320;
 pub const MAX_DISPLAY_WIDTH: u32 = 7680;
 pub const MIN_DISPLAY_HEIGHT: u32 = 200;
@@ -33,6 +33,8 @@ pub const TAG_CURSOR_HIDE: u8 = 7;
 pub const CURSOR_FLAG_HOTSPOT: u8 = 1;
 pub const TAG_SHM_FRAME: u8 = 8;
 pub const TAG_DISPLAY_CONFIG: u8 = 9;
+/// Producer can switch the native format in response to TAG_SCANOUT_FORMAT.
+pub const DISPLAY_FLAG_VIDEO: u8 = 2;
 pub const TAG_AUDIO_PCM: u8 = 10;
 pub const TAG_SEAT_STATE: u8 = 11;
 pub const SEAT_FLAG_PROMOTING: u8 = 1;
@@ -50,13 +52,35 @@ pub const TAG_POINTER_POS: u8 = 22;
 pub const TAG_VIEWER_CLIPBOARD_GRAB: u8 = 23;
 pub const TAG_VIEWER_CLIPBOARD_REQUEST: u8 = 24;
 pub const TAG_VIEWER_CLIPBOARD_DATA: u8 = 25;
-/// DISPLAY_CONFIG advertises support. Only send leased SHM frames after
-/// the peer opts in on this connection. Packed frames remain valid.
-pub const DISPLAY_FLAG_SHM_LEASE: u8 = 1;
-pub const SHM_FLAG_LEASE: u8 = 1;
-pub const TAG_ACCEPT_SHM_LEASE: u8 = 26;
-pub const DISPLAY_FLAG_VIDEO: u8 = 2;
+pub const TAG_SUBSCRIBE: u8 = 26;
 pub const TAG_SCANOUT_FORMAT: u8 = 27;
+pub const TAG_NEXT_FRAME: u8 = 28;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Subscription {
+    Viewer = 0,
+    Preview = 1,
+}
+
+/// The bridge remembers the last delivery on each preview connection.
+/// Replay also works on an idle display after the reader released its lease.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum PreviewRequest {
+    Next = 0,
+    Replay = 1,
+    /// Cancel demand. The bridge echoes Pause after any in-flight frame.
+    Pause = 2,
+}
+
+pub fn subscribe(role: Subscription) -> OutMsg {
+    OutMsg::new(TAG_SUBSCRIBE, role as u8, 0, None)
+}
+
+pub fn next_frame(request: PreviewRequest) -> OutMsg {
+    OutMsg::new(TAG_NEXT_FRAME, request as u8, 0, None)
+}
 
 pub const MAX_SEAT_MEMBERS: usize = 64;
 pub const SEAT_MEMBER_WIRE_LEN: usize = 36;
@@ -256,55 +280,8 @@ pub fn encode_cursor_hide() -> OutMsg {
     OutMsg::new(TAG_CURSOR_HIDE, 0, 0, None)
 }
 
-/// Wire header and fixed fields for a separately written packed BGRA frame.
-pub fn shm_frame_header(
-    scanout_id: u32,
-    width: u32,
-    height: u32,
-    timestamp_ns: u64,
-    pixel_bytes: usize,
-) -> [u8; HEADER_LEN + 20] {
-    let mut h = [0; HEADER_LEN + 20];
-    h[0] = TAG_SHM_FRAME;
-    h[2..4].copy_from_slice(&PROTOCOL_VERSION.to_le_bytes());
-    let len = u32::try_from(pixel_bytes)
-        .ok()
-        .and_then(|n| n.checked_add(20))
-        .expect("SHM payload exceeds u32");
-    h[4..8].copy_from_slice(&len.to_le_bytes());
-    h[8..12].copy_from_slice(&scanout_id.to_le_bytes());
-    h[12..16].copy_from_slice(&width.to_le_bytes());
-    h[16..20].copy_from_slice(&height.to_le_bytes());
-    h[20..].copy_from_slice(&timestamp_ns.to_le_bytes());
-    h
-}
-
-pub fn encode_shm_frame(
-    scanout_id: u32,
-    width: u32,
-    height: u32,
-    timestamp_ns: u64,
-    pixels: &[u8],
-) -> OutMsg {
-    let header = shm_frame_header(scanout_id, width, height, timestamp_ns, pixels.len());
-    let mut bytes = Vec::with_capacity(header.len() + pixels.len());
-    bytes.extend_from_slice(&header);
-    bytes.extend_from_slice(pixels);
-    OutMsg {
-        bytes,
-        offset: 0,
-        fd: None,
-    }
-}
-
-pub fn encode_shm_offer(width: u32, height: u32, dpi: u32, refresh_hz: u32) -> OutMsg {
-    let mut msg = encode_display_config(width, height, dpi, refresh_hz);
-    msg.bytes[1] = DISPLAY_FLAG_SHM_LEASE;
-    msg
-}
-
 pub fn encode_video_offer(width: u32, height: u32, dpi: u32, refresh_hz: u32) -> OutMsg {
-    let mut msg = encode_shm_offer(width, height, dpi, refresh_hz);
+    let mut msg = encode_display_config(width, height, dpi, refresh_hz);
     msg.bytes[1] |= DISPLAY_FLAG_VIDEO;
     msg
 }
@@ -313,29 +290,24 @@ pub fn request_format(format: crate::shm::Format) -> OutMsg {
     OutMsg::new(TAG_SCANOUT_FORMAT, format as u8, 0, None)
 }
 
-pub fn accept_shm_lease() -> OutMsg {
-    OutMsg::new(TAG_ACCEPT_SHM_LEASE, 0, 0, None)
-}
-
 pub fn leased_frame(display: u32, width: u32, height: u32, ns: u64, fd: OwnedFd) -> OutMsg {
     lease_with_format(display, width, height, ns, fd, crate::shm::Format::Bgra)
 }
 
-pub fn lease_with_format(
+pub fn lease_with_format<F>(
     display: u32,
     width: u32,
     height: u32,
     ns: u64,
-    fd: OwnedFd,
+    fd: F,
     format: crate::shm::Format,
-) -> OutMsg {
-    let mut bytes = shm_frame_header(display, width, height, ns, 0).to_vec();
-    bytes[1] = format as u8;
-    OutMsg {
-        bytes,
-        offset: 0,
-        fd: Some(fd),
-    }
+) -> OutMsg<F> {
+    let mut msg = OutMsg::new(TAG_SHM_FRAME, format as u8, 20, Some(fd));
+    msg.bytes.extend_from_slice(&display.to_le_bytes());
+    msg.bytes.extend_from_slice(&width.to_le_bytes());
+    msg.bytes.extend_from_slice(&height.to_le_bytes());
+    msg.bytes.extend_from_slice(&ns.to_le_bytes());
+    msg
 }
 
 pub fn encode_display_config(width: u32, height: u32, dpi: u32, refresh_hz: u32) -> OutMsg {
@@ -356,11 +328,7 @@ pub fn encode_audio_pcm(sample_rate: u32, channels: u16, pcm: &[u8]) -> OutMsg {
     msg
 }
 
-pub fn encode_seat_state(
-    self_conn_id: u64,
-    promoting: bool,
-    members: &[SeatMemberWire],
-) -> OutMsg {
+pub fn encode_seat_state(self_conn_id: u64, promoting: bool, members: &[SeatMemberWire]) -> OutMsg {
     let capped = &members[..members.len().min(MAX_SEAT_MEMBERS)];
     let flags = if promoting { SEAT_FLAG_PROMOTING } else { 0 };
     let payload_len = 10 + capped.len() * SEAT_MEMBER_WIRE_LEN;
@@ -413,30 +381,23 @@ pub fn encode_resize(width: u32, height: u32, dpi: u32, refresh_hz: u32) -> OutM
 
 pub fn encode_seat_join(client_viewer_id: u64, protocol: SeatProtocol) -> OutMsg {
     let mut msg = OutMsg::new(TAG_SEAT_JOIN, protocol as u8, 8, None);
-    msg.bytes
-        .extend_from_slice(&client_viewer_id.to_le_bytes());
+    msg.bytes.extend_from_slice(&client_viewer_id.to_le_bytes());
     msg
 }
 
 pub fn encode_seat_leave(client_viewer_id: u64) -> OutMsg {
     let mut msg = OutMsg::new(TAG_SEAT_LEAVE, 0, 8, None);
-    msg.bytes
-        .extend_from_slice(&client_viewer_id.to_le_bytes());
+    msg.bytes.extend_from_slice(&client_viewer_id.to_le_bytes());
     msg
 }
 
 pub fn encode_seat_layout(client_viewer_id: u64, layout: SeatLayoutWire) -> OutMsg {
     let mut msg = OutMsg::new(TAG_SEAT_LAYOUT, 0, 18, None);
-    msg.bytes
-        .extend_from_slice(&client_viewer_id.to_le_bytes());
-    msg.bytes
-        .extend_from_slice(&layout.backing.0.to_le_bytes());
-    msg.bytes
-        .extend_from_slice(&layout.backing.1.to_le_bytes());
-    msg.bytes
-        .extend_from_slice(&layout.logical.0.to_le_bytes());
-    msg.bytes
-        .extend_from_slice(&layout.logical.1.to_le_bytes());
+    msg.bytes.extend_from_slice(&client_viewer_id.to_le_bytes());
+    msg.bytes.extend_from_slice(&layout.backing.0.to_le_bytes());
+    msg.bytes.extend_from_slice(&layout.backing.1.to_le_bytes());
+    msg.bytes.extend_from_slice(&layout.logical.0.to_le_bytes());
+    msg.bytes.extend_from_slice(&layout.logical.1.to_le_bytes());
     msg.bytes
         .extend_from_slice(&layout.refresh_hz.to_le_bytes());
     msg
@@ -444,8 +405,7 @@ pub fn encode_seat_layout(client_viewer_id: u64, layout: SeatLayoutWire) -> OutM
 
 pub fn encode_seat_take_control(client_viewer_id: u64) -> OutMsg {
     let mut msg = OutMsg::new(TAG_SEAT_TAKE_CONTROL, 0, 8, None);
-    msg.bytes
-        .extend_from_slice(&client_viewer_id.to_le_bytes());
+    msg.bytes.extend_from_slice(&client_viewer_id.to_le_bytes());
     msg
 }
 
@@ -495,8 +455,7 @@ pub fn encode_clipboard_data(
 
 pub fn encode_viewer_clipboard_grab(client_viewer_id: u64, formats_mask: u8) -> OutMsg {
     let mut msg = OutMsg::new(TAG_VIEWER_CLIPBOARD_GRAB, 0, 9, None);
-    msg.bytes
-        .extend_from_slice(&client_viewer_id.to_le_bytes());
+    msg.bytes.extend_from_slice(&client_viewer_id.to_le_bytes());
     msg.bytes.push(formats_mask & ClipboardFormat::ALL_MASK);
     msg
 }
@@ -507,8 +466,7 @@ pub fn encode_viewer_clipboard_request(
     format: ClipboardFormat,
 ) -> OutMsg {
     let mut msg = OutMsg::new(TAG_VIEWER_CLIPBOARD_REQUEST, 0, 13, None);
-    msg.bytes
-        .extend_from_slice(&client_viewer_id.to_le_bytes());
+    msg.bytes.extend_from_slice(&client_viewer_id.to_le_bytes());
     msg.bytes.extend_from_slice(&request_id.to_le_bytes());
     msg.bytes.push(format as u8);
     msg
@@ -525,8 +483,7 @@ pub fn encode_viewer_clipboard_data(
         None => (0u8, &[][..]),
     };
     let mut msg = OutMsg::new(TAG_VIEWER_CLIPBOARD_DATA, 0, 13 + payload_slice.len(), None);
-    msg.bytes
-        .extend_from_slice(&client_viewer_id.to_le_bytes());
+    msg.bytes.extend_from_slice(&client_viewer_id.to_le_bytes());
     msg.bytes.extend_from_slice(&request_id.to_le_bytes());
     msg.bytes.push(fmt_byte);
     msg.bytes.extend_from_slice(payload_slice);
@@ -544,6 +501,12 @@ pub fn decode_header(hdr: &[u8; HEADER_LEN]) -> io::Result<(u8, u8, usize)> {
         ));
     }
     let len = u32::from_le_bytes(hdr[4..8].try_into().unwrap()) as usize;
+    if tag == TAG_SHM_FRAME && (len != 20 || crate::shm::Format::decode(flags).is_none()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid scanout lease header",
+        ));
+    }
     if len > MAX_PAYLOAD_LEN {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -555,7 +518,8 @@ pub fn decode_header(hdr: &[u8; HEADER_LEN]) -> io::Result<(u8, u8, usize)> {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum StreamerCommand {
-    AcceptShmLease,
+    Subscribe(Subscription),
+    NextFrame(PreviewRequest),
     ScanoutFormat(crate::shm::Format),
     Input {
         device: InputDevice,
@@ -626,8 +590,21 @@ pub fn decode_streamer_command(buf: &[u8]) -> DecodeFrame<StreamerCommand> {
             },
             None => DecodeFrame::Invalid("invalid scanout format".into()),
         },
-        TAG_ACCEPT_SHM_LEASE if flags == 0 && len == 0 => DecodeFrame::Complete {
-            value: StreamerCommand::AcceptShmLease,
+        TAG_SUBSCRIBE if len == 0 => DecodeFrame::Complete {
+            value: StreamerCommand::Subscribe(match flags {
+                0 => Subscription::Viewer,
+                1 => Subscription::Preview,
+                _ => return DecodeFrame::Invalid("unknown subscription".into()),
+            }),
+            consumed: HEADER_LEN,
+        },
+        TAG_NEXT_FRAME if len == 0 => DecodeFrame::Complete {
+            value: StreamerCommand::NextFrame(match flags {
+                0 => PreviewRequest::Next,
+                1 => PreviewRequest::Replay,
+                2 => PreviewRequest::Pause,
+                _ => return DecodeFrame::Invalid("invalid preview request".into()),
+            }),
             consumed: HEADER_LEN,
         },
         TAG_INPUT => {
@@ -1050,61 +1027,28 @@ fn recv_exact_with_fd(
 /// Read one framed message from a blocking (or poll-ready) stream without over-reading into
 /// the next message. Returns `Ok(None)` on clean EOF at a message boundary.
 pub fn read_frame(fd: BorrowedFd<'_>) -> io::Result<Option<(u8, u8, Vec<u8>, Option<OwnedFd>)>> {
-    let mut payload = Vec::new();
-    Ok(read_into(fd, &mut payload, false, || {})?
-        .map(|(tag, flags, attached)| (tag, flags, payload, attached)))
-}
-
-/// Bytes between write opportunities when relaying large SHM frames.
-pub const SHM_RELAY_CHUNK: usize = 1 << 20;
-
-/// Read the complete wire frame, including the validated header, into reusable
-/// storage. Give the relay a chance to flush previous frames between chunks
-/// of a large SHM transfer. The new frame stays private until fully validated.
-pub fn read_frame_into(
-    fd: BorrowedFd<'_>,
-    frame: &mut Vec<u8>,
-    progress: impl FnMut(),
-) -> io::Result<Option<(u8, u8, Option<OwnedFd>)>> {
-    read_into(fd, frame, true, progress)
-}
-
-fn read_into(
-    fd: BorrowedFd<'_>,
-    bytes: &mut Vec<u8>,
-    with_header: bool,
-    mut progress: impl FnMut(),
-) -> io::Result<Option<(u8, u8, Option<OwnedFd>)>> {
     let mut hdr = [0u8; HEADER_LEN];
     let Some(attached) = recv_exact_with_fd(fd, &mut hdr, true)? else {
         return Ok(None);
     };
     let (tag, flags, len) = decode_header(&hdr)?;
-    let offset = if with_header { HEADER_LEN } else { 0 };
-    if with_header {
-        bytes.resize(offset + len, 0);
-        bytes[..HEADER_LEN].copy_from_slice(&hdr);
-    } else {
-        *bytes = vec![0; len];
+    if tag == TAG_SHM_FRAME && attached.is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "missing scanout lease",
+        ));
     }
-    let chunk_size = if with_header && tag == TAG_SHM_FRAME {
-        SHM_RELAY_CHUNK
-    } else {
-        usize::MAX
-    };
-    for (i, chunk) in bytes[offset..].chunks_mut(chunk_size).enumerate() {
-        if i != 0 {
-            progress();
-        }
-        let extra = recv_exact_with_fd(fd, chunk, false)?;
-        if extra.flatten().is_some() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "unexpected SCM_RIGHTS descriptor mid-payload",
-            ));
-        }
+    let mut payload = vec![0; len];
+    if recv_exact_with_fd(fd, &mut payload, false)?
+        .flatten()
+        .is_some()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "unexpected descriptor mid-payload",
+        ));
     }
-    Ok(Some((tag, flags, attached)))
+    Ok(Some((tag, flags, payload, attached)))
 }
 
 pub fn decode_u16(slice: &[u8]) -> u16 {
@@ -1143,6 +1087,25 @@ mod tests {
     }
 
     #[test]
+    fn reject_version_one_inline_pixels_and_missing_leases_before_body() -> io::Result<()> {
+        for header in [
+            [TAG_SHM_FRAME, 1, 1, 0, 20, 0, 0, 0],
+            [TAG_SHM_FRAME, 0, 2, 0, 24, 0, 0, 0],
+            [TAG_SHM_FRAME, 1, 2, 0, 24, 0, 0, 0],
+            [TAG_SHM_FRAME, 1, 2, 0, 20, 0, 0, 0],
+        ] {
+            let (mut tx, rx) = UnixStream::pair()?;
+            tx.write_all(&header)?;
+            drop(tx);
+            assert_eq!(
+                read_frame(rx.as_fd()).unwrap_err().kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn round_trip_mixed_frames_and_back_to_back_scm_rights() -> io::Result<()> {
         let (tx, rx) = UnixStream::pair()?;
         let dmabuf1 = Dmabuf {
@@ -1177,8 +1140,14 @@ mod tests {
         send_msg_blocking(tx.as_fd(), encode_destroy_dmabuf(1))?;
         send_msg_blocking(tx.as_fd(), encode_scanout_removed(0))?;
         send_msg_blocking(tx.as_fd(), encode_cursor_dmabuf(2, 10, -20, 7, 13))?;
-        send_msg_blocking(tx.as_fd(), encode_cursor_shm(1, 1, 3, 4, 0, 1, &[1, 2, 3, 4]))?;
-        send_msg_blocking(tx.as_fd(), encode_shm_frame(1, 1, 1, 999, &[9, 8, 7, 6]))?;
+        send_msg_blocking(
+            tx.as_fd(),
+            encode_cursor_shm(1, 1, 3, 4, 0, 1, &[1, 2, 3, 4]),
+        )?;
+        send_msg_blocking(
+            tx.as_fd(),
+            leased_frame(1, 1, 1, 999, temp_fd(&[9, 8, 7, 6])?),
+        )?;
         send_msg_blocking(tx.as_fd(), encode_input(InputDevice::Keyboard, &[0; 8]))?;
         drop(tx);
 
@@ -1247,9 +1216,10 @@ mod tests {
         );
         assert_eq!(&p[24..], &[1, 2, 3, 4]);
 
-        let (tag, _, p, _) = read_frame(rx.as_fd())?.unwrap();
+        let (tag, _, p, fd) = read_frame(rx.as_fd())?.unwrap();
         assert_eq!(tag, TAG_SHM_FRAME);
-        assert_eq!(&p[20..], &[9, 8, 7, 6]);
+        assert_eq!(p.len(), 20);
+        assert!(fd.is_some());
 
         let (tag, flags, p, _) = read_frame(rx.as_fd())?.unwrap();
         assert_eq!((tag, flags, p.as_slice()), (TAG_INPUT, 0, &[0; 8][..]));
@@ -1262,18 +1232,21 @@ mod tests {
     fn decode_header_rejects_unknown_protocol_version() {
         let mut hdr = [0u8; HEADER_LEN];
         hdr[0] = TAG_CURSOR_HIDE;
-        // Legacy version 0 is rejected; current version 1 is accepted.
+        // Only the current version is accepted.
         assert!(decode_header(&hdr).is_err());
         hdr[2..4].copy_from_slice(&PROTOCOL_VERSION.to_le_bytes());
         assert!(decode_header(&hdr).is_ok());
         // Unknown version is rejected.
-        hdr[2..4].copy_from_slice(&2u16.to_le_bytes());
+        hdr[2..4].copy_from_slice(&1u16.to_le_bytes());
         assert!(decode_header(&hdr).is_err());
     }
 
     #[test]
     fn decode_streamer_command_handles_incomplete_valid_and_invalid_frames() {
-        assert_eq!(decode_streamer_command(&[TAG_INPUT, 0, 0]), DecodeFrame::Incomplete);
+        assert_eq!(
+            decode_streamer_command(&[TAG_INPUT, 0, 0]),
+            DecodeFrame::Incomplete
+        );
 
         let inp = encode_input(InputDevice::Tablet, &[1, 0, 16, 1, 1, 0, 0, 0]);
         assert_eq!(
@@ -1321,7 +1294,9 @@ mod tests {
             DecodeFrame::Invalid(_)
         ));
         assert!(matches!(
-            decode_streamer_command(&OutMsg::<()>::new(TAG_INPUT, 0, MAX_INPUT_PAYLOAD + 8, None).bytes),
+            decode_streamer_command(
+                &OutMsg::<()>::new(TAG_INPUT, 0, MAX_INPUT_PAYLOAD + 8, None).bytes
+            ),
             DecodeFrame::Invalid(_)
         ));
         assert!(matches!(

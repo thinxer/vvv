@@ -93,6 +93,8 @@ struct ScanoutConn {
     pending_presents: BTreeMap<u32, (u64, u64)>,
     pending_shm: BTreeMap<u32, (u32, u32, u64, Vec<u8>)>,
     pending_cursor: Option<PendingCursor>,
+    leases: vvv_bridge_proto::shm::LeasePool,
+    waiting_for_lease: bool,
 }
 
 impl ScanoutConn {
@@ -105,6 +107,8 @@ impl ScanoutConn {
             pending_presents: BTreeMap::new(),
             pending_shm: BTreeMap::new(),
             pending_cursor: None,
+            leases: Default::default(),
+            waiting_for_lease: false,
         };
         let (w, h, dpi, hz) = display_config;
         conn.out_queue
@@ -116,7 +120,7 @@ impl ScanoutConn {
     fn has_pending_output(&self) -> bool {
         !self.out_queue.is_empty()
             || !self.pending_presents.is_empty()
-            || !self.pending_shm.is_empty()
+            || (!self.waiting_for_lease && !self.pending_shm.is_empty())
             || self.pending_cursor.is_some()
     }
 
@@ -128,9 +132,20 @@ impl ScanoutConn {
             let (buf_id, ts) = self.pending_presents.remove(&scanout_id).unwrap();
             return Some(protocol::encode_present(scanout_id, buf_id, ts));
         }
-        if let Some(&scanout_id) = self.pending_shm.keys().next() {
-            let (w, h, ts, pixels) = self.pending_shm.remove(&scanout_id).unwrap();
-            return Some(protocol::encode_shm_frame(scanout_id, w, h, ts, &pixels));
+        self.waiting_for_lease = false;
+        if let Some((&id, (w, h, ts, pixels))) = self.pending_shm.first_key_value() {
+            match self.leases.publish(pixels) {
+                Ok(Some(fd)) => {
+                    let msg = protocol::leased_frame(id, *w, *h, *ts, fd);
+                    self.pending_shm.remove(&id);
+                    return Some(msg);
+                }
+                Ok(None) => self.waiting_for_lease = true,
+                Err(e) => {
+                    eprintln!("vvv-gpu: cannot lease scanout: {e}");
+                    self.pending_shm.remove(&id);
+                }
+            }
         }
         match self.pending_cursor.take()? {
             PendingCursor::Dmabuf {
@@ -324,7 +339,10 @@ impl ScanoutSink {
                     Err(()) => drop_conn = true,
                 }
             }
-            if !drop_conn && (writable || conn.has_pending_output()) && !conn.flush() {
+            if !drop_conn
+                && (writable || conn.has_pending_output() || conn.waiting_for_lease)
+                && !conn.flush()
+            {
                 drop_conn = true;
             }
         }
@@ -627,7 +645,18 @@ fn run_daemon(
             if let Some(stats) = &stats {
                 fds.push(PollFd::new(&stats.listener, PollFlags::IN));
             }
-            if let Err(err) = poll(&mut fds, Some(&timeout)) {
+            // Flock releases have no pollable fd. Retry the last pending frame
+            // even when the guest stops presenting, without spinning on POLLOUT.
+            let retry = Timespec {
+                tv_sec: 0,
+                tv_nsec: 4_000_000,
+            };
+            let wait = if sink.conn.as_ref().is_some_and(|c| c.waiting_for_lease) {
+                &retry
+            } else {
+                &timeout
+            };
+            if let Err(err) = poll(&mut fds, Some(wait)) {
                 if err == rustix::io::Errno::INTR {
                     continue;
                 }
@@ -810,6 +839,42 @@ mod tests {
     }
 
     #[test]
+    fn retry_only_latest_idle_frame_when_a_scanout_lease_returns() -> io::Result<()> {
+        let (tx, rx) = UnixStream::pair()?;
+        let mut sink = ScanoutSink {
+            path: None,
+            conn: Some(ScanoutConn::new(tx, (2, 1, 96, 60))?),
+            live_dmabufs: BTreeMap::new(),
+        };
+        drain_frames(&rx)?;
+        for color in 1..=6 {
+            sink.frame_shm(0, 2, 1, vec![color; 8]);
+        }
+        let mut held = drain_frames(&rx)?;
+        assert_eq!(held.len(), 4);
+        let conn = sink.conn.as_ref().unwrap();
+        assert!(conn.waiting_for_lease && !conn.has_pending_output());
+        held.pop();
+        sink.handle_io(false, false);
+        let mut latest = drain_frames(&rx)?;
+        assert_eq!(latest.len(), 1);
+        let (tag, _, header, lease) = latest.pop().unwrap();
+        assert_eq!((tag, header.len()), (protocol::TAG_SHM_FRAME, 20));
+        // SAFETY: the producer retains the pool and this FD holds the read lock.
+        let pixels = unsafe {
+            vvv_bridge_proto::shm::Mapping::with_format(
+                lease.unwrap(),
+                2,
+                1,
+                vvv_bridge_proto::shm::Format::Bgra,
+            )?
+        };
+        assert_eq!(pixels.as_ref(), &[6; 8]);
+        assert!(!sink.conn.as_ref().unwrap().waiting_for_lease);
+        Ok(())
+    }
+
+    #[test]
     fn scanout_sink_flushes_immediately_coalesces_under_backpressure_and_reads_resize()
     -> io::Result<()> {
         let (tx, rx) = UnixStream::pair()?;
@@ -861,8 +926,7 @@ mod tests {
             ]
         );
 
-        // Saturate socket buffer with 1 KiB frames (smaller than 4 KiB SO_SNDBUF so read_frame
-        // never blocks mid-frame on single-threaded drain) so subsequent frames coalesce.
+        // Exhaust the lease pool, then coalesce newer presents.
         for _ in 0..64 {
             sink.frame_shm(0, 16, 16, vec![0x33; 16 * 16 * 4]);
             if !sink.conn.as_ref().unwrap().out_queue.is_empty() {

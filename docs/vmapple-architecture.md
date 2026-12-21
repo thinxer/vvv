@@ -111,13 +111,15 @@ frame copies:
   previous consumer [pipe lease](../crates/vmapple/pvg/src/lease.rs) has hit
   `POLLHUP`. After `frame.commit()` and `frame.wait()`, `bridge-out` imports
   any new slot `fd` once per mode change and sends `Present` carrying a fresh
-  pipe writer `fd`. `vvv-bridge` and connected streamers import the DMA-BUFs
-  into CUDA via `cuImportExternalMemory` and release their pipe descriptors
-  when NVENC finishes reading the frame.
+  pipe writer `fd`. The [bridge](bridge.md) retains the latest presentation
+  for replay and forwards the descriptors. Streamers import the DMA-BUFs
+  into CUDA and keep the pipe open through the final read.
 
-With `--shm` (or on the local diagnostic `display.sock`), `crosvm-vmapple`
-reads the mapped rows instead. The controlling viewer's layout travels back
-through the bridge to the PVG display. macOS chooses the logical scale.
+With `--shm`, the Reims worker copies visible rows from its mapped target
+into a reusable memfd. The bridge forwards a read-only lease. The separate
+diagnostic `display.sock` serves raw BGRA. The controlling viewer's layout
+travels back through the bridge to the PVG display. macOS chooses the
+logical scale.
 
 ## Other devices
 

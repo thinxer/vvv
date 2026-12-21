@@ -136,8 +136,8 @@ tools/vmapple/bench .local/sessions/macos --size 2752x2048 --rounds 3
 ```
 
 The VMM uses a 256-byte row alignment for Reims. It renders only the active
-width and exports the padded stride to DMA-BUF consumers. The local and SHM
-readers receive tightly packed pixels.
+width and exports the padded stride to DMA-BUF consumers. Reims omits row
+padding in both the local bitmap and the read-only SHM lease.
 
 A supervised macOS guest starts at 30 Hz. The controlling viewer selects
 the refresh rate with its layout (60 Hz by default, up to 120 Hz). When
@@ -332,11 +332,13 @@ last until the VM exits and make no system-wide scheduler changes.
 
 ### Streaming from a C1 worker
 
-The standard bridge, VNC and RDP binaries, including both mux listeners,
-can serve a guest running the experimental C1 worker from another checkout.
-Keep the normal bridge and streamer paths and set only `VVV_PVG_BIN` to the
-absolute path of the C1 executable when starting that guest. Reims remains
-the default. Its exported GPU images and packed BGRA frames still work.
+Reims remains the default. Both Reims and C1 need the same
+[bridge protocol v2](../../docs/bridge.md) as the bridge and streamers.
+The experimental C1 worker is available separately on `codex/pvg-arch`.
+Revision `d57f988` implements v2. Build it in that checkout with
+`tools/vmapple/pvg/rt build`. Set `VVV_PVG_BIN` to the absolute path of
+`crates/pvg/target/release/vvv-pvg-c1` when starting a stopped session
+from this checkout. Keep this checkout's v2 bridge and streamers.
 
 The streamer requests a video layout through the bridge. C1 reads the
 guest's RGBA16Float surface on the GPU and lends the finished SDR planes
@@ -355,15 +357,15 @@ view, viewer badge, bitmap reader, or a second reader requesting different
 planes selects BGRA. The remaining video client can resume its preferred
 layout after the other reader disconnects. HDR and AVC444 use their existing
 conversion paths. Set `VVV_C1_BGRA=1` on a streamer to force BGRA leases.
-Older bridges and readers continue to use packed bytes when leases are
-unavailable.
+Grid and Observe previews accept every native layout without changing
+the format requested by other viewers.
 
 For a local comparison, leave one reader on a C1 guest with NVENC available.
 The following commands each start their own reader, so disconnect other
 viewers first. Match `--size` to the current mode.
 
 ```sh
-tools/vmapple/bench "$session" --leases --guest-shell "$session/dev-ssh/run" --size 3840x2160
+tools/vmapple/bench "$session" --bridge --guest-shell "$session/dev-ssh/run" --size 3840x2160
 tools/vmapple/pvg/bench-video "$session" --guest-shell "$session/dev-ssh/run" --size 3840x2160
 ```
 
@@ -402,9 +404,9 @@ run each workload through an executable that takes one shell command as
 its argument and returns the guest's output and exit status. Run it as
 the logged-in desktop user.
 
-For a guest producing packed BGRA frames, `--bridge` reads `streamer.sock`
+For a guest producing BGRA leases, `--bridge` reads `streamer.sock`
 without joining the input seat. It measures the relay overhead through
-receipt of a full frame. DMA-BUF sessions require the direct display reader.
+receipt of the frame descriptor. DMA-BUF sessions require the direct display reader.
 Use `--surfaces` separately to time and verify Metal IOSurface blits.
 
 ```sh

@@ -213,6 +213,11 @@ impl Screen {
         }
     }
 
+    /// Drop the reader's reference while keeping the connection and imports.
+    pub(crate) fn release_preview(&self) {
+        self.latest.lock().unwrap().take();
+    }
+
     pub fn remove_scanout(&self, id: u32) {
         let mut handoff = self.displays.lock().unwrap();
         if handoff.active == Some(id) {
@@ -266,7 +271,7 @@ impl Screen {
             }
             (buffer, badge)
         };
-        let seq = latest.as_ref().map_or(1, |s| s.seq + 1);
+        let seq = *self.frame_seq.borrow() + 1;
         *latest = Some(Scanout {
             viewport,
             seq,

@@ -18,7 +18,7 @@ def check(session):
         s.settimeout(10)
 
         def send(tag, payload, flags=0):
-            s.sendall(struct.pack("<BBHI", tag, flags, 1, len(payload)) + payload)
+            s.sendall(struct.pack("<BBHI", tag, flags, 2, len(payload)) + payload)
 
         def read_exact(length):
             data = bytearray()
@@ -33,12 +33,14 @@ def check(session):
             until = time.monotonic() + 15
             while time.monotonic() < until:
                 hdr = read_exact(8)
-                kind, _, _, length = struct.unpack("<BBHI", hdr)
+                kind, _, version, length = struct.unpack("<BBHI", hdr)
+                assert version == 2
                 data = read_exact(length)
                 if kind == tag:
                     return data
             raise TimeoutError(f"expected bridge message {tag}")
 
+        send(26, b"")
         send(18, struct.pack("<Q", 42), 2)
         send(23, struct.pack("<QB", 42, 1))
         req = wait(14)

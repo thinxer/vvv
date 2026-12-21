@@ -358,6 +358,7 @@ impl Worker {
     ) -> Option<(Guest, Option<Zoom>)> {
         let mut next_scan = Instant::now();
         let mut previews = HashMap::<Guest, Arc<Preview>>::new();
+        let mut interests = HashMap::new();
         let mut renderer = Renderer::default();
         let mut pressed_at = None;
         let c = &self.controls;
@@ -452,26 +453,38 @@ impl Worker {
             if animate && grid.expanded {
                 self.expand_card(&grid, &guests, focus, &previews);
             }
+            interests.retain(|g, _| {
+                visible.contains(g) && previews.get(g).is_some_and(|p| !p.capture.finished())
+            });
             // An observed capture that ends mid-animation must bring us
             // back to the grid on the next tick, even if the name is reused.
             previews.retain(|guest, p| {
                 visible.contains(guest) && (grid.expanded || !p.capture.finished())
             });
+            for guest in visible {
+                if !previews.contains_key(guest) {
+                    match self.mux.preview(guest) {
+                        Ok(p) => {
+                            previews.insert(guest.clone(), p);
+                        }
+                        Err(e) => {
+                            tracing::debug!(guest=%guest.name,"preview unavailable: {e:#}");
+                            continue;
+                        }
+                    }
+                }
+                let interest = interests
+                    .entry(guest.clone())
+                    .or_insert_with(|| previews[guest].capture.watch());
+                if let Err(e) = interest.request() {
+                    tracing::debug!(guest=%guest.name,"preview request failed: {e:#}");
+                }
+            }
             let mut frames: Vec<_> = visible
                 .iter()
                 .map(|guest| {
-                    if !previews.contains_key(guest) {
-                        match self.mux.preview(guest) {
-                            Ok(p) => {
-                                previews.insert(guest.clone(), p);
-                            }
-                            Err(e) => {
-                                tracing::debug!(guest=%guest.name,"preview unavailable: {e:#}");
-                                return None;
-                            }
-                        }
-                    }
-                    let frame = previews[guest].screen.next_frame(0, Duration::ZERO)?;
+                    let screen = &previews.get(guest)?.screen;
+                    let frame = screen.next_frame(0, Duration::ZERO)?;
                     Some((frame.seq, frame.buffer))
                 })
                 .collect();
@@ -575,6 +588,7 @@ impl Worker {
 mod tests {
     use super::*;
     use grid::PAGE;
+    use std::os::fd::AsFd;
     use std::{
         io::{Read, Write},
         os::unix::net::{UnixListener, UnixStream},
@@ -608,21 +622,49 @@ mod tests {
         fn connect(&self, color: [u8; 4], joined: bool) -> Result<UnixStream> {
             let mut stream = until(|| self.listener.accept().ok().map(|v| v.0));
             stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+            let role = if joined {
+                protocol::Subscription::Viewer
+            } else {
+                protocol::Subscription::Preview
+            };
+            let mut sub = [0; 8];
+            stream.read_exact(&mut sub)?;
+            assert_eq!(sub.as_slice(), protocol::subscribe(role).bytes);
             if joined {
                 let mut header = [0; 8];
                 stream.read_exact(&mut header)?;
                 let (tag, _, len) = protocol::decode_header(&header)?;
                 assert_eq!(tag, protocol::TAG_SEAT_JOIN);
                 stream.read_exact(&mut vec![0; len])?;
+            } else {
+                expect_request(&mut stream, protocol::PreviewRequest::Replay)?;
             }
             frame(&mut stream, color)?;
             Ok(stream)
         }
     }
 
+    fn expect_request(stream: &mut UnixStream, request: protocol::PreviewRequest) -> Result<()> {
+        let mut msg = [0; 8];
+        stream.read_exact(&mut msg)?;
+        assert_eq!(msg.as_slice(), protocol::next_frame(request).bytes);
+        Ok(())
+    }
+
+    fn preview_closed(stream: &UnixStream) -> Result<()> {
+        // Previews may only send demand changes. In particular no seat or input.
+        while let Some((tag, _, payload, fd)) = protocol::read_frame(stream.as_fd())? {
+            assert_eq!(tag, protocol::TAG_NEXT_FRAME);
+            assert!(payload.is_empty() && fd.is_none());
+        }
+        Ok(())
+    }
+
     fn frame(stream: &mut UnixStream, color: [u8; 4]) -> Result<()> {
-        stream
-            .write_all(&protocol::encode_shm_frame(3, 64, 64, 1, &color.repeat(64 * 64)).bytes)?;
+        let fd = vvv_bridge_proto::shm::LeasePool::default()
+            .publish(&color.repeat(64 * 64))?
+            .unwrap();
+        protocol::send_msg_blocking(stream.as_fd(), protocol::leased_frame(3, 64, 64, 1, fd))?;
         Ok(())
     }
 
@@ -656,10 +698,15 @@ mod tests {
         assert!(Arc::ptr_eq(&preview, &observer));
         let mut stream = until(|| bridge.listener.accept().ok().map(|v| v.0));
         stream.set_read_timeout(Some(Duration::from_secs(2)))?;
-        stream.write_all(&protocol::encode_shm_offer(64, 64, 96, 60).bytes)?;
-        let mut ack = [0; protocol::HEADER_LEN];
-        stream.read_exact(&mut ack)?;
-        assert_eq!(ack.as_slice(), protocol::accept_shm_lease().bytes);
+        let mut sub = [0; 8];
+        stream.read_exact(&mut sub)?;
+        assert_eq!(
+            sub.as_slice(),
+            protocol::subscribe(protocol::Subscription::Preview).bytes
+        );
+        let demand = preview.capture.watch();
+        demand.request()?;
+        expect_request(&mut stream, protocol::PreviewRequest::Replay)?;
 
         let mut owner = File::from(memfd_create(
             "preview",
@@ -674,13 +721,15 @@ mod tests {
         )?;
         let image = until(|| preview.screen.next_frame(0, Duration::ZERO));
         let deferred = image.buffer.as_ref().clone();
+        demand.request()?;
+        expect_request(&mut stream, protocol::PreviewRequest::Next)?;
         frame(&mut stream, [0; 4])?;
         until(|| observer.screen.next_frame(image.seq, Duration::ZERO));
         drop(image);
+        drop(demand);
         drop(preview);
         drop(observer);
-        // The transport acknowledgement is the only command from the preview.
-        assert_eq!(stream.read(&mut [0; 1])?, 0);
+        preview_closed(&stream)?;
         assert!(!shm::released(&owner));
         deferred.with_read(|p| assert_eq!(p.bytes(), pixels))?;
         drop(deferred);
@@ -707,13 +756,13 @@ mod tests {
             c.key(code, false);
         }
         desktop.activate()?;
-        let mut preview = bridge.connect([0; 4], false)?;
+        let preview = bridge.connect([0; 4], false)?;
         until(|| {
             let s = c.state.lock().unwrap();
             (s.view == View::Observe(bridge.guest.clone()) && !s.transitioning).then_some(())
         });
         drop(desktop);
-        assert_eq!(preview.read(&mut [0; 1])?, 0);
+        preview_closed(&preview)?;
         Ok(())
     }
 
@@ -758,6 +807,7 @@ mod tests {
         preview.write_all(&protocol::encode_seat_state(2, false, &[primary]).bytes)?;
         preview.write_all(&protocol::encode_seat_state(2, false, &[]).bytes)?;
         let old = desktop.screen.next_frame(0, Duration::ZERO).unwrap();
+        expect_request(&mut preview, protocol::PreviewRequest::Next)?;
         frame(&mut preview, [0, 255, 0, 255])?;
         let next = until(|| desktop.screen.next_frame(old.seq, Duration::ZERO));
         next.buffer.with_read(|p| {
@@ -794,8 +844,8 @@ mod tests {
         for down in [true, false] {
             assert!(controls.pointer(open.x as i32 + 5, open.y as i32 + 5, Some(down), None));
         }
-        // The shared preview closes without sending even a single byte.
-        assert_eq!(preview.read(&mut [0; 1])?, 0);
+        // The shared preview closes without joining the seat.
+        preview_closed(&preview)?;
         let _selected = bridge.connect([255, 0, 0, 255], true)?;
         assert_eq!(until(|| controls.current_guest()), bridge.guest);
         Ok(())
@@ -810,7 +860,7 @@ mod tests {
         let _viewer = desktop.seat.join("Apple", || {}, |_| {});
         let c = &desktop.controls;
         desktop.activate()?;
-        let mut preview = bridge.connect([0; 4], false)?;
+        let preview = bridge.connect([0; 4], false)?;
         let observe = || {
             until(|| {
                 let s = c.state.lock().unwrap();
@@ -838,12 +888,12 @@ mod tests {
         for down in [true, false] {
             assert!(c.pointer(open.x as i32 + 5, open.y as i32 + 5, Some(down), None));
         }
-        assert_eq!(preview.read(&mut [0; 1])?, 0);
-        let mut replacement = bridge.connect([1; 4], false)?;
+        preview_closed(&preview)?;
+        let replacement = bridge.connect([1; 4], false)?;
         observe();
         assert!(c.current_guest().is_none());
         replacement.shutdown(std::net::Shutdown::Write)?;
-        assert_eq!(replacement.read(&mut [0; 1])?, 0);
+        preview_closed(&replacement)?;
         let _new_preview = bridge.connect([2; 4], false)?;
         until(|| {
             let state = c.state.lock().unwrap();
@@ -920,6 +970,7 @@ mod tests {
         assert!(first.controls.key(28, false));
         assert!(second.controls.handles_input());
         let old = until(|| second.screen.next_frame(0, Duration::ZERO));
+        expect_request(&mut preview, protocol::PreviewRequest::Next)?;
         frame(&mut preview, [0, 255, 0, 255])?;
         until(|| second.screen.next_frame(old.seq, Duration::ZERO));
         assert_eq!(until(|| first.screen.viewport()).guest, (64, 64));
@@ -931,7 +982,7 @@ mod tests {
         assert!(second.controls.disconnect_requested());
         assert!(!first.controls.disconnect_requested());
         drop(second);
-        assert_eq!(preview.read(&mut [0; 1])?, 0);
+        preview_closed(&preview)?;
         assert!(!first.controls.handles_input());
         Ok(())
     }
@@ -1015,6 +1066,7 @@ mod tests {
         };
         tile(0, red);
         tile(1, blue);
+        expect_request(&mut preview_a, protocol::PreviewRequest::Next)?;
         frame(&mut preview_a, blue)?;
         tile(0, blue);
         let click = grid.previews[0];
@@ -1024,7 +1076,7 @@ mod tests {
         let mut selected_a = a.connect(red, true)?;
         // All preview sockets closed without sending even a SeatJoin.
         for p in [&mut preview_a, &mut preview_b] {
-            assert_eq!(p.read(&mut [0; 1])?, 0)
+            preview_closed(p)?;
         }
         assert_eq!(until(|| desktop.screen.viewport()).guest, (64, 64));
         assert_eq!(desktop.screen.size(), (1280, 720));

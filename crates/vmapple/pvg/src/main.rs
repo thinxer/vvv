@@ -780,26 +780,13 @@ mod worker_impl {
         });
     }
 
-    fn read_mapped_rows<'a>(
-        target: &'a FrameTarget,
-        w: u32,
-        h: u32,
-        packed: &'a mut Vec<u8>,
-    ) -> &'a [u8] {
+    fn mapped_rows(target: &FrameTarget) -> &[u8] {
         let stride = target.width() as usize * 4;
+        assert!(!target.mapped_pixels().is_null());
         // SAFETY: published only after frame.wait. The caller's Completed Arc keeps
         // the target out of the free pool for the entire read.
-        let data =
-            unsafe { std::slice::from_raw_parts(target.mapped_pixels(), stride * h as usize) };
-        if w != target.width() {
-            packed.clear();
-            packed.reserve(w as usize * 4 * h as usize);
-            for row in data.chunks_exact(stride) {
-                packed.extend_from_slice(&row[..w as usize * 4]);
-            }
-            &packed[..]
-        } else {
-            data
+        unsafe {
+            std::slice::from_raw_parts(target.mapped_pixels(), stride * target.height() as usize)
         }
     }
 
@@ -811,6 +798,7 @@ mod worker_impl {
     ) -> Result<()> {
         stream.set_write_timeout(Some(Duration::from_secs(2)))?;
         let mut packed = Vec::new();
+        let mut leases = vvv_bridge_proto::shm::LeasePool::default();
         let mut out_mode = (0u32, 0u32);
         let mut out_hz = 0u16;
         let mut imported: Vec<u64> = Vec::new();
@@ -944,8 +932,19 @@ mod worker_impl {
                         }
                     }
                     if shm {
-                        let data = read_mapped_rows(target, w, h, &mut packed);
-                        send(wire::encode_shm_frame(0, w, h, frame.ns as u64, data))?;
+                        let Some(fd) = leases.publish_rows(
+                            mapped_rows(target),
+                            target.width() as usize * 4,
+                            w as usize * 4,
+                        )?
+                        else {
+                            // Retry the latest snapshot, including on a now idle desktop.
+                            last = 0;
+                            drop(frame);
+                            std::thread::sleep(Duration::from_millis(4));
+                            continue;
+                        };
+                        send(wire::leased_frame(0, w, h, frame.ns as u64, fd))?;
                     } else {
                         if !imported.contains(&frame.id) {
                             let fd = target
@@ -973,7 +972,16 @@ mod worker_impl {
                     if target.mapped_pixels().is_null() {
                         continue;
                     }
-                    let data = read_mapped_rows(target, w, h, &mut packed);
+                    let data = mapped_rows(target);
+                    let data = if w == target.width() {
+                        data
+                    } else {
+                        packed.clear();
+                        for row in data.chunks_exact(target.width() as usize * 4) {
+                            packed.extend_from_slice(&row[..w as usize * 4]);
+                        }
+                        &packed[..]
+                    };
                     writeln!(stream, "BGRA {w} {h} {} {}", frame.seq, frame.ns)?;
                     stream.write_all(data)?;
                 }

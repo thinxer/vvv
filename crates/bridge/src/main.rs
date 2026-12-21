@@ -37,7 +37,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_IGN);
-        let prev_int = libc::signal(libc::SIGINT, handle_signal as *const () as libc::sighandler_t);
+        let prev_int = libc::signal(
+            libc::SIGINT,
+            handle_signal as *const () as libc::sighandler_t,
+        );
         if prev_int == libc::SIG_IGN {
             libc::signal(libc::SIGINT, libc::SIG_IGN);
         }
@@ -56,9 +59,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut ready_fd: Option<OwnedFd> = None;
     let mut args = env::args_os().skip(1);
     while let Some(arg) = args.next() {
-        if arg == "--shm" {
-            // Accepted for CLI compatibility; SHM vs DMA-BUF selection now lives in `vvv-gpu`.
-        } else if arg == "--persistent" {
+        if arg == "--persistent" {
             persistent = true;
         } else if arg == "--idle-refresh-hz" {
             let val_str = args.next().ok_or(USAGE)?;
@@ -69,18 +70,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             idle_refresh_hz = Some(hz);
         } else if arg == "--vram-mib" {
             let val_str = args.next().ok_or(USAGE)?;
-            let _: u32 = val_str
-                .to_str()
-                .ok_or(USAGE)?
-                .parse()
-                .map_err(|_| USAGE)?;
+            let _: u32 = val_str.to_str().ok_or(USAGE)?.parse().map_err(|_| USAGE)?;
         } else if arg == "--ready-fd" {
             let raw_str = args.next().ok_or(USAGE)?;
-            let raw: RawFd = raw_str
-                .to_str()
-                .ok_or(USAGE)?
-                .parse()
-                .map_err(|_| USAGE)?;
+            let raw: RawFd = raw_str.to_str().ok_or(USAGE)?.parse().map_err(|_| USAGE)?;
             if raw < 3 || unsafe { libc::fcntl(raw, libc::F_GETFD) } < 0 {
                 return Err(format!("invalid --ready-fd {raw}").into());
             }

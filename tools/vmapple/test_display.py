@@ -56,20 +56,14 @@ class DesktopTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.read(b"BGRA 10000 1 1 22\n")
 
-    def test_bridge_control_and_primary_scanout(self):
-        def frame(ns):
-            return struct.pack("<BBHIIIIQ", 8, 0, 1, 24, 0, 1, 1, ns) + b"abcd"
-
-        config = struct.pack("<BBHI", 9, 0, 1, 16) + bytes(16)
-        wire = config + frame(11) + config + frame(15)
-        self.assertEqual(list(read_bridge(io.BytesIO(wire))),
-                         [(1, 1, 1, 11, b"abcd"), (1, 1, 2, 15, b"abcd")])
-        with self.assertRaises(ValueError):
-            list(read_bridge(io.BytesIO(wire + frame(15))))
-        with self.assertRaises(EOFError):
-            list(read_bridge(io.BytesIO(wire[:-1])))
-        with self.assertRaises(ValueError):
-            list(read_bridge(io.BytesIO(struct.pack("<BBHI", 8, 0, 1, 20) + bytes(20))))
+    def test_bridge_rejects_old_protocol_inline_frames_and_missing_fds(self):
+        for flags, version, length in [(1, 1, 20), (0, 2, 24), (1, 2, 20)]:
+            client, server = socket.socketpair()
+            with client, server, client.makefile("rb", buffering=0) as stream:
+                server.sendall(struct.pack("<BBHI", 8, flags, version, length))
+                server.shutdown(socket.SHUT_WR)
+                with self.assertRaises(ValueError):
+                    next(read_bridge(stream, client))
 
     def test_bridge_lease_held_until_reader_closes(self):
         client, server = socket.socketpair()
@@ -80,14 +74,14 @@ class DesktopTest(unittest.TestCase):
             owner.write(b"abcd")
             owner.flush()
             fcntl.fcntl(owner, fcntl.F_ADD_SEALS, fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_WRITE)
-            server.sendall(struct.pack("<BBHI", 9, 1, 1, 16) + bytes(16))
-            frame = struct.pack("<BBHIIIIQ", 8, 1, 1, 20, 0, 1, 1, 11)
+            server.sendall(struct.pack("<BBHI", 9, 0, 2, 16) + bytes(16))
+            frame = struct.pack("<BBHIIIIQ", 8, 1, 2, 20, 0, 1, 1, 11)
             with open(f"/proc/self/fd/{owner.fileno()}", "rb") as loan:
                 fcntl.flock(loan, fcntl.LOCK_SH)
                 socket.send_fds(server, [frame], [loan.fileno()])
             reader = read_bridge(stream, client)
             w, h, seq, stamp, pixels = next(reader)
-            self.assertEqual(server.recv(8), struct.pack("<BBHI", 26, 0, 1, 0))
+            self.assertEqual(server.recv(8), struct.pack("<BBHI", 26, 0, 2, 0))
             self.assertEqual((w, h, seq, stamp), (1, 1, 1, 11))
             self.assertIsInstance(pixels, mmap.mmap)
             self.assertEqual(pixels[:], b"abcd")

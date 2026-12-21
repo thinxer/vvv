@@ -15,6 +15,7 @@ def check(session):
     with socket.socket(socket.AF_UNIX) as stream, socket.socket(socket.AF_UNIX) as uart:
         stream.connect(str(session / "streamer.sock"))
         stream.settimeout(18)
+        stream.sendall(struct.pack("<BBHI", 26, 0, 2, 0))
         uart.connect(str(session / "uart.sock"))
         uart.sendall(b"launchctl asuser 501 sudo -u xnu -H afplay /System/Library/Sounds/Glass.aiff; echo PLAYRESULT=$?\n")
         deadline = time.monotonic() + 50
@@ -23,7 +24,8 @@ def check(session):
                 header, rights, _, _ = stream.recvmsg(8, socket.CMSG_SPACE(4), socket.MSG_WAITALL)
                 if len(header) < 8:
                     header += stream.recv(8 - len(header), socket.MSG_WAITALL)
-                tag, _, _, size = struct.unpack("<BBHI", header)
+                tag, _, version, size = struct.unpack("<BBHI", header)
+                assert version == 2
                 data = stream.recv(size, socket.MSG_WAITALL)
                 fds = [fd for level, kind, raw in rights
                        if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS

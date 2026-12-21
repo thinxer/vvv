@@ -2,6 +2,8 @@
 
 vvv is a rootless Rust VMM and remote-desktop stack for running Vulkan-capable guests under stock crosvm/KVM and serving their desktops from NVIDIA Linux hosts. Guest Vulkan uses virtio-gpu and Mesa Venus backed by a standalone `vhost-user-gpu` daemon (`vvv-gpu`) and pure-Rust Venus renderer (`venus-renderer`), exporting guest DMA-BUF scanouts over `scanout.sock` to a pure-Rust session bridge (`vvv-bridge`). On the remote-display path, `vvv-bridge` fans out scanouts and coordinates viewer seat ownership over `streamer.sock` to standalone `vvv-vnc` (Apple Screen Sharing / RFB + NVENC HEVC) and `vvv-rdp` (RDP + NVENC H.264) streamers, all supervised directly by `vvv`. Each streamer imports linear DMA-BUFs directly into CUDA via `cuImportExternalMemory` on GB10 without `LD_PRELOAD` or CPU frame copies. Pass `--shm` on `vvv up` to explicitly select CPU SHM scanout capture instead.
 
+The [bridge protocol](docs/bridge.md) is now v2. Rebuild the producer, bridge and streamers together and restart existing sessions and mux listeners. Older binaries cannot exchange scanouts with v2.
+
 The tested platform is AArch64 Linux with NVIDIA GB10 (`nvidia-drm.modeset=1` and DRM render-node access). An isolated guest enumerated **Virtio-GPU Venus (NVIDIA GB10)**, ran KWin/Zink and `vkcube`, and delivered DMA-BUF scanouts through `vvv-bridge` to the supervised `vvv-vnc` and `vvv-rdp` streamers.
 
 For experimental macOS guests on GB10, see [crosvm-vmapple](crates/vmapple/README.md). Prepare a private guest directory once with `tools/vmapple/prepare`, then run it with `vvv up --vmapple` for Apple Screen Sharing, RDP, or local display capture.

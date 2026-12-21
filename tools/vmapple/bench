@@ -233,7 +233,7 @@ def p95(values):
     return sorted(values)[math.ceil(.95 * len(values)) - 1]
 
 
-def measure(index, background, size, shell=None, bridge=False, leases=False):
+def measure(index, background, size, shell=None, bridge=False):
     motion = MOTION.replace(b"-MOTION", b"-MOTION-%d" % index)
     if not background:
         motion = motion.replace(b"w.orderFrontRegardless;", b"app.setActivationPolicy(0); "
@@ -250,7 +250,7 @@ def measure(index, background, size, shell=None, bridge=False, leases=False):
         end = start + 18 * 10**9
         first = last = None
         sampled = False
-        reader = bridge_frames(leases) if bridge else frames()
+        reader = bridge_frames() if bridge else frames()
         for width, height, seq, stamp, pixels in reader:
             now = time.monotonic_ns()
             if now >= end:
@@ -287,7 +287,7 @@ def measure(index, background, size, shell=None, bridge=False, leases=False):
                 raise SystemExit("Display mode changed")
             completed.append(guest)
             presents.append(stamp)
-    if leases and not leased:
+    if bridge and not leased:
         raise SystemExit("No leased frames received")
     if not completed or not changed:
         raise SystemExit("No completed moving frames")
@@ -310,8 +310,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("session", type=Path)
     parser.add_argument("--guest-shell", type=Path, help="executable accepting one guest shell command")
-    parser.add_argument("--leases", action="store_true", help="request read-only frame leases from the bridge")
-    parser.add_argument("--bridge", action="store_true", help="read SHM from streamer.sock")
+    parser.add_argument("--bridge", action="store_true", help="read BGRA leases from streamer.sock")
     parser.add_argument("--max-p95-ms", type=float, help="also require each motion round to meet this gap")
     parser.add_argument("--surfaces", action="store_true", help="run verified Metal IOSurface blits")
     parser.add_argument("--rounds", type=int, default=3)
@@ -323,7 +322,6 @@ def main():
     size = tuple(map(int, args.size.split("x")))
     if args.rounds < 1:
         parser.error("need at least one round")
-    args.bridge |= args.leases
     if args.bridge and args.surfaces:
         parser.error("--bridge requires a motion test")
     if args.max_p95_ms is not None and (args.surfaces or not 0 < args.max_p95_ms < math.inf):
@@ -337,7 +335,7 @@ def main():
     path = Path(f"{workload}-{time.time_ns()}.json")
     print(path.resolve(), flush=True)
     for i in range(1, args.rounds+1):
-        result = surfaces(i, shell) if args.surfaces else measure(i, args.background, size, shell, args.bridge, args.leases)
+        result = surfaces(i, shell) if args.surfaces else measure(i, args.background, size, shell, args.bridge)
         results.append(result)
         path.write_text(json.dumps(dict(background=args.background, rounds=results), indent=2))
         print(json.dumps(result), flush=True)

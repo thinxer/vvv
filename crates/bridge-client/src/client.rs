@@ -1,6 +1,13 @@
 //! Streamer-side client for `vvv-bridge`'s `streamer.sock`.
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use std::{
+    io,
+    os::fd::{AsFd, OwnedFd},
+    os::unix::net::UnixStream,
+    path::Path,
+    sync::{Arc, Mutex},
+};
 use vvv_bridge_proto::{
-    shm::{Format, Preference},
     ClipboardFormat, Dmabuf, MAX_CLIPBOARD_PAYLOAD,
     protocol::{
         self, CURSOR_FLAG_HOTSPOT, IMPORT_FLAG_OPAQUE_OPTIMAL, InputDevice, MAX_AUDIO_PAYLOAD,
@@ -11,18 +18,12 @@ use vvv_bridge_proto::{
         TAG_PRIMARY_POINTER, TAG_SCANOUT_REMOVED, TAG_SEAT_STATE, TAG_SHM_FRAME, decode_i32,
         decode_u16, decode_u32, decode_u64,
     },
-};
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use std::{
-    io,
-    os::fd::{AsFd, OwnedFd},
-    os::unix::net::UnixStream,
-    path::Path,
-    sync::{Arc, Mutex},
+    shm::{Format, Preference},
 };
 
 #[derive(Debug)]
 pub enum BridgeEvent {
+    PreviewPaused,
     ImportDmabuf {
         buf_id: u64,
         dmabuf: Dmabuf,
@@ -64,13 +65,6 @@ pub enum BridgeEvent {
         height: u32,
         timestamp_ns: u64,
         lease: OwnedFd,
-    },
-    ShmFrame {
-        scanout_id: u32,
-        width: u32,
-        height: u32,
-        timestamp_ns: u64,
-        pixels: Vec<u8>,
     },
     DisplayConfig {
         width: u32,
@@ -244,26 +238,26 @@ impl InputSender {
 
 pub struct BridgeClient {
     stream: UnixStream,
-    negotiate: Option<InputSender>,
     video: Option<(InputSender, Arc<Preference>, Format)>,
 }
 
 impl BridgeClient {
     pub fn connect(path: &Path) -> io::Result<Self> {
-        let stream = UnixStream::connect(path)?;
-        Ok(Self::from_stream(stream))
+        Self::subscribe(UnixStream::connect(path)?, protocol::Subscription::Viewer)
     }
 
-    pub fn from_stream(stream: UnixStream) -> Self {
-        Self {
+    pub(crate) fn subscribe(stream: UnixStream, role: protocol::Subscription) -> io::Result<Self> {
+        protocol::send_msg_blocking(stream.as_fd(), protocol::subscribe(role))?;
+        Ok(Self {
             stream,
-            negotiate: None,
             video: None,
-        }
+        })
     }
 
-    pub(crate) fn enable_leases(&mut self, sender: InputSender) {
-        self.negotiate = Some(sender);
+    pub(crate) fn enable_video(&mut self, sender: InputSender) {
+        if std::env::var_os("VVV_C1_BGRA").is_none() {
+            self.video = Some((sender, Arc::default(), Format::Bgra));
+        }
     }
 
     pub fn try_clone_stream(&self) -> io::Result<UnixStream> {
@@ -288,35 +282,15 @@ impl BridgeClient {
             return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
         };
         let mut event = decode_event(tag, flags, payload, fd)?;
-        if tag == TAG_DISPLAY_CONFIG
-            && flags & protocol::DISPLAY_FLAG_SHM_LEASE != 0
-            && let Some(sender) = self.negotiate.take()
+        if let BridgeEvent::LeasedFrame { preference, .. } = &mut event
+            && let Some((sender, wanted, sent)) = &mut self.video
         {
-            // Serialize with keyboard, pointer and other commands on this socket.
-            sender.send_best_effort(protocol::accept_shm_lease())?;
-            if flags & protocol::DISPLAY_FLAG_VIDEO != 0
-                && std::env::var_os("VVV_C1_BGRA").is_none()
-            {
-                self.video = Some((sender, Arc::default(), Format::Bgra));
+            let next = wanted.get();
+            if next != *sent {
+                sender.send_best_effort(protocol::request_format(next))?;
+                *sent = next;
             }
-        }
-        if let BridgeEvent::LeasedFrame {
-            format, preference, ..
-        } = &mut event
-        {
-            if let Some((sender, wanted, sent)) = &mut self.video {
-                let next = wanted.get();
-                if next != *sent {
-                    sender.send_best_effort(protocol::request_format(next))?;
-                    *sent = next;
-                }
-                *preference = Some(wanted.clone());
-            } else if *format != Format::Bgra {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "unnegotiated video lease",
-                ));
-            }
+            *preference = Some(wanted.clone());
         }
         Ok(Some(event))
     }
@@ -330,6 +304,13 @@ fn decode_event(
 ) -> io::Result<BridgeEvent> {
     let invalid = |msg: &str| io::Error::new(io::ErrorKind::InvalidData, msg);
     match tag {
+        protocol::TAG_NEXT_FRAME
+            if flags == protocol::PreviewRequest::Pause as u8
+                && payload.is_empty()
+                && fd.is_none() =>
+        {
+            Ok(BridgeEvent::PreviewPaused)
+        }
         TAG_IMPORT_DMABUF => {
             let opaque_size = match (flags, payload.len()) {
                 (0, 36) => None,
@@ -388,10 +369,7 @@ fn decode_event(
             if flags != CURSOR_FLAG_HOTSPOT || payload.len() != 24 {
                 return Err(invalid("bad CursorDmabuf flags or payload size"));
             }
-            let hotspot = Some((
-                decode_u32(&payload[16..20]),
-                decode_u32(&payload[20..24]),
-            ));
+            let hotspot = Some((decode_u32(&payload[16..20]), decode_u32(&payload[20..24])));
             Ok(BridgeEvent::CursorDmabuf {
                 buf_id: decode_u64(&payload[0..8]),
                 x: decode_i32(&payload[8..12]),
@@ -403,10 +381,7 @@ fn decode_event(
             if flags != CURSOR_FLAG_HOTSPOT || payload.len() < 24 {
                 return Err(invalid("bad CursorShm flags or header"));
             }
-            let hotspot = Some((
-                decode_u32(&payload[16..20]),
-                decode_u32(&payload[20..24]),
-            ));
+            let hotspot = Some((decode_u32(&payload[16..20]), decode_u32(&payload[20..24])));
             let width = decode_u32(&payload[0..4]);
             let height = decode_u32(&payload[4..8]);
             let x = decode_i32(&payload[8..12]);
@@ -429,46 +404,20 @@ fn decode_event(
             })
         }
         TAG_CURSOR_HIDE => Ok(BridgeEvent::CursorHide),
-        TAG_SHM_FRAME => {
-            if payload.len() < 20 {
-                return Err(invalid("bad ShmFrame header"));
-            }
-            let scanout_id = decode_u32(&payload[0..4]);
+        TAG_SHM_FRAME if payload.len() == 20 => {
+            let format = Format::decode(flags).ok_or_else(|| invalid("unknown scanout format"))?;
+            let lease = fd.ok_or_else(|| invalid("missing scanout lease"))?;
             let width = decode_u32(&payload[4..8]);
             let height = decode_u32(&payload[8..12]);
-            let timestamp_ns = decode_u64(&payload[12..20]);
-            let expected = (width as usize)
-                .checked_mul(height as usize)
-                .and_then(|n| n.checked_mul(4))
-                .ok_or_else(|| invalid("ShmFrame overflow"))?;
-            if let Some(format) = Format::decode(flags)
-                && payload.len() == 20
-            {
-                let lease = fd.ok_or_else(|| invalid("missing SHM lease"))?;
-                vvv_bridge_proto::shm::validate_format(lease.as_fd(), width, height, format)?;
-                return Ok(BridgeEvent::LeasedFrame {
-                    format,
-                    preference: None,
-                    scanout_id,
-                    width,
-                    height,
-                    timestamp_ns,
-                    lease,
-                });
-            }
-            if flags != 0 || fd.is_some() {
-                return Err(invalid("unexpected SHM flags or descriptor"));
-            }
-            let pixels = payload[20..].to_vec();
-            if pixels.len() != expected {
-                return Err(invalid("ShmFrame pixel length mismatch"));
-            }
-            Ok(BridgeEvent::ShmFrame {
-                scanout_id,
+            vvv_bridge_proto::shm::validate_format(lease.as_fd(), width, height, format)?;
+            Ok(BridgeEvent::LeasedFrame {
+                format,
+                preference: None,
+                scanout_id: decode_u32(&payload[0..4]),
                 width,
                 height,
-                timestamp_ns,
-                pixels,
+                timestamp_ns: decode_u64(&payload[12..20]),
+                lease,
             })
         }
         TAG_DISPLAY_CONFIG => {
@@ -614,30 +563,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn leases_require_a_connection_offer_and_a_descriptor() -> io::Result<()> {
+    fn preview_accepts_native_video_without_a_format_preference() -> io::Result<()> {
         let (server, socket) = UnixStream::pair()?;
-        let sender = InputSender::new();
-        sender.attach(socket.try_clone()?);
-        let mut client = BridgeClient::from_stream(socket);
-        client.enable_leases(sender);
+        let mut client = BridgeClient::subscribe(socket, protocol::Subscription::Preview)?;
+        let (tag, flags, _, _) = protocol::read_frame(server.as_fd())?.unwrap();
+        assert_eq!(
+            (tag, flags),
+            (
+                protocol::TAG_SUBSCRIBE,
+                protocol::Subscription::Preview as u8
+            )
+        );
+        let fd = vvv_bridge_proto::shm::LeasePool::default()
+            .publish(&[128; 12])?
+            .unwrap();
         protocol::send_msg_blocking(
             server.as_fd(),
-            protocol::encode_display_config(640, 480, 96, 60),
+            protocol::lease_with_format(0, 4, 2, 42, fd, Format::Nv12),
         )?;
         assert!(matches!(
             client.recv_timeout(200)?,
-            Some(BridgeEvent::DisplayConfig { .. })
+            Some(BridgeEvent::LeasedFrame {
+                format: Format::Nv12,
+                preference: None,
+                ..
+            })
         ));
-        assert!(client.negotiate.is_some());
-        protocol::send_msg_blocking(server.as_fd(), protocol::encode_shm_offer(640, 480, 96, 60))?;
-        client.recv_timeout(200)?;
-        server.set_read_timeout(Some(std::time::Duration::from_secs(1)))?;
-        let (tag, flags, bytes, fd) = protocol::read_frame(server.as_fd())?.unwrap();
-        assert_eq!(tag, protocol::TAG_ACCEPT_SHM_LEASE);
-        assert_eq!(flags, 0);
-        assert!(bytes.is_empty() && fd.is_none());
-        assert!(client.negotiate.is_none());
-        assert!(decode_event(TAG_SHM_FRAME, protocol::SHM_FLAG_LEASE, vec![0; 20], None).is_err());
+        assert!(decode_event(TAG_SHM_FRAME, Format::Bgra as u8, vec![0; 20], None).is_err());
+        assert!(decode_event(TAG_SHM_FRAME, 0, vec![0; 24], None).is_err());
         Ok(())
     }
 
@@ -678,7 +631,15 @@ mod tests {
         ));
         // Unaligned 5-byte stereo S16LE payload must be rejected.
         let bad = protocol::encode_audio_pcm(48_000, 2, &[1, 2, 3, 4, 5]);
-        assert!(decode_event(TAG_AUDIO_PCM, 0, bad.bytes[protocol::HEADER_LEN..].to_vec(), None).is_err());
+        assert!(
+            decode_event(
+                TAG_AUDIO_PCM,
+                0,
+                bad.bytes[protocol::HEADER_LEN..].to_vec(),
+                None
+            )
+            .is_err()
+        );
     }
 
     #[test]

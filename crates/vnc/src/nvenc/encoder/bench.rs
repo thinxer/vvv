@@ -12,7 +12,14 @@ fn live_scanout_hevc() -> Result<()> {
         return Ok(());
     };
     let screen = Arc::new(Screen::default());
-    let capture = Capture::preview(Path::new(&socket), true, screen.clone())?;
+    let capture = Capture::connect_once(
+        Path::new(&socket),
+        true,
+        screen.clone(),
+        Default::default(),
+        Arc::default(),
+        120,
+    )?;
     let first = screen
         .next_frame(0, Duration::from_secs(6))
         .ok_or_else(|| anyhow::anyhow!("no scanout"))?;

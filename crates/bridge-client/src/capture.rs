@@ -6,20 +6,82 @@ use std::{
     collections::HashMap,
     fs::File,
     io,
+    os::{fd::AsFd, unix::net::UnixStream},
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
 };
-use vvv_bridge_proto::{SeatLayoutWire, SeatProtocol, shm::Format};
+use vvv_bridge_proto::{
+    SeatLayoutWire, SeatProtocol,
+    protocol::{self, PreviewRequest, Subscription},
+    shm::Format,
+};
 use vvv_desktop::DisplayLayout;
 
 pub struct Capture {
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
-    wake: Option<std::os::unix::net::UnixStream>,
+    wake: Option<UnixStream>,
+    preview: Option<Arc<Mutex<Demand>>>,
+}
+
+struct Demand {
+    stream: UnixStream,
+    screen: Arc<Screen>,
+    visible: usize,
+    pending: bool,
+    // Ignore replies to canceled requests until their ordered Pause echoes arrive.
+    pauses: usize,
+}
+
+impl Demand {
+    fn expects_frame(&self) -> bool {
+        self.pending && self.pauses == 0
+    }
+}
+
+/// One visible tile. All viewers of the same preview share one outstanding
+/// request. The final drop pauses delivery and releases the cached lease.
+pub struct PreviewInterest(Arc<Mutex<Demand>>);
+
+impl PreviewInterest {
+    pub fn request(&self) -> io::Result<()> {
+        let mut d = self.0.lock().unwrap();
+        if !d.pending {
+            let request = if d.screen.size() == (0, 0) {
+                PreviewRequest::Replay
+            } else {
+                PreviewRequest::Next
+            };
+            protocol::send_msg_blocking(d.stream.as_fd(), protocol::next_frame(request))?;
+            d.pending = true;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for PreviewInterest {
+    fn drop(&mut self) {
+        let mut d = self.0.lock().unwrap();
+        d.visible -= 1;
+        if d.visible == 0 {
+            if d.pending {
+                if protocol::send_msg_blocking(
+                    d.stream.as_fd(),
+                    protocol::next_frame(PreviewRequest::Pause),
+                )
+                .is_ok()
+                {
+                    d.pauses += 1;
+                }
+                d.pending = false;
+            }
+            d.screen.release_preview();
+        }
+    }
 }
 
 struct BridgeSeatRemote {
@@ -53,12 +115,12 @@ impl SeatRemote for BridgeSeatRemote {
 }
 
 struct GuestCapture {
+    preview: Option<Arc<Mutex<Demand>>>,
     hotspots: HashMap<u64, (u16, u16)>,
     explicit_hotspots_seen: bool,
     dmabuf: Option<DmabufImporter>,
     dmabuf_logged: bool,
-    // Packed and leased frames can alternate at the same desktop resolution.
-    last_shm: Option<(u32, u32, Option<Format>)>,
+    last_shm: Option<(u32, u32, Format)>,
     screen: Arc<Screen>,
     seat: Arc<ViewerSeat>,
 }
@@ -74,6 +136,7 @@ impl GuestCapture {
             Some(importer)
         };
         Ok(Self {
+            preview: None,
             hotspots: HashMap::new(),
             explicit_hotspots_seen: false,
             dmabuf,
@@ -91,7 +154,7 @@ impl GuestCapture {
         max_fps: u32,
     ) -> Result<DetachGuard> {
         input.attach(client.try_clone_stream()?);
-        client.enable_leases(input.clone());
+        client.enable_video(input.clone());
         self.seat.clipboard.attach(input.clone());
         self.seat.attach_remote(Arc::new(BridgeSeatRemote {
             sender: input.clone(),
@@ -111,8 +174,45 @@ impl GuestCapture {
         self.screen.reset_scanouts();
     }
 
+    fn commit(&self, id: u32, buffer: DmabufBuffer, timestamp_ns: u64) {
+        // Only publication is serialized with visibility. A GPU fence or an
+        // mmap must never delay the mux from hiding this guest.
+        let mut demand = self.preview.as_ref().map(|d| d.lock().unwrap());
+        if let Some(d) = &mut demand {
+            if !d.expects_frame() {
+                return;
+            }
+            d.pending = false;
+        }
+        self.screen
+            .commit(id, buffer, Duration::from_nanos(timestamp_ns));
+    }
+
     fn handle(&mut self, event: BridgeEvent) -> Result<()> {
+        if let Some(preview) = &self.preview {
+            match event {
+                BridgeEvent::Present { .. } | BridgeEvent::LeasedFrame { .. } => {
+                    let d = preview.lock().unwrap();
+                    if !d.expects_frame() {
+                        return Ok(());
+                    }
+                }
+                BridgeEvent::ImportDmabuf { .. }
+                | BridgeEvent::DestroyDmabuf { .. }
+                | BridgeEvent::PreviewPaused
+                | BridgeEvent::ScanoutRemoved { .. } => {}
+                _ => return Ok(()),
+            }
+        }
         match event {
+            BridgeEvent::PreviewPaused => {
+                let preview = self.preview.as_ref().context("unexpected preview pause")?;
+                let mut d = preview.lock().unwrap();
+                d.pauses = d
+                    .pauses
+                    .checked_sub(1)
+                    .context("unsolicited pause acknowledgment")?;
+            }
             BridgeEvent::ImportDmabuf { buf_id, dmabuf, fd } => {
                 let Some(importer) = self.dmabuf.as_mut() else {
                     return Ok(());
@@ -182,13 +282,16 @@ impl GuestCapture {
                 let imported = importer.get(buf_id).context("unknown DMA-BUF present")?;
                 imported.wait_ready();
                 self.last_shm = None;
-                self.screen.commit(
+                self.commit(
                     scanout_id,
                     DmabufBuffer::from_dmabuf(imported).with_lease(lease),
-                    Duration::from_nanos(timestamp_ns),
+                    timestamp_ns,
                 );
             }
             BridgeEvent::ScanoutRemoved { scanout_id } => {
+                if self.preview.is_some() {
+                    self.screen.release_preview();
+                }
                 self.screen.remove_scanout(scanout_id);
             }
             BridgeEvent::CursorDmabuf {
@@ -238,28 +341,17 @@ impl GuestCapture {
                     vvv_bridge_proto::shm::Mapping::with_format(lease, width, height, format)?
                 };
                 let buffer = DmabufBuffer::from_lease(width, height, pixels, format, preference)?;
-                if self.last_shm != Some((width, height, Some(format))) {
-                    tracing::info!(scanout_id, width, height, ?format, "received leased SHM scanout");
-                    self.last_shm = Some((width, height, Some(format)));
+                if self.last_shm != Some((width, height, format)) {
+                    tracing::info!(
+                        scanout_id,
+                        width,
+                        height,
+                        ?format,
+                        "received leased SHM scanout"
+                    );
+                    self.last_shm = Some((width, height, format));
                 }
-                self.screen
-                    .commit(scanout_id, buffer, Duration::from_nanos(timestamp_ns));
-            }
-            BridgeEvent::ShmFrame {
-                scanout_id,
-                width,
-                height,
-                timestamp_ns,
-                pixels,
-            } => {
-                if self.last_shm != Some((width, height, None)) {
-                    self.last_shm = Some((width, height, None));
-                    tracing::info!(scanout_id, width, height, "received 2D SHM scanout frame");
-                }
-                if let Ok(buffer) = DmabufBuffer::from_bgrx(width, height, pixels) {
-                    self.screen
-                        .commit(scanout_id, buffer, Duration::from_nanos(timestamp_ns));
-                }
+                self.commit(scanout_id, buffer, timestamp_ns);
             }
             BridgeEvent::DisplayConfig {
                 width,
@@ -406,6 +498,15 @@ impl Capture {
         Self::read_once(path, shm, screen, None, Arc::default())
     }
 
+    pub fn watch(&self) -> PreviewInterest {
+        let demand = self
+            .preview
+            .as_ref()
+            .expect("watch requires a preview capture");
+        demand.lock().unwrap().visible += 1;
+        PreviewInterest(demand.clone())
+    }
+
     /// Attach synchronously to a specific bridge. A mux must return to the picker
     /// on EOF, never reconnect a viewer to a replacement VM with the same name.
     pub fn connect_once(
@@ -426,14 +527,26 @@ impl Capture {
         input: Option<(InputSender, u32)>,
         seat: Arc<ViewerSeat>,
     ) -> Result<Self> {
-        let mut client = BridgeClient::connect(path)?;
+        let role = if input.is_none() {
+            Subscription::Preview
+        } else {
+            Subscription::Viewer
+        };
+        let mut client = BridgeClient::subscribe(UnixStream::connect(path)?, role)?;
         let wake = client.try_clone_stream()?;
+        let preview = if role == Subscription::Preview {
+            Some(Arc::new(Mutex::new(Demand {
+                stream: client.try_clone_stream()?,
+                screen: screen.clone(),
+                visible: 0,
+                pending: false,
+                pauses: 0,
+            })))
+        } else {
+            None
+        };
         let mut guest = GuestCapture::new(shm, screen, seat)?;
-        if input.is_none() {
-            let preview = InputSender::new();
-            preview.attach(client.try_clone_stream()?);
-            client.enable_leases(preview);
-        }
+        guest.preview = preview.clone();
         let guard = input
             .map(|(input, cap)| guest.attach(&mut client, input, cap))
             .transpose()?;
@@ -442,23 +555,10 @@ impl Capture {
         let thread = std::thread::Builder::new()
             .name("mux-capture".into())
             .spawn(move || {
+                let _attachment = guard;
                 while !flag.load(Ordering::Acquire) {
                     let result = match client.recv_timeout(-1) {
-                        Ok(Some(event))
-                            if guard.is_some()
-                                || matches!(
-                                    event,
-                                    BridgeEvent::ImportDmabuf { .. }
-                                        | BridgeEvent::DestroyDmabuf { .. }
-                                        | BridgeEvent::Present { .. }
-                                        | BridgeEvent::ShmFrame { .. }
-                                        | BridgeEvent::LeasedFrame { .. }
-                                        | BridgeEvent::ScanoutRemoved { .. }
-                                ) =>
-                        {
-                            guest.handle(event)
-                        }
-                        Ok(Some(_)) => continue,
+                        Ok(Some(event)) => guest.handle(event),
                         Ok(None) => continue,
                         Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
                         Err(e) => Err(e.into()),
@@ -475,6 +575,7 @@ impl Capture {
             stop,
             thread: Some(thread),
             wake: Some(wake),
+            preview,
         })
     }
 
@@ -553,6 +654,7 @@ impl Capture {
                 stop,
                 thread: Some(thread),
                 wake: None,
+                preview: None,
             },
             rx,
         ))
@@ -578,6 +680,7 @@ mod tests {
     #[test]
     fn cursor_hide_replaces_the_shape_even_for_late_viewers() {
         let mut guest = GuestCapture {
+            preview: None,
             hotspots: HashMap::new(),
             explicit_hotspots_seen: false,
             dmabuf: None,

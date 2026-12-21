@@ -60,71 +60,6 @@ impl AsFd for SharedFd {
     }
 }
 
-// A legacy subscriber expects packed BGRA on the socket. Keep the lock
-// through partial writes, with an independent offset for each subscriber.
-struct PackedWrite {
-    header: [u8; protocol::HEADER_LEN + 20],
-    pixels: Box<dyn AsRef<[u8]> + Send>,
-    offset: usize,
-}
-
-impl PackedWrite {
-    fn new(msg: crate::core::Outbound<SharedFd>) -> io::Result<Self> {
-        let lease = msg.fd.unwrap().as_fd().try_clone_to_owned()?;
-        let mut header = [0; protocol::HEADER_LEN + 20];
-        header.copy_from_slice(&msg.bytes);
-        let w = protocol::decode_u32(&header[12..16]);
-        let h = protocol::decode_u32(&header[16..20]);
-        use vvv_bridge_proto::shm::{Format, Mapping};
-        let format = Format::decode(header[1]).ok_or(io::ErrorKind::InvalidData)?;
-        // SAFETY: C1 publishes only completed frames and retains their
-        // backing until the last descriptor closes, including this mapping.
-        let map = unsafe { Mapping::with_format(lease, w, h, format)? };
-        // A new reader can arrive while a previous video lease is cached.
-        let pixels: Box<dyn AsRef<[u8]> + Send> = if format == Format::Bgra {
-            Box::new(map)
-        } else {
-            Box::new(format.to_bgra(map.as_ref(), w, h))
-        };
-        header[1] = 0;
-        header[4..8].copy_from_slice(&((20 + pixels.as_ref().as_ref().len()) as u32).to_le_bytes());
-        Ok(Self {
-            header,
-            pixels,
-            offset: 0,
-        })
-    }
-
-    fn flush(&mut self, mut stream: &UnixStream) -> io::Result<bool> {
-        let len = self.header.len() + self.pixels.as_ref().as_ref().len();
-        let end = len.min(self.offset + protocol::SHM_RELAY_CHUNK);
-        while self.offset < end {
-            let bytes = if self.offset < self.header.len() {
-                &self.header[self.offset..]
-            } else {
-                &self.pixels.as_ref().as_ref()
-                    [self.offset - self.header.len()..end - self.header.len()]
-            };
-            // Ordinary socket writes copy these bytes before returning. No
-            // kernel page references may outlive the lock on this path.
-            match stream.write(bytes) {
-                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-                Ok(n) => self.offset += n,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(false),
-                Err(e) => return Err(e),
-            }
-        }
-        Ok(self.offset == len)
-    }
-}
-
-struct StreamerSocket {
-    stream: UnixStream,
-    large_shm: bool,
-    packed: Option<PackedWrite>,
-}
-
 pub(crate) struct BridgeState {
     pub(crate) core: BridgeCore<SharedFd>,
     mouse_stream: Option<VirtioStream>,
@@ -133,7 +68,7 @@ pub(crate) struct BridgeState {
     touch_stream: Option<VirtioStream>,
     keyboard_stream: Option<VirtioStream>,
     vdagent_stream: Option<UnixStream>,
-    streamer_streams: BTreeMap<u64, StreamerSocket>,
+    streamer_streams: BTreeMap<u64, UnixStream>,
 }
 
 impl BridgeState {
@@ -266,16 +201,20 @@ impl BridgeState {
     pub(crate) fn connect_streamer(&mut self, stream: UnixStream) -> io::Result<u64> {
         stream.set_nonblocking(true)?;
         let conn_id = self.core.connect_streamer();
-        self.streamer_streams.insert(
-            conn_id,
-            StreamerSocket {
-                stream,
-                large_shm: false,
-                packed: None,
-            },
-        );
-        self.flush_streamer(conn_id);
+        self.streamer_streams.insert(conn_id, stream);
         Ok(conn_id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn connect_viewer(&mut self, stream: UnixStream) -> io::Result<u64> {
+        let id = self.connect_streamer(stream)?;
+        self.core.feed_streamer_bytes(
+            id,
+            &protocol::subscribe(protocol::Subscription::Viewer).bytes,
+            0,
+        );
+        self.flush_streamer(id);
+        Ok(id)
     }
 
     fn disconnect_streamer(&mut self, conn_id: u64) {
@@ -314,40 +253,8 @@ impl BridgeState {
             return;
         };
         let res = (|| -> io::Result<()> {
-            if let Some(write) = &mut socket.packed {
-                if !write.flush(&socket.stream)? {
-                    return Ok(());
-                }
-                socket.packed = None;
-            }
             while let Some(mut msg) = self.core.next_outbound(conn_id) {
-                let pack = msg.offset == 0
-                    && msg.bytes[0] == protocol::TAG_SHM_FRAME
-                    && msg.fd.is_some()
-                    && (!self.core.streamers[&conn_id].accepts_leases
-                        || (msg.bytes[1] != protocol::SHM_FLAG_LEASE
-                            && msg.bytes[1] != self.core.streamers[&conn_id].format as u8));
-                // Request space for one read interval on the first large SHM
-                // frame. A lower kernel limit just means more partial writes.
-                if !socket.large_shm
-                    && (pack || msg.bytes.len() >= protocol::SHM_RELAY_CHUNK)
-                    && msg.bytes[0] == protocol::TAG_SHM_FRAME
-                {
-                    let _ = rustix::net::sockopt::set_socket_send_buffer_size(
-                        &socket.stream,
-                        protocol::SHM_RELAY_CHUNK,
-                    );
-                    socket.large_shm = true;
-                }
-                if pack {
-                    let mut write = PackedWrite::new(msg)?;
-                    if !write.flush(&socket.stream)? {
-                        socket.packed = Some(write);
-                        return Ok(());
-                    }
-                    continue;
-                }
-                match protocol::send_msg_nonblocking(socket.stream.as_fd(), &mut msg) {
+                match protocol::send_msg_nonblocking(socket.as_fd(), &mut msg) {
                     Ok(true) => {}
                     Ok(false) => {
                         self.core.requeue_outbound(conn_id, msg);
@@ -394,7 +301,7 @@ impl BridgeState {
         let mut eof = false;
         if let Some(socket) = self.streamer_streams.get_mut(&conn_id) {
             loop {
-                match socket.stream.read(&mut tmp) {
+                match socket.read(&mut tmp) {
                     Ok(0) => {
                         eof = true;
                         break;
@@ -479,18 +386,13 @@ impl BridgeState {
     pub(crate) fn frame_shm(
         &mut self,
         display: u32,
-        width: u32,
-        height: u32,
-        bytes: Vec<u8>,
-        lease: Option<SharedFd>,
-    ) -> Vec<u8> {
-        let (writes, spare) =
-            self.core
-                .frame_shm(display, width, height, bytes, lease, monotonic_ns());
+        size: (u32, u32),
+        msg: protocol::OutMsg<SharedFd>,
+    ) {
+        let writes = self.core.publish(display, size, None, msg);
         self.sync_closed_streams();
         self.apply_writes(writes);
         self.flush_all_streamers();
-        spare
     }
 
     fn audio_pcm(&mut self, sample_rate: u32, channels: u16, pcm: &[u8]) {
@@ -534,7 +436,6 @@ impl BridgeState {
         }
     }
 }
-
 
 struct SocketCleanup(Vec<PathBuf>);
 
@@ -723,10 +624,10 @@ pub fn run_with_options(
             for (&conn_id, socket) in &st.streamer_streams {
                 let idx = fds.len();
                 let mut flags = PollFlags::IN;
-                if socket.packed.is_some() || st.core.has_pending_output(conn_id) {
+                if st.core.has_pending_output(conn_id) {
                     flags |= PollFlags::OUT;
                 }
-                fds.push(PollFd::new(&socket.stream, flags));
+                fds.push(PollFd::new(socket, flags));
                 streamer_slots.push((conn_id, idx));
             }
             if let Err(err) = poll(&mut fds, Some(&timeout)) {
@@ -735,12 +636,10 @@ pub fn run_with_options(
                 }
                 return Err(err.into());
             }
-            let vd_read = vdagent_idx
-                .and_then(|idx| fds.get(idx))
-                .is_some_and(|sfd| {
-                    sfd.revents()
-                        .intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR)
-                });
+            let vd_read = vdagent_idx.and_then(|idx| fds.get(idx)).is_some_and(|sfd| {
+                sfd.revents()
+                    .intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR)
+            });
             let mut readable = Vec::new();
             let mut writable = Vec::new();
             for (conn_id, idx) in streamer_slots {
@@ -922,7 +821,7 @@ mod tests {
         st.cursor_dmabuf(7, 12, 34, 5, 9)?;
 
         let (tx, rx) = UnixStream::pair()?;
-        st.connect_streamer(tx)?;
+        st.connect_viewer(tx)?;
 
         let msgs = drain_available(&rx)?;
         assert_eq!(msgs.len(), 4);
@@ -955,7 +854,7 @@ mod tests {
             opaque_size: None,
         };
         let (tx, rx) = UnixStream::pair()?;
-        st.connect_streamer(tx)?;
+        st.connect_viewer(tx)?;
         let _ = drain_available(&rx)?;
 
         let fd1 = temp_fd(b"one")?;
@@ -965,67 +864,30 @@ mod tests {
         // Must be flushed immediately without waiting for an end-of-loop flush_all_streamers().
         let msgs = drain_available(&rx)?;
         let tags: Vec<u8> = msgs.iter().map(|m| m.0).collect();
-        assert_eq!(tags, vec![protocol::TAG_IMPORT_DMABUF, protocol::TAG_PRESENT]);
+        assert_eq!(
+            tags,
+            vec![protocol::TAG_IMPORT_DMABUF, protocol::TAG_PRESENT]
+        );
         assert_eq!(protocol::decode_u64(&msgs[1].2[4..12]), 1);
 
+        let fd = vvv_bridge_proto::shm::LeasePool::default()
+            .publish(&[0xaa; 16])?
+            .unwrap();
         st.frame_shm(
             0,
-            2,
-            2,
-            protocol::encode_shm_frame(0, 2, 2, 0, &[0xaa; 16]).bytes,
-            None,
+            (2, 2),
+            protocol::lease_with_format(
+                0,
+                2,
+                2,
+                0,
+                SharedFd(Arc::new(fd)),
+                vvv_bridge_proto::shm::Format::Bgra,
+            ),
         );
         let msgs = drain_available(&rx)?;
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].0, protocol::TAG_SHM_FRAME);
-        Ok(())
-    }
-
-    #[test]
-    fn slow_legacy_reader_retains_lease_through_partial_writes() -> io::Result<()> {
-        use vvv_bridge_proto::shm;
-        let (tx, mut rx) = UnixStream::pair()?;
-        tx.set_nonblocking(true)?;
-        rustix::net::sockopt::set_socket_send_buffer_size(&tx, 4096)?;
-        let pixels: Vec<u8> = (0..(1024 * 512 * 4)).map(|i| (i % 251) as u8).collect();
-        // SAFETY: the new descriptor is immediately owned by writer.
-        let raw = unsafe {
-            libc::memfd_create(
-                c"relay".as_ptr(),
-                libc::MFD_ALLOW_SEALING | libc::MFD_CLOEXEC,
-            )
-        };
-        assert!(raw >= 0);
-        let mut writer = unsafe { fs::File::from_raw_fd(raw) };
-        writer.write_all(&pixels)?;
-        shm::seal(&writer)?;
-        let mut msg = protocol::leased_frame(0, 1024, 512, 88, shm::lend(&writer)?);
-        let lease = SharedFd(Arc::new(msg.fd.take().unwrap()));
-        let mut write = PackedWrite::new(protocol::OutMsg {
-            bytes: Arc::new(msg.bytes),
-            offset: 0,
-            fd: Some(lease),
-        })?;
-        assert!(!write.flush(&tx)?);
-        assert!(!shm::released(&writer));
-        let mut received = Vec::new();
-        loop {
-            let start = received.len();
-            received.resize(write.offset, 0);
-            rx.read_exact(&mut received[start..])?;
-            if write.offset == pixels.len() + protocol::HEADER_LEN + 20 {
-                break;
-            }
-            let _ = write.flush(&tx)?;
-            assert!(write.offset > received.len());
-        }
-        assert!(write.flush(&tx)?);
-        drop(write);
-        assert!(shm::released(&writer));
-        assert_eq!(
-            received,
-            protocol::encode_shm_frame(0, 1024, 512, 88, &pixels).bytes
-        );
         Ok(())
     }
 
@@ -1054,7 +916,7 @@ mod tests {
             )
         };
         assert_eq!(rc, 0);
-        st.connect_streamer(tx)?;
+        st.connect_viewer(tx)?;
 
         let fd1 = temp_fd(b"one")?;
         let fd2 = temp_fd(b"two")?;
@@ -1062,14 +924,19 @@ mod tests {
         st.import_dmabuf(2, &dmabuf, fd2.as_fd())?;
 
         // Fill the streamer send buffer so subsequent frames stay queued under backpressure.
+        let fd = vvv_bridge_proto::shm::LeasePool::default()
+            .publish(&[0; 16])?
+            .unwrap();
+        let frame = protocol::lease_with_format(
+            0,
+            2,
+            2,
+            0,
+            SharedFd(Arc::new(fd)),
+            vvv_bridge_proto::shm::Format::Bgra,
+        );
         for _ in 0..64 {
-            st.frame_shm(
-                0,
-                64,
-                64,
-                protocol::encode_shm_frame(0, 64, 64, 0, &vec![0x55; 64 * 64 * 4]).bytes,
-                None,
-            );
+            st.frame_shm(0, (2, 2), frame.clone());
             if st.core.has_any_pending_output() {
                 break;
             }
@@ -1081,14 +948,16 @@ mod tests {
         st.frame_dmabuf(0, 1)?;
         st.destroy_dmabuf(1);
 
-        // Drain rx on a helper thread so a partially-written SHM frame can finish flushing.
-        let reader = std::thread::spawn(move || -> io::Result<Vec<(u8, u8, Vec<u8>, Option<OwnedFd>)>> {
-            let mut out = Vec::new();
-            while let Some(item) = read_frame(rx.as_fd())? {
-                out.push(item);
-            }
-            Ok(out)
-        });
+        // Drain rx on a helper thread so queued descriptors can finish flushing.
+        let reader = std::thread::spawn(
+            move || -> io::Result<Vec<(u8, u8, Vec<u8>, Option<OwnedFd>)>> {
+                let mut out = Vec::new();
+                while let Some(item) = read_frame(rx.as_fd())? {
+                    out.push(item);
+                }
+                Ok(out)
+            },
+        );
         while st.core.has_any_pending_output() {
             st.flush_all_streamers();
             std::thread::yield_now();
@@ -1132,7 +1001,7 @@ mod tests {
         let mut st = BridgeState::new();
         let (tx, rx) = UnixStream::pair()?;
         rx.set_nonblocking(true)?;
-        st.connect_streamer(tx)?;
+        st.connect_viewer(tx)?;
         let initial = drain_available(&rx)?;
         assert_eq!(initial.len(), 1);
         assert_eq!(initial[0].0, protocol::TAG_DISPLAY_CONFIG);
@@ -1155,7 +1024,7 @@ mod tests {
         // Second streamer attaches concurrently WITHOUT disconnecting the first!
         let (tx2, rx2) = UnixStream::pair()?;
         rx2.set_nonblocking(true)?;
-        st.connect_streamer(tx2)?;
+        st.connect_viewer(tx2)?;
         assert_eq!(st.streamer_streams.len(), 2);
         let replay = drain_available(&rx2)?;
         assert_eq!(replay.len(), 1);
@@ -1174,8 +1043,8 @@ mod tests {
 
         let (tx1, _rx1) = UnixStream::pair()?;
         let (tx2, _rx2) = UnixStream::pair()?;
-        let c1 = st.connect_streamer(tx1)?;
-        let c2 = st.connect_streamer(tx2)?;
+        let c1 = st.connect_viewer(tx1)?;
+        let c2 = st.connect_viewer(tx2)?;
 
         let mut press = Vec::new();
         for (code, val) in [(30u16, 1i32), (42, 1), (30, 0)] {
@@ -1235,7 +1104,7 @@ mod tests {
         core.frame_dmabuf(0, 10, 10_000).unwrap();
         core.cursor_dmabuf(10, 50, 60, 14, 22).unwrap();
 
-        let c1 = core.connect_streamer();
+        let c1 = core.connect_viewer();
         assert!(core.has_pending_output(c1));
         let msgs = drain_core(&mut core, c1);
         assert_eq!(msgs.len(), 4);
@@ -1254,8 +1123,7 @@ mod tests {
         // Partial outbound write requeue stays ahead of coalesced presents.
         core.frame_dmabuf(0, 10, 20_000).unwrap();
         core.frame_dmabuf(0, 10, 30_000).unwrap();
-        let blocked =
-            core.enqueue_control_to(c1, protocol::encode_scanout_removed(1).cast_no_fd());
+        let blocked = core.enqueue_control_to(c1, protocol::encode_scanout_removed(1).cast_no_fd());
         assert!(blocked.is_empty());
         let mut first = core.next_outbound(c1).unwrap();
         assert_eq!(first.bytes[0], protocol::TAG_SCANOUT_REMOVED);
@@ -1285,7 +1153,7 @@ mod tests {
         );
 
         // Connect a healthy second streamer c2 alongside c1; stalling c1 leaves c2 connected!
-        let c2 = core.connect_streamer();
+        let c2 = core.connect_viewer();
         let _ = drain_core(&mut core, c2);
 
         let key_down = [
@@ -1328,8 +1196,8 @@ mod tests {
     #[test]
     fn refresh_follows_primary_until_last_viewer_leaves() {
         let mut core = BridgeCore::<u32>::new();
-        let apple = core.connect_streamer();
-        let rdp = core.connect_streamer();
+        let apple = core.connect_viewer();
+        let rdp = core.connect_viewer();
         assert_eq!(core.primary_refresh_hz(), None);
         let join = protocol::encode_seat_join(1, SeatProtocol::Apple);
         core.feed_streamer_bytes(apple, &join.bytes, 1);
@@ -1358,8 +1226,8 @@ mod tests {
     fn sans_io_multi_streamer_seat_arbitration_and_promotion() {
         let mut core = BridgeCore::<u32>::new();
         core.set_initial_display_config((1280, 720, 96, 60));
-        let vnc = core.connect_streamer();
-        let rdp = core.connect_streamer();
+        let vnc = core.connect_viewer();
+        let rdp = core.connect_viewer();
         let _ = drain_core(&mut core, vnc);
         let _ = drain_core(&mut core, rdp);
 
@@ -1435,13 +1303,11 @@ mod tests {
         let _ = drain_core(&mut core, rdp);
 
         // Presenting 864x1024 scanout clears promoting=false and broadcasts updated SeatState!
-        core.frame_shm(
+        core.publish(
             0,
-            864,
-            1024,
-            protocol::encode_shm_frame(0, 864, 1024, 4_000, &vec![0; 864 * 1024 * 4]).bytes,
+            (864, 1024),
             None,
-            4_000,
+            protocol::lease_with_format(0, 864, 1024, 4000, 1, vvv_bridge_proto::shm::Format::Bgra),
         );
         assert!(core.seat_promoting.is_none());
         let post_present = drain_core(&mut core, vnc);
@@ -1453,55 +1319,61 @@ mod tests {
     }
 
     #[test]
-    fn shm_fanout_keeps_partial_writes_and_recycles_only_released_frames() {
+    fn preview_pulls_only_the_latest_and_never_votes_or_joins() {
+        use protocol::{PreviewRequest::*, Subscription, next_frame, subscribe};
+        use vvv_bridge_proto::shm::Format;
         let mut core = BridgeCore::<u32>::new();
-        let slow = core.connect_streamer();
-        let fast = core.connect_streamer();
-        let make = |n| protocol::encode_shm_frame(3, 2, 1, n, &[n as u8; 8]).bytes;
-        let first = make(42);
-        let origin = first.as_ptr();
-        core.frame_shm(3, 2, 1, first, None, 100);
-        let late = core.connect_streamer();
-        for id in [slow, fast, late] {
-            assert_eq!(
-                core.next_outbound(id).unwrap().bytes[0],
-                protocol::TAG_DISPLAY_CONFIG
-            );
-            let mut frame = core.next_outbound(id).unwrap();
-            assert_eq!(frame.bytes.as_ptr(), origin);
-            assert_eq!(frame.offset, 0);
-            if id == slow {
-                frame.offset = 11;
-                core.requeue_outbound(id, frame);
-            }
+        let viewer = core.connect_viewer();
+        core.feed_streamer_bytes(viewer, &protocol::request_format(Format::Nv12).bytes, 0);
+        let id = core.connect_streamer();
+        let frame = |n| protocol::lease_with_format(0, 4, 2, n as u64, n, Format::Nv12);
+        core.publish(0, (4, 2), None, frame(1));
+        assert!(!core.has_pending_output(id));
+        core.feed_streamer_bytes(id, &subscribe(Subscription::Preview).bytes, 0);
+        core.audio_pcm(48_000, 2, &[1, 2]);
+        core.cursor_shm(1, 1, &[0; 4], 0, 0, 0, 0);
+        assert_eq!(drain_core(&mut core, id).len(), 1); // config only
+        assert_eq!(core.scanout_format(), Format::Nv12);
+        core.feed_streamer_bytes(id, &next_frame(Replay).bytes, 0);
+        assert_eq!(core.next_outbound(id).unwrap().fd, Some(1));
+        core.feed_streamer_bytes(id, &next_frame(Next).bytes, 0);
+        assert!(!core.has_pending_output(id));
+        core.publish(0, (4, 2), None, frame(2));
+        core.publish(0, (4, 2), None, frame(3));
+        assert_eq!(core.next_outbound(id).unwrap().fd, Some(3));
+        assert!(core.next_outbound(id).is_none());
+        core.feed_streamer_bytes(id, &next_frame(Next).bytes, 0);
+        core.feed_streamer_bytes(id, &next_frame(Pause).bytes, 0);
+        assert_eq!(
+            core.next_outbound(id).unwrap().bytes.as_slice(),
+            next_frame(Pause).bytes
+        );
+        core.publish(0, (4, 2), None, frame(4));
+        assert!(!core.has_pending_output(id));
+        for _ in 0..2 {
+            core.feed_streamer_bytes(id, &next_frame(Replay).bytes, 0);
+            assert_eq!(core.next_outbound(id).unwrap().fd, Some(4));
         }
-        let second = make(43);
-        let ptr = second.as_ptr();
-        assert!(core.frame_shm(3, 2, 1, second, None, 101).1.is_empty());
-        let spare = core.frame_shm(3, 2, 1, make(44), None, 102).1;
-        assert_eq!(spare.as_ptr(), ptr);
-        let resumed = core.next_outbound(slow).unwrap();
-        assert_eq!(resumed.offset, 11);
-        assert_eq!(*resumed.bytes, make(42));
-        for id in [slow, fast, late] {
-            let frame = core.next_outbound(id).unwrap();
-            assert_eq!(frame.offset, 0);
-            assert_eq!(*frame.bytes, make(44));
-            assert!(core.next_outbound(id).is_none());
-        }
+        assert!(
+            core.feed_streamer_bytes(
+                id,
+                &protocol::encode_seat_join(1, protocol::SeatProtocol::Apple).bytes,
+                0
+            )
+            .disconnected
+        );
+        assert_eq!(core.scanout_format(), Format::Nv12);
     }
 
     #[test]
     fn sans_io_bridge_core_shm_cursor_and_malformed_streamer_disconnect() {
         let mut core = BridgeCore::<u32>::new();
-        let c1 = core.connect_streamer();
-        core.frame_shm(
+        let c1 = core.connect_viewer();
+        core.publish(
             0,
-            2,
-            1,
-            protocol::encode_shm_frame(0, 2, 1, 555, &[0xaa; 8]).bytes,
+            (2, 1),
             None,
-            555,
+            protocol::lease_with_format(0, 2, 1, 555, 1, vvv_bridge_proto::shm::Format::Bgra),
         );
         core.cursor_shm(1, 1, &[1, 2, 3, 4], 9, -3, 1, 0);
         let msgs = drain_core(&mut core, c1);
@@ -1513,13 +1385,11 @@ mod tests {
                 protocol::TAG_CURSOR_SHM,
             ]
         );
-        core.frame_shm(
+        core.publish(
             0,
-            2,
-            1,
-            protocol::encode_shm_frame(0, 2, 1, 777, &[0xbb; 8]).bytes,
+            (2, 1),
             None,
-            777,
+            protocol::lease_with_format(0, 2, 1, 777, 1, vvv_bridge_proto::shm::Format::Bgra),
         );
         assert!(core.scanout_removed(0).is_empty());
         let after_rm = drain_core(&mut core, c1);
@@ -1559,7 +1429,7 @@ mod tests {
         let (kb_tx, mut kb_rx) = UnixStream::pair()?;
         kb_rx.set_nonblocking(true)?;
         st.keyboard_stream = Some(VirtioStream::new(kb_tx));
-        let c1 = st.core.connect_streamer();
+        let c1 = st.core.connect_viewer();
         st.core
             .streamers
             .get_mut(&c1)
@@ -1640,7 +1510,7 @@ mod tests {
         st.gamepad_stream = Some(VirtioStream::new(gp_tx));
 
         let (tx, rx) = UnixStream::pair()?;
-        let c1 = st.connect_streamer(tx)?;
+        let c1 = st.connect_viewer(tx)?;
 
         let mouse_pkt = encode_report(&[
             VirtioInputEvent::rel(vvv_bridge_proto::input::REL_X, 5),
@@ -1677,10 +1547,7 @@ mod tests {
         st.disconnect_streamer(c1);
         let n_rel = rel_rx.read(&mut buf)?;
         assert_eq!(n_rel, 16);
-        assert_eq!(
-            &buf[0..8],
-            &VirtioInputEvent::key(272, false).to_le_bytes()
-        );
+        assert_eq!(&buf[0..8], &VirtioInputEvent::key(272, false).to_le_bytes());
         let n_gp = gp_rx.read(&mut buf)?;
         assert_eq!(n_gp, 16);
         assert_eq!(
@@ -1701,7 +1568,7 @@ mod tests {
         st.touch_stream = Some(VirtioStream::new(touch_tx));
 
         let (tx, _rx) = UnixStream::pair()?;
-        let c1 = st.connect_streamer(tx)?;
+        let c1 = st.connect_viewer(tx)?;
 
         let touch_pkt = encode_report(&[
             VirtioInputEvent::abs(ABS_MT_SLOT, 0),
@@ -1795,15 +1662,16 @@ mod tests {
         st.read_vdagent_input();
         let n = vd_guest.read(&mut raw)?;
         let host_replies = guest_codec.feed(&raw[..n]).unwrap();
-        assert!(host_replies
-            .iter()
-            .any(|m| matches!(m, VdagentMessage::AnnounceCapabilities { request: false, .. })));
+        assert!(host_replies.iter().any(|m| matches!(
+            m,
+            VdagentMessage::AnnounceCapabilities { request: false, .. }
+        )));
 
         // Connect two streamers: primary (Apple viewer 10) and observer (RDP viewer 20).
         let (s1_bridge, s1_client) = UnixStream::pair()?;
         let (s2_bridge, s2_client) = UnixStream::pair()?;
-        let c1 = st.connect_streamer(s1_bridge)?;
-        let c2 = st.connect_streamer(s2_bridge)?;
+        let c1 = st.connect_viewer(s1_bridge)?;
+        let c2 = st.connect_viewer(s2_bridge)?;
         protocol::send_msg_blocking(
             s1_client.as_fd(),
             protocol::encode_seat_join(10, SeatProtocol::Apple),
@@ -1908,9 +1776,11 @@ mod tests {
         st.flush_all_streamers();
 
         let s1_after = drain_available(&s1_client)?;
-        assert!(s1_after
-            .iter()
-            .any(|(t, _, p, _)| *t == protocol::TAG_CLIPBOARD_GRAB && p[8] == 0));
+        assert!(
+            s1_after
+                .iter()
+                .any(|(t, _, p, _)| *t == protocol::TAG_CLIPBOARD_GRAB && p[8] == 0)
+        );
         let s2_after = drain_available(&s2_client)?;
         assert!(s2_after.iter().any(|(t, _, p, _)| {
             *t == protocol::TAG_CLIPBOARD_GRAB
@@ -1962,7 +1832,7 @@ mod tests {
         let mut st = BridgeState::new();
         st.core.set_initial_display_config((1920, 1080, 192, 120));
         let (s_tx, s_rx) = UnixStream::pair()?;
-        let conn_id = st.connect_streamer(s_tx)?;
+        let conn_id = st.connect_viewer(s_tx)?;
         let _ = drain_available(&s_rx)?;
 
         protocol::send_msg_blocking(
@@ -1984,10 +1854,26 @@ mod tests {
         st.gamepad_stream = Some(VirtioStream::new(gp_tx));
         st.touch_stream = Some(VirtioStream::new(touch_tx));
 
-        st.forward_input(conn_id, InputDevice::Keyboard, &encode_report(&[VirtioInputEvent::key(30, true)]));
-        st.forward_input(conn_id, InputDevice::Tablet, &encode_report(&[VirtioInputEvent::key(0x110, true)]));
-        st.forward_input(conn_id, InputDevice::Mouse, &encode_report(&[VirtioInputEvent::key(0x111, true)]));
-        st.forward_input(conn_id, InputDevice::Gamepad, &encode_report(&[VirtioInputEvent::key(0x130, true)]));
+        st.forward_input(
+            conn_id,
+            InputDevice::Keyboard,
+            &encode_report(&[VirtioInputEvent::key(30, true)]),
+        );
+        st.forward_input(
+            conn_id,
+            InputDevice::Tablet,
+            &encode_report(&[VirtioInputEvent::key(0x110, true)]),
+        );
+        st.forward_input(
+            conn_id,
+            InputDevice::Mouse,
+            &encode_report(&[VirtioInputEvent::key(0x111, true)]),
+        );
+        st.forward_input(
+            conn_id,
+            InputDevice::Gamepad,
+            &encode_report(&[VirtioInputEvent::key(0x130, true)]),
+        );
         st.forward_input(
             conn_id,
             InputDevice::Touch,
@@ -2006,7 +1892,7 @@ mod tests {
 
         // Verify display config and seat membership remain preserved for new observers too.
         let (s2_tx, s2_rx) = UnixStream::pair()?;
-        st.connect_streamer(s2_tx)?;
+        st.connect_viewer(s2_tx)?;
         let s2_msgs = drain_available(&s2_rx)?;
         assert_eq!(s2_msgs[0].0, protocol::TAG_DISPLAY_CONFIG);
         assert_eq!(protocol::decode_u32(&s2_msgs[0].2[0..4]), 1920);
