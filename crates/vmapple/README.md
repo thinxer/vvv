@@ -168,34 +168,58 @@ available. On macOS 27.3 (26C62) a tap opened menus and a two-finger
 spread over the Screen Sharing protocol zoomed an image in Preview.
 
 With `--touchscreen`, the VMM asks `vvv-pvg` to give the single PVG
-panel a fixed UUID across mode changes and boots.
+panel a fixed UUID across mode changes and boots. A single per-user
+[LaunchAgent](../../tools/vmapple/org.vvv.touch.plist) enables touch
+after graphical login. It runs without root and exits when done. Use
+the keyboard or pointer at the login screen.
 
-WindowServer reads `displayUUID` when the digitizer appears. Each boot
-creates a new HID service, so the guest helper still runs once per boot.
-It asks macOS to re-enumerate only the USB touchscreen, assigns the
-panel's UUID to the new HID event service and exits. WindowServer and
-the desktop session stay running.
+WindowServer reads `displayUUID` when the digitizer appears. If the
+property arrives too late, the UUIDs can match while touch stays off.
+The agent waits for the touchscreen and panel UUID, then checks AppKit
+in a fresh process. Two zero readings one second apart trigger a reset
+of just the USB touchscreen. The agent writes the panel UUID to the new
+HID service, verifies touch again and retries up to twice. A working
+touchscreen stays connected. With touch disabled, the agent exits
+after waiting up to ten seconds for the device.
 
-1. Copy [org.vvv.touch.plist](../../tools/vmapple/org.vvv.touch.plist) into
-   the test guest. Install it from its directory in macOS Terminal, then
-   shut down the guest. This optional root LaunchDaemon runs once per
-   boot and enables touch at the login screen. For a one-time test,
-   skip installation and run the manual command below after signing in.
-
-   ```sh
-   plutil -lint org.vvv.touch.plist
-   sudo install -o root -g wheel -m 644 org.vvv.touch.plist /Library/LaunchDaemons/
-   ```
-
-2. Start the guest from the host with the rebuilt supervisor and VMM.
-   For standalone boots use `--input-dir DIR --touchscreen`.
+1. Enable touch when starting the guest from the host. For standalone
+   boots use `--input-dir DIR --touchscreen`.
 
    ```sh
    VVV_VMAPPLE_TOUCH=1 target/release/vvv up macos --vmapple .local/guests/macos
    ```
 
-3. In the guest, check for a display UUID on the touchscreen and read
-   the screen's touch capabilities.
+2. Sign in and copy [org.vvv.touch.plist](../../tools/vmapple/org.vvv.touch.plist)
+   into the guest. For an upgrade, first unload and remove the old jobs
+   that are present. Only the old system daemon requires administrator
+   access. Keep the new plist in a separate directory during this step.
+
+   ```sh
+   launchctl bootout "gui/$(id -u)/org.vvv.touch-check"
+   rm ~/Library/LaunchAgents/org.vvv.touch-check.plist
+   sudo launchctl bootout system/org.vvv.touch
+   sudo rm /Library/LaunchDaemons/org.vvv.touch.plist
+   ```
+
+3. In macOS Terminal, install the new agent from its directory and
+   load it for the current session. No reboot is required.
+
+   ```sh
+   plutil -lint org.vvv.touch.plist
+   mkdir -p ~/Library/LaunchAgents
+   install -m 644 org.vvv.touch.plist ~/Library/LaunchAgents/
+   launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/org.vvv.touch.plist
+   ```
+
+   For a one-time check without installing anything, run the embedded
+   program directly from the reviewed plist instead.
+
+   ```sh
+   /bin/sh -eu -c "$(plutil -extract ProgramArguments.3 raw -o - org.vvv.touch.plist)"
+   ```
+
+4. Check the touchscreen and display UUIDs and read AppKit's touch
+   capabilities in the guest.
 
    ```sh
    ioreg -lw0 | grep -Eo '"(IOMFBUUID|displayUUID)" *= *"[^"]+"' | sort -u
@@ -204,22 +228,14 @@ the desktop session stay running.
 
    Expect matching UUIDs and a capability of `1` on macOS 27.3. Try a tap
    on the Apple menu and a two-finger spread in Preview. After changing
-   the guest resolution, repeat these checks without rerunning the helper.
+   the guest resolution, repeat these checks without rerunning the agent.
 
-The timing of service registration can vary. If the capability stays
-at `0`, retry the installed helper in the guest with
-`sudo launchctl kickstart system/org.vvv.touch`. To bind once without
-installing the LaunchDaemon, run this as the signed-in user from the
-directory containing the reviewed plist in the guest. On macOS 27.3
-(26C62), the USB reset and UUID assignment both worked without root.
-The reset briefly disconnects the virtual touchscreen.
+Inspect the last exit code with `launchctl print "gui/$(id -u)/org.vvv.touch"`.
+To retry manually, run `launchctl kickstart "gui/$(id -u)/org.vvv.touch"`.
 
-```sh
-/usr/bin/osascript -l JavaScript -e "$(plutil -extract ProgramArguments.4 raw -o - org.vvv.touch.plist)"
-```
-
-To remove the helper, delete `/Library/LaunchDaemons/org.vvv.touch.plist`
-in the guest and shut it down. Omit `VVV_VMAPPLE_TOUCH` on the next start.
+To uninstall, run `launchctl bootout "gui/$(id -u)/org.vvv.touch"` and
+remove `~/Library/LaunchAgents/org.vvv.touch.plist`. Omit `VVV_VMAPPLE_TOUCH`
+on the next guest start to disable the virtual touchscreen.
 
 ### Video in the guest
 

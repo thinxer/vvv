@@ -4,15 +4,19 @@
 <dict>
     <key>Label</key>
     <string>org.vvv.touch</string>
+    <key>LimitLoadToSessionType</key>
+    <string>Aqua</string>
     <key>RunAtLoad</key>
     <true/>
     <key>ProgramArguments</key>
     <array>
-        <string>/usr/bin/osascript</string>
-        <string>-l</string>
-        <string>JavaScript</string>
-        <string>-e</string>
+        <string>/bin/sh</string>
+        <string>-eu</string>
+        <string>-c</string>
         <string><![CDATA[
+# Each probe gets fresh AppKit state, including after a USB reset.
+touchscreen() {
+    osascript -l JavaScript -e '
 // WindowServer reads displayUUID when the digitizer appears. Re-enumerate
 // only the virtual touchscreen and bind the new service as soon as it exists.
 ObjC.import("IOKit");
@@ -52,7 +56,8 @@ function rebind(lookup, original, uuid) {
     const properties = $({displayUUID: uuid});
     // Request the reset in a separate process so we can catch the service
     // even if macOS publishes it before the synchronous reset call returns.
-    const args = ObjC.deepUnwrap($.NSProcessInfo.processInfo.arguments).slice(1);
+    // Reuse the same -e script, replacing the final "bind" argument.
+    const args = ObjC.deepUnwrap($.NSProcessInfo.processInfo.arguments).slice(1, -1);
     $.NSTask.launchedTaskWithLaunchPathArguments("/usr/bin/osascript", args.concat("reset"));
     const deadline = Date.now() + 5000;
     do {
@@ -89,12 +94,45 @@ function run(args) {
         if (!service) service = lookup();
         if (service) {
             const uuid = $.IORegistryEntrySearchCFProperty(root, "IOService", $("IOMFBUUID"), null, 1);
-            if (!uuid.isNil()) return rebind(lookup, service, uuid);
+            if (!uuid.isNil()) {
+                if (args[0] === "bind") return rebind(lookup, service, uuid);
+                ObjC.import("AppKit");
+                const screen = $.NSScreen.mainScreen;
+                return screen.isNil() ? "unavailable" : String(screen.touchCapabilities);
+            }
         }
         $.NSThread.sleepForTimeInterval(0.05);
     }
     if (service) throw new Error("PVG display UUID unavailable");
+    if (args[0] === "bind") throw new Error("Touchscreen disappeared before binding");
+    return "absent";
 }
+' "$1"
+}
+
+# WindowServer can miss displayUUID even when the registry now has it.
+# Require two consecutive zeros before the initial bind or either retry.
+for attempt in 0 1 2 3; do
+    zeros=0
+    for poll in 1 2 3 4 5; do
+        capability=$(touchscreen probe) || capability=
+        case "$capability" in
+            1) exit 0 ;;
+            absent)
+                # Touch is optional. A device lost during binding is an error.
+                [ "$attempt" -eq 0 ] || exit 1
+                exit 0 ;;
+            0) zeros=$((zeros + 1)) ;;
+            *) zeros=0 ;;
+        esac
+        [ "$zeros" -lt 2 ] || break
+        sleep 1
+    done
+    [ "$zeros" -eq 2 ] && [ "$attempt" -lt 3 ] || exit 1
+    # A reset can report an error even if the new service appears.
+    # Let the next probe decide whether another attempt is needed.
+    touchscreen bind || echo "Checking touchscreen after failed binding" >&2
+done
         ]]></string>
     </array>
 </dict>

@@ -52,12 +52,15 @@ confirm that the separate Swift memory change succeeded.
   preventing `AppleUserHIDDrivers.dext` from binding an event service.
 * **[Experimental multitouch](../crates/vmapple/README.md#experimental-multitouch).**
   The non-removable USB port makes macOS 27.3 treat the digitizer as built in.
-  The [guest helper](../tools/vmapple/org.vvv.touch.plist) re-enumerates the
-  touchscreen and sets `displayUUID` on its new HID event service using the
-  PVG panel's `IOMFBUUID` before WindowServer attaches. This follows the
+  The [per-user LaunchAgent](../tools/vmapple/org.vvv.touch.plist) checks
+  `NSScreen.mainScreen.touchCapabilities` after graphical login. If touch
+  stays off it re-enumerates the touchscreen and sets `displayUUID` on the
+  new HID event service using the PVG panel's `IOMFBUUID`. This follows the
   [HOUSI approach](https://github.com/chenye168/housi-native-touch).
-  Without this association, WindowServer logs `targetIDAtScreenLocation: null displayUUID`
-  and touches fail to reach apps. Recheck taps and pinch zoom after guest updates.
+  If WindowServer registers the service before the write, it logs
+  `targetIDAtScreenLocation: null displayUUID` on touch even when the UUIDs
+  now match. The agent checks AppKit again after each binding attempt
+  and retries up to twice. Recheck taps and pinch zoom after guest updates.
 
   Without a fixed UUID, macOS 27.3 changed `IOMFBUUID` on all four
   tested resizes, leaving the HID service bound to the old panel. The

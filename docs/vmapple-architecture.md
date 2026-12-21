@@ -118,9 +118,10 @@ is a separate local diagnostic interface.
   boot keyboard (`keyboard.sock`). With `--touchscreen`, a second controller
   converts protocol B frames from `touch.sock` into [USB digitizer reports](../crates/vmapple/src/usb_hid/touch.rs).
   The VMM also sets the touchscreen flag in the PVG startup message.
-  The worker supplies a fixed display UUID so the
-  [guest helper](../crates/vmapple/README.md#experimental-multitouch)
-  can associate the digitizer with the panel once per boot.
+  The worker supplies a fixed display UUID. After graphical login, a
+  [per-user agent](../crates/vmapple/README.md#experimental-multitouch)
+  associates the digitizer with the panel and checks the result through
+  AppKit. Touch is unavailable before login.
   The bridge also feeds crosvm's `virtio::input` tablet (`INPUT_PROP_DIRECT`, `mouse.sock`) and
   relative mouse (`mouse-rel.sock`) devices, with `ApplePointerStream` in
   [pci_bus.rs](../crates/vmapple/src/pci_bus.rs) adapting Darwin's secondary/middle
