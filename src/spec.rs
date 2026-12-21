@@ -304,7 +304,9 @@ impl SessionSpec {
         let mut spec = Self::for_profile(name, ProfileKind::Kde);
         spec.profile = None;
         spec.vmapple = Some(guest_dir);
-        spec.cpus = 16;
+        // On shared hosts, oversubscribed macOS vCPUs can spend seconds
+        // spinning while the desktop and SSH stop responding.
+        spec.cpus = 8;
         spec.mem_mib = 8192;
         spec.cmdline.clear();
         spec.zink_env = false;

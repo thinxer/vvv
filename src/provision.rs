@@ -264,11 +264,6 @@ pub fn prepare_session(
         }
     }
 
-    let cpu_affinity = match &spec.cpu_affinity {
-        Some(explicit) => Some(explicit.clone()),
-        None => detect_x925_affinity(spec.cpus, spec.homogeneous_cpus),
-    };
-
     Ok(PreparedBoot {
         kernel,
         disk,
@@ -278,7 +273,7 @@ pub fn prepare_session(
         keyboard_cfg,
         tablet_cfg,
         gamepad_cfg,
-        cpu_affinity,
+        cpu_affinity: guest_cpu_affinity(spec),
     })
 }
 
@@ -415,6 +410,16 @@ fn prepare_debian(
     }
     append_newc_overlay(&target_initrd, &entries)?;
     Ok((kernel, disk, Some(target_initrd), Vec::new()))
+}
+
+fn guest_cpu_affinity(spec: &SessionSpec) -> Option<Vec<usize>> {
+    match &spec.cpu_affinity {
+        Some(explicit) => Some(explicit.clone()),
+        // Two eight-vCPU macOS guests fit on GB10, but automatically
+        // confining both to the same ten X925s oversubscribes that pool.
+        None if spec.vmapple.is_some() && !spec.homogeneous_cpus => None,
+        None => detect_x925_affinity(spec.cpus, spec.homogeneous_cpus),
+    }
 }
 
 /// Detect homogeneous Cortex-X925 (`0xd85`) cores on heterogeneous ARM64 hosts like NVIDIA GB10.
@@ -692,6 +697,19 @@ pub fn resolve_direct_block_enabled(disk: &Path, mode: AutoBool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vmapple_inherits_the_host_cpu_mask_unless_configured() {
+        let mut spec = SessionSpec::for_vmapple("macos", "/guests/macos".into());
+        assert_eq!(guest_cpu_affinity(&spec), None);
+        spec.homogeneous_cpus = true;
+        assert_eq!(
+            guest_cpu_affinity(&spec),
+            detect_x925_affinity(spec.cpus, true)
+        );
+        spec.cpu_affinity = Some(vec![0, 2, 4, 6]);
+        assert_eq!(guest_cpu_affinity(&spec), spec.cpu_affinity);
+    }
 
     #[test]
     fn clone_or_sparse_copy_preserves_contents_and_length() -> Result<()> {

@@ -186,7 +186,7 @@ struct UpArgs {
     /// Use CPU-copied SHM scanouts instead of zero-copy GPU DMA-BUF capture.
     #[arg(long)]
     shm: bool,
-    /// Guest vCPU count.
+    /// Guest vCPU count (new VMApple sessions default to 8, maximum 16).
     #[arg(short = 'c', long)]
     cpus: Option<u32>,
     /// Guest memory (`16384`, `16G`, `24G`, `8192M`).
@@ -919,15 +919,18 @@ mod tests {
             "127.0.0.1:3399",
             "-d",
         ])?;
-        let Commands::Up(args) = cli.command else {
+        let Commands::Up(mut args) = cli.command else {
             unreachable!()
         };
         let spec = build_session_spec(Path::new("macos"), &args)?;
         assert_eq!(spec.vmapple.as_deref(), Some(Path::new("/guests/macos")));
+        assert_eq!(spec.cpus, 8);
         assert_eq!(spec.vnc.listen.port(), 6090);
         assert_eq!(spec.vnc.media_port, 6092);
         assert_eq!(spec.rdp.listen.port(), 3399);
         assert_eq!(SessionSpec::parse(&spec.serialize())?, spec);
+        args.cpus = Some(16);
+        assert_eq!(build_session_spec(Path::new("macos"), &args)?.cpus, 16);
         Ok(())
     }
 

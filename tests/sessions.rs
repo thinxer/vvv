@@ -29,6 +29,8 @@ fn hugepages_can_be_enabled_for_saved_vmapple_guests() -> Result<()> {
     let f = Fixture::new("apple-hugepages", None)?;
     let conf = f.session("mac")?.join("session.conf");
     let mut spec = SessionSpec::for_vmapple("mac", f.0.join("apple"));
+    // A saved CPU count survives changes to unrelated boot options.
+    spec.cpus = 16;
     spec.net.enabled = false;
     spec.save(&conf)?;
     f.run(&["up", "mac", "-d", "--hugepages"])?;
