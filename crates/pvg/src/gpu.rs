@@ -9,7 +9,8 @@ mod render;
 pub(crate) mod scanout;
 mod staging;
 // The live worker owns one device. Parallel device lifetimes in the same
-// GPU test process can hang on the GB10.
+// GPU test process can hang on the GB10. CPU scanout leases also use this
+// lock in tests because they contribute to the same process-wide byte count.
 #[cfg(test)]
 pub(crate) static TEST_DEVICE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 use crate::abi::{Encoder, Op, Segment, Side, Texture2D};

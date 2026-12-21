@@ -615,6 +615,7 @@ mod tests {
 
     #[test]
     fn exhausted_host_pool_retries_the_latest_idle_frame() -> io::Result<()> {
+        let _guard = crate::gpu::TEST_DEVICE.lock().unwrap();
         let output = Output::default();
         let (server, client) = UnixStream::pair()?;
         client.set_read_timeout(Some(Duration::from_secs(2)))?;
@@ -731,6 +732,7 @@ mod tests {
 
     #[test]
     fn bridge_sees_config_pixels_and_cursor_changes() -> io::Result<()> {
+        let _guard = crate::gpu::TEST_DEVICE.lock().unwrap();
         let output = latest();
         let (server, client) = UnixStream::pair()?;
         client.set_read_timeout(Some(Duration::from_secs(2)))?;

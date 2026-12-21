@@ -106,6 +106,7 @@ mod tests {
 
     #[test]
     fn reporter_follows_retained_storage_across_worker_restarts() -> io::Result<()> {
+        let _guard = crate::gpu::TEST_DEVICE.lock().unwrap();
         let dir = std::env::temp_dir().join(format!("pvg-gmem-{}", std::process::id()));
         std::fs::create_dir(&dir)?;
         let path = dir.join(SOCKET);
