@@ -214,7 +214,7 @@ impl Activity {
     // A completion normally follows a commit quickly. An empty GPU
     // queue leaves a longer gap until the next guest doorbell.
     const COMPLETION: Duration = Duration::from_micros(900);
-    const DOORBELL: Duration = Duration::from_micros(3_750);
+    const DOORBELL: Duration = Duration::from_millis(5);
 
     fn submitted(&mut self, burst: usize, now: Instant) {
         if burst >= 3 {
