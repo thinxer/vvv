@@ -2,6 +2,7 @@
 //! captures, which contain no vertex, index or constant buffer bytes.
 use super::*;
 use abi::{Segment, state};
+use std::path::Path;
 
 #[derive(Clone, Copy)]
 pub struct Shaders<'a> {
@@ -107,8 +108,12 @@ fn setup(gpu: &mut Gpu, shaders: Shaders<'_>) -> Result<()> {
 }
 
 fn geometry(gpu: &mut Gpu) -> Result<()> {
+    colored_triangles(gpu, [255, 0, 0, 255], [0, 255, 0, 255])
+}
+
+fn colored_triangles(gpu: &mut Gpu, first: [u8; 4], second: [u8; 4]) -> Result<()> {
     let file = memory::ram(PAGE)?;
-    for (offset, color) in [(16, [255, 0, 0, 255]), (64, [0, 255, 0, 255])] {
+    for (offset, color) in [(16, first), (64, second)] {
         // Oversized triangle covers the viewport, including all four corners.
         for (i, [x, y]) in [[-1.0f32, -1.0], [3.0, -1.0], [-1.0, 3.0]]
             .into_iter()
@@ -363,12 +368,30 @@ pub fn verify_direct(
     shaders: Shaders<'_>,
     require_linear: bool,
     sample: Option<&[u8]>,
+    fixtures: Option<&Path>,
+) -> Result<()> {
+    verify_pair(Gpu::new()?, shaders, require_linear, sample, false, None)?;
+    if !cfg!(pvg_linear) {
+        let mut gpu = Gpu::new()?;
+        if gpu.enable_ordered_color() {
+            verify_pair(gpu, shaders, true, sample, true, fixtures)?;
+        }
+    }
+    Ok(())
+}
+
+fn verify_pair(
+    mut gpu: Gpu,
+    shaders: Shaders<'_>,
+    require_direct: bool,
+    sample: Option<&[u8]>,
+    ordered: bool,
+    fixtures: Option<&Path>,
 ) -> Result<()> {
     use abi::{
         Op,
         render::{Cmd, Load},
     };
-    let mut gpu = Gpu::new()?;
     let mut desc = state::pipeline(9, &pipeline())?;
     let color = desc.colors.get_mut(&0).unwrap();
     color.format = 115;
@@ -459,17 +482,56 @@ pub fn verify_direct(
     gpu.texture(4, temporary, None, AttachmentUse::DiscardedColor)?;
     expected[255] = edit;
     file.write_all_at(&edit, 255 * 8)?;
+    if ordered {
+        wait_for_variant(&gpu, &draw(48, false, true, 4)?)?;
+    }
     let before = gpu.texture_copies();
     gpu.run(&[draw(48, false, true, 4)?])?;
     let copies = gpu.texture_copies() - before;
     ensure!(
-        !require_linear || copies == 0,
+        !require_direct || copies == 0,
         "unexpected RGBA16Float copies {copies}"
     );
     for row in expected.as_chunks_mut::<256>().0 {
         row[48..96].fill(green);
     }
     verify(&expected)?;
+    if ordered {
+        // No attachment remains to set the sample count. Recycle the
+        // pipeline ID while the first variant can still be compiling.
+        desc.colors.remove(&1);
+        gpu.delete_object(1007, 9);
+        gpu.render_pipeline(9, &desc, shaders.vertex, Some(shaders.fragment))?;
+        let single = abi::decode(&segment(256, 128, [96, 0, 48, 128], false, true))?;
+        let before = gpu.texture_copies();
+        gpu.run(std::slice::from_ref(&single))?;
+        ensure!(
+            gpu.texture_copies() - before == 2,
+            "cold pipeline did not fall back"
+        );
+        for row in expected.as_chunks_mut::<256>().0 {
+            row[96..144].fill(green);
+        }
+        verify(&expected)?;
+        gpu.delete_object(1007, 9);
+        gpu.render_pipeline(9, &desc, shaders.vertex, Some(shaders.fragment))?;
+        let single = abi::decode(&segment(256, 128, [96, 0, 48, 128], false, false))?;
+        wait_for_variant(&gpu, &single)?;
+        let before = gpu.texture_copies();
+        gpu.run(&[single])?;
+        ensure!(
+            gpu.texture_copies() == before,
+            "unexpected single-color copies"
+        );
+        for row in expected.as_chunks_mut::<256>().0 {
+            row[96..144].fill(red);
+        }
+        verify(&expected)?;
+        desc.colors.insert(1, second);
+        gpu.delete_object(1007, 9);
+        gpu.render_pipeline(9, &desc, shaders.vertex, Some(shaders.fragment))?;
+        wait_for_variant(&gpu, &draw(96, false, false, 4)?)?;
+    }
     if !cfg!(pvg_linear) && copies == 2 {
         // A bad successor must retire the upload without executing the
         // first draw. A CPU edit after the failure must reach the retry.
@@ -526,9 +588,34 @@ pub fn verify_direct(
             &file,
             kernel,
             draw(0, false, false, 4)?,
-            require_linear,
+            require_direct,
         )?;
         verify(&expected)?;
+    }
+    if ordered {
+        if let Some(dir) = fixtures {
+            // exf_fetch_blend uses the pixel center and the old color.
+            // Each overlapping fragment must see the previous store.
+            let fetch = std::fs::read(dir.join("exf_fetch_blend.air"))?;
+            gpu.check_air_pipeline(17, &desc, shaders.vertex, &fetch)?;
+            verify_overlap(&mut gpu, &file, draw, 17)?;
+            println!("verified ordered framebuffer fetch with overlapping fragments");
+            let discard = std::fs::read(dir.join("smw_unread.air"))?;
+            gpu.check_air_pipeline(18, &desc, shaders.vertex, &discard)?;
+            verify_discard(&mut gpu, &file, draw(0, false, false, 4)?)?;
+        }
+        let c = desc.colors.get_mut(&0).unwrap();
+        c.blend = true;
+        c.src_rgb = 1;
+        c.src_alpha = 1;
+        c.dst_rgb = 5;
+        c.dst_alpha = 5;
+        gpu.render_pipeline(16, &desc, shaders.vertex, Some(shaders.fragment))?;
+        verify_overlap(&mut gpu, &file, draw, 16)?;
+        println!("verified ordered RGBA16Float source-over against fixed-function blending");
+        gpu.delete(3);
+        geometry(&mut gpu)?;
+        file.write_all_at(expected.as_flattened(), 0)?;
     }
     // Creating a view pins the parent to the general image, including
     // later passes that would otherwise select the alternate image.
@@ -539,7 +626,7 @@ pub fn verify_direct(
         row[..48].fill(green);
     }
     verify(&expected)?;
-    if require_linear || copies == 2 {
+    if require_direct || copies == 2 {
         ensure!(
             mixed == 2,
             "expected one restore and one store on the persistent pair"
@@ -552,6 +639,133 @@ pub fn verify_direct(
     println!(
         "verified RGBA16Float memoryless pair, CPU edit, persistent and view fallback, {copies} backing copies on reload, {mixed} in batch"
     );
+    if ordered {
+        ensure!(
+            gpu.quiesce(std::time::Duration::from_secs(5)),
+            "ordered compiler did not retire"
+        );
+    }
+    Ok(())
+}
+
+// Only the offline check waits for compilation. A cold live pass must
+// instead be able to run immediately with the original pipeline.
+fn wait_for_variant(gpu: &Gpu, pass: &Segment) -> Result<()> {
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    while gpu.ordered_target(&pass.ops, true).is_none() {
+        ensure!(
+            gpu.ordered_target(&pass.ops, false).is_some(),
+            "ordered pass rejected"
+        );
+        ensure!(
+            start.elapsed() < Duration::from_secs(10),
+            "ordered pipeline timed out"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    Ok(())
+}
+
+fn verify_overlap(
+    gpu: &mut Gpu,
+    file: &File,
+    draw: impl Fn(u32, bool, bool, u32) -> Result<Segment>,
+    pipeline: u32,
+) -> Result<()> {
+    // A persistent second attachment forces the ordinary render path.
+    // Compare overlapping triangles pixel for pixel with the same draw
+    // on the shared image, including the untouched columns.
+    let pass = |target| -> Result<Segment> {
+        let mut pair = draw(0, false, false, target)?;
+        pair.ops
+            .extend(draw(24, false, true, target)?.ops.into_iter().skip(2));
+        for op in &mut pair.ops {
+            if let abi::Op::Pipeline(id) = op {
+                *id = pipeline;
+            }
+        }
+        Ok(pair)
+    };
+    let reference = pass(5)?;
+    let direct = pass(4)?;
+    ensure!(gpu.ordered_target(&reference.ops, false).is_none());
+    wait_for_variant(gpu, &direct)?;
+    let mut seed = vec![0; BYTES];
+    let mut expected = vec![0; BYTES];
+    let mut actual = vec![0; BYTES];
+    for n in 0..8u8 {
+        gpu.delete(3);
+        colored_triangles(
+            gpu,
+            [31, 13, n * 6, n * 23 + 32],
+            [n * 11, 30, 16, 217 - n * 8],
+        )?;
+        for (i, word) in seed.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            *word = (0x2400u16 + ((i * 2017 + n as usize) & 8191) as u16).to_le_bytes();
+        }
+        for (segment, output, copies) in [(&reference, &mut expected, 2), (&direct, &mut actual, 0)]
+        {
+            file.write_all_at(&seed, 0)?;
+            let before = gpu.texture_copies();
+            gpu.run(std::slice::from_ref(segment))?;
+            ensure!(
+                gpu.texture_copies() - before == copies,
+                "wrong blend placement"
+            );
+            file.read_exact_at(output, 0)?;
+        }
+        ensure!(expected != seed, "reference blend had no effect");
+        let bad = expected.iter().zip(&actual).position(|(a, b)| a != b);
+        ensure!(
+            bad.is_none(),
+            "ordered pipeline {pipeline} case {n} differs at byte {bad:?}"
+        );
+    }
+    Ok(())
+}
+
+fn verify_discard(gpu: &mut Gpu, file: &File, mut draw: Segment) -> Result<()> {
+    use abi::{
+        Op,
+        render::{Cmd, Stage},
+    };
+    // smw_unread discards every fourth column. The buffer's first eight
+    // bytes are zero, so the remaining pixels get transparent black.
+    let pipeline = draw
+        .ops
+        .iter()
+        .position(|op| matches!(op, Op::Pipeline(_)))
+        .unwrap();
+    draw.ops[pipeline] = Op::Pipeline(18);
+    draw.ops.insert(
+        pipeline + 1,
+        Op::Render(Cmd::Buffer {
+            stage: Stage::Fragment,
+            slot: 0,
+            id: 3,
+            offset: 0,
+        }),
+    );
+    wait_for_variant(gpu, &draw)?;
+    let white = [0, 60, 0, 60, 0, 60, 0, 60];
+    let mut pixels = vec![white; BYTES / 8];
+    file.write_all_at(pixels.as_flattened(), 0)?;
+    let before = gpu.texture_copies();
+    gpu.run(&[draw])?;
+    ensure!(
+        gpu.texture_copies() == before,
+        "discard fell back to a tiled color"
+    );
+    file.read_exact_at(pixels.as_flattened_mut(), 0)?;
+    for (i, &pixel) in pixels.iter().enumerate() {
+        let keep = i % 256 >= 48 || i % 4 == 0;
+        ensure!(
+            pixel == if keep { white } else { [0; 8] },
+            "bad discard at pixel {i}"
+        );
+    }
+    println!("verified ordered RGBA16Float fragment discards");
     Ok(())
 }
 

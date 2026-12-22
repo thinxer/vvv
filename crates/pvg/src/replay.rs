@@ -146,7 +146,7 @@ fn run_cli() -> Result<()> {
             vertex,
             fragment,
             sample @ ..,
-        ] if sample.len() <= 3 => {
+        ] if sample.len() <= 4 => {
             let require_linear = *mode == "check-linear";
             let shaders = check::draw::Shaders {
                 vertex: &fs::read(vertex)?,
@@ -167,8 +167,9 @@ fn run_cli() -> Result<()> {
                     check::draw::verify(shaders, scattered, require_linear)?;
                 }
                 check::draw::verify_resolve(shaders)?;
+                let fixtures = sample.get(3).map(Path::new);
                 let sample = sample.first().map(fs::read).transpose()?;
-                check::draw::verify_direct(shaders, require_linear, sample.as_deref())
+                check::draw::verify_direct(shaders, require_linear, sample.as_deref(), fixtures)
             }
         }
         [
@@ -211,7 +212,7 @@ fn run_cli() -> Result<()> {
             replay(frame, iterations, batch)
         }
         _ => bail!(
-            "usage: vvv-pvg-replay serve SOCKET | (check|check-linear) (--bench-clear | (COMPUTE_ADD.metallib|--bench-draw) VERTEX.metallib FRAGMENT.metallib [COMPUTE_SAMPLE.metallib [COMPUTE_TEXWRITE.metallib [ARGUMENT_PROBE.metallib]]]) | jump-flood DIR [--edges] | inspect DIR [render] | (blur|render|render-linear) DIR [ITERATIONS] [--batch]"
+            "usage: vvv-pvg-replay serve SOCKET | (check|check-linear) (--bench-clear | (COMPUTE_ADD.metallib|--bench-draw) VERTEX.metallib FRAGMENT.metallib [COMPUTE_SAMPLE.metallib [COMPUTE_TEXWRITE.metallib [ARGUMENT_PROBE.metallib [AIR_FIXTURES]]]]) | jump-flood DIR [--edges] | inspect DIR [render] | (blur|render|render-linear) DIR [ITERATIONS] [--batch]"
         ),
     }
 }

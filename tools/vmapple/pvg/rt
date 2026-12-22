@@ -123,6 +123,20 @@ if [[ ("$action" == check || "$action" == check-linear) && ${1:-} != --bench-cle
         write=$(shader_fixture compute_texwrite 1e5b610aeb91ae239e190dcfca0e70a868d1a5631eef2ee9b39d801c67de81f3)
         arguments=$(shader_fixture argument_probe 5907a94ead6dbffdb60c1c3b4f3c5bdc2ee0a7a1ae10fad566f19498f6842118 crates/reims-vgpu-vulkan/metallibs)
         set -- "$@" "$sample" "$write" "$arguments"
+        # Use the same public framebuffer-fetch fixture and assembler as
+        # conformance when available. Normal checks need no LLVM install.
+        engine="$out/conformance/$rev/crates/metal2vulkan-validation/fixtures/public/engine"
+        assembler="${METAL2VULKAN_LLVM_AS:-$out/conformance/llvm21/assemble}"
+        if [[ "$action" == check && -d "$engine" && -x "$assembler" ]]; then
+            fixtures="$out/checks/$rev"
+            mkdir -p "$fixtures"
+            for name in exf_fetch_blend smw_unread; do
+                tmp=$(mktemp "$TMPDIR/check.XXXXXXXX")
+                "$assembler" "$engine/$name.ll" -o "$tmp"
+                mv -T "$tmp" "$fixtures/$name.air"
+            done
+            set -- "$@" "$fixtures"
+        fi
     fi
 fi
 export HOME="$out/home" XDG_CACHE_HOME="$out/home/.cache"

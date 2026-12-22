@@ -74,7 +74,10 @@ pub(crate) fn run_worker(stream: UnixStream, scanout: Option<PathBuf>) -> Result
         init.ram_gpa, init.ram_size, init.ram_shm_offset
     );
     let stop = termination_fd()?;
-    let gpu = Gpu::new()?;
+    let mut gpu = Gpu::new()?;
+    if gpu.enable_ordered_color() {
+        eprintln!("C1 enabled ordered color on GB10");
+    }
     let reporter = bridge
         .as_ref()
         .and_then(|(path, _)| crate::report::serve(path.parent()?));

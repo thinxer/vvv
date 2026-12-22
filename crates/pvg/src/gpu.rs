@@ -5,6 +5,7 @@ pub(crate) mod arguments;
 mod copy_timing;
 mod direct;
 mod imports;
+mod ordered;
 mod render;
 pub(crate) mod scanout;
 mod staging;
@@ -22,7 +23,12 @@ pub(crate) use imports::SurfaceBuffer;
 use metal2vulkan_runtime as rt;
 use staging::Backing;
 pub(crate) use staging::Shape;
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    rc::Rc,
+    sync::{Arc, Mutex},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AttachmentUse {
@@ -62,10 +68,12 @@ struct Indices {
     granted: u32,
     free: Vec<u32>,
 }
-struct IndexLease(u32, Rc<RefCell<Indices>>);
+// The optional compiler can release sampler leases on its own thread.
+type IndexPool = Arc<Mutex<Indices>>;
+struct IndexLease(u32, IndexPool);
 impl Drop for IndexLease {
     fn drop(&mut self) {
-        self.1.borrow_mut().free.push(self.0);
+        self.1.lock().unwrap().free.push(self.0);
     }
 }
 // GPU work is drained before the live task may release any object.
@@ -140,9 +148,10 @@ pub struct Gpu {
     tests: BTreeMap<u32, rt::DepthStencilState>,
     graphics: BTreeMap<u32, render::Graphics>,
     samplers: BTreeMap<u32, State<rt::SamplerState>>,
-    sampler_indices: Rc<RefCell<Indices>>,
-    indices: Rc<RefCell<Indices>>,
+    sampler_indices: IndexPool,
+    indices: IndexPool,
     gb10: bool,
+    ordered: Option<Rc<ordered::Compiler>>,
     pending: Vec<rt::CommandBuffer>,
     queue: rt::CommandQueue,
     device: rt::Device,
@@ -175,7 +184,13 @@ impl Gpu {
     }
 
     pub(crate) fn quiesce(&self, timeout: std::time::Duration) -> bool {
-        self.device.quiesce(timeout)
+        let start = std::time::Instant::now();
+        if let Some(compiler) = &self.ordered
+            && !compiler.stop(timeout)
+        {
+            return false;
+        }
+        self.device.quiesce(timeout.saturating_sub(start.elapsed()))
     }
 
     pub(crate) fn is_gb10(&self) -> bool {
@@ -222,9 +237,10 @@ impl Gpu {
             tests: BTreeMap::new(),
             graphics: BTreeMap::new(),
             samplers: BTreeMap::new(),
-            sampler_indices: Rc::default(),
-            indices: Rc::default(),
+            sampler_indices: Arc::default(),
+            indices: Arc::default(),
             gb10,
+            ordered: None,
             pending: Vec::new(),
             heaps: BTreeMap::new(),
             buffers: BTreeMap::new(),
@@ -255,6 +271,7 @@ impl Gpu {
             sampler_indices: self.sampler_indices.clone(),
             indices: self.indices.clone(),
             gb10: self.gb10,
+            ordered: self.ordered.clone(),
             device: self.device.clone(),
             queue: self.queue.clone(),
         }
@@ -337,7 +354,7 @@ impl Gpu {
         } else {
             &self.indices
         };
-        let mut indices = pool.borrow_mut();
+        let mut indices = pool.lock().unwrap();
         let i = match indices.free.pop() {
             Some(i) => i,
             None => {
@@ -429,7 +446,10 @@ impl Gpu {
     }
 
     fn stage(metallib: &[u8]) -> Result<rt::StageSource> {
-        let lib = rt::Library::from_metallib(metallib)?;
+        Self::library_stage(rt::Library::from_metallib(metallib)?)
+    }
+
+    fn library_stage(lib: rt::Library) -> Result<rt::StageSource> {
         ensure!(lib.len() == 1, "expected a single function");
         let name = lib.functions().next().context("empty library")?.name;
         Ok(rt::StageSource::Function(rt::FunctionDescriptor::new(
@@ -1270,7 +1290,8 @@ impl Gpu {
                 // Never start a separate restore for a pass that may switch
                 // to writing guest rows directly while we record the group.
                 (matches!(t.backing, Backing::Adaptive(_))
-                    && u64::from(t.desc.width) * u64::from(t.desc.height) >= min_pixels)
+                    && u64::from(t.desc.width) * u64::from(t.desc.height) >= min_pixels
+                    && self.ordered_target(&segment.ops, false).is_none())
                 .then_some((i, *id, &t.image))
             })
             .and_then(|(i, id, image)| {

@@ -1559,8 +1559,8 @@ aliases as usual and can use the uploaded pixels without copying them
 again. The worker waits for both completions before publishing stamps.
 If recording fails, it drains the upload before rolling back. This is
 limited to copied shared attachments of at least 4,194,304 pixels.
-It skips uploads that an earlier write to the same primary color in
-the group could invalidate.
+It skips passes eligible for ordered color and skips an upload that
+an earlier write to the same primary color in the group could invalidate.
 Single packets and two passes on the same color target do too little
 independent work to justify the extra submission.
 
@@ -1625,8 +1625,8 @@ and preserves [shared memory visibility](#visibility-of-shared-memory).
 ### Direct RGBA16Float samples
 
 The ordinary worker can [sample guest RAM](src/gpu/direct.rs) without
-restoring a full image. It keeps the general image for rendering and
-adds a shader-read image over the same imported rows if the runtime
+restoring a full image. It keeps the general image for fallback and
+adds a shader-accessible image over the same imported rows if the runtime
 accepts in-place placement. Only single-plane, single-level RGBA16Float
 IOSurfaces with identity swizzle, shader read and render target usage,
 and shared or managed storage qualify. There is no second pixel store.
@@ -1665,6 +1665,49 @@ and averaged 8.35 ms. The 41 with six averaged 26.64 ms. All 1,471
 passes preserved and stored the color. The enclosing rectangle of each
 pass's draw scissors averaged 98% of the target area. This bounds the
 area possible to change, without establishing how many pixels changed.
+
+### Ordered color writes on GB10
+
+On GB10, a small update to the desktop could require copying the whole
+4K image into a render target and back. A single RGBA16Float round trip
+costs 126.56 MiB. The [worker](src/gpu/ordered.rs) can now write the
+affected pixels directly to the shared rows. This uses a storage image
+and ordered pixel interlock. It requires no linear color attachment
+support. Set `VVV_C1_ORDERED_COLOR=0` on the live worker to keep direct
+sampling and turn off the writes. `VVV_C1_DIRECT=0` disables both.
+
+The pass must preserve and store a single-sampled primary color at
+least 256 pixels wide. The only other permitted attachment is a
+discarded memoryless color with its pipeline write mask disabled.
+Depth, stencil, resolves, visibility queries, indirect command buffers,
+argument tables, persistent views and conflicting bindings keep the
+ordinary pass. Every draw has to qualify. Clearing and storing the
+surface still uses the ordinary path.
+
+The [shader variant](../../tools/vmapple/pvg/experiments/ordered-color.patch)
+reserves fragment texture slot 126 and addresses the invocation's own
+pixel. The interlock covers framebuffer fetch, shader execution and
+the final store. Discard suppresses the store. Draws can replace all
+four channels or use premultiplied source-over. The blend emulation
+uses the GB10's observed intermediate precision and rounding. Barriers
+around pipelines writing other textures cover dependencies between
+different pixels. A per-worker thread compiles variants on first use,
+with up to 32 jobs queued. A pending or rejected variant selects the
+original pipeline for the whole pass. Results belong to the original
+pipeline object even after the guest recycles a numeric ID.
+
+`tools/vmapple/pvg/rt check` runs the ordinary attachment checks first.
+On a supported GB10 it also exercises a zero-copy reload, changes
+between shared and general images in one command buffer, CPU edits to
+scattered pages, sampling and view fallback. Overlapping translucent
+triangles must produce identical bytes with the fixed-function and
+ordered versions of the supplied test shader. A single-color pass
+exercises the no-attachment sample count, cold compilation and reuse of
+a pipeline ID. When the [conformance](#metal-runtime-conformance) checkout and
+LLVM assembler are available, the check also uses two upstream fixtures.
+`exf_fetch_blend` reads back the previous fragment's color and
+`smw_unread` discards every fourth column. Other shaders can round
+intermediate floating-point values differently when recompiled.
 
 ### Selecting the final color pass
 

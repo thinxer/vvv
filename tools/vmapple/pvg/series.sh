@@ -13,6 +13,7 @@ worker=(
     "$patches/gpu-progress.patch"
     "$patches/renderer-memory.patch"
     "$patches/inline-submit.patch"
+    "$patches/ordered-color.patch"
 )
 
 series_key() {

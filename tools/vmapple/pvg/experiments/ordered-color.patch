@@ -1,0 +1,514 @@
+--- a/crates/metal2vulkan/src/pipeline/mod.rs
++++ b/crates/metal2vulkan/src/pipeline/mod.rs
+@@ -113,7 +113,7 @@
+ pub use descriptor::{
+     ColorAttachmentDescriptor, ComputePipelineDescriptor, DynamicLibraries, FunctionDescriptor,
+     LinkedFunction, LinkedFunctions, LinkedList, MeshPipelineDescriptor, PrivateRenderState,
+-    RenderPipelineDescriptor, StageInputAttributeDescriptor, StageInputDescriptor,
++    OrderedColor, RenderPipelineDescriptor, StageInputAttributeDescriptor, StageInputDescriptor,
+     StageInputLayoutDescriptor, StageSource, TessellationDescriptor, TileRenderPipelineDescriptor,
+     VertexAttributeDescriptor, VertexBufferLayoutDescriptor, VertexDescriptor,
+ };
+--- a/crates/metal2vulkan/src/pipeline/descriptor.rs
++++ b/crates/metal2vulkan/src/pipeline/descriptor.rs
+@@ -380,10 +380,26 @@
+     Compiled(CompiledFunction),
+ }
+
++/// Store color zero to a single-sampled RGBA16Float storage image at the
++/// invocation's pixel, in raster order. The caller binds the image in place
++/// of the attachment, and must reserve the fragment texture slot below.
++#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
++#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
++pub enum OrderedColor {
++    Replace,
++    SourceOver,
++}
++
++impl OrderedColor {
++    pub const SLOT: u32 = 126;
++}
++
+ /// `MTLRenderPipelineDescriptor`.
+ #[non_exhaustive]
+ #[derive(Clone, Debug, PartialEq, Eq)]
+ pub struct RenderPipelineDescriptor {
++    /// Worker extension. None leaves the Metal attachment contract intact.
++    pub ordered_color: Option<OrderedColor>,
+     pub vertex: StageSource,
+     /// The fragment function, `None` where none is set. Taken with rasterization disabled too:
+     /// Metal links it either way, so its refusals see it (a texture with indirect command buffers,
+@@ -597,6 +613,7 @@
+     /// A descriptor with Metal's defaults: one sample, rasterization on, no attachments.
+     pub fn new(vertex: StageSource) -> RenderPipelineDescriptor {
+         RenderPipelineDescriptor {
++            ordered_color: None,
+             vertex,
+             fragment: None,
+             vertex_descriptor: None,
+--- a/crates/metal2vulkan/src/pipeline/compile.rs
++++ b/crates/metal2vulkan/src/pipeline/compile.rs
+@@ -146,6 +146,7 @@
+ /// default, 1).
+ #[derive(Clone, Copy, Debug)]
+ pub struct FragmentPass<'a> {
++    pub(crate) ordered_color: Option<crate::pipeline::OrderedColor>,
+     pub(crate) color_attachments: &'a [Option<ColorAttachmentDescriptor>; 8],
+     pub(crate) raster_sample_count: u32,
+     pub(crate) rasterization_enabled: bool,
+@@ -181,6 +182,7 @@
+             texture_write_rounding_mode: d.texture_write_rounding_mode,
+             sample_mask: None,
+             // Refused at the pipeline's creation where the test is not built.
++            ordered_color: d.ordered_color,
+             alpha_test: crate::pipeline::private_state::alpha_test(&d.private)
+                 .ok()
+                 .flatten(),
+@@ -201,6 +203,7 @@
+             max_call_stack_depth: 1,
+             texture_write_rounding_mode: d.texture_write_rounding_mode,
+             sample_mask: None,
++            ordered_color: None,
+             alpha_test: None,
+             depth_compare_clamp_mask: 0,
+             push_base: crate::lower::push::MESH_END,
+@@ -269,7 +272,7 @@
+             .color_attachments
+             .get(color as usize)
+             .is_some_and(Option::is_some);
+-        if !attached {
++        if !attached && !(pass.ordered_color.is_some() && color == 0) {
+             return Err(Error::InvalidDescriptor(DescriptorError::ColorAttachment {
+                 index: color,
+                 metal: MetalAnswer::NilWithError,
+@@ -2750,6 +2753,7 @@
+     out.rotated_factors = crate::pipeline::color_writes::rotated_factors(d.color_attachments, p);
+     out.rotated_blends = crate::pipeline::color_writes::rotated_blends(d.color_attachments, p);
+     out.sample_mask = d.sample_mask;
++    out.ordered_color = d.ordered_color;
+     out.alpha_test = d.alpha_test;
+     out.depth_compare_clamp_mask = d.depth_compare_clamp_mask;
+     out.texture_write_rounding = d.texture_write_rounding_mode;
+--- a/crates/metal2vulkan/src/pipeline/lower_inputs.rs
++++ b/crates/metal2vulkan/src/pipeline/lower_inputs.rs
+@@ -25,6 +25,9 @@
+ #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+ #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+ pub struct LoweringInputs {
++    /// Alternate representation of the primary color of an ordered pass.
++    #[cfg_attr(feature = "serde", serde(default))]
++    pub ordered_color: Option<crate::pipeline::OrderedColor>,
+     /// How each vertex attribute is fetched; `None` for non-vertex functions.
+     pub vertex_fetch: Option<VertexFetchProjection>,
+     /// The representation chosen for each storage texture slot whose format is a variant. A slot
+--- a/crates/metal2vulkan/src/pipeline/compile/key.rs
++++ b/crates/metal2vulkan/src/pipeline/compile/key.rs
+@@ -474,6 +474,9 @@
+         h.bytes(b"input-attachments")
+             .bytes(format!("{:?}", inputs.input_attachments).as_bytes());
+     }
++    if let Some(mode) = inputs.ordered_color {
++        h.bytes(b"ordered-rgba16f-v1").bytes(&[mode as u8]);
++    }
+     if inputs.tile_image_attachments {
+         h.bytes(b"tile-image-attachments");
+     }
+@@ -546,6 +549,7 @@
+     stage: impl Fn(&StageSource) -> (u64, Hash256),
+ ) -> PipelineKey {
+     let RenderPipelineDescriptor {
++        ordered_color,
+         vertex,
+         fragment,
+         vertex_descriptor,
+@@ -592,6 +596,9 @@
+     } = private;
+     let mut h = KeyHasher::new(b"metal2vulkan/queried-render-descriptor-key/v1");
+     h.bytes(profile);
++    if let Some(mode) = ordered_color {
++        h.bytes(b"ordered-rgba16f-v1").bytes(&[*mode as u8]);
++    }
+     let (kind, digest) = stage(vertex);
+     h.u64(kind).bytes(&digest);
+     match fragment {
+--- a/crates/metal2vulkan/src/lower/fragment/mod.rs
++++ b/crates/metal2vulkan/src/lower/fragment/mod.rs
+@@ -41,6 +41,7 @@
+ //!   every overload, `float2` and `uint2`, to the rate map's decoder (`air::canon::rate_map`).
+
+ mod color;
++pub(crate) mod ordered;
+ mod coverage;
+ mod discard;
+ pub(crate) mod fetch;
+@@ -85,7 +86,7 @@
+ pub(crate) use fetch::half_float_format;
+ pub(crate) use logic::vulkan_differs as logic_vulkan_differs;
+
+-fn not_lowered() -> Error {
++pub(crate) fn not_lowered() -> Error {
+     Unsupported::not_implemented(Feature::Lowering(LowerFamily::Fragment)).into()
+ }
+
+@@ -149,6 +150,7 @@
+ /// The fragment family's part of the per-function plan (`select::FamilyPlans`).
+ #[derive(Clone, Debug, Default, PartialEq, Eq)]
+ pub struct FragmentPlan {
++    pub ordered_color: Option<crate::pipeline::OrderedColor>,
+     /// Each discard site's form, by instruction; filled by [`finish`].
+     pub discards: BTreeMap<InstId, DiscardForm>,
+     /// The non-quad subgroup operations before which a quad whose every invocation is discarded
+@@ -281,7 +283,11 @@
+         cx.precision.insert(PrecisionNote::QuadsSplitByClipping);
+     }
+     coverage::finish(cx)?;
+-    let interlock = if rog::declared(cx) {
++    // Even a replacing draw needs ordered writes for overlapping primitives.
++    if cx.stage == Stage::Fragment && cx.inputs.ordered_color.is_some() {
++        ordered::plan(cx);
++    }
++    let interlock = if cx.families.fragment.ordered_color.is_some() || rog::declared(cx) {
+         Some(rog::mode(cx)?)
+     } else {
+         None
+--- a/crates/metal2vulkan/src/lower/fragment/color.rs
++++ b/crates/metal2vulkan/src/lower/fragment/color.rs
+@@ -240,6 +240,13 @@
+     form: Form,
+     plane: Option<AlphaPlane>,
+ ) -> Result<(), Error> {
++    if color == 0 && cx.inputs.ordered_color.is_some() {
++        if !form.is_float() || plane.is_some() {
++            return Err(not_lowered());
++        }
++        super::ordered::plan(cx);
++        return Ok(());
++    }
+     if !cx.families.fragment.texture_fetches.contains_key(&color) {
+         let class = texture_class(cx, color, form);
+         cx.families.fragment.texture_fetches.insert(color, class);
+@@ -464,8 +471,16 @@
+         arrayed: class.arrayed,
+         multisampled: class.multisampled,
+         depth: false,
+-        usage: ImageUsage::Sampled,
+-        format: crate::spv::ImageFormat::Unknown,
++        usage: if class.access == ImageAccess::Storage {
++            ImageUsage::Storage
++        } else {
++            ImageUsage::Sampled
++        },
++        format: if class.access == ImageAccess::Storage {
++            crate::spv::ImageFormat::Rgba16f
++        } else {
++            crate::spv::ImageFormat::Unknown
++        },
+         texel: match class.sampled_type {
+             SampledType::Float => TexelClass::Float,
+             SampledType::Sint => TexelClass::Sint,
+@@ -574,6 +589,11 @@
+     else {
+         return Err(cx.fail(format!("fetched color {color} is not planned")));
+     };
++    if class.access == ImageAccess::Storage {
++        let (image, pixel) = super::ordered::view(cx, fb)?;
++        let mem = crate::lower::sync::memory_model::coherence(cx.plan).texel(fb)?;
++        return fb.read(image, pixel, &ImageOperands::default(), mem);
++    }
+     let Some(&alpha_in_red) = cx.plan.families.fragment.in_place_colors.get(&color) else {
+         return pushed_texel(cx, fb, color, class);
+     };
+--- a/crates/metal2vulkan/src/lower/stage_io/plan.rs
++++ b/crates/metal2vulkan/src/lower/stage_io/plan.rs
+@@ -2091,6 +2091,23 @@
+                 OutputRole::RenderTargetArrayIndex | OutputRole::ViewportArrayIndex
+             )
+             && super::returns_undefined(cx.entry, o.field);
++        if cx.stage == Stage::Fragment && cx.inputs.ordered_color.is_some() {
++            // Fragment tests, coverage masks and dual-source outputs can
++            // discard a fixed-function write after our shader would store.
++            match o.role {
++                OutputRole::RenderTarget { attachment: AbiInt::Const(0), index: 0, .. } => {
++                    let f = io_form(cx, ty)?;
++                    if !f.is_float() || f.lanes != 4 || cx.families.stage_io.ordered.is_some() {
++                        return Err(crate::lower::fragment::not_lowered());
++                    }
++                    let half = half_color(cx.entry, ty);
++                    cx.families.stage_io.ordered = Some((o.field, half));
++                    continue;
++                }
++                OutputRole::RenderTarget { attachment: AbiInt::Const(1), index: 0, .. } => {}
++                _ => return Err(crate::lower::fragment::not_lowered()),
++            }
++        }
+         // The private alpha test reads color 0's alpha as the function returns it, whatever the
+         // pipeline stores of it.
+         if let (Stage::Fragment, Some(function)) = (cx.stage, cx.inputs.alpha_test) {
+--- a/crates/metal2vulkan/src/lower/stage_io/mod.rs
++++ b/crates/metal2vulkan/src/lower/stage_io/mod.rs
+@@ -378,6 +378,8 @@
+     /// varying, or drawn one amplification at a time in a pass of one layer the raw varying
+     /// alone.
+     pub outputs: Vec<PlannedOutput>,
++    /// Return field and whether its source already holds binary16 values.
++    pub ordered: Option<(u32, bool)>,
+     /// The outputs a vertex function compiled under `LoweringInputs::amplification_draws` stores
+     /// beyond its own: `Layer` and `ViewportIndex` from the amplification's offsets where it
+     /// writes no such index.
+@@ -1931,6 +1933,14 @@
+     // where this return stores one, else stored as that output.
+     let private_mask = plan.private_mask;
+     let mut masked = false;
++    if let (Some(v), Some((field, half))) = (v, plan.ordered) {
++        let value = cx.operand(fb, v)?;
++        let src = match returned {
++            Returned::Struct => fb.composite_extract(value, &[field])?,
++            _ => value,
++        };
++        crate::lower::fragment::ordered::store(cx, fb, src, half)?;
++    }
+     // The private alpha test, before any output is stored: a failing fragment is killed there.
+     if let (Some(v), Some(test)) = (v, plan.alpha_test) {
+         let x = cx.operand(fb, v)?;
+--- a/crates/metal2vulkan-runtime/src/render.rs
++++ b/crates/metal2vulkan-runtime/src/render.rs
+@@ -3929,6 +3929,26 @@
+         notes
+     }
+
++    /// Check the original interface before an ordered color specialization
++    /// reserves a fragment texture slot. Reject indirect addressing and
++    /// feedback on other attachments. The result says whether the guest
++    /// shader also writes to a texture outside the color attachment.
++    pub fn ordered_color_access(&self) -> Option<bool> {
++        let d = &self.inner.compiled.draws;
++        let slot = metal2vulkan::pipeline::OrderedColor::SLOT;
++        if d.reads_unbound || d.writes_unbound || d.reaches_unbound
++            || d.buffers.iter().any(|x| x.2.writes())
++            || d.fetched.iter().any(|&color| color != 0)
++            || !d.in_place_colors.is_empty() || !d.planes_fetched.is_empty()
++            || d.textures.iter().any(|&(t, i, _)| t == FRAGMENT && i == slot)
++            || d.fields.iter().any(|f| f.1 == FRAGMENT &&
++                matches!(f.2, FieldValue::TextureId(i) if i == slot))
++        {
++            return None;
++        }
++        Some(d.textures.iter().any(|x| x.2.writes()))
++    }
++
+     /// No Metal counterpart: the translator's content digest of the state's pipeline
+     /// ([`RenderPipeline::content_digest`]). It covers each stage's module (its SPIR-V words and
+     /// everything else the translator states of it), the layout, the vertex input, the
+--- /dev/null
++++ b/crates/metal2vulkan/src/lower/fragment/ordered.rs
+@@ -0,0 +1,210 @@
++//! Primary color on an imported, linear RGBA16Float image. The fragment
++//! interlock encloses the fetch, application code and final store. Each
++//! invocation addresses exactly its own pixel. Reads of other textures
++//! remain ordinary shader accesses and need barriers between dependent draws.
++use crate::lower::arith::{ops, Form, Held};
++use crate::lower::emit::EmitCx;
++use crate::lower::select::SelectCx;
++use crate::lower::stage_io;
++use crate::pipeline::sym::{
++    ImageAccess, ImageDim, ImageHandleClass, PushField, SampledType, Stage, StorageFormatClass,
++};
++use crate::pipeline::OrderedColor;
++use crate::spirv::builder::constructs::{ArmEnd, ArmFn};
++use crate::spirv::builder::FunctionBuilder;
++use crate::spirv::error::BResult;
++use crate::spirv::ids::Value as SValue;
++use crate::spirv::ir::{Constant, ConvOp, ImageOperands, MemAccess, Type as SType};
++
++fn slot() -> PushField {
++    use crate::pipeline::sym::{SlotClass, SlotRef};
++    PushField::SlotGuestBase(SlotRef {
++        stage: Stage::Fragment,
++        class: SlotClass::Texture,
++        index: OrderedColor::SLOT,
++    })
++}
++
++pub(super) fn plan(cx: &mut SelectCx<'_>) {
++    cx.families.fragment.ordered_color = cx.inputs.ordered_color;
++    cx.families.fragment.texture_fetches.insert(
++        0,
++        ImageHandleClass {
++            dim: ImageDim::D2,
++            arrayed: false,
++            multisampled: false,
++            sampled_type: SampledType::Float,
++            depth_compare: false,
++            access: ImageAccess::Storage,
++            format: StorageFormatClass::Format(crate::vk::Format::R16G16B16A16_SFLOAT),
++        },
++    );
++    cx.push.insert(slot());
++    cx.families.fragment.fetch_coord = Some(stage_io::frag_coord(cx));
++}
++
++pub(super) fn view(cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>) -> BResult<(SValue, SValue)> {
++    let class = cx.plan.families.fragment.texture_fetches[&0];
++    let g = cx.decl.families.texture.heap[&class];
++    let id = cx.push_field(fb, slot())?;
++    let element = fb.composite_extract(id, &[0])?;
++    let base = fb.module().global_value(g)?;
++    let p = fb.access_chain(base, &[element])?;
++    let img = fb.load(p, MemAccess::default())?;
++    Ok((img, super::fetch::pixel(cx, fb, false)?))
++}
++
++pub(crate) fn store(
++    cx: &mut EmitCx<'_>,
++    fb: &mut FunctionBuilder<'_>,
++    src: SValue,
++    half: bool,
++) -> BResult<()> {
++    use crate::spirv::ir::{BinOp, ConstBits};
++    let (img, coord) = view(cx, fb)?;
++    let mem = crate::lower::sync::memory_model::coherence(cx.plan).texel(fb)?;
++    use crate::lower::arith::{
++        texel_round::{f32_to_half, HalfRounding},
++        FloatFmt,
++    };
++    let vec4 = Form {
++        held: Held::Float(FloatFmt::F32),
++        lanes: 4,
++    };
++    // A float source is converted before blending. A half return
++    // already contains exactly the source channels the ROP consumes.
++    let src = if half {
++        src
++    } else {
++        f32_to_half(fb, vec4, src, HalfRounding::TowardZeroSaturating)?
++    };
++    let val = if cx.plan.families.fragment.ordered_color == Some(OrderedColor::SourceOver) {
++        let dst = fb.read(img, coord, &ImageOperands::default(), mem)?;
++        let ty = fb.module().ty(SType::Float { width: 32 })?;
++        let one = fb.module().constant(Constant::Scalar {
++            ty,
++            bits: ConstBits(0x3f80_0000),
++        })?;
++        let one = fb.module().const_value(one)?;
++        let alpha = fb.composite_extract(src, &[3])?;
++        let k = fb.binary(BinOp::FSub, one, alpha)?;
++        let k = f32_to_half(fb, Form { lanes: 1, ..vec4 }, k, HalfRounding::NearestEven)?;
++        let vec = fb.module().ty(SType::Vector { elem: ty, len: 4 })?;
++        let factor = fb.composite_construct(vec, &[k; 4])?;
++        let val = blended(fb, vec4, src, dst, factor)?;
++        f32_to_half(fb, vec4, val, HalfRounding::NearestEven)?
++    } else {
++        src
++    };
++    // Predicated discards must suppress the storage write too.
++    if let Some(g) = cx.decl.families.fragment.discarded {
++        let p = fb.module().global_value(g)?;
++        let discard = fb.load(p, MemAccess::default())?;
++        let branch: ArmFn<'_, ()> = Box::new(move |fb, _| {
++            fb.write(img, coord, val, &ImageOperands::default(), mem)?;
++            Ok(ArmEnd::FallThrough(Vec::new()))
++        });
++        let empty: ArmFn<'_, ()> = Box::new(|_, _| Ok(ArmEnd::FallThrough(Vec::new())));
++        fb.if_(&mut (), discard, empty, Some(branch))?;
++        Ok(())
++    } else {
++        fb.write(img, coord, val, &ImageOperands::default(), mem)
++    }
++}
++
++/// Match the GB10 RGBA16Float blend unit for One, OneMinusSourceAlpha.
++/// Simply rounding a float multiply-add to half changes translucent edges.
++/// The source and destination factor have already been rounded to half.
++/// Keep three guard bits below the larger term's 10 fraction bits, with
++/// the low bit sticky. The final conversion rounds the sum to nearest even.
++fn blended(
++    fb: &mut FunctionBuilder<'_>,
++    vec4: Form,
++    a: SValue,
++    d: SValue,
++    k: SValue,
++) -> BResult<SValue> {
++    use crate::spirv::ir::{BinOp as B, GlslOp};
++    let u = Form {
++        held: Held::Int {
++            bits: 32,
++            container: 32,
++        },
++        lanes: 4,
++    };
++    let ut = ops::ty(fb, u)?;
++    let ft = ops::ty(fb, vec4)?;
++    let c = |fb: &mut FunctionBuilder<'_>, x: u64| ops::splat(fb, u, x);
++    let zero = c(fb, 0)?;
++    let one = c(fb, 1)?;
++    let k23 = c(fb, 23)?;
++    let bias = c(fb, 127)?;
++    let u8s = c(fb, 255)?;
++    let exponent = |fb: &mut FunctionBuilder<'_>, v: SValue| -> BResult<SValue> {
++        let bits = fb.convert(ConvOp::Bitcast, v, ut)?;
++        let w = fb.binary(B::ShiftRightLogical, bits, k23)?;
++        fb.binary(B::BitwiseAnd, w, u8s)
++    };
++    let b = fb.binary(B::FMul, d, k)?;
++    let ea = exponent(fb, a)?;
++    let ed = exponent(fb, d)?;
++    let ek = exponent(fb, k)?;
++    let eb = exponent(fb, b)?;
++    // Use the product exponent before normalization. The exponents
++    // still carry their single-precision bias. Clamp a zero product.
++    let eprod = fb.binary(B::IAdd, ed, ek)?;
++    let eprod = fb.glsl(GlslOp::UMax, &[eprod, bias])?;
++    let eprod = fb.binary(B::ISub, eprod, bias)?;
++    let peak = fb.glsl(GlslOp::UMax, &[ea, eprod])?;
++    let ten = c(fb, 10)?;
++    let peak = fb.binary(B::IAdd, peak, ten)?;
++    let align = |fb: &mut FunctionBuilder<'_>, v: SValue, e: SValue| -> BResult<SValue> {
++        let bits = fb.convert(ConvOp::Bitcast, v, ut)?;
++        let cut = fb.binary(B::ISub, peak, e)?;
++        let cut = fb.glsl(GlslOp::UMin, &[cut, k23])?;
++        let step = fb.binary(B::ShiftLeftLogical, one, cut)?;
++        let mask = fb.binary(B::ISub, step, one)?;
++        let low = fb.binary(B::BitwiseAnd, bits, mask)?;
++        let z = fb.binary(B::IEqual, low, zero)?;
++        let lost = fb.select(z, zero, step)?;
++        let high = fb.binary(B::ISub, bits, low)?;
++        let odd = fb.binary(B::BitwiseOr, high, lost)?;
++        // If all significant bits shifted out, keep just the signed
++        // sticky contribution. Exact zero must remain zero.
++        let far = fb.binary(B::UGreaterThanEqual, cut, k23)?;
++        let sign = c(fb, 0x80000000)?;
++        let sign = fb.binary(B::BitwiseAnd, bits, sign)?;
++        let scale = fb.binary(B::ISub, peak, k23)?;
++        let scale = fb.binary(B::ShiftLeftLogical, scale, k23)?;
++        let minimum = fb.binary(B::BitwiseOr, sign, scale)?;
++        let nonzero = fb.binary(B::INotEqual, e, zero)?;
++        let extra = fb.select(nonzero, minimum, bits)?;
++        let raw = fb.select(far, extra, odd)?;
++        fb.convert(ConvOp::Bitcast, raw, ft)
++    };
++    let a = align(fb, a, ea)?;
++    let b = align(fb, b, eb)?;
++    let val = fb.binary(B::FAdd, a, b)?;
++    let e = exponent(fb, val)?;
++    let bits = fb.convert(ConvOp::Bitcast, val, ut)?;
++    // Cancellation by more than one binade loses a guard bit for
++    // products at or above 2^-12 (biased exponent 115 plus 10).
++    let k11 = c(fb, 11)?;
++    let k24 = c(fb, 24)?;
++    let mag = c(fb, 0x7fff_ffff)?;
++    let cut = fb.binary(B::ISub, peak, e)?;
++    let sub = fb.binary(B::UGreaterThan, cut, k11)?;
++    let first = c(fb, 125)?;
++    let normal = fb.binary(B::UGreaterThanEqual, peak, first)?;
++    let sub = fb.binary(B::LogicalAnd, sub, normal)?;
++    let cut = fb.binary(B::IAdd, cut, one)?;
++    let cut = fb.glsl(GlslOp::UMin, &[cut, k24])?;
++    let step = fb.binary(B::ShiftLeftLogical, one, cut)?;
++    let mask = fb.binary(B::ISub, step, one)?;
++    let tiny = fb.binary(B::IEqual, cut, k24)?;
++    let mask = fb.select(tiny, mag, mask)?;
++    let lost = fb.binary(B::BitwiseAnd, bits, mask)?;
++    let high = fb.binary(B::ISub, bits, lost)?;
++    let val = fb.select(sub, high, bits)?;
++    fb.convert(ConvOp::Bitcast, val, ft)
++}

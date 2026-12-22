@@ -1,5 +1,6 @@
-//! A second image over the same imported buffer. The ordinary worker only
-//! samples it. The linear experiment can also write passes without feedback.
+//! A second image over the same imported buffer. The worker can sample it
+//! and, on supported devices, write individual pixels in raster order.
+//! The linear experiment instead uses native attachments without feedback.
 use super::{AttachmentUse, Backing, Gpu, ImageLayout, IndexLease, Texture, Texture2D, rt};
 #[cfg(any(pvg_linear, test))]
 use crate::abi::render::Load;
@@ -54,11 +55,13 @@ impl Gpu {
             return Ok(Backing::Direct);
         }
         // The guest's descriptor and the original image retain both usage
-        // bits. A separate shader-read image needs no linear color support.
+        // bits. A separate sampled or storage image needs no linear color
+        // attachment support.
         let desc = if cfg!(pvg_linear) {
             Self::descriptor(spec, AttachmentUse::LinearAllowed)?
         } else {
-            Self::descriptor(Texture2D { usage: 1, ..spec }, AttachmentUse::General)?
+            let usage = if self.ordered.is_some() { 3 } else { 1 };
+            Self::descriptor(Texture2D { usage, ..spec }, AttachmentUse::General)?
         };
         let buffer = self.buffer(place.buffer)?;
         if buffer

@@ -19,11 +19,15 @@ patches for [constant tables](experiments/constant-tables.patch),
 [deferred sample uploads](experiments/host-sampling.patch),
 [overlapping restores](experiments/early-restore.patch),
 [caller-assisted submission](experiments/inline-submit.patch),
+[ordered RGBA16Float writes on GB10](experiments/ordered-color.patch),
 [GPU progress](experiments/gpu-progress.patch) and
 [memory reporting](experiments/renderer-memory.patch).
 Linear attachments and copy timing require explicit experimental builds.
 `tools/vmapple/pvg/rt check` downloads six pinned shader fixtures on demand
-and verifies their SHA-256 hashes. Building the worker requires no fixtures.
+and verifies their SHA-256 hashes. With a local conformance checkout and
+its LLVM assembler (or `METAL2VULKAN_LLVM_AS`), it also assembles the
+public framebuffer fetch and fragment discard checks for GB10.
+Building the worker requires no fixtures.
 
 ## Firmware
 

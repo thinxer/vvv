@@ -1,5 +1,5 @@
 //! Translate the validated PVG state into the C1 backend.
-use super::{Gpu, State, rt};
+use super::{Gpu, IndexLease, State, ordered, rt};
 use crate::abi::{
     Op,
     render::{Cmd, Load, Stage},
@@ -10,6 +10,7 @@ use metal2vulkan::pipeline::{VertexAttributeDescriptor, VertexBufferLayoutDescri
 
 pub(super) struct Graphics {
     state: RenderState,
+    pub(super) ordered: Option<ordered::Variant>,
     pub(super) vertex: super::arguments::Shader,
     pub(super) fragment: Option<super::arguments::Shader>,
 }
@@ -56,6 +57,21 @@ impl Targets {
     }
 }
 
+impl State<rt::RenderPipelineState> {
+    pub(super) fn tagged(id: u32, object: rt::RenderPipelineState, slots: Vec<IndexLease>) -> Self {
+        // Guest IDs are reused across tasks and boots. Include a prefix of
+        // the already computed pipeline digest in the fault history so a
+        // replay can be compared with the original draw, even after teardown.
+        let [a, b, c, d, ..] = object.content_digest();
+        let prefix = u32::from_be_bytes([a, b, c, d]);
+        object.set_tag((u64::from(prefix) << 32) | u64::from(id));
+        Self {
+            object,
+            _slots: slots,
+        }
+    }
+}
+
 impl Gpu {
     fn compile_render(
         &self,
@@ -66,16 +82,7 @@ impl Gpu {
         let object = self
             .device
             .new_render_pipeline_state(desc, |s| self.sampler_ids(&mut slots, s.len()))?;
-        // Guest IDs are reused across tasks and boots. Include a prefix of
-        // the already computed pipeline digest in the fault history so a
-        // replay can be compared with the original draw, even after teardown.
-        let [a, b, c, d, ..] = object.content_digest();
-        let prefix = u32::from_be_bytes([a, b, c, d]);
-        object.set_tag((u64::from(prefix) << 32) | u64::from(id));
-        Ok(State {
-            object,
-            _slots: slots,
-        })
+        Ok(State::tagged(id, object, slots))
     }
 
     fn bind_pipeline(
@@ -171,6 +178,29 @@ impl Gpu {
         vertex: &[u8],
         fragment: Option<&[u8]>,
     ) -> Result<()> {
+        self.render_with_fragment(id, spec, vertex, fragment.map(Self::stage).transpose()?)
+    }
+
+    /// The public offline fixtures include LLVM bitcode for framebuffer
+    /// fetch. Live pipelines continue to require Metal library containers.
+    pub(crate) fn check_air_pipeline(
+        &mut self,
+        id: u32,
+        spec: &Pipeline,
+        vertex: &[u8],
+        air: &[u8],
+    ) -> Result<()> {
+        let fragment = Self::library_stage(rt::Library::from_air(air)?)?;
+        self.render_with_fragment(id, spec, vertex, Some(fragment))
+    }
+
+    fn render_with_fragment(
+        &mut self,
+        id: u32,
+        spec: &Pipeline,
+        vertex: &[u8],
+        fragment: Option<rt::StageSource>,
+    ) -> Result<()> {
         ensure!(
             !self.graphics.contains_key(&id),
             "duplicate render pipeline {id}"
@@ -187,7 +217,7 @@ impl Gpu {
         if spec.stencil != 0 {
             desc.stencil_format = Some(spec.stencil.try_into()?);
         }
-        desc.fragment = fragment.map(Self::stage).transpose()?;
+        desc.fragment = fragment;
         for (&slot, c) in &spec.colors {
             let mut color = rt::ColorAttachmentDescriptor::new(c.format.try_into()?);
             color.blending_enabled = c.blend;
@@ -234,10 +264,17 @@ impl Gpu {
                     .with_context(|| format!("compile render pipeline {id}"))?,
             )
         };
+        let ordered = match &state {
+            RenderState::Fixed(original) if self.ordered.is_some() => {
+                ordered::Variant::new(spec, &desc, original)
+            }
+            _ => None,
+        };
         self.graphics.insert(
             id,
             Graphics {
                 state,
+                ordered,
                 vertex: super::arguments::Shader::new(desc.vertex),
                 fragment: desc.fragment.map(super::arguments::Shader::new),
             },
@@ -346,9 +383,46 @@ impl Gpu {
         let attachments = &ops[..ops.len() - commands.len()];
         #[cfg(pvg_linear)]
         self.select_attachments(attachments, &ops[attachments.len()..], &mut pass)?;
+        let target = self.ordered_target(ops, true);
+        if let Some(image) = target {
+            // The missing color no longer supplies the sample count or
+            // clips a requested render area to the storage image bounds.
+            let extent = |requested: u32, size| {
+                if requested == 0 {
+                    size
+                } else {
+                    requested.min(size)
+                }
+            };
+            pass.default_raster_sample_count = 1;
+            pass.render_target_width = extent(width, image.descriptor().width);
+            pass.render_target_height = extent(height, image.descriptor().height);
+            pass.color_attachments[0] = Default::default();
+        }
         let mut encoder = cb.render_command_encoder(&pass)?;
+        if let Some(image) = target {
+            encoder.set_fragment_texture(Some(image), ordered::SLOT)?;
+            encoder.use_resource(rt::Resource::Texture(image), super::resource_usage(3)?)?;
+        }
+        let mut wrote_texture = false;
         for op in commands {
             match *op {
+                Op::Pipeline(id) if target.is_some() => {
+                    let variant = self.graphics[&id]
+                        .ordered
+                        .as_ref()
+                        .context("missing ordered variant")?;
+                    // Interlock orders accesses to the same pixel. A pass
+                    // can also copy color into a second texture and then
+                    // read a different pixel from it in the next draw.
+                    if wrote_texture || variant.writes_texture {
+                        encoder.memory_barrier()?;
+                    }
+                    wrote_texture = variant.writes_texture;
+                    encoder.set_render_pipeline_state(
+                        variant.state().context("ordered pipeline unavailable")?,
+                    )?;
+                }
                 Op::Pipeline(id) => self.bind_pipeline(&mut encoder, id, &pass)?,
                 Op::UseResources { ref ids, usage, .. } => {
                     let access = super::resource_usage(usage)?;
