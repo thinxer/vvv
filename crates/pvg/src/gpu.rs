@@ -48,6 +48,11 @@ struct Texture {
     backing: Backing,
 }
 
+// Each retained image holds a descriptor slot. Heap images hold only a
+// placement on an existing block. Standalone colors also have a byte cap.
+const MAX_PLACEMENTS: usize = 32;
+const MAX_SPARE_COLORS: usize = 64;
+
 // Metal object IDs are local to a task. The descriptor arrays are shared
 // by every task on the same Vulkan device, even when guest IDs overlap.
 #[derive(Default)]
@@ -110,6 +115,7 @@ pub struct Gpu {
     textures: BTreeMap<u32, Rc<Texture>>,
     // Only idle standalone memoryless images. Each task owns its own list.
     spare_colors: Vec<Rc<Texture>>,
+    spare_placements: Vec<Rc<Texture>>,
     pipelines: BTreeMap<u32, arguments::Kernel>,
     tests: BTreeMap<u32, rt::DepthStencilState>,
     graphics: BTreeMap<u32, render::Graphics>,
@@ -199,6 +205,7 @@ impl Gpu {
             guest_imports: Default::default(),
             textures: BTreeMap::new(),
             spare_colors: Vec::new(),
+            spare_placements: Vec::new(),
             pipelines: BTreeMap::new(),
         })
     }
@@ -211,6 +218,7 @@ impl Gpu {
             guest_imports: self.guest_imports.task(),
             textures: BTreeMap::new(),
             spare_colors: Vec::new(),
+            spare_placements: Vec::new(),
             pipelines: BTreeMap::new(),
             tests: BTreeMap::new(),
             graphics: BTreeMap::new(),
@@ -235,21 +243,34 @@ impl Gpu {
         // Live object deletion follows retirement of every queued user.
         // Keep the descriptor lease with the image until it is evicted.
         if let Some(texture) = self.textures.remove(&id)
-            && matches!(texture.backing, Backing::DiscardedColor)
             && Rc::strong_count(&texture) == 1
         {
-            self.recycle_color(texture);
+            match texture.backing {
+                Backing::DiscardedColor => self.recycle_color(texture),
+                Backing::Heap { heap, block, .. }
+                    if self.heaps.get(&heap).is_some_and(|h| h.0.id == block) =>
+                {
+                    if self.spare_placements.len() == MAX_PLACEMENTS {
+                        self.spare_placements.remove(0);
+                    }
+                    self.spare_placements.push(texture);
+                }
+                _ => {}
+            }
         }
         if let Some(buffer) = self.buffers.remove(&id) {
             self.guest_imports.retire(&buffer);
         }
-        self.heaps.remove(&id);
+        if let Some((owner, _)) = self.heaps.remove(&id) {
+            self.spare_placements
+                .retain(|t| !matches!(t.backing, Backing::Heap { block, .. } if block == owner.id));
+        }
     }
 
     fn recycle_color(&mut self, texture: Rc<Texture>) {
-        // Room for two 4K RGBA16Float attachments. Also bound the number
-        // of descriptor slots retained when the guest draws small layers.
-        const MAX_TEXELS: u64 = (128 << 20) / 8;
+        // Leave room for small layers alongside two 4K RGBA16Float
+        // attachments. Otherwise a single small layer can evict a 4K one.
+        const MAX_TEXELS: u64 = (160 << 20) / 8;
         let texels = |t: &Texture| u64::from(t.desc.width) * u64::from(t.desc.height);
         let mut total = texels(&texture);
         if total > MAX_TEXELS {
@@ -258,7 +279,7 @@ impl Gpu {
         for old in &self.spare_colors {
             total += texels(old);
         }
-        while self.spare_colors.len() >= 4 || total > MAX_TEXELS {
+        while self.spare_colors.len() >= MAX_SPARE_COLORS || total > MAX_TEXELS {
             total -= texels(&self.spare_colors.remove(0));
         }
         self.spare_colors.push(texture);
@@ -581,6 +602,7 @@ impl Gpu {
     }
     pub fn private_heap(&mut self, id: u32, size: u64) -> Result<()> {
         ensure!((1..=1 << 32).contains(&size), "invalid heap size");
+        ensure!(!self.heaps.contains_key(&id), "duplicate heap {id}");
         let block = self.device.take_block(rt::MemoryClass::Private, size)?;
         self.heaps.insert(id, (block, size));
         Ok(())
@@ -608,19 +630,40 @@ impl Gpu {
         heap: u32,
         offset: u64,
     ) -> Result<()> {
+        let range = self.range(heap)?;
+        // A private heap placement has no initial clear. Keep the runtime
+        // placement alive so writes via other aliases still invalidate its
+        // layout. A matching guest heap number alone can refer to new bytes.
+        let cache = levels == 1 && spec.storage == 2 && spec.samples == 1 && spec.format == 115;
+        if cache
+            && let Some(i) = self.spare_placements.iter().rposition(|t| {
+                t.desc == spec
+                    && matches!(t.backing, Backing::Heap { block, offset: at, .. }
+                        if block == range.block && at == offset)
+            })
+        {
+            ensure!(!self.textures.contains_key(&id), "duplicate texture {id}");
+            self.textures.insert(id, self.spare_placements.remove(i));
+            return Ok(());
+        }
         let desc = Self::heap_descriptor(spec, levels)?;
         let lease = self.register_texture(id, spec, desc.pixel_format)?;
-        let image = self.device.new_heap_texture(
-            &desc,
-            lease.as_ref().map(|l| l.0),
-            self.range(heap)?,
-            offset,
-        )?;
+        let image =
+            self.device
+                .new_heap_texture(&desc, lease.as_ref().map(|l| l.0), range, offset)?;
         self.textures.insert(
             id,
             Rc::new(Texture {
                 image,
-                backing: Backing::Direct,
+                backing: if cache {
+                    Backing::Heap {
+                        heap,
+                        block: range.block,
+                        offset,
+                    }
+                } else {
+                    Backing::Direct
+                },
                 _index: lease,
                 desc: spec,
                 rows: None,

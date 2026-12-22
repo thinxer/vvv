@@ -609,8 +609,17 @@ completed scanout during AppKit motion. C1 can now reuse a retired image
 and its descriptor within the same task. The first binding must discard
 the attachment on load, with no store or resolve. Only a standalone
 single-sample image with an identical descriptor qualifies. A live view
-keeps the old image out of the pool. Each task retains at most four idle
-images totaling at most 128 MiB of texels before driver overhead.
+keeps the old image out of the pool. Each task retains at most 64 idle
+images totaling at most 160 MiB of texels before driver overhead. This
+leaves room for small layers beside two 4K images.
+
+Private heap allocations share a separate limit of 32 retired RGBA16Float
+placements per task. They reuse the existing heap storage. Only single-level,
+single-sample textures with the same descriptor, heap allocation and offset
+qualify. The runtime continues to track each placement so that a write
+through an overlapping alias invalidates its previous layout. Releasing
+the heap releases the cached placements, even if the guest then uses the
+same number for another heap.
 
 On 20 December 2026 we compared fresh allocation (A) with reuse (B)
 on one instrumented 27.3 boot. The renderer ran on the A725 pool at
@@ -906,8 +915,9 @@ on one boot, each window lasting 18 seconds.
 
 Visible p95 was worse with reuse in all four pairs. All 10,773 frames
 were leased, with consecutive guest frame numbers and no host
-compaction stalls. The worker still creates private heap images at
-each new placement.
+compaction stalls. This experiment predates the [per-task placement
+cache](#reusing-discarded-color-attachments), which relies on runtime
+alias tracking and only retains single-sample RGBA16Float images.
 
 ### Interrupt handling and adjacent frames
 

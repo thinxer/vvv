@@ -29,6 +29,11 @@ impl Shape {
 
 pub(super) enum Backing {
     Direct,
+    Heap {
+        heap: u32,
+        block: rt::BlockId,
+        offset: u64,
+    },
     DiscardedColor,
     Adaptive(Box<super::direct::Alternate>),
     View(Rc<Texture>),
@@ -71,7 +76,10 @@ impl Gpu {
         let mut texture = self.textures.get(&id)?;
         loop {
             match &texture.backing {
-                Backing::Direct | Backing::DiscardedColor | Backing::Adaptive(_) => return None,
+                Backing::Direct
+                | Backing::Heap { .. }
+                | Backing::DiscardedColor
+                | Backing::Adaptive(_) => return None,
                 Backing::View(parent) => texture = parent,
                 Backing::Staged(state) => return Some((texture, state)),
             }
@@ -372,6 +380,7 @@ impl Gpu {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gpu::MAX_SPARE_COLORS;
     use crate::memory::{self, BufferRange, PAGE, View};
     use std::os::unix::fs::FileExt;
 
@@ -478,13 +487,94 @@ mod tests {
             gpu.delete(id);
         }
         assert_eq!(gpu.spare_colors.len(), 3);
-        for width in 64..72 {
+        for width in 64..64 + MAX_SPARE_COLORS as u32 {
             gpu.texture(1, Texture2D { width, ..spec }, None, DiscardedColor)?;
             gpu.delete(1);
         }
-        assert_eq!(gpu.spare_colors.len(), 4);
+        assert_eq!(gpu.spare_colors.len(), MAX_SPARE_COLORS);
         assert!(original.upgrade().is_none());
         assert!(gpu.task().spare_colors.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires Vulkan heap placement and host pointer import"]
+    fn retired_placements_follow_the_block_and_observe_aliases() -> Result<()> {
+        use crate::abi::{Encoder, Op, Segment, Side};
+        let _device = crate::gpu::TEST_DEVICE.lock().unwrap();
+        let mut gpu = Gpu::new()?;
+        let spec = Texture2D {
+            samples: 1,
+            width: 64,
+            height: 64,
+            format: 115,
+            usage: 7,
+            storage: 2,
+            swizzle: [2, 3, 4, 5],
+        };
+        let (bytes, align) = gpu.heap_size(spec, 1)?;
+        let stride = bytes.next_multiple_of(align);
+        gpu.private_heap(1, 2 * stride)?;
+        gpu.heap_texture(2, spec, 1, 1, 0)?;
+        gpu.clear(&[2], [1., 0., 0., 1.])?;
+        let first = Rc::downgrade(&gpu.textures[&2]);
+        gpu.delete(2);
+        // Neither a different offset nor different usage can take it.
+        gpu.heap_texture(3, spec, 1, 1, stride)?;
+        gpu.heap_texture(4, Texture2D { usage: 5, ..spec }, 1, 1, 0)?;
+        assert_eq!(gpu.spare_placements.len(), 1);
+        assert!(gpu.heap_texture(4, spec, 1, 1, 0).is_err());
+        gpu.clear(&[4], [0., 0., 1., 1.])?;
+        gpu.heap_texture(5, spec, 1, 1, 0)?;
+        assert!(Rc::ptr_eq(&first.upgrade().unwrap(), &gpu.textures[&5]));
+        assert!(gpu.spare_placements.is_empty());
+        // A write to the other placement required a fresh layout transition.
+        gpu.clear(&[5], [0., 1., 0., 1.])?;
+        let ram = memory::ram(PAGE)?;
+        gpu.import(
+            View::map(&ram, &[0])?,
+            &[BufferRange {
+                id: 6,
+                offset: 0,
+                size: PAGE as u64,
+            }],
+        )?;
+        gpu.run(&[Segment {
+            encoder: Encoder::Blit,
+            ops: vec![Op::Transfer {
+                from: Side::Texture {
+                    id: 5,
+                    origin: [63, 63, 0],
+                    level: 0,
+                    slice: 0,
+                },
+                to: Side::Buffer {
+                    id: 6,
+                    offset: 0,
+                    row_bytes: 8,
+                    image_bytes: 8,
+                },
+                size: [1, 1, 1],
+            }],
+        }])?;
+        let mut pixel = [0; 8];
+        ram.read_exact_at(&mut pixel, 0)?;
+        assert_eq!(pixel, [0, 0, 0, 60, 0, 0, 0, 60]);
+        // An outstanding view excludes its parent even after ID deletion.
+        gpu.texture_view(7, 5, spec.format, 2, (0..1, 0..1), None)?;
+        gpu.delete(5);
+        assert!(gpu.spare_placements.is_empty());
+        assert!(first.upgrade().is_some());
+        gpu.delete(7);
+        assert!(first.upgrade().is_none());
+        gpu.delete(3);
+        assert_eq!(gpu.spare_placements.len(), 1);
+        assert!(gpu.task().spare_placements.is_empty());
+        gpu.delete(1);
+        assert!(gpu.spare_placements.is_empty());
+        gpu.private_heap(1, 2 * stride)?;
+        gpu.delete(4);
+        assert!(gpu.spare_placements.is_empty());
         Ok(())
     }
 
