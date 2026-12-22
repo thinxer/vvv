@@ -185,6 +185,23 @@ stay on the GPU until a PVG synchronize. CPU-visible staged textures are
 written back before completion. Read-only x420 wallpaper textures are
 converted on the CPU.
 
+For a newly declared private BGRA8 or RGBA16Float color target, C1
+validates the page list and row layout immediately. A single full-size
+render clear with a store can initialize the image without uploading
+the old pixels. C1 follows the runtime's 32-pixel rounding for load and
+store actions and clips the result to the smallest attachment. The draw
+area retains the requested dimensions. When the GPU queue is idle, C1 can
+read the untouched right and bottom edges through the existing RAM
+window. A single reusable 1 MiB upload buffer serves the entire device.
+This path applies to uncached allocations of at least 1 MiB when the
+edges fit the buffer and occupy at most a quarter of the allocation.
+Otherwise C1 loads the original level through a guest memory import.
+
+The image becomes valid only after successful submission. A rejected
+clear leaves the guest bytes authoritative. A surviving view can still
+synchronize the image to the original pages after the guest reuses the
+parent's object number.
+
 The [scheduler](src/live.rs) keeps up to 32 guest packets in flight from
 one task on one FIFO. It visits live FIFOs in order, including children
 created by the root in the current sweep. While a burst can still run
@@ -772,7 +789,9 @@ The [import cache](src/gpu/imports.rs) keeps up to 128 retired Vulkan
 memory blocks covering at most 64 MiB across the device. It tracks live
 imports separately, under the same limits. Those mappings are already
 required by live buffers. Keeping their page lists costs at most 32 KiB
-of page numbers.
+of page numbers. A delayed private transfer has no separate buffer ID.
+It enters the retired list directly, with a weak reference to the buffer
+that prevents reuse while the texture or any of its views is live.
 
 Each insertion can displace at most one mapping. The oldest mapping large
 enough to make room goes first. If that would take multiple evictions,

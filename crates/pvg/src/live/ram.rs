@@ -4,7 +4,10 @@
 use anyhow::{Context, Result, ensure};
 use std::{
     fs::File,
-    sync::atomic::{AtomicU32, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
 };
 
 pub const PAGE: u64 = crate::memory::PAGE as u64;
@@ -13,7 +16,7 @@ pub fn page(n: u32) -> u64 {
 }
 
 pub struct Ram {
-    file: File,
+    file: Arc<File>,
     control: crate::memory::View,
     base: u64,
     size: u64,
@@ -31,7 +34,7 @@ impl Ram {
         );
         Ok(Self {
             control: crate::memory::View::window(&file, offset, size.try_into()?)?,
-            file,
+            file: Arc::new(file),
             base,
             size,
             offset,
@@ -51,16 +54,23 @@ impl Ram {
         Ok(self.offset + relative)
     }
 
-    pub fn view(&self, pages: &[u64]) -> Result<crate::memory::View> {
-        let offsets = pages
+    fn offsets(&self, pages: &[u64]) -> Result<Vec<usize>> {
+        pages
             .iter()
             .map(|&addr| {
                 let offset = self.offset(addr, PAGE as usize)?;
                 ensure!(offset.is_multiple_of(PAGE), "unaligned guest RAM file");
                 Ok((offset / PAGE) as usize)
             })
-            .collect::<Result<Vec<_>>>()?;
-        crate::memory::View::map(&self.file, &offsets)
+            .collect()
+    }
+
+    pub fn backing(&self, pages: Vec<u64>) -> Result<crate::memory::Pages> {
+        crate::memory::Pages::new(self.file.clone(), self.offsets(&pages)?, pages)
+    }
+
+    pub fn view(&self, pages: &[u64]) -> Result<crate::memory::View> {
+        crate::memory::View::map(&self.file, &self.offsets(pages)?)
     }
 
     fn pointer(&self, addr: u64, len: usize) -> Result<*mut u8> {

@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     abi::{self, Op, Side, Texture2D, render::Cmd, state},
-    gpu::{AttachmentUse, Completion, Shape},
+    gpu::{AttachmentUse, Completion, Gpu, Shape},
     memory::ImageLayout,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -226,6 +226,92 @@ fn visit_bindings<E>(
     Ok(())
 }
 
+enum FirstUse<'a> {
+    Unknown,
+    Binding(&'a Op),
+    DeclaredWrite(&'a mut bool),
+}
+
+fn paged_color_layout(spec: Texture2D, layout: ImageLayout, size: u64) -> bool {
+    // Validate even if the initial clear makes a buffer blit unnecessary.
+    let texel = match spec.format {
+        80 => 4,  // BGRA8Unorm
+        115 => 8, // RGBA16Float
+        _ => return false,
+    };
+    spec.storage == 2
+        && spec.samples == 1
+        && matches!(spec.usage, 5 | 0x10005)
+        && layout.offset == 0
+        && layout.row_bytes >= u64::from(spec.width) * texel
+        && layout.row_bytes.is_multiple_of(texel)
+        && layout.row_bytes <= u64::from(u32::MAX)
+        && layout.row_bytes * u64::from(spec.height) <= size
+}
+
+// The runtime intersects the requested area with every attachment. An
+// explicit size alone cannot prove that the clear reaches the last texel.
+fn clear_area(gpu: &Gpu, segment: &abi::Segment, id: u32) -> Option<[u32; 2]> {
+    let abi::Encoder::Render { width, height } = segment.encoder else {
+        return None;
+    };
+    let Some(Op::Render(Cmd::Color {
+        slot: 0,
+        id: target,
+        load: abi::render::Load::Clear(_),
+        store: true,
+        location: [0, 0, 0],
+        resolve: None,
+    })) = segment.ops.first()
+    else {
+        return None;
+    };
+    if *target != id || width == 0 || height == 0 {
+        return None;
+    }
+    let target = gpu.texture_info(id).ok()?;
+    let mut extent = [target.width, target.height];
+    for op in &segment.ops[1..] {
+        let Op::Render(Cmd::Color {
+            id: other,
+            slot,
+            location,
+            resolve,
+            ..
+        }) = *op
+        else {
+            break;
+        };
+        if slot == 0 || location != [0, 0, 0] || resolve.is_some() || other == id {
+            return None;
+        }
+        let t = gpu.texture_info(other).ok()?;
+        extent = [extent[0].min(t.width), extent[1].min(t.height)];
+    }
+    // RenderPassDescriptor rounds load and store operations to 32 pixels
+    // on both axes. Only draws stop at the unrounded size.
+    if width > extent[0] || height > extent[1] {
+        return None;
+    }
+    Some([
+        width.checked_next_multiple_of(32)?.min(extent[0]),
+        height.checked_next_multiple_of(32)?.min(extent[1]),
+    ])
+}
+
+fn discarded_color(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Render(Cmd::Color {
+            location: [0, 0, 0],
+            load: abi::render::Load::Discard,
+            store: false,
+            resolve: None,
+            ..
+        })
+    )
+}
+
 impl Task {
     /// No new imports, paging, invalidations or explicit synchronization
     /// inside a group. Only private placements can be realized speculatively.
@@ -308,7 +394,7 @@ impl Task {
         self.read(ram, wide(&d, 0)?, word(&d, 8)?.into())
     }
     fn ensure_object(&mut self, ram: &Ram, surfaces: &Mapper, id: u32, depth: u32) -> Result<()> {
-        self.materialize(ram, surfaces, id, depth, None)
+        self.materialize(ram, surfaces, id, depth, FirstUse::Unknown)
     }
 
     fn materialize(
@@ -317,7 +403,7 @@ impl Task {
         surfaces: &Mapper,
         id: u32,
         depth: u32,
-        first_use: Option<&Op>,
+        first_use: FirstUse<'_>,
     ) -> Result<()> {
         if self.gpu.contains(id) || self.bundles.contains_key(&id) {
             return Ok(());
@@ -327,7 +413,7 @@ impl Task {
             .object(ram, id)
             .with_context(|| format!("read object {id}"))?;
         let d = &data[..];
-        let mut make = || -> Result<()> {
+        let make = || -> Result<()> {
             match kind {
                 20 => {
                     self.bundles.insert(id, super::bundles::Bundle::parse(d)?);
@@ -471,16 +557,8 @@ impl Task {
                     };
                     let policy = if kind == 9
                         && word(d, 0)? == 52
-                        && matches!(
-                            first_use,
-                            Some(Op::Render(Cmd::Color {
-                                location: [0, 0, 0],
-                                load: abi::render::Load::Discard,
-                                store: false,
-                                resolve: None,
-                                ..
-                            }))
-                        ) {
+                        && matches!(first_use, FirstUse::Binding(op) if discarded_color(op))
+                    {
                         AttachmentUse::DiscardedColor
                     } else {
                         AttachmentUse::General
@@ -505,6 +583,19 @@ impl Task {
                         // separate single-sample target, which may be shared.
                         ensure!(spec.usage & 4 != 0, "unsupported multisample usage");
                         self.gpu.texture(id, spec, None, AttachmentUse::General)?;
+                        return Ok(());
+                    }
+                    if let FirstUse::DeclaredWrite(deferred) = first_use
+                        && kind == 2
+                        && !compressed
+                        && shape == Shape::Flat
+                        && let [layout] = layouts.as_slice()
+                        && paged_color_layout(spec, *layout, size)
+                    {
+                        let backing = ram.backing(pages)?;
+                        self.imports.insert(id, backing.guest());
+                        self.gpu.paged_color(id, spec, backing, size, *layout)?;
+                        *deferred = true;
                         return Ok(());
                     }
                     self.import(ram, id, &pages, size)?;
@@ -672,23 +763,35 @@ impl Task {
         };
         // The guest may retire the object descriptor after declaring a
         // resource, even if this segment never binds it directly.
+        let codes = |mapping, w, h| {
+            surfaces
+                .surfaces
+                .get(&mapping)
+                .context("missing code surface")?
+                .codes(ram, w, h)
+        };
         let mut writeback = false;
+        let mut pending = BTreeSet::new();
         for record in resources {
             let id = word(record, 0)?;
             if id != 0 {
                 if !uploaded.remove(&id) && record[4] & 1 != 0 {
                     self.gpu.validity(id, [1, 0, 0, 1]);
                 }
-                self.ensure_object(ram, surfaces, id, 0)
+                let mut deferred = false;
+                let usage = if cmd.opcode == 67 && commands.len() == 16 && record[4] & 6 == 2 {
+                    FirstUse::DeclaredWrite(&mut deferred)
+                } else {
+                    FirstUse::Unknown
+                };
+                self.materialize(ram, surfaces, id, 0, usage)
                     .with_context(|| format!("declared resource {id} flags {}", record[4]))?;
                 writeback |= self.gpu.needs_writeback(id, record[4]);
-                self.gpu.prepare(id, |mapping, w, h| {
-                    surfaces
-                        .surfaces
-                        .get(&mapping)
-                        .context("missing code surface")?
-                        .codes(ram, w, h)
-                })?;
+                if deferred {
+                    pending.insert(id);
+                } else {
+                    self.gpu.prepare(id, codes)?;
+                }
             }
         }
         let mut segments = Vec::new();
@@ -722,9 +825,16 @@ impl Task {
                 }
                 self.expand_bundles(ram, &mut segment, &written)?;
             }
-            visit_bindings(&segment, |id, op| {
-                self.materialize(ram, surfaces, id, 0, Some(op))
-                    .with_context(|| format!("binding {id} in {:?} encoder", segment.encoder))
+            visit_bindings(&segment, |id, op| -> Result<()> {
+                self.materialize(ram, surfaces, id, 0, FirstUse::Binding(op))
+                    .with_context(|| format!("binding {id} in {:?} encoder", segment.encoder))?;
+                // A previously rejected command may have left a private
+                // texture with only its guest backing valid. A binding can
+                // name it (or a view) without declaring it again.
+                if !pending.contains(&id) {
+                    self.gpu.prepare(id, codes)?;
+                }
+                Ok(())
             })?;
             if segment.encoder == abi::Encoder::Blit
                 && segment
@@ -764,6 +874,21 @@ impl Task {
             segments.push(segment);
         }
         decoder.finish()?;
+        // A pending GPU job could still write these pages through an alias.
+        // Only snapshot them on the CPU when the entire device is idle.
+        let read = more
+            .as_ref()
+            .filter(|ahead| ahead.capacity == super::MAX_PENDING)
+            .map(|_| |addr, dst: &mut [u8]| ram.read(addr, dst));
+        for id in pending {
+            if let [one] = &segments[..]
+                && let Some(area) = clear_area(&self.gpu, one, id)
+                && self.gpu.prepare_clear(id, area, read)?
+            {
+                continue;
+            }
+            self.gpu.prepare(id, codes)?;
+        }
         let mut combined = false;
         let pending = if segments.len() == 1 && !writeback {
             let job = match more {
@@ -863,7 +988,6 @@ impl Task {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gpu::Gpu;
 
     #[test]
     fn cancellation_requires_dependent_deletes_for_every_declared_resource() -> Result<()> {
@@ -1101,6 +1225,332 @@ mod tests {
             ram.put(page(3) + rec + 8, pn)?;
         }
         Ok((ram, task))
+    }
+
+    #[test]
+    fn private_color_layout_requires_whole_pixels_and_valid_backing() -> Result<()> {
+        use crate::live::ram::PAGE;
+        let (spec, layout) = (
+            Texture2D {
+                samples: 1,
+                width: 64,
+                height: 40,
+                format: 115,
+                usage: 5,
+                storage: 2,
+                swizzle: [2, 3, 4, 5],
+            },
+            ImageLayout {
+                buffer: 4,
+                offset: 0,
+                row_bytes: 576,
+            },
+        );
+        let len = 40 * 576;
+        assert!(paged_color_layout(spec, layout, len));
+        assert!(!paged_color_layout(spec, layout, len - 1));
+        assert!(!paged_color_layout(
+            spec,
+            ImageLayout {
+                offset: 8,
+                ..layout
+            },
+            len + 8
+        ));
+        for row_bytes in [0, 504, 513, u64::MAX] {
+            assert!(!paged_color_layout(
+                spec,
+                ImageLayout {
+                    row_bytes,
+                    ..layout
+                },
+                u64::MAX
+            ));
+        }
+        for other in [
+            Texture2D { storage: 0, ..spec },
+            Texture2D { format: 70, ..spec },
+            Texture2D { samples: 2, ..spec },
+            Texture2D { usage: 7, ..spec },
+        ] {
+            assert!(!paged_color_layout(other, layout, len));
+        }
+        let ram = Ram::new(
+            crate::memory::ram(3 * PAGE as usize)?,
+            page(1),
+            2 * PAGE,
+            PAGE,
+        )?;
+        assert!(ram.backing(vec![page(1), page(1)]).is_err());
+        assert!(ram.backing(vec![page(2), page(3)]).is_err());
+        assert!(ram.backing(vec![page(1) + 4]).is_err());
+        ram.backing(vec![page(2), page(1)])?;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires Vulkan host pointer import"]
+    fn first_full_clear_can_delay_private_pages_until_a_surviving_view_syncs() -> Result<()> {
+        use crate::{
+            live::{Command, ram::PAGE},
+            memory,
+        };
+        let _device = crate::gpu::TEST_DEVICE.lock().unwrap();
+        let (ram, mut task) = test_buffers()?;
+        let surfaces = Mapper::new(memory::ram(memory::PAGE)?.into());
+        // Two pages in reverse order. Rows cross a page and have 64 bytes of padding.
+        ram.put(page(2) + 4, 5)?;
+        ram.put(page(2) + 8, 4)?;
+        let mut d = [0u8; 124];
+        d[..8].copy_from_slice(&(2 * PAGE).to_le_bytes());
+        d[8] = 1;
+        d[12..16].copy_from_slice(&0x10001u32.to_le_bytes());
+        d[52..60].copy_from_slice(&576u64.to_le_bytes());
+        d[72] = 52;
+        d[76] = 52;
+        d[80] = 4;
+        let spec = &mut d[84..];
+        spec[0] = 2;
+        spec[7] = 64;
+        spec[11] = 40;
+        for i in [15, 19, 21, 23] {
+            spec[i] = 1;
+        }
+        spec[25] = 2 << 4;
+        spec[35..39].copy_from_slice(&[2, 3, 4, 5]);
+        ram.put(page(3) + 48, 2 | (124 << 8))?;
+        ram.write(page(3) + 52, &512u64.to_le_bytes())?;
+        let cmd = Command {
+            opcode: 67,
+            stamp: 256,
+            waits: vec![],
+            len: 48,
+            payload: [19u32, 1, 1, 4, 2, 1024, 0, 600, 0]
+                .into_iter()
+                .flat_map(u32::to_le_bytes)
+                .collect(),
+        };
+        let mut words = [0u32; 150];
+        words[0] = 600;
+        words[2..4].copy_from_slice(&[0x1a, 592]);
+        words[23] = 4;
+        words[35] = 0x3ff00000;
+        words[37] = 0x3ff00000;
+        words[148] = 40;
+        for (format, usage, pixel) in [
+            (115u32, 5u32, &[0, 0, 0, 0, 0, 60, 0, 60][..]),
+            (80, 0x10005, &[255, 0, 0, 255][..]),
+        ] {
+            d[85] = format as u8;
+            d[87..91].copy_from_slice(&usage.to_le_bytes());
+            ram.write(page(3) + 512, &d)?;
+            // Reject an invalid command after resolving the write-only
+            // declaration. A later binding-only load still needs the bytes.
+            ram.put(page(3) + 1024, 0)?;
+            assert!(task.indirect(&ram, &surfaces, &cmd, None, || {}).is_err());
+            assert!(task.gpu.waiting_for_backing(4));
+            assert!(!task.gpu.resident(4, 0));
+            words[28] = 0x10001;
+            words[146] = 64;
+            let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+            ram.write(page(3) + 1024, &bytes)?;
+            ram.write(page(5), &[0x51; 8])?;
+            let load = Command {
+                opcode: 67,
+                stamp: 512,
+                waits: vec![],
+                len: 40,
+                payload: [19u32, 0, 1, 1024, 0, 600, 0]
+                    .into_iter()
+                    .flat_map(u32::to_le_bytes)
+                    .collect(),
+            };
+            let job = task.indirect(&ram, &surfaces, &load, None, || {})?.unwrap();
+            task.gpu.retire(job)?;
+            assert!(task.gpu.resident(4, 0));
+            ram.write(page(5), &[0x71; 8])?;
+            task.gpu.finish_resource(4, true, true)?;
+            let mut saved = [0; 8];
+            ram.read(page(5), &mut saved)?;
+            assert_eq!(saved, [0x51; 8]);
+            task.delete(4);
+            for (load, width, delay) in [(2, 64, true), (1, 64, false), (2, 32, false)] {
+                words[28] = 0x10000 | load;
+                words[146] = width;
+                let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+                ram.write(page(3) + 1024, &bytes)?;
+                let mut expected = vec![0x55; 2 * PAGE as usize];
+                ram.write(page(4), &expected)?;
+                let job = task.indirect(&ram, &surfaces, &cmd, None, || {})?.unwrap();
+                task.gpu.retire(job)?;
+                assert_eq!(task.gpu.waiting_for_backing(4), delay);
+                assert!(task.gpu.resident(4, 0));
+                if delay {
+                    let spec = task.gpu.texture_info(4)?;
+                    task.gpu.texture(
+                        6,
+                        Texture2D { height: 39, ..spec },
+                        None,
+                        AttachmentUse::General,
+                    )?;
+                    let mut segment = abi::decode(&bytes)?;
+                    assert_eq!(clear_area(&task.gpu, &segment, 4), Some([64, 40]));
+                    segment.ops.push(Op::Render(Cmd::Color {
+                        id: 6,
+                        slot: 1,
+                        location: [0; 3],
+                        load: abi::render::Load::Discard,
+                        store: false,
+                        resolve: None,
+                    }));
+                    assert_eq!(clear_area(&task.gpu, &segment, 4), None);
+                    task.delete(6);
+                }
+                task.gpu.texture_view(5, 4, format, 2, (0..1, 0..1), None)?;
+                task.delete(4);
+                task.gpu.synchronize(5)?;
+                if load == 2 {
+                    for y in 0..40 {
+                        for x in 0..width as usize {
+                            let off = y * 576 + pixel.len() * x;
+                            expected[off..off + pixel.len()].copy_from_slice(pixel);
+                        }
+                    }
+                }
+                let mut actual = vec![0; expected.len()];
+                let (first, second) = actual.split_at_mut(PAGE as usize);
+                ram.read(page(5), first)?;
+                ram.read(page(4), second)?;
+                if let Some(i) = actual.iter().zip(expected).position(|(a, b)| *a != b) {
+                    bail!(
+                        "incorrect load {load} width {width} byte {i}: {}",
+                        actual[i]
+                    );
+                }
+                // After a new CPU edit the parent can still reload through the view.
+                ram.write(page(5), &[0; 8])?;
+                task.gpu.validity(5, [1, 0, 0, 1]);
+                assert!(!task.gpu.resident(5, 0));
+                task.gpu.prepare(5, |_, _, _| unreachable!())?;
+                ram.write(page(5), &[1; 8])?;
+                task.gpu.finish_resource(5, true, true)?;
+                let mut pixel = [1; 8];
+                ram.read(page(5), &mut pixel)?;
+                assert_eq!(pixel, [0; 8]);
+                task.delete(5);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires Vulkan host pointer import"]
+    fn first_partial_clear_preserves_scattered_edges_and_padding() -> Result<()> {
+        use crate::{
+            abi::render::Load,
+            memory::{self, PAGE},
+        };
+        let _device = crate::gpu::TEST_DEVICE.lock().unwrap();
+        let device = Gpu::new()?;
+        for (format, texel, width, height, second, cleared, reject) in [
+            (115, 8, 501, 247, 512, [512, 256], false),
+            (115, 8, 453, 217, 476, [476, 224], false),
+            (80, 4, 512, 469, 512, [512, 480], false),
+            (80, 4, 479, 512, 512, [480, 512], false),
+            (115, 8, 453, 217, 512, [480, 224], true),
+        ] {
+            let mut gpu = device.task();
+            let spec = Texture2D {
+                width: 512,
+                height: 2048 / texel,
+                samples: 1,
+                format,
+                usage: 5,
+                storage: 2,
+                swizzle: [2, 3, 4, 5],
+            };
+            let pitch = 512 * texel as usize + 256;
+            let size = pitch * spec.height as usize;
+            let ram = Ram::new(memory::ram(size)?, 0, size as u64, 0)?;
+            let pages: Vec<_> = (0..(size / PAGE) as u32).rev().map(page).collect();
+            let mut expected: Vec<_> = (0..size).map(|i| (i % 251) as u8).collect();
+            for (&addr, row) in pages.iter().zip(expected.as_chunks::<PAGE>().0) {
+                ram.write(addr, row)?;
+            }
+            let layout = ImageLayout {
+                buffer: 1,
+                offset: 0,
+                row_bytes: pitch as u64,
+            };
+            assert!(paged_color_layout(spec, layout, size as u64));
+            gpu.paged_color(1, spec, ram.backing(pages.clone())?, size as u64, layout)?;
+            let mut pass = abi::Segment {
+                encoder: abi::Encoder::Render { width, height },
+                ops: vec![Op::Render(Cmd::Color {
+                    slot: 0,
+                    id: 1,
+                    location: [0; 3],
+                    load: Load::Clear([0.; 4]),
+                    store: true,
+                    resolve: None,
+                })],
+            };
+            gpu.texture(
+                2,
+                Texture2D {
+                    width: second,
+                    ..spec
+                },
+                None,
+                AttachmentUse::General,
+            )?;
+            pass.ops.push(Op::Render(Cmd::Color {
+                slot: 1,
+                id: 2,
+                location: [0; 3],
+                load: Load::Discard,
+                store: false,
+                resolve: None,
+            }));
+            let area = clear_area(&gpu, &pass, 1).unwrap();
+            assert_eq!(area, cleared);
+            let read = |addr, dst: &mut [u8]| ram.read(addr, dst);
+            // No reader while a GPU alias might be in flight.
+            assert_eq!(
+                gpu.prepare_clear(1, area, None::<fn(u64, &mut [u8]) -> Result<()>>)?,
+                area == [spec.width, spec.height]
+            );
+            assert!(!gpu.prepare_clear(1, [32, 32], Some(read))?);
+            assert!(gpu.prepare_clear(1, area, Some(read))?);
+            assert!(!gpu.resident(1, 0));
+            assert!(gpu.waiting_for_backing(1));
+            if reject {
+                pass.ops.push(Op::Pipeline(u32::MAX));
+                assert!(gpu.record(&[pass]).is_err());
+                expected[..8].fill(0x73);
+                ram.write(pages[0], &expected[..8])?;
+                gpu.prepare(1, |_, _, _| unreachable!())?;
+            } else {
+                gpu.run(&[pass])?;
+                for row in expected.chunks_exact_mut(pitch).take(cleared[1] as usize) {
+                    row[..cleared[0] as usize * texel as usize].fill(0);
+                }
+            }
+            gpu.finish_resource(1, true, false)?;
+            gpu.texture_view(3, 1, format, 2, (0..1, 0..1), None)?;
+            gpu.delete(1);
+            gpu.synchronize(3)?;
+            let mut actual = vec![0; size];
+            for (&addr, row) in pages.iter().zip(actual.as_chunks_mut::<PAGE>().0) {
+                ram.read(addr, row)?;
+            }
+            let mismatch = actual.iter().zip(expected).position(|(a, b)| *a != b);
+            assert_eq!(
+                mismatch, None,
+                "format {format} {width}x{height}, reject {reject}"
+            );
+        }
+        Ok(())
     }
 
     #[test]
@@ -1473,7 +1923,7 @@ mod tests {
                 store,
                 resolve,
             });
-            task.materialize(&ram, &surfaces, 4, 0, Some(&color))?;
+            task.materialize(&ram, &surfaces, 4, 0, FirstUse::Binding(&color))?;
             let index = task.gpu.texture_host_info(4)?[1];
             task.delete(4);
             Ok(index)

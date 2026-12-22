@@ -3,7 +3,10 @@
 //! even after the guest reuses the parent's object number.
 use super::{AttachmentUse, Gpu, ImageLayout, Texture, Texture2D, rt};
 use anyhow::{Context, Result, ensure};
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, OnceCell},
+    rc::Rc,
+};
 
 /// Each PVG plane has its own array of slices, each slice its own mips.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -52,7 +55,37 @@ struct Subresource {
     place: rt::TexturePlace,
     option: rt::BlitOption,
 }
+/// A newly declared private color may start with a full clear. Keep
+/// the validated translation with the texture (and any surviving views).
+/// Only allocate a Vulkan buffer for an actual exchange with guest RAM.
+struct PagedColor {
+    pages: crate::memory::Pages,
+    size: u64,
+    layout: ImageLayout,
+    level: OnceCell<Subresource>,
+}
+
+impl PagedColor {
+    fn resolve(&self, gpu: &Gpu) -> Result<&Subresource> {
+        if let Some(level) = self.level.get() {
+            return Ok(level);
+        }
+        let buffer = gpu.staging_buffer(&self.pages, self.size)?;
+        Ok(self.level.get_or_init(|| Subresource {
+            buffer,
+            layout: self.layout,
+            place: rt::TexturePlace {
+                slice: 0,
+                level: 0,
+                origin: [0; 3],
+            },
+            option: rt::BlitOption::None,
+        }))
+    }
+}
+
 enum Source {
+    Paged(Box<PagedColor>),
     Levels(Vec<Subresource>),
     Codes(u32),
 }
@@ -84,6 +117,57 @@ impl Gpu {
                 Backing::Staged(state) => return Some((texture, state)),
             }
         }
+    }
+
+    pub(crate) fn paged_color(
+        &mut self,
+        id: u32,
+        spec: Texture2D,
+        pages: crate::memory::Pages,
+        size: u64,
+        layout: ImageLayout,
+    ) -> Result<()> {
+        self.texture(id, spec, None, AttachmentUse::General)?;
+        let texture = self
+            .textures
+            .get_mut(&id)
+            .and_then(Rc::get_mut)
+            .context("missing new private texture")?;
+        let source = Source::Paged(Box::new(PagedColor {
+            pages,
+            size,
+            layout,
+            level: OnceCell::new(),
+        }));
+        let staged = Staged::new(source);
+        // A rejected submission must not mark an unexecuted clear valid.
+        // finish_resource marks it written only after successful submission.
+        staged.host.set(false);
+        texture.backing = Backing::Staged(staged);
+        Ok(())
+    }
+
+    fn paged(&self, id: u32) -> Option<&PagedColor> {
+        match &self.textures.get(&id)?.backing {
+            Backing::Staged(Staged {
+                source: Source::Paged(pages),
+                ..
+            }) => Some(pages),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn waiting_for_backing(&self, id: u32) -> bool {
+        self.paged(id)
+            .is_some_and(|source| source.level.get().is_none())
+    }
+
+    pub(super) fn paged_buffer(&self, id: u32) -> Result<&Rc<rt::Buffer>> {
+        let source = self
+            .paged(id)
+            .with_context(|| format!("missing buffer {id}"))?;
+        Ok(&source.resolve(self)?.buffer)
     }
 
     pub fn rgb_codes(
@@ -332,6 +416,107 @@ impl Gpu {
         }
     }
 
+    /// A first clear may leave narrow strips on the right and bottom.
+    /// Preserve just those bytes without mapping and pinning the whole
+    /// allocation. The caller supplies a RAM reader only on an idle queue.
+    pub(crate) fn prepare_clear(
+        &self,
+        id: u32,
+        [w, h]: [u32; 2],
+        read: Option<impl Fn(u64, &mut [u8]) -> Result<()>>,
+    ) -> Result<bool> {
+        const CAPACITY: usize = 1 << 20;
+        let Some((texture, state)) = self.staged(id) else {
+            return Ok(false);
+        };
+        let Source::Paged(src) = &state.source else {
+            return Ok(false);
+        };
+        let spec = texture.desc;
+        let (width, height) = (spec.width, spec.height);
+        if (w, h) == (width, height) {
+            return Ok(true);
+        }
+        let Some(read) = read else { return Ok(false) };
+        if w == 0
+            || h == 0
+            || w > width
+            || h > height
+            || state.host.get()
+            || !state.guest.get()
+            || src.level.get().is_some()
+            || !self.pending.is_empty()
+            || src.size < CAPACITY as u64
+        {
+            return Ok(false);
+        }
+        // paged_color_layout checked the complete level and row pitch.
+        let texel = match spec.format {
+            80 => 4,
+            115 => 8,
+            _ => return Ok(false),
+        };
+        let cut = (width - w) as usize * texel * h as usize;
+        let total = cut + width as usize * texel * (height - h) as usize;
+        if total > CAPACITY
+            || total as u64 > src.size / 4
+            || self.cached_import(src.pages.guest(), src.size)
+        {
+            return Ok(false);
+        }
+        if self.clear_upload.get().is_none() {
+            let Ok((buffer, _)) = super::scanout::host(&self.device, CAPACITY) else {
+                return Ok(false);
+            };
+            self.clear_upload.set(buffer).ok();
+        }
+        let buffer = self.clear_upload.get().unwrap();
+        let cb = self.queue.command_buffer()?;
+        let mut enc = cb.blit_command_encoder()?;
+        for (offset, x, y, cols, rows) in [(0, w, 0, width - w, h), (cut, 0, h, width, height - h)]
+        {
+            if cols == 0 || rows == 0 {
+                continue;
+            }
+            let pitch = cols as usize * texel;
+            let len = pitch * rows as usize;
+            // SAFETY: a single device thread uses this coherent, private
+            // upload buffer. Both disjoint strips fit, and every committed
+            // upload completes before another command can reuse it.
+            let data = unsafe {
+                std::slice::from_raw_parts_mut(
+                    buffer.contents().unwrap().as_ptr().cast::<u8>().add(offset),
+                    len,
+                )
+            };
+            for (j, row) in data.chunks_exact_mut(pitch).enumerate() {
+                let pos = (y as usize + j) * src.layout.row_bytes as usize + x as usize * texel;
+                src.pages.read(pos, row, &read)?;
+            }
+            enc.copy_from_buffer_with_options(
+                buffer,
+                rt::BufferLayout {
+                    offset: offset as u64,
+                    bytes_per_row: pitch as u64,
+                    bytes_per_image: len as u64,
+                },
+                [cols, rows, 1],
+                &texture.image,
+                rt::TexturePlace {
+                    slice: 0,
+                    level: 0,
+                    origin: [x, y, 0],
+                },
+                rt::BlitOption::None,
+            )?;
+        }
+        enc.end_encoding();
+        cb.commit()?;
+        Self::complete(&cb)?;
+        // Only finish_resource after the real clear may set host valid.
+        Ok(true)
+    }
+
     pub fn prepare(
         &self,
         id: u32,
@@ -342,6 +527,11 @@ impl Gpu {
             && state.guest.get()
         {
             match &state.source {
+                Source::Paged(source) => self.transfer_levels(
+                    &texture.image,
+                    std::slice::from_ref(source.resolve(self)?),
+                    true,
+                )?,
                 Source::Levels(levels) => self.transfer_levels(&texture.image, levels, true)?,
                 Source::Codes(mapping) => {
                     let spec = texture.desc;
@@ -393,8 +583,12 @@ impl Gpu {
         if let Some((texture, state)) = self.staged(id)
             && state.host.get()
             && !state.guest.get()
-            && let Source::Levels(levels) = &state.source
         {
+            let levels = match &state.source {
+                Source::Paged(source) => std::slice::from_ref(source.resolve(self)?),
+                Source::Levels(levels) => &levels[..],
+                Source::Codes(_) => return Ok(()),
+            };
             self.transfer_levels(&texture.image, levels, false)?;
             state.guest.set(true);
         }

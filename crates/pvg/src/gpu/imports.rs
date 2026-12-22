@@ -149,6 +149,23 @@ impl Gpu {
         Ok(())
     }
 
+    // A delayed transfer can first run through a view, after the guest
+    // buffer number has been recycled. Never put it back under that number.
+    // The weak reference keeps the block unavailable until the last view
+    // drops. The same page and entry budgets cover both kinds of import.
+    pub(super) fn staging_buffer(
+        &self,
+        pages: &crate::memory::Pages,
+        size: u64,
+    ) -> Result<Rc<rt::Buffer>> {
+        let (buffer, entry) = self.guest_buffer(pages.guest(), size, || pages.map())?;
+        if let Some(mut entry) = entry {
+            entry.users = Rc::downgrade(&buffer);
+            insert(&mut self.guest_imports.pool.borrow_mut().retired, entry);
+        }
+        Ok(buffer)
+    }
+
     fn guest_buffer(
         &self,
         pages: &[u64],
@@ -358,6 +375,46 @@ mod tests {
         assert!(gpu.planar(1, spec, &planes, u32::from_be_bytes(*b"420v"))?);
         gpu.delete(1);
         assert!(gpu.guest_imports.pool.borrow().retired.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires Vulkan host pointer import"]
+    fn delayed_transfer_shares_the_import_budget_and_waits_for_views() -> Result<()> {
+        use std::sync::Arc;
+        let _guard = TEST_DEVICE.lock().unwrap();
+        let file = Arc::new(memory::ram(4 * PAGE)?);
+        let mut gpu = Gpu::new()?;
+        let pages = memory::Pages::new(file.clone(), vec![3, 1], vec![9, 7])?;
+        let length = PAGE as u64 + 64;
+        let first = gpu.staging_buffer(&pages, length)?;
+        let block = first.block();
+        let view = first.clone();
+        drop(first);
+        assert_eq!(gpu.guest_imports.pool.borrow().retired.len(), 1);
+        // Both kinds of live user prevent rebinding, even across ID reuse.
+        gpu.import_pages(1, pages.guest(), length, || pages.map())?;
+        assert_ne!(gpu.buffer(1)?.block(), block);
+        drop(view);
+        let other = gpu.task();
+        let foreign = other.staging_buffer(&pages, length)?;
+        assert_ne!(foreign.block(), block);
+        let reversed = memory::Pages::new(file, vec![1, 3], vec![7, 9])?;
+        let changed = gpu.staging_buffer(&reversed, length)?;
+        assert_ne!(changed.block(), block);
+        let shortened = gpu.staging_buffer(&pages, length - 4)?;
+        assert_ne!(shortened.block(), block);
+        let again = gpu.staging_buffer(&pages, length)?;
+        assert_eq!(again.block(), block);
+        assert_eq!(again.length(), length);
+        drop(again);
+        gpu.import_pages(2, pages.guest(), length, || {
+            panic!("remapped private backing")
+        })?;
+        assert_eq!(gpu.buffer(2)?.block(), block);
+        gpu.delete(2);
+        assert_eq!(gpu.staging_buffer(&pages, length)?.block(), block);
+        assert!(gpu.staging_buffer(&pages, 2 * PAGE as u64 + 1).is_err());
         Ok(())
     }
 

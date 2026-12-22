@@ -7,6 +7,7 @@ use std::{
     io,
     os::fd::{AsRawFd, FromRawFd},
     ptr::NonNull,
+    sync::Arc,
 };
 
 pub const PAGE: usize = 16 * 1024;
@@ -65,6 +66,58 @@ impl Drop for View {
     }
 }
 
+/// Immutable page translation retained by a private texture until it
+/// needs to exchange bytes with the guest. No virtual aliases or pins.
+pub(crate) struct Pages {
+    file: Arc<File>,
+    file_pages: Vec<usize>,
+    guest: Vec<u64>,
+}
+
+impl Pages {
+    pub fn new(file: Arc<File>, file_pages: Vec<usize>, guest: Vec<u64>) -> Result<Self> {
+        View::validate_pages(&file, &file_pages)?;
+        ensure!(file_pages.len() == guest.len(), "guest page count mismatch");
+        Ok(Self {
+            file,
+            file_pages,
+            guest,
+        })
+    }
+
+    pub fn guest(&self) -> &[u64] {
+        &self.guest
+    }
+
+    pub fn map(&self) -> Result<View> {
+        View::map(&self.file, &self.file_pages)
+    }
+
+    /// Copy only the requested bytes through the existing RAM window. A
+    /// logical row may cross any number of non-adjacent physical pages.
+    pub fn read(
+        &self,
+        mut offset: usize,
+        mut dst: &mut [u8],
+        read: &impl Fn(u64, &mut [u8]) -> Result<()>,
+    ) -> Result<()> {
+        while !dst.is_empty() {
+            let page = self.guest.get(offset / PAGE).context("short backing")?;
+            let start = offset % PAGE;
+            let len = dst.len().min(PAGE - start);
+            let (part, rest) = dst.split_at_mut(len);
+            read(
+                page.checked_add(start as u64)
+                    .context("guest address overflow")?,
+                part,
+            )?;
+            dst = rest;
+            offset += len;
+        }
+        Ok(())
+    }
+}
+
 impl View {
     fn check_file(file: &File) -> Result<()> {
         // SAFETY: sysconf reads a constant and fcntl queries the borrowed fd.
@@ -112,7 +165,7 @@ impl View {
         Ok(Self { base, len })
     }
 
-    pub fn map(file: &File, pages: &[usize]) -> Result<Self> {
+    fn validate_pages(file: &File, pages: &[usize]) -> Result<usize> {
         ensure!(!pages.is_empty(), "empty page list");
         Self::check_file(file)?;
         let file_pages = file.metadata()?.len() / PAGE as u64;
@@ -131,6 +184,11 @@ impl View {
             .checked_mul(PAGE)
             .context("view length overflow")?;
         ensure!(len <= isize::MAX as usize, "view too long");
+        Ok(len)
+    }
+
+    pub fn map(file: &File, pages: &[usize]) -> Result<Self> {
+        let len = Self::validate_pages(file, pages)?;
         // SAFETY: reserve a fresh address range. MAP_FIXED below only replaces
         // subranges of this reservation, never an address supplied by a guest.
         let addr = unsafe {

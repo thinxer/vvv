@@ -113,6 +113,7 @@ pub struct Gpu {
     // Keep the same Rc in every texture that can outlive its guest buffer.
     buffers: BTreeMap<u32, Rc<rt::Buffer>>,
     guest_imports: imports::GuestImports,
+    clear_upload: Rc<std::cell::OnceCell<rt::Buffer>>,
     textures: BTreeMap<u32, Rc<Texture>>,
     // Only idle standalone memoryless images. Each task owns its own list.
     spare_colors: Vec<Rc<Texture>>,
@@ -204,6 +205,7 @@ impl Gpu {
             heaps: BTreeMap::new(),
             buffers: BTreeMap::new(),
             guest_imports: Default::default(),
+            clear_upload: Default::default(),
             textures: BTreeMap::new(),
             spare_colors: Vec::new(),
             spare_placements: Vec::new(),
@@ -217,6 +219,7 @@ impl Gpu {
             heaps: BTreeMap::new(),
             buffers: BTreeMap::new(),
             guest_imports: self.guest_imports.task(),
+            clear_upload: self.clear_upload.clone(),
             textures: BTreeMap::new(),
             spare_colors: Vec::new(),
             spare_placements: Vec::new(),
@@ -823,9 +826,10 @@ impl Gpu {
     }
 
     fn shared_buffer(&self, id: u32) -> Result<&Rc<rt::Buffer>> {
-        self.buffers
-            .get(&id)
-            .with_context(|| format!("missing buffer {id}"))
+        match self.buffers.get(&id) {
+            Some(buffer) => Ok(buffer),
+            None => self.paged_buffer(id),
+        }
     }
 
     pub(crate) fn texture_info(&self, id: u32) -> Result<Texture2D> {
