@@ -20,6 +20,7 @@ patches for [constant tables](experiments/constant-tables.patch),
 [overlapping restores](experiments/early-restore.patch),
 [caller-assisted submission](experiments/inline-submit.patch),
 [ordered RGBA16Float writes on GB10](experiments/ordered-color.patch),
+[reuse of idle private allocations](experiments/private-idle.patch),
 [GPU progress](experiments/gpu-progress.patch) and
 [memory reporting](experiments/renderer-memory.patch).
 Linear attachments and copy timing require explicit experimental builds.

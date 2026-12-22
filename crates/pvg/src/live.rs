@@ -74,7 +74,7 @@ pub(crate) fn run_worker(stream: UnixStream, scanout: Option<PathBuf>) -> Result
         init.ram_gpa, init.ram_size, init.ram_shm_offset
     );
     let stop = termination_fd()?;
-    let mut gpu = Gpu::new()?;
+    let mut gpu = Gpu::new_live()?;
     if gpu.enable_ordered_color() {
         eprintln!("C1 enabled ordered color on GB10");
     }

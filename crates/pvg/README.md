@@ -202,6 +202,28 @@ clear leaves the guest bytes authoritative. A surviving view can still
 synchronize the image to the original pages after the guest reuses the
 parent's object number.
 
+The live GB10 worker asks the [runtime pool](../../tools/vmapple/pvg/experiments/private-idle.patch)
+to keep idle private allocations available for reuse for 15 seconds
+while at most 256 MiB of the class is idle. Crossing that limit restores
+the ordinary 250 ms age. Both paths still check the runtime's event count.
+Spills, memory pressure and the quiet-device sweep after one second
+ignore the extension. Replay and the shared pool keep the default age.
+An idle allocation still counts towards host GPU memory.
+Each progress line reports cumulative pool releases in `pool_frees`.
+`submits_during_frees` counts overlapping driver submissions, including
+overlaps with frees outside the pool. `submit_us_during_frees` includes
+the full time those submissions spent in the driver. Overlap alone
+does not establish how much time they spent waiting for a free.
+
+On 27.3, four instrumented 18-second Activity Monitor rounds per setting
+averaged 316 MiB of private frees per round at the default age and 64 MiB
+with the extension. Average idle private memory rose from 127 to 208 MiB.
+Vulkan allocation and release calls overlapped all seven gaps above 50 ms
+across the four policies tested, but only 33 of 850 gaps from 16.67 to
+25 ms overlapped such a call lasting at least 5 ms. Reuse reduces one
+source of long pauses. The common shorter gaps also depend on how quickly
+the worker can start the next submission.
+
 For a shared texture made from a buffer with shader-read usage alone,
 C1 [defers uploads](../../tools/vmapple/pvg/experiments/host-sampling.patch)
 when the pitched rows occupy at most 1 MiB. An in-place image over a
@@ -2295,7 +2317,7 @@ By default the replay builds unmodified upstream. `--worker` applies the
 [same patches](../../tools/vmapple/pvg/series.sh) and memory accounting
 source as the production worker. It still runs the host replay adapter,
 without the VM, PVG decoder or presentation path. The adapter keeps the
-runtime defaults for texture allocation and progress checks.
+runtime defaults for texture allocation, progress checks and idle memory.
 C1 selects the GB10 settings when it creates its device.
 
 `--candidate` applies the [experimental patches](../../tools/vmapple/pvg/experiments)

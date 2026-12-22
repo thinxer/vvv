@@ -193,11 +193,19 @@ impl Gpu {
         self.device.quiesce(timeout.saturating_sub(start.elapsed()))
     }
 
+    pub fn new() -> Result<Self> {
+        Self::create(false)
+    }
+
+    pub(crate) fn new_live() -> Result<Self> {
+        Self::create(true)
+    }
+
     pub(crate) fn is_gb10(&self) -> bool {
         self.gb10
     }
 
-    pub fn new() -> Result<Self> {
+    fn create(live: bool) -> Result<Self> {
         #[cfg(test)]
         Self::wait_for_devices()?;
         let instance = INSTANCE
@@ -222,6 +230,11 @@ impl Gpu {
             // An infinite Vulkan wait can stay asleep after a GPU fault.
             options.progress_interval = std::time::Duration::from_secs(1);
             options.texture_pages = texture_pages::from_env();
+        }
+        if live && gb10 {
+            // GB10 can serialize queue submissions behind a Vulkan free.
+            // Allow reuse across compositor bursts while the pool is small.
+            options.private_idle_age = std::time::Duration::from_secs(15);
         }
         options.pipeline_cache_dir = std::env::var_os("VVV_C1_CACHE").map(Into::into);
         let device = rt::Device::new(&physical, options)?;
@@ -1495,6 +1508,7 @@ impl Gpu {
             "present {sequence} {width}x{height} GPU submissions {} runtime texture copies {} \
              backing_bytes={} fetch_bytes={} private_bytes={} private_idle_bytes={} \
              shared_bytes={} alloc_calls={} alloc_us={} alloc_max_us={} maker_alloc_us={} \
+             pool_frees={} submits_during_frees={} submit_us_during_frees={} \
              pipeline_us={} pipeline_max_us={} pipeline_hits={} pipeline_misses={}",
             m.submissions,
             m.over_copies + m.plane_copies_in + m.plane_copies_out,
@@ -1507,6 +1521,9 @@ impl Gpu {
             m.consumer_allocation_nanos / 1000,
             m.consumer_allocation_max_nanos / 1000,
             m.maker_allocation_nanos / 1000,
+            m.allocations_freed,
+            m.submissions_during_frees,
+            m.submit_call_nanos_during_frees / 1000,
             m.pipeline_creation_nanos / 1000,
             m.pipeline_creation_max_nanos / 1000,
             m.pipeline_cache_hits,
