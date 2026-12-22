@@ -1,0 +1,140 @@
+--- a/crates/metal2vulkan-runtime/src/command.rs
++++ b/crates/metal2vulkan-runtime/src/command.rs
+@@ -1153,6 +1153,19 @@
+     /// Err: [`Refusal::Committed`]; [`Refusal::InScheduledHandler`] in a scheduled handler;
+     /// [`Error::Quiesced`]; [`Error::Vulkan`] where ending the last segment's commands fails.
+     pub fn commit(&self) -> Result<(), Error> {
++        self.commit_impl(false)
++    }
++
++    /// Commit as in [`Self::commit`], offering to run one scheduling pass
++    /// on this thread if the submit thread is idle. Scheduled handlers
++    /// can therefore run on the caller. The normal thread takes over
++    /// when an earlier submission, an event or queue capacity delays
++    /// the command buffer. Completion remains asynchronous.
++    pub fn commit_inline(&self) -> Result<(), Error> {
++        self.commit_impl(true)
++    }
++
++    fn commit_impl(&self, inline: bool) -> Result<(), Error> {
+         not_in_scheduled_handler()?;
+         // Out of its state until it is committed or sealed: an encoder call or a second commit
+         // meanwhile is refused as one after the commit is.
+@@ -1260,8 +1273,7 @@
+         } else {
+             // One ended while enqueued retires behind its queue's work held or in flight.
+             work.commit(&self.inner, pending, ended);
+-            drop(work);
+-            core.work.wake();
++            crate::submit::dispatch(&core, work, inline);
+         }
+         drop(core);
+         drop(last);
+--- a/crates/metal2vulkan-runtime/src/device.rs
++++ b/crates/metal2vulkan-runtime/src/device.rs
+@@ -222,6 +222,22 @@
+     /// other thread. Constant and without a destructor, so it reads the same while the thread's
+     /// other thread-locals are torn down (in `exit()`).
+     static SERVES: Cell<(usize, Role)> = const { Cell::new((0, Role::None)) };
++}
++
++/// A scheduling pass runs callbacks with the same restrictions as the
++/// submit thread. Never borrow a thread already serving any device.
++pub(crate) fn enter_submit(core: &Core) -> Option<impl Drop> {
++    struct Reset;
++    impl Drop for Reset {
++        fn drop(&mut self) {
++            SERVES.set((0, Role::None));
++        }
++    }
++    if SERVES.get().1 != Role::None {
++        return None;
++    }
++    SERVES.set((std::ptr::from_ref(core) as usize, Role::Submit));
++    Some(Reset)
+ }
+
+ /// The role of this thread for `core`.
+--- a/crates/metal2vulkan-runtime/src/submit.rs
++++ b/crates/metal2vulkan-runtime/src/submit.rs
+@@ -309,6 +309,9 @@
+     awaited: bool,
+     /// The Managed buffers' ranges named since the last commit.
+     changes: Changes,
++    /// Exactly one thread may drive a pass, including while it drops
++    /// the work lock to submit a batch or run scheduled handlers.
++    driver: Driver,
+     /// Something changed that may let a held segment or group go.
+     dirty: bool,
+     /// The submit thread is to end: what is held in groups goes, then what is held at waits ends.
+@@ -1044,6 +1047,7 @@
+                 flush: 0,
+                 awaited: false,
+                 changes: Changes::default(),
++                driver: Driver::Thread,
+                 dirty: false,
+                 stop: false,
+                 closed: false,
+@@ -3317,12 +3321,14 @@
+             core.done.stop(&core);
+             return;
+         }
+-        while !state.dirty {
++        state.driver = Driver::Idle;
++        while !state.dirty || state.driver == Driver::Caller {
+             state = work
+                 .changed
+                 .wait(state)
+                 .unwrap_or_else(PoisonError::into_inner);
+         }
++        state.driver = Driver::Thread;
+         state.dirty = false;
+         // For the device tests: a pause holds the thread here, between passes (`Work::pause`).
+         #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+@@ -3332,6 +3338,46 @@
+                 state = (work.changed.wait(state)).unwrap_or_else(PoisonError::into_inner);
+             }
+             state.parked = false;
++        }
++    }
++}
++
++#[derive(Clone, Copy, PartialEq, Eq)]
++enum Driver {
++    Thread,
++    Idle,
++    Caller,
++}
++
++/// Hand a sleeping submit thread's next pass to the committing thread.
++/// Never wait for ownership. The ordinary thread still handles device
++/// loss, teardown, and anything made ready during the pass.
++pub(crate) fn dispatch<'a>(core: &'a Core, mut state: MutexGuard<'a, WorkState>, inline: bool) {
++    if inline && state.driver == Driver::Idle && !state.stop && !state.lost() {
++        if let Some(_role) = crate::device::enter_submit(core) {
++            state.driver = Driver::Caller;
++            state.dirty = false;
++            let _release = Release(&core.work);
++            drop(pass(core, state));
++            return;
++        }
++    }
++    drop(state);
++    core.work.wake();
++}
++
++// The submit thread may have taken a wake while the pass was outside
++// the lock. Recheck under the lock and wake it again if necessary.
++struct Release<'a>(&'a Work);
++
++impl Drop for Release<'_> {
++    fn drop(&mut self) {
++        let mut state = self.0.lock();
++        state.driver = Driver::Idle;
++        if state.dirty || state.stop || state.lost() || std::thread::panicking() {
++            state.dirty = true;
++            drop(state);
++            self.0.wake();
+         }
+     }
+ }

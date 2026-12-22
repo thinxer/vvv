@@ -235,7 +235,7 @@ impl Gpu {
             let image = self.record_upload(&cb, id, spec, shape, levels)?;
             ready.push((id, Rc::new(image)));
         }
-        cb.commit()?;
+        cb.commit_inline()?;
         Self::complete(&cb)?;
         self.textures.extend(ready);
         Ok(())

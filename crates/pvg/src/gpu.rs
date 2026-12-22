@@ -1316,7 +1316,9 @@ impl Gpu {
         } = recording;
         buffer.set_tag(tag);
         buffer.add_completed_handler(move |_| wake())?;
-        buffer.commit()?;
+        // Reuse the active recording thread when the runtime is idle.
+        // A preceding upload can still be submitted in parallel.
+        buffer.commit_inline()?;
         if let Some(time) = start {
             let mut p = self.profile.as_ref().unwrap().borrow_mut();
             p.encode_us += time.elapsed().as_micros() as u64;
@@ -1513,4 +1515,64 @@ fn resource_usage(usage: u32) -> Result<rt::ResourceUsage> {
         7 => U::READ | U::WRITE | U::SAMPLE,
         _ => bail!("invalid resource usage"),
     })
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires Vulkan"]
+fn foreground_and_background_submissions_keep_queue_order() -> Result<()> {
+    use std::{sync::mpsc, time::Duration};
+    let _lock = TEST_DEVICE.lock().unwrap_or_else(|e| e.into_inner());
+    let gpu = Gpu::new()?;
+    let (scheduled, starts) = mpsc::channel();
+    let (completed, ends) = mpsc::channel();
+    let timeout = Duration::from_secs(5);
+    for round in 0..8 {
+        let mut foreground = Vec::new();
+        let mut background = Vec::new();
+        for n in 0..12 {
+            let seq = round * 12 + n;
+            let cb = gpu.queue.command_buffer()?;
+            let start = scheduled.clone();
+            let end = completed.clone();
+            cb.add_scheduled_handler(move |_| {
+                let _ = start.send(seq);
+            })?;
+            cb.add_completed_handler(move |_| {
+                let _ = end.send(seq);
+            })?;
+            cb.enqueue()?;
+            if n % 2 == 0 {
+                foreground.push(cb);
+            } else {
+                background.push(cb);
+            }
+        }
+        // Alternate which end commits first. An unscheduled queue head
+        // must still hold the already committed command buffers behind it.
+        if round % 2 == 0 {
+            foreground.reverse();
+        } else {
+            background.reverse();
+        }
+        std::thread::scope(|scope| -> Result<()> {
+            let other = scope.spawn(move || -> Result<()> {
+                for cb in background {
+                    cb.commit()?;
+                }
+                Ok(())
+            });
+            for cb in foreground {
+                cb.commit_inline()?;
+            }
+            other.join().unwrap()
+        })?;
+        for n in 0..12 {
+            let seq = round * 12 + n;
+            assert_eq!(starts.recv_timeout(timeout)?, seq);
+            assert_eq!(ends.recv_timeout(timeout)?, seq);
+        }
+    }
+    assert!(gpu.quiesce(timeout));
+    Ok(())
 }

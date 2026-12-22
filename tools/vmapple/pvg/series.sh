@@ -12,6 +12,7 @@ worker=(
     "$patches/early-restore.patch"
     "$patches/gpu-progress.patch"
     "$patches/renderer-memory.patch"
+    "$patches/inline-submit.patch"
 )
 
 series_key() {

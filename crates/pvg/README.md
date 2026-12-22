@@ -219,6 +219,14 @@ the burst reaches its limit. Every submission still waits for the
 guest's required stamps. Completion callbacks wake the MMIO thread.
 It publishes stamps in order and groups interrupts while more work
 is pending.
+
+When the runtime's submit thread is asleep, the recording thread can
+[submit ready work](../../tools/vmapple/pvg/experiments/inline-submit.patch)
+itself. A single owner drives the queue even when a Vulkan call or a
+scheduled handler releases the queue lock. Blocked work, device loss and
+shutdown remain with the submit thread. The completion thread still
+observes GPU progress and calls the worker back.
+
 Reading register `0x1018` takes the pending FIFO mask. Until that read,
 C1 retries the interrupt after 32 ms, then after 128 ms, 512 ms and
 at one-second intervals. Later completions join the same mask without
