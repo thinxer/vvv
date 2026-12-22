@@ -131,6 +131,12 @@ and starts a fresh worker for every boot. C1 always uses v2 leases.
 By default C1 keeps the runtime's pipeline cache in
 `renderer-home/pipelines` and the driver's cache in `renderer-home/.cache`
 beside the executable. Rebuilding in place keeps both caches warm.
+On disconnect or a supervisor stop, the dedicated worker gives
+metal2vulkan up to two seconds to finish work and save the pipeline
+cache. It then exits without running driver teardown on a live device.
+The supervisor waits up to 2.5 seconds before terminating a stuck worker.
+The offline replay runner shares one Vulkan instance across its checks
+and waits for device teardown before returning, including on failure.
 
 For builds in different directories, set `VVV_C1_CACHE` to the same
 absolute directory in the workspace for compatible builds. The supervisor
@@ -1106,9 +1112,9 @@ alpha plane untouched. The detector found zero seeds instead of
 1,764 on an opaque square. The blit was part of the test setup.
 There is no evidence it preceded the Xid.
 
-While a submission is outstanding on a Linux GB10, the
-[completion thread](../../tools/vmapple/pvg/experiments/gpu-progress.patch)
-now asks Vulkan to wait for at most one second at a time. An expired
+On Linux GB10, [C1](src/gpu.rs) sets the runtime's `progress_interval`
+to one second. The [completion thread](../../tools/vmapple/pvg/experiments/gpu-progress.patch)
+uses it to bound Vulkan waits while a submission is outstanding. An expired
 wait logs recent commits once for that progress value and rechecks
 the queue. Idle and event-only waits are unchanged.
 
@@ -1168,14 +1174,16 @@ After a second guest stopped, over 21 GiB was free in blocks of at
 least 2 MiB. The next eight samples, including Spookyball, ran on
 the same C1 worker with no compaction stalls.
 
-On Linux GB10 devices (`10de:2e12`), the [C1 runtime patch](../../tools/vmapple/pvg/experiments/texture-pages.patch)
+On Linux GB10 devices (`10de:2e12`), [C1](src/gpu/texture_pages.rs)
 samples `/proc/buddyinfo` at most once per 100 ms while creating pooled
 images. It tries system pages when Normal zones have at least 2 GiB free
 but less than 256 MiB in blocks of 2 MiB or larger. It switches back at
 512 MiB in large blocks. These are experimental thresholds for fragmentation.
 Unknown readings and low total free memory select the normal driver path.
 
-For eligible 16–64 MiB private texture blocks, C1 exports a fresh sealed
+The [runtime](../../tools/vmapple/pvg/experiments/texture-pages.patch)
+checks Vulkan support before honoring a request for system pages.
+For eligible 16–64 MiB private texture blocks, it exports a fresh sealed
 memfd through `/dev/udmabuf` and imports the dma-buf as Vulkan memory.
 The image keeps its optimal tiling. The renderer charges the pages to
 the runtime's host budget and releases the charge with the allocation.
@@ -1800,15 +1808,17 @@ adjacent fills on shared RAM, alias rejection, synchronization boundaries
 and rollback when a later encoder fails. The [scanout test](src/live/display.rs)
 checks all 65,536 half-float bit patterns on scattered rows with padding.
 There is also a [daemon test](tests/daemon.rs) without macOS or KVM.
-A simulated VMM connects twice to one daemon. It checks graphics-only
-negotiation, a fresh display socket and reset register state.
+A simulated VMM connects three times to one daemon. It checks graphics-only
+negotiation, a fresh display socket, reset register state and a supervisor
+shutdown with the last guest still connected.
 
 The [wrapper](../../tools/vmapple/pvg/rt) fetches the three product crates
-from an [unmodified metal2vulkan revision](https://github.com/steelbrain/metal2vulkan/tree/2868a1c5a469ece9941a7c93ea940999e08739cd)
-into `.cache/pvg-rt/upstream`. The wrapper copies that checkout to a
-directory keyed by revision and patch contents and applies the C1
-constant table, two-plane copy, texture allocation, GPU progress and
-allocation tracking patches there. Use `rt build`, `rt test` and `rt check`
+from an [unmodified metal2vulkan revision](https://github.com/steelbrain/metal2vulkan/tree/97e6de68fd3218c14998c293bf2125ec40ea9337)
+into `.cache/pvg-rt/sources/<revision>`. It also accepts a clean existing
+`.cache/pvg-rt/upstream` at the pinned commit. The wrapper copies that
+checkout to a directory keyed by revision and patch contents and applies
+the [worker patch series](../../tools/vmapple/pvg/series.sh) there.
+Use `rt build`, `rt test` and `rt check`
 for C1. Use the wrapper for this crate. The stock checkout lacks the
 required runtime patches. The wrapper uses this crate’s own lockfile.
 The upstream workspace declares `GPL-2.0-or-later OR LGPL-3.0-or-later`.
@@ -2105,6 +2115,7 @@ GPU against the Apple hardware recordings from the same revision as C1.
 
 ```sh
 tools/vmapple/pvg/rt conformance
+tools/vmapple/pvg/rt conformance --worker
 tools/vmapple/pvg/rt conformance depthstencil-faces buffer-depth-samples-s8-54-4
 tools/vmapple/pvg/rt conformance --resource-tests
 tools/vmapple/pvg/rt conformance --import-tests
@@ -2119,8 +2130,10 @@ tools/vmapple/pvg/rt conformance --candidate
 The first run downloads the full source archive and uses the workspace
 Podman store to provision LLVM 21 under `.cache/pvg-rt/conformance`.
 Set `METAL2VULKAN_LLVM_AS` to an existing workspace assembler to skip
-that step. When changing the runtime pin, update the archive checksum in
-`tools/vmapple/pvg/conformance` too.
+that step. The archive omits Cargo.lock. The wrapper supplies the
+[replay lockfile](../../tools/vmapple/pvg/conformance.lock). On a pin
+change update the archive checksum in `tools/vmapple/pvg/conformance`
+and verify that the locked build still succeeds.
 
 The runtime tests use Vulkan validation and a fresh process per test.
 The wrapper provisions the validation layer in the workspace unless
@@ -2134,6 +2147,13 @@ ignored subprocess helpers and timing reports are counted separately.
 The runner stops on a signal or the upstream GPU hang exit code (86).
 Use `--suite-tests` to run the conformance crate's own tests, including
 its three device checks, serially.
+
+By default the replay builds unmodified upstream. `--worker` applies the
+[same patches](../../tools/vmapple/pvg/series.sh) and memory accounting
+source as the production worker. It still runs the host replay adapter,
+without the VM, PVG decoder or presentation path. The adapter keeps the
+runtime defaults for texture allocation and progress checks.
+C1 selects the GB10 settings when it creates its device.
 
 `--candidate` applies the [experimental patches](../../tools/vmapple/pvg/experiments)
 to a separate copy of the pinned source. C1 shares the constant table
@@ -2184,7 +2204,7 @@ The patches cover the following areas.
   type does not guarantee host coherence. This experiment needs independent
   verification on other drivers. C1 uses host pointer imports.
 
-On the GB10, stock passed 28 of 29 resource tests and 13 of 14 import
+On the GB10 at `2868a1c`, stock passed 28 of 29 resource tests and 13 of 14 import
 tests. Both failures were DMA-BUF allocations into type 3, including
 a 64 KiB allocation. The candidate passed **29 of 29 and 14 of 14**.
 The texture view test wrote through the imported allocation and the
@@ -2209,19 +2229,21 @@ configured. Those checks supplied no measurements.
 Replay compares the runtime against recordings of Metal, independently
 of the guest. `announced` means the case accepts the reported differences.
 The upstream checker also diagnoses gaps that have closed but are still
-listed. On the GB10 at `2868a1c`, **146 more cases** reached exact or
-announced and none left those categories. Two divergences reached a later
+listed. At `97e6de6` on GB10 the worker and stock agreed on every one
+of the 1,572 cases. The candidate gained 146 exact or announced results
+over stock and lost none. Two divergences reached a later
 refusal while reading the texture cache, hazard tracking and optimization
 properties (`texture-pairs-storage-crossings` and `texture-pairs-usage-crossings`).
-Both runs exited nonzero. Two cases require separate CPU and GPU copies of
+All three runs exited nonzero. Two cases require separate CPU and GPU copies of
 managed buffers. Metal itself never returned in three recordings. Remaining
 refusals include private texture fills, sparse resources and tile pipelines.
 Sampling and format conversion differences also remain on the GB10.
 
 | Runtime | Exact | Announced | Divergent | Refused | Lacks feature | Never returned |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Stock | 190 | 466 | 256 | 651 | 2 | 3 |
-| Candidate | 323 | 479 | 253 | 508 | 2 | 3 |
+| Stock | 193 | 467 | 261 | 646 | 2 | 3 |
+| Worker | 193 | 467 | 261 | 646 | 2 | 3 |
+| Candidate | 326 | 480 | 258 | 503 | 2 | 3 |
 
 To see per-case changes, save the full output of the stock and candidate
 replays separately. The [comparison script](../../tools/vmapple/pvg/compare-conformance.py)

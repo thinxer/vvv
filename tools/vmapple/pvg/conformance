@@ -9,8 +9,10 @@ mkdir -p "$base"
 if [[ ! -d $src ]]; then
     tmp=$(mktemp -d "$base/source.XXXXXXXX")
     curl -fsSL "https://codeload.github.com/steelbrain/metal2vulkan/tar.gz/$rev" -o "$tmp/source.tar.gz"
-    echo "27122aad4812333a92ae2eb538ff8616f2ace9fdc53232752aa4a5aa7ae0de92  $tmp/source.tar.gz" | sha256sum --check
+    echo "12e4996361f4373fabe834f2ed688cd6a22fa529a9dfaaa8938768860cc7025e  $tmp/source.tar.gz" | sha256sum --check
     tar -xzf "$tmp/source.tar.gz" -C "$tmp"
+    # The upstream source archive excludes the workspace lockfile.
+    cp "$(dirname "$0")/conformance.lock" "$tmp/metal2vulkan-$rev/Cargo.lock"
     mv -T "$tmp/metal2vulkan-$rev" "$src"
     unlink "$tmp/source.tar.gz"
     rmdir "$tmp"
@@ -47,36 +49,42 @@ fi
 
 export CARGO_TARGET_DIR="$base/target"
 variant=stock
-if [[ ${1:-} == --candidate ]]; then
-    variant=candidate
-    shift
-    experiments="$(dirname "$0")/experiments"
-    changes=(
-        "$experiments/constant-tables.patch"
-        "$experiments/alpha-blit.patch"
-        "$experiments/vertex-stride.patch"
-        "$experiments/metal-getters.patch"
-        "$experiments/library-facts.patch"
-        "$experiments/pipeline-facts.patch"
-        "$experiments/metal-reflection.patch"
-        "$experiments/pipeline-handlers.patch"
-        "$experiments/uma-import.patch"
-        "$experiments/metal-blit.patch"
-        "$experiments/render-residency.patch"
-        "$experiments/shared-heap.patch"
-        "$experiments/function-lists.patch"
-    )
-    key=$(cat "${changes[@]}" | sha256sum)
-    candidate="$base/$rev-${key%% *}"
-    if [[ ! -d $candidate ]]; then
-        tmp=$(mktemp -d "$base/candidate.XXXXXXXX")
+source "$(dirname "$0")/series.sh"
+extra=()
+case ${1:-} in
+    --worker)
+        variant=worker
+        changes=("${worker[@]}")
+        extra=("$patches/../renderer_bytes.rs")
+        shift ;;
+    --candidate)
+        variant=candidate
+        changes=(
+            "${shared[@]}"
+            "$patches/vertex-stride.patch"
+            "$patches/metal-getters.patch"
+            "$patches/library-facts.patch"
+            "$patches/pipeline-facts.patch"
+            "$patches/metal-reflection.patch"
+            "$patches/pipeline-handlers.patch"
+            "$patches/uma-import.patch"
+            "$patches/metal-blit.patch"
+            "$patches/render-residency.patch"
+            "$patches/shared-heap.patch"
+            "$patches/function-lists.patch"
+        )
+        shift ;;
+esac
+if [[ $variant != stock ]]; then
+    key=$(series_key)
+    patched="$base/$rev-${key%% *}"
+    if [[ ! -d $patched ]]; then
+        tmp=$(mktemp -d "$base/$variant.XXXXXXXX")
         cp -a --reflink=auto "$src/." "$tmp/"
-        for change in "${changes[@]}"; do
-            patch --batch --fuzz=0 -d "$tmp" -p1 < "$change"
-        done
-        mv -T "$tmp" "$candidate"
+        apply_series "$tmp"
+        mv -T "$tmp" "$patched"
     fi
-    src=$candidate
+    src=$patched
     export CARGO_TARGET_DIR="$base/target-$variant"
 fi
 export HOME="$out/home" XDG_CACHE_HOME="$out/home/.cache"
@@ -99,7 +107,7 @@ case ${1:-} in
 esac
 if (( ${#filters[@]} )); then
     if [[ $# != 1 ]]; then
-        echo "Use rt conformance [--candidate] $1 without other arguments" >&2
+        echo "Use rt conformance [--worker | --candidate] $1 without other arguments" >&2
         exit 2
     fi
     if [[ -z ${VK_LAYER_PATH:-} ]]; then

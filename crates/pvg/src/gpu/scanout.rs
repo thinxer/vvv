@@ -345,7 +345,7 @@ mod tests {
     fn accounting_distinguishes_guest_views_and_private_backing() -> Result<()> {
         let _guard = crate::gpu::TEST_DEVICE.lock().unwrap();
         let bytes = || rt::renderer_bytes::snapshot().unwrap();
-        Gpu::test_instance()?;
+        Gpu::wait_for_devices()?;
         let baseline = bytes();
         let gpu = Gpu::new()?;
         let device = &gpu.device;
@@ -375,7 +375,7 @@ mod tests {
         drop(alias);
         device.release_block(heap)?;
         drop(gpu);
-        Gpu::test_instance()?;
+        Gpu::wait_for_devices()?;
         assert_eq!(bytes(), baseline);
         Ok(())
     }

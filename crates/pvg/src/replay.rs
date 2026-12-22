@@ -126,6 +126,11 @@ pub(crate) fn measure(
 }
 
 pub fn replay_cli() -> Result<()> {
+    let result = run_cli();
+    result.and(Gpu::wait_for_devices())
+}
+
+fn run_cli() -> Result<()> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     let args = args.iter().map(String::as_str).collect::<Vec<_>>();
     match args.as_slice() {

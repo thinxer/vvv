@@ -199,13 +199,23 @@ pub fn run() -> Result<()> {
         // Drop our copy before waiting so a worker failure reaches the VM.
         cmd.stdin(std::process::Stdio::null());
 
+        let mut stopping = None;
         let status = loop {
-            if STOP.load(Ordering::Acquire) {
-                let _ = unsafe { libc::kill(worker.id() as libc::pid_t, libc::SIGTERM) };
-                break worker.wait()?;
-            }
             if let Some(st) = worker.try_wait()? {
                 break st;
+            }
+            if STOP.load(Ordering::Acquire) {
+                // Allow the worker to quiesce and persist its pipelines.
+                // A stuck driver must not keep the supervisor waiting.
+                let since = stopping.get_or_insert_with(|| {
+                    // SAFETY: try_wait has not reaped this child.
+                    unsafe { libc::kill(worker.id() as libc::pid_t, libc::SIGTERM) };
+                    std::time::Instant::now()
+                });
+                if since.elapsed() >= Duration::from_millis(2500) {
+                    let _ = worker.kill();
+                    break worker.wait()?;
+                }
             }
             thread::sleep(Duration::from_millis(50));
         };

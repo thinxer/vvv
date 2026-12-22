@@ -78,6 +78,7 @@ impl Daemon {
         }
         assert!(self.child.wait()?.success());
         assert!(!self.dir.join("pvg.sock").exists());
+        assert!(!self.dir.join("gmem.sock").exists());
         Ok(())
     }
 }
@@ -112,7 +113,12 @@ fn consecutive_boots_have_fresh_devices_and_capture_sockets() -> io::Result<()> 
     if unsafe { libc::fcntl(fd, libc::F_ADD_SEALS, libc::F_SEAL_SHRINK) } < 0 {
         return Err(io::Error::last_os_error());
     }
-    for (bridged, touchscreen) in [(true, true), (false, false)] {
+    let mut connected = None;
+    for (bridged, touchscreen, stop_live) in [
+        (true, true, false),
+        (false, false, false),
+        (true, false, true),
+    ] {
         let stream = UnixStream::connect(daemon.dir.join("pvg.sock"))?;
         stream.set_read_timeout(Some(TIMEOUT))?;
         let (mmio, fd) = MmioShm::create()?;
@@ -241,6 +247,13 @@ fn consecutive_boots_have_fresh_devices_and_capture_sockets() -> io::Result<()> 
             drop(done);
             Ok(())
         })?;
+        // Normal disconnects quiesce on EOF. The last worker must also
+        // release gmem.sock if the supervisor stops before the guest.
+        if stop_live {
+            connected = Some(stream);
+        }
     }
-    daemon.stop()
+    daemon.stop()?;
+    drop(connected);
+    Ok(())
 }

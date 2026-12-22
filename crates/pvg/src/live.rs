@@ -19,7 +19,7 @@ use ram::{PAGE, Ram, page, wide, word};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, VecDeque},
-    os::fd::{AsFd, AsRawFd, OwnedFd},
+    os::fd::{AsFd, FromRawFd, OwnedFd},
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
     sync::Arc,
@@ -32,6 +32,28 @@ pub fn serve(path: &Path) -> Result<()> {
     let listener = std::os::unix::net::UnixListener::bind(path)?;
     let (stream, _) = listener.accept()?;
     run_worker(stream, None)
+}
+
+// A worker runs once per process. Block termination before creating any
+// Vulkan or output threads so their inherited masks route the supervisor's
+// request to the same poll that watches for a disconnected VMM.
+fn termination_fd() -> std::io::Result<OwnedFd> {
+    // SAFETY: sigemptyset initializes the local set. Both functions borrow
+    // it only for the call. signalfd(-1, ...) returns a fresh fd on success.
+    unsafe {
+        let mut set = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGTERM);
+        let error = libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+        if error != 0 {
+            return Err(std::io::Error::from_raw_os_error(error));
+        }
+        let fd = libc::signalfd(-1, &set, libc::SFD_CLOEXEC);
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(OwnedFd::from_raw_fd(fd))
+    }
 }
 
 pub(crate) fn run_worker(stream: UnixStream, scanout: Option<PathBuf>) -> Result<()> {
@@ -51,10 +73,27 @@ pub(crate) fn run_worker(stream: UnixStream, scanout: Option<PathBuf>) -> Result
         "C1 live worker, RAM {:#x}+{:#x} file offset {:#x}",
         init.ram_gpa, init.ram_size, init.ram_shm_offset
     );
+    let stop = termination_fd()?;
     let gpu = Gpu::new()?;
-    let _reporter = bridge
+    let reporter = bridge
         .as_ref()
         .and_then(|(path, _)| crate::report::serve(path.parent()?));
+    // This entry point runs in its own process. An output thread can still
+    // hold a frame and its device handle after the VMM disconnects. Follow
+    // metal2vulkan's "Quiesce and exit" contract while those handles and
+    // mappings are live. The reaper gets a final chance to save pipelines.
+    let finish = |gpu: &Gpu, result: Result<()>| -> ! {
+        drop(reporter);
+        if let Err(error) = &result {
+            eprintln!("PVG worker failed: {error:#}");
+        }
+        if !gpu.quiesce(Duration::from_secs(2)) {
+            eprintln!("PVG runtime shutdown exceeded its deadline");
+        }
+        // SAFETY: only the dedicated worker reaches this point. Driver
+        // exit handlers must not run with a live device, even on timeout.
+        unsafe { libc::_exit(i32::from(result.is_err())) }
+    };
     let mut device = Device {
         ram,
         pending: VecDeque::new(),
@@ -70,7 +109,10 @@ pub(crate) fn run_worker(stream: UnixStream, scanout: Option<PathBuf>) -> Result
         fifos: BTreeMap::new(),
         tasks: BTreeMap::new(),
         display: 0,
-        screen: display::Screen::new(&init.work_dir, bridge, mmio.clone(), &gpu)?,
+        screen: match display::Screen::new(&init.work_dir, bridge, mmio.clone(), &gpu) {
+            Ok(screen) => screen,
+            Err(error) => finish(&gpu, Err(error)),
+        },
         gpu,
         hz: init.refresh_hz,
         touchscreen: init.touchscreen,
@@ -78,18 +120,17 @@ pub(crate) fn run_worker(stream: UnixStream, scanout: Option<PathBuf>) -> Result
     };
     device.regs[0xf] = u32::MAX;
     let state = RefCell::new(device);
-    wire::send_ready_ack(&stream)?;
+    if let Err(error) = wire::send_ready_ack(&stream) {
+        finish(&state.borrow().gpu, Err(error.into()));
+    }
     let shutdown = mmio.clone();
     std::thread::spawn(move || {
-        let mut fd = libc::pollfd {
-            fd: stream.as_raw_fd(),
-            events: 0,
-            revents: 0,
-        };
-        // SAFETY: the thread owns the live stream and poll descriptor.
-        while unsafe { libc::poll(&mut fd, 1, -1) } < 0
-            && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
-        {}
+        use rustix::event::{PollFd, PollFlags, poll};
+        let mut fds = [
+            PollFd::new(&stream, PollFlags::empty()),
+            PollFd::new(&stop, PollFlags::IN),
+        ];
+        while poll(&mut fds, None) == Err(rustix::io::Errno::INTR) {}
         shutdown.close();
     });
     let failure = RefCell::new(None);
@@ -134,9 +175,10 @@ pub(crate) fn run_worker(stream: UnixStream, scanout: Option<PathBuf>) -> Result
         for job in device.pending.drain(..) {
             let _ = device.gpu.retire(job.job);
         }
-        return Err(error);
+        finish(&device.gpu, Err(error));
     }
-    device.flush().inspect_err(|_| device.gpu.log_device_loss())
+    let result = device.flush().inspect_err(|_| device.gpu.log_device_loss());
+    finish(&device.gpu, result)
 }
 
 // Keep the live window below the runtime queue's 64-buffer limit. Leave

@@ -8,6 +8,7 @@ mod imports;
 mod render;
 pub(crate) mod scanout;
 mod staging;
+mod texture_pages;
 // The live worker owns one device. Parallel device lifetimes in the same
 // GPU test process can hang on the GB10. CPU scanout leases also use this
 // lock in tests because they contribute to the same process-wide byte count.
@@ -129,33 +130,53 @@ impl Texture2D {
     }
 }
 
+// Repeatedly loading the NVIDIA ICD can fail on GB10. Share the instance
+// while retaining separate devices and descriptor tables for each check.
+static INSTANCE: std::sync::OnceLock<Result<rt::Instance>> = std::sync::OnceLock::new();
+
 impl Gpu {
-    // Repeatedly loading the NVIDIA ICD in one test process can fail
-    // on GB10. Share the instance, with fresh devices and descriptor
-    // tables for each serialized GPU test.
-    #[cfg(test)]
-    fn test_instance() -> Result<&'static rt::Instance> {
-        static INSTANCE: std::sync::LazyLock<Result<rt::Instance>> =
-            std::sync::LazyLock::new(|| Ok(rt::Instance::new(&[])?));
-        let instance = INSTANCE.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
-        ensure!(
-            instance.wait_until_devices_torn_down(std::time::Duration::from_secs(10)),
-            "previous Vulkan test device did not retire"
-        );
-        Ok(instance)
+    pub(crate) fn wait_for_devices() -> Result<()> {
+        // Device destruction runs asynchronously, including after the last
+        // Device handle drops. Wait before the replay process unloads Vulkan.
+        if let Some(Ok(instance)) = INSTANCE.get() {
+            ensure!(
+                instance.wait_until_devices_torn_down(std::time::Duration::from_secs(10)),
+                "Vulkan device did not retire"
+            );
+        }
+        Ok(())
+    }
+
+    pub(crate) fn quiesce(&self, timeout: std::time::Duration) -> bool {
+        self.device.quiesce(timeout)
     }
 
     pub fn new() -> Result<Self> {
-        #[cfg(not(test))]
-        let instance = rt::Instance::new(&[])?;
         #[cfg(test)]
-        let instance = Self::test_instance()?;
+        Self::wait_for_devices()?;
+        let instance = INSTANCE
+            .get_or_init(|| Ok(rt::Instance::new(&[])?))
+            .as_ref()
+            .map_err(|e| anyhow::anyhow!("{e:#}"))?;
         let physical = instance
             .physical_devices()?
             .into_iter()
             .next()
             .context("no Vulkan device")?;
+        // SAFETY: this instance enumerated the physical device above.
+        let properties = unsafe {
+            instance
+                .raw()
+                .1
+                .get_physical_device_properties(physical.raw())
+        };
+        let gb10 = (properties.vendor_id, properties.device_id) == (0x10de, 0x2e12);
         let mut options = rt::DeviceOptions::default();
+        if cfg!(target_os = "linux") && gb10 {
+            // An infinite Vulkan wait can stay asleep after a GPU fault.
+            options.progress_interval = std::time::Duration::from_secs(1);
+            options.texture_pages = texture_pages::from_env();
+        }
         options.pipeline_cache_dir = std::env::var_os("VVV_C1_CACHE").map(Into::into);
         let device = rt::Device::new(&physical, options)?;
         let queue = device.new_command_queue(64)?;

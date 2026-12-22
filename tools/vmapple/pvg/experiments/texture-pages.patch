@@ -1,38 +1,41 @@
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -527,6 +527,7 @@
+@@ -536,6 +536,7 @@
      #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
      pub(crate) placed_past: u64,
      pub(crate) pool: Pool,
-+    pub(crate) texture_pages: memory::scattered::Policy,
++    pub(crate) texture_pages: Option<Arc<dyn crate::TexturePages>>,
      /// The runtime's `vkQueueSubmit2` calls inside the driver, which the block-maker thread waits
      /// out after each of its memory calls.
      pub(crate) submit_calls: Arc<SubmitCalls>,
-@@ -1019,6 +1020,7 @@
-         // structures.
-         unsafe { vk_instance.get_physical_device_properties2(raw, &mut properties) };
-         answer(&mut properties.properties.limits);
-+        let texture_pages = memory::scattered::Policy::new(&properties.properties);
-         let max_allocations = properties.properties.limits.max_memory_allocation_count;
-         let granularity = properties.properties.limits.buffer_image_granularity;
-         let atom = properties.properties.limits.non_coherent_atom_size;
-@@ -1197,6 +1199,7 @@
+@@ -726,6 +727,9 @@
+     /// `None`, the default, is no limit. Metal's nearest counterpart is
+     /// `recommendedMaxWorkingSetSize`, which this does not implement.
+     pub host_memory_limit: Option<u64>,
++    /// Optional consumer request for system pages on compatible pooled
++    /// textures. Without it the device uses ordinary Vulkan allocations.
++    pub texture_pages: Option<Arc<dyn crate::TexturePages>>,
+     /// For the device tests: what the block-maker thread does with the internals asked of it,
+     /// from its first work on.
+     #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+@@ -1222,6 +1226,7 @@
          let core = Arc::new(Core {
              instance,
              physical: raw,
-+            texture_pages,
++            texture_pages: options.texture_pages,
              device,
              family,
              extensions,
-@@ -2451,7 +2454,7 @@
-         len: u64,
-         site: Site,
-     ) -> Result<Memory, Error> {
--        self.pool.take(self, class, len, self.max_block_len, site)
-+        self.pool.take(self, class, len, site, false)
-     }
-
-     /// Quiesced or torn down.
+--- a/crates/metal2vulkan-runtime/src/lib.rs
++++ b/crates/metal2vulkan-runtime/src/lib.rs
+@@ -115,6 +115,7 @@
+ pub use import::ImportHandle;
+ pub use indirect::{IndirectCommandBuffer, IndirectCommandBufferDescriptor, IndirectCommandType};
+ pub use instance::{Instance, PhysicalDevice};
++pub use memory::scattered::TexturePages;
+ pub use memory::{AllocationId, AllocationInfo, BlockId, BlockInfo, BlockMappings, MemoryClass};
+ /// `MTLLibrary`: the translator's, read from AIR or a metallib.
+ /// `MTLSamplerDescriptor`: the translator's.
 --- a/crates/metal2vulkan-runtime/src/memory.rs
 +++ b/crates/metal2vulkan-runtime/src/memory.rs
 @@ -6,6 +6,8 @@
@@ -44,7 +47,7 @@
  use crate::counters::{Counters, Gauge, Metric, Part, Site};
  use crate::device::{lock, Core};
  use crate::error::{Error, Limit};
-@@ -847,6 +849,8 @@
+@@ -852,6 +854,8 @@
  /// One `VkDeviceMemory` of a class, the `VkBuffer` that spans it, and the ranges of it no block
  /// holds.
  struct Allocation {
@@ -53,7 +56,7 @@
      id: AllocationId,
      class: MemoryClass,
      memory: vk::DeviceMemory,
-@@ -896,10 +900,15 @@
+@@ -901,10 +905,15 @@
          self.len <= ALLOCATION_LEN
      }
 
@@ -71,50 +74,64 @@
      }
  }
 
-@@ -2165,16 +2174,19 @@
-         core: &Core,
-         class: MemoryClass,
-         len: u64,
--        max: u64,
+@@ -2198,13 +2207,28 @@
+         max: u64,
          site: Site,
-+        external: bool,
      ) -> Result<Memory, Error> {
++        self.take_with_backing(core, class, len, max, site, false)
++    }
++
++    pub(crate) fn take_with_backing(
++        &self,
++        core: &Core,
++        class: MemoryClass,
++        len: u64,
++        max: u64,
++        site: Site,
++        external: bool,
++    ) -> Result<Memory, Error> {
 +        debug_assert!(
 +            !external || (class == MemoryClass::Private && matches!(site, Site::TextureBlock))
 +        );
          let started = crate::host_time();
--        let (len, align) = self.shape(len, max)?;
--        let id = match self.land(class, len, align, site, started)? {
-+        let (len, align) = self.shape(len, core.max_block_len)?;
-+        let id = match self.land(class, len, align, site, started, external)? {
+         let (len, align) = self.shape(len, max)?;
+-        let make = match self.land(class, len, align, site, started)? {
++        let make = match self.land(class, len, align, site, started, external)? {
              Ok(memory) => return Ok(memory),
-             Err(id) => id,
+             Err(make) => make,
          };
--        let memory = self.own(core, class, len, align, id, site)?;
-+        let memory = self.own(core, class, len, align, id, site, external)?;
+-        let memory = self.own(core, class, len, align, make, site)?;
++        let memory = self.own(core, class, len, align, make, site, external)?;
          let mut state = self.lock();
          self.settle(&mut state, class);
          self.wake(&mut state);
-@@ -2202,6 +2214,7 @@
+@@ -2232,6 +2256,7 @@
          align: u64,
          site: Site,
          started: u64,
 +        external: bool,
-     ) -> Result<Result<Memory, BlockId>, Error> {
+     ) -> Result<Result<Memory, Make>, Error> {
          let index = class.index();
          let mut state = self.lock();
-@@ -2224,7 +2237,9 @@
+@@ -2254,7 +2279,7 @@
          let due = events >= self.due_events.load(Ordering::SeqCst);
          let quiet = self.quiet.swap(false, Ordering::SeqCst);
          let texture = matches!(site, Site::TextureBlock);
--        if let Some((carve, idle_since, long, ahead)) = state.fit(class, len, align, texture) {
-+        if let Some((carve, idle_since, long, ahead)) =
-+            state.fit(class, len, align, texture, external)
-+        {
-             if ahead {
-                 self.counters.site_take_ahead(site, len);
+-        let mut fit = state.fit(class, len, align, texture);
++        let mut fit = state.fit(class, len, align, texture, external);
+         let mut make_started = started;
+         if fit.is_none() {
+             let wakes = state.wakes;
+@@ -2274,7 +2299,7 @@
+                 && state.shares[index].idle >= len
+                 && (len <= ALLOCATION_LEN || state.wakes != wakes)
+             {
+-                fit = state.fit(class, len, align, texture);
++                fit = state.fit(class, len, align, texture, external);
              }
-@@ -2263,7 +2278,7 @@
+         }
+         if let Some((carve, idle_since, long, ahead)) = fit {
+@@ -2321,7 +2346,7 @@
              MemoryClass::Shared => Site::SharedTake,
              MemoryClass::Private => Site::PrivateTake,
          };
@@ -123,7 +140,7 @@
              .ok()?
              .ok()
      }
-@@ -2278,6 +2293,7 @@
+@@ -2336,6 +2361,7 @@
          for _ in 0..count {
              let id = allocation_number(&mut state);
              state.push(Allocation {
@@ -131,20 +148,23 @@
                  id,
                  class,
                  memory: vk::DeviceMemory::from_raw(id.0),
-@@ -2313,10 +2329,11 @@
+@@ -2371,6 +2397,7 @@
          align: u64,
-         id: BlockId,
+         make: Make,
          site: Site,
 +        external: bool,
      ) -> Result<Memory, Error> {
-         let started = crate::host_time();
+         let started = make.started;
          let length = len.max(ALLOCATION_LEN);
--        let mut allocation = make_allocation(core, class, length, Some(site))?;
-+        let mut allocation = make_allocation(core, class, length, Some(site), external)?;
+@@ -2381,6 +2408,7 @@
+             Some(site),
+             make.allocation,
+             make.freed_at,
++            external,
+         )?;
          let made = crate::host_time();
          allocation.made = (started, made.saturating_sub(started));
-         let bytes = allocation.len;
-@@ -2732,8 +2749,7 @@
+@@ -2796,8 +2824,7 @@
      /// unit, the 16 MiB ones among them, lands in memory made ahead once the block-maker thread
      /// has made it, the take that ends a quiet second among them.
      fn whole(&self, class: MemoryClass) -> bool {
@@ -154,7 +174,7 @@
      }
 
      /// The allocation of `class` whose memory is `memory`.
-@@ -2753,10 +2769,21 @@
+@@ -2817,10 +2844,21 @@
          len: u64,
          align: u64,
          texture: bool,
@@ -177,35 +197,31 @@
              .find_map(|allocation| {
                  let base = allocation.free.take(len, align)?;
                  Some((allocation, base))
-@@ -2793,7 +2820,7 @@
+@@ -2857,7 +2895,7 @@
              .filter(|allocation| allocation.live == 0 && !allocation.retiring);
          let in_use = self.shares[index].in_use > 0;
          let reserve =
 -            (idle.clone().rfind(|allocation| allocation.unit())).filter(|_| !quiet || in_use);
 +            (idle.clone().rfind(|allocation| allocation.reserve())).filter(|_| !quiet || in_use);
-         let mut weighed: Vec<(Stamp, vk::DeviceMemory)> = idle
+         let oldest = idle
              .filter(|allocation| reserve.is_none_or(|reserve| reserve.memory != allocation.memory))
              .map(|allocation| (allocation.idle_since, allocation.memory))
-@@ -2934,7 +2961,7 @@
- /// limit refused it ([`Limit::HostMemory`]).
- fn ahead(core: &Core, class: MemoryClass) -> Result<Allocation, Option<u64>> {
-     let started = crate::host_time();
--    let mut allocation = match make_allocation(core, class, ALLOCATION_LEN, None) {
-+    let mut allocation = match make_allocation(core, class, ALLOCATION_LEN, None, false) {
-         Ok(allocation) => allocation,
-         Err(Error::Limit(Limit::HostMemory { held, .. })) => return Err(Some(held)),
-         Err(_) => return Err(None),
-@@ -3748,41 +3775,25 @@
-     class: MemoryClass,
-     len: u64,
-     site: Option<Site>,
-+    external: bool,
- ) -> Result<Allocation, Error> {
-     let device = &core.device;
-     let (id, freed_at) = {
+@@ -3001,7 +3039,7 @@
          let mut state = core.pool.lock();
          (allocation_number(&mut state), state.freed_at[class.index()])
      };
+-    let mut allocation = match make_allocation(core, class, ALLOCATION_LEN, None, id, freed_at) {
++    let mut allocation = match make_allocation(core, class, ALLOCATION_LEN, None, id, freed_at, false) {
+         Ok(allocation) => allocation,
+         Err(Error::Limit(Limit::HostMemory { held, .. })) => return Err(Some(held)),
+         Err(_) => return Err(None),
+@@ -3844,37 +3882,21 @@
+     site: Option<Site>,
+     id: AllocationId,
+     freed_at: u64,
++    external: bool,
+ ) -> Result<Allocation, Error> {
+     let device = &core.device;
 -    let info = vk::BufferCreateInfo::default()
 -        .size(len)
 -        .usage(floor::BUFFER_USAGE)
@@ -249,7 +265,7 @@
          id,
          class,
          memory,
-@@ -4605,8 +4616,8 @@
+@@ -4698,8 +4720,8 @@
      if allocation.spilled {
          core.counters.fall_by(Gauge::SpilledBytes, allocation.len);
      }
@@ -260,11 +276,10 @@
          core.counters.fall_by(Gauge::HostBytes, allocation.len);
      }
  }
-@@ -4694,3 +4705,41 @@
-         free_allocation(core, allocation);
+@@ -4788,6 +4810,44 @@
      }
  }
-+
+
 +fn native_block(
 +    core: &Core,
 +    class: MemoryClass,
@@ -302,115 +317,42 @@
 +        };
 +    Ok((buffer, memory, spilled))
 +}
++
+ #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+ #[path = "tests/retirement.rs"]
+ mod retirement_tests;
 --- /dev/null
 +++ b/crates/metal2vulkan-runtime/src/memory/scattered.rs
-@@ -0,0 +1,315 @@
-+//! GB10 private texture storage under physical memory fragmentation.
-+//!
-+//! A native allocation may compact memory synchronously under the NVIDIA
-+//! driver lock. A fresh, unshared memfd exported as a dma-buf can instead
-+//! supply ordinary pages. These pages are never mapped by the CPU and no
-+//! other process accesses their contents.
-+
+@@ -0,0 +1,197 @@
++//! Private texture storage supplied by a fresh, unshared dma-buf.
++//! These pages are never mapped by the CPU. No other process uses them.
 +use super::{vk, Core, Error, Gauge, MemoryClass, Site};
-+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 +
 +pub(crate) const HANDLE: vk::ExternalMemoryHandleTypeFlags =
 +    vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT;
 +
-+pub(crate) struct Policy {
-+    enabled: bool,
-+    forced: bool,
-+    active: AtomicBool,
-+    next: AtomicU64,
-+    imports: AtomicU64,
++/// Consumer callbacks for pooled private textures. These may run on any
++/// allocating thread. They must not call back into the device.
++pub trait TexturePages: Send + Sync {
++    /// Request system pages where the device and image allow a dma-buf.
++    fn requested(&self) -> bool;
++
++    /// The runtime successfully imported a fresh allocation of this size.
++    fn imported(&self, bytes: u64);
 +}
 +
-+impl Policy {
-+    pub(crate) fn new(properties: &vk::PhysicalDeviceProperties) -> Self {
-+        let mode = std::env::var_os("VVV_C1_TEXTURE_MEMORY");
-+        let enabled = cfg!(target_os = "linux")
-+            && (properties.vendor_id, properties.device_id) == (0x10de, 0x2e12)
-+            && mode.as_deref() != Some(std::ffi::OsStr::new("driver"));
-+        Self {
-+            enabled,
-+            forced: mode.as_deref() == Some(std::ffi::OsStr::new("system")),
-+            active: AtomicBool::new(false),
-+            next: AtomicU64::new(0),
-+            imports: AtomicU64::new(0),
-+        }
-+    }
-+
-+    pub(crate) fn active(&self, core: &Core) -> bool {
-+        #[cfg(not(target_os = "linux"))]
-+        return false;
-+        #[cfg(target_os = "linux")]
-+        {
-+            if !self.enabled || core.imports.dma_buf.is_none() {
-+                return false;
-+            }
-+            if self.forced {
-+                return true;
-+            }
-+            let now = crate::host_time();
-+            let next = self.next.load(Relaxed);
-+            if now >= next
-+                && self
-+                    .next
-+                    .compare_exchange(next, now.saturating_add(100_000_000), Relaxed, Relaxed)
-+                    .is_ok()
-+            {
-+                // SAFETY: sysconf reads one process constant.
-+                let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-+                let prior = self.active.load(Relaxed);
-+                let use_system = std::fs::read_to_string("/proc/buddyinfo")
-+                    .ok()
-+                    .and_then(|s| scarce(&s, size.try_into().ok()?, prior))
-+                    .unwrap_or(false);
-+                if self.active.swap(use_system, Relaxed) != use_system {
-+                    eprintln!("C1 GB10 texture storage: system pages={use_system}");
-+                }
-+            }
-+            self.active.load(Relaxed)
-+        }
-+    }
-+
-+    pub(super) fn imported(&self, len: u64) {
-+        let n = self.imports.fetch_add(1, Relaxed) + 1;
-+        if n.is_power_of_two() {
-+            eprintln!("C1 GB10 private DMA-BUF blocks={n} last_bytes={len}");
-+        }
-+    }
++#[cfg(target_os = "linux")]
++pub(crate) fn requested(core: &Core) -> bool {
++    core.imports.dma_buf.is_some()
++        && core
++            .texture_pages
++            .as_ref()
++            .is_some_and(|pages| pages.requested())
 +}
 +
-+// The largest block handled here is 64 MiB. Switch as the reserve
-+// falls below four such allocations, with a higher threshold for switching back.
-+// Unknown accounting or global exhaustion leaves the native path in charge.
-+fn scarce(text: &str, page: u64, active: bool) -> Option<bool> {
-+    if !page.is_power_of_two() || page > 2 << 20 {
-+        return None;
-+    }
-+    let mut free = 0u64;
-+    let mut large = 0u64;
-+    for line in text.lines() {
-+        let mut parts = line.split_ascii_whitespace().skip(2);
-+        if parts.next() != Some("zone") || parts.next() != Some("Normal") {
-+            continue;
-+        }
-+        let mut size = page;
-+        for column in parts {
-+            let bytes = column.parse::<u64>().ok()?.checked_mul(size)?;
-+            free = free.checked_add(bytes)?;
-+            if size >= 2 << 20 {
-+                large = large.checked_add(bytes)?;
-+            }
-+            size = size.checked_mul(2)?;
-+        }
-+        if size <= 2 << 20 {
-+            return None;
-+        }
-+    }
-+    Some(free >= 2 << 30 && large < if active { 512 << 20 } else { 256 << 20 })
++#[cfg(not(target_os = "linux"))]
++pub(crate) fn requested(_: &Core) -> bool {
++    false
 +}
 +
 +#[cfg(target_os = "linux")]
@@ -477,7 +419,7 @@
 +    #[cfg(target_os = "linux")]
 +    {
 +        use std::os::fd::{AsRawFd, IntoRawFd};
-+        let Some(fds) = core.imports.dma_buf.as_ref() else {
++        let (Some(fds), Some(pages)) = (&core.imports.dma_buf, &core.texture_pages) else {
 +            return Ok(None);
 +        };
 +        if !(super::ALLOCATION_LEN..=64 << 20).contains(&len) || !len.is_multiple_of(65536) {
@@ -536,8 +478,7 @@
 +            let mut import = vk::ImportMemoryFdInfoKHR::default()
 +                .handle_type(HANDLE)
 +                .fd(fd.as_raw_fd());
-+            let mut flags = vk::MemoryAllocateFlagsInfo::default()
-+                .flags(vk::MemoryAllocateFlags::DEVICE_ADDRESS);
++            let mut flags = super::payload_flags();
 +            let info = vk::MemoryAllocateInfo::default()
 +                .allocation_size(len)
 +                .memory_type_index(index)
@@ -556,7 +497,7 @@
 +            } {
 +                Ok(memory) => {
 +                    let _ = fd.into_raw_fd();
-+                    core.texture_pages.imported(len);
++                    pages.imported(len);
 +                    Ok(Some((buffer, memory)))
 +                }
 +                Err(err) => {
@@ -578,46 +519,6 @@
 +            core.counters.fall_by(Gauge::HostBytes, len);
 +        }
 +        result
-+    }
-+}
-+
-+#[cfg(test)]
-+mod tests {
-+    use super::scarce;
-+
-+    #[test]
-+    fn detects_fragmentation_at_the_host_page_size() {
-+        let low = "Node 0, zone Normal 1048576 0 0 0 0 0 0 0 0 0 0";
-+        assert_eq!(scarce(low, 4096, false), Some(true));
-+        let reserve = |count| format!("Node 0, zone Normal 1048576 0 0 0 0 0 0 0 0 {count} 0");
-+        for (count, enter, stay) in [
-+            (127, true, true),
-+            (128, false, true),
-+            (255, false, true),
-+            (256, false, false),
-+        ] {
-+            assert_eq!(scarce(&reserve(count), 4096, false), Some(enter));
-+            assert_eq!(scarce(&reserve(count), 4096, true), Some(stay));
-+        }
-+        assert_ne!(scarce(low, 0, false), Some(true));
-+        assert_ne!(
-+            scarce("Node 0, zone Normal 1024000 0 0 -1 0 0", 65536, true),
-+            Some(true)
-+        );
-+        let mid = "Node 0, zone Normal 65536 0 0 0 0 160";
-+        assert_eq!(scarce(mid, 65536, false), Some(false));
-+        assert_eq!(scarce(mid, 65536, true), Some(true));
-+        let high = format!("{mid}\n{mid}");
-+        assert_eq!(scarce(&high, 65536, true), Some(false));
-+        assert_ne!(scarce("Node 0, zone Normal 0 1 1", 4096, false), Some(true));
-+        assert_ne!(
-+            scarce("Node 0, zone DMA 1234567 0 0 0 0 0", 65536, false),
-+            Some(true)
-+        );
-+        assert_ne!(
-+            scarce("Node 0, zone Normal 2048 1 0 0 0 0", 65536, false),
-+            Some(true)
-+        );
 +    }
 +}
 --- a/crates/metal2vulkan-runtime/src/places.rs
@@ -651,23 +552,24 @@
          };
          let mut blocks = lock(&self.blocks);
          loop {
-@@ -148,8 +154,13 @@
+@@ -148,8 +154,14 @@
                  }
              }
              drop(blocks);
 -            let taken =
 -                core.take_memory(MemoryClass::Private, len.max(BLOCK_LEN), Site::TextureBlock);
-+            let taken = core.pool.take(
++            let taken = core.pool.take_with_backing(
 +                core,
 +                MemoryClass::Private,
 +                len.max(BLOCK_LEN),
++                core.max_block_len,
 +                Site::TextureBlock,
 +                external,
 +            );
              let memory = match taken {
                  Ok(memory) => memory,
                  // Its spill, which would hold no place, refused by the consumer's host-memory
-@@ -169,6 +180,7 @@
+@@ -169,6 +181,7 @@
              core.counters
                  .rise_by(Gauge::TextureBlockHeldBytes, memory.len);
              blocks.push(PlaceBlock {
@@ -677,7 +579,7 @@
                  live: 0,
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -6223,6 +6223,51 @@
+@@ -6726,6 +6726,51 @@
      }
  }
 
@@ -729,17 +631,17 @@
  /// What [`make`] has made so far.
  #[derive(Default)]
  struct Made {
-@@ -6246,6 +6291,9 @@
+@@ -6749,6 +6794,9 @@
          let device = &core.device;
          let mut list = plan.format_list();
          let info = image_info(d, shape, plan, &mut list);
 +        let dma = matches!(bind, Bind::Pooled)
-+            && core.texture_pages.active(core)
++            && crate::memory::scattered::requested(core)
 +            && accepts_dma_buf(core, &info, plan);
          let mut external = vk::ExternalMemoryImageCreateInfo::default();
          let planes = explicit_planes(bind);
          let mut explicit = vk::ImageDrmFormatModifierExplicitCreateInfoEXT::default();
-@@ -6254,6 +6302,10 @@
+@@ -6757,6 +6805,10 @@
                  dma_buf: Some(_), ..
              } => explicit_info(info, plan, &planes, &mut external, &mut explicit),
              Bind::InPlace { handle, .. } => linear_info(info, plan, handle, &mut external),
@@ -747,10 +649,10 @@
 +                external.handle_types = crate::memory::scattered::HANDLE;
 +                info.push_next(&mut external)
 +            }
-             Bind::Pooled | Bind::Heap { .. } => info,
+             Bind::Pooled | Bind::Transient | Bind::Heap { .. } => info,
          };
          let started = crate::host_time();
-@@ -6284,7 +6336,8 @@
+@@ -6787,7 +6839,8 @@
              && bits & (1 << core.memory_type(MemoryClass::Private)) != 0;
          // Where the device-local memory has no texture block left, memory of its own.
          let pooled = match placed && matches!(bind, Bind::Pooled) {

@@ -26,9 +26,9 @@
 +//! (`setVertexBuffer:offset:attributeStride:atIndex:` and its forms), with and without indirect command
 +//! buffer support, as an Apple
  //! M3 Max draws it (the conformance crate's `vertex-stride-*` recordings).
-
- #[cfg(any(m2v_gpu, m2v_cpu_icd))]
-@@ -98,21 +98,22 @@
+ //! A static layout outside the device's offset, stride or alignment limits reads the same
+ //! attribute in the shader, even for direct draws.
+@@ -187,21 +187,22 @@
      /// Each draw binds `out` at its own segment and the attributes at a stride of its own, by each
      /// stride-taking bind: 4 and 8 by `set_vertex_buffer_with_attribute_stride`, 12 from bind
      /// offset 4 by `set_vertex_buffer_offset_with_attribute_stride`, 8 by
@@ -57,13 +57,14 @@
              }
              assert_eq!(want.len() as u64, (at as u64 + 1) * SEGMENT / 4);
          }
-@@ -151,11 +152,13 @@
+@@ -240,12 +241,14 @@
                      draw(e, 3);
                      ok(&label, attribute_stride(e, 0));
                      draw(e, 4);
 +                    ok(&label, attribute_stride(e, 5));
 +                    draw(e, 5);
                  });
+                 assert_eq!(in_shader, pulled, "{label}");
                  let got = words(&out, want.len());
                  assert_eq!(got, want, "{label}: each vertex's element and id");
              }

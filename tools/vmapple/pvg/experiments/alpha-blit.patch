@@ -1,6 +1,6 @@
 --- a/crates/metal2vulkan-runtime/src/blit.rs
 +++ b/crates/metal2vulkan-runtime/src/blit.rs
-@@ -255,11 +255,63 @@
+@@ -310,11 +310,63 @@
              let pixel_format = sides.0.descriptor.pixel_format;
              return Err(Error::Unsupported(Gap::OverlappingCopy { pixel_format }));
          }
@@ -64,7 +64,7 @@
          // A heap texture it writes that an alias's write left stale moves from undefined first
          // (`crate::alias`).
          if building.aliased() {
-@@ -279,49 +331,56 @@
+@@ -334,49 +386,56 @@
          let command = building.ordered_command()?;
          // Marked after `ordered_command`, as in `buffer_copy`: the host reads a texture over a
          // Shared buffer's bytes in the buffer.
@@ -156,7 +156,7 @@
          Ok(())
      }
 
-@@ -1615,6 +1674,7 @@
+@@ -1706,6 +1765,7 @@
 
  /// The layout moves of a copy between textures ([`ImageCopy::moves`]): for each of its one or two
  /// subresources, the move away from home before the copy and the move back after it.
@@ -164,7 +164,7 @@
  pub(crate) struct Moves {
      away: [vk::ImageMemoryBarrier2<'static>; 2],
      back: [vk::ImageMemoryBarrier2<'static>; 2],
-@@ -1622,6 +1682,23 @@
+@@ -1713,6 +1773,23 @@
  }
 
  impl Moves {
@@ -190,23 +190,22 @@
          &self.away[..self.count]
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -3327,13 +3327,12 @@
-     /// those its swizzle reads alpha into, the translator's `lower::texture::extended_unorm`);
-     /// where a pass renders it, of the color attachment usage; at home in the attachment feedback
-     /// layout, of its usage, under `plane_loop`, else shader-read-only where shaders read it and
--    /// the attachment layout where they do not; cleared in its move home, and no other view or
--    /// use.
-+    /// the attachment layout where they do not. Image copies also transfer this plane.
+@@ -3577,12 +3577,13 @@
+     /// where a pass renders it, of the color attachment usage. It is cleared in its move home.
+     /// Its home is the feedback layout under `plane_loop`, else shader-read-only where shaders
+     /// read it, else general for an input attachment and the attachment layout otherwise.
++    /// Texture copies also transfer this plane.
      fn second_plane(&self, format: vk::Format, components: vk::ComponentMapping) -> Plan {
          let render = self.usage.contains(vk::ImageUsageFlags::COLOR_ATTACHMENT);
          let looped = render && self.plane_loop;
+         let inputs = render && self.plane_inputs;
          let sampled = self.read || looped;
 -        let mut usage = vk::ImageUsageFlags::TRANSFER_DST;
 +        let mut usage = vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::TRANSFER_SRC;
          if sampled {
              usage |= vk::ImageUsageFlags::SAMPLED;
          }
-@@ -6725,6 +6724,27 @@
+@@ -7240,6 +7241,27 @@
              .map(|planes| &planes.plane)
      }
 
@@ -234,7 +233,7 @@
      /// Whether it is a two-plane YCbCr texture held as its planes ([`Buffer::new_ycbcr_texture`]),
      /// whose texels its two planes hold: a texture over a surface's two planes without an alpha
      /// plane of its own.
-@@ -6741,7 +6761,8 @@
+@@ -7256,7 +7278,8 @@
 
      /// Whether a copy of its bytes moves its own image alone: every texture's but a two-plane
      /// YCbCr texture's, whose texels its two planes hold. A texture of a format with a second
@@ -246,7 +245,7 @@
      }
 --- a/crates/metal2vulkan-runtime/src/tests/labels.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -1053,6 +1053,7 @@
+@@ -1089,6 +1089,7 @@
      TiledNotShared = "tiled_not_shared",
      TiledSegments = "tiled_segments",
      TiledWrites = "tiled_writes",
@@ -256,7 +255,7 @@
      TwoPlaneHeapTarget = "two_plane_heap_target",
 --- a/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/two_plane_targets.rs
-@@ -39,7 +39,7 @@
+@@ -38,7 +38,7 @@
  //!
  //! The targets are made with shader-read usage too, and their alpha planes are read as Metal reads
  //! them, by a kernel's read of each texel (`fpv_swizzled_reads`' `fpv_swz_read`), whose alpha is
@@ -265,7 +264,7 @@
  //! `llvm-as` assembles the fixtures; without it the test skips visibly.
 
  #[cfg(any(m2v_gpu, m2v_cpu_icd))]
-@@ -175,6 +175,88 @@
+@@ -172,6 +172,88 @@
          (device.new_texture(&d, Some(index))).unwrap_or_else(|e| panic!("{TWO:?}: {e}"))
      }
 
@@ -333,7 +332,7 @@
 +                .flat_map(|y| (0..SIDE).map(move |x| surface_texel(x, y).1))
 +                .collect();
 +            for placement in [(3, false), (4, true)] {
-+                let (_buffer, surface) = surface_texture(name, &device, TARGET, placement);
++                let (_buffer, surface, ..) = surface_texture(name, &device, TARGET, placement);
 +                let cb = queue.command_buffer().expect("command buffer");
 +                let mut blit = cb.blit_command_encoder().expect("blit");
 +                blit.copy_from_texture(&surface, at(0, 0), [SIDE, SIDE, 1], &destination, at(0, 0))
