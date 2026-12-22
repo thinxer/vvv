@@ -470,12 +470,49 @@ pub fn verify_direct(
         row[48..96].fill(green);
     }
     verify(&expected)?;
+    if !cfg!(pvg_linear) && copies == 2 {
+        // A bad successor must retire the upload without executing the
+        // first draw. A CPU edit after the failure must reach the retry.
+        let mut invalid = draw(144, false, true, 5)?;
+        invalid.ops.insert(2, Op::Pipeline(u32::MAX));
+        let before = gpu.texture_copies();
+        let mut partial = draw(144, false, true, 5)?;
+        partial.encoder = abi::Encoder::Render {
+            width: 192,
+            height: 128,
+        };
+        drop(gpu.record_group(&[draw(96, false, false, 4)?, partial], 0)?);
+        ensure!(gpu.texture_copies() == before, "split a same-color pair");
+        ensure!(
+            gpu.record_group(
+                &[
+                    draw(96, false, false, 4)?,
+                    invalid,
+                    draw(192, false, false, 4)?
+                ],
+                0
+            )
+            .is_err(),
+            "invalid pipeline was accepted"
+        );
+        ensure!(
+            gpu.texture_copies() - before == 1,
+            "expected only a read-only restore on failed recording"
+        );
+        verify(&expected)?;
+        expected[254] = edit;
+        file.write_all_at(&edit, 254 * 8)?;
+    }
     let before = gpu.texture_copies();
-    gpu.run_batch(&[
-        draw(96, false, false, 4)?,
-        draw(144, false, true, 5)?,
-        draw(192, false, false, 4)?,
-    ])?;
+    let recording = gpu.record_group(
+        &[
+            draw(96, false, false, 4)?,
+            draw(144, false, true, 5)?,
+            draw(192, false, false, 4)?,
+        ],
+        0,
+    )?;
+    gpu.retire(gpu.enqueue(recording, 0, || {})?)?;
     let mixed = gpu.texture_copies() - before;
     for row in expected.as_chunks_mut::<256>().0 {
         row[96..144].fill(red);
@@ -502,7 +539,7 @@ pub fn verify_direct(
         row[..48].fill(green);
     }
     verify(&expected)?;
-    if require_linear {
+    if require_linear || copies == 2 {
         ensure!(
             mixed == 2,
             "expected one restore and one store on the persistent pair"

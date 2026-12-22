@@ -9,6 +9,7 @@ worker=(
     "${shared[@]}"
     "$patches/texture-pages.patch"
     "$patches/host-sampling.patch"
+    "$patches/early-restore.patch"
     "$patches/gpu-progress.patch"
     "$patches/renderer-memory.patch"
 )

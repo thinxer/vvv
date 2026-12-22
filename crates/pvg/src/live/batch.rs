@@ -12,6 +12,8 @@ use crate::{abi::Segment, gpu::Completion};
 use anyhow::Result;
 
 const LIMIT: usize = 16;
+// A separate submission only pays for a large leading copy (32 MiB of RGBA16F).
+const RESTORE_PIXELS: u64 = 4 * 1024 * 1024;
 
 pub(super) struct Lookahead<'a> {
     pub fifo: &'a Fifo,
@@ -75,10 +77,11 @@ impl Lookahead<'_> {
         }
         // Materialize *all* private placements before encoding, so the
         // runtime knows about every heap alias when recording the first use.
-        let recording = match task.gpu.record(&segments) {
+        let recording = match task.gpu.record_group(&segments, RESTORE_PIXELS) {
             Ok(recording) => recording,
             Err(_) if !self.following.is_empty() => {
-                // Preserve packet-level faults. No commit has been attempted.
+                // Preserve packet-level faults. Any read-only restore has
+                // drained and no guest command has been submitted.
                 self.following.clear();
                 writes.clear();
                 for id in created.drain(..) {

@@ -1,0 +1,86 @@
+--- a/crates/metal2vulkan-runtime/src/queue.rs
++++ b/crates/metal2vulkan-runtime/src/queue.rs
+@@ -128,10 +128,26 @@
+         let kept = live.objects.pop().unwrap_or_default();
+         drop(live);
+-        core.counters.rise(Gauge::CommandBuffers);
+-        Ok(CommandBuffer::new(
+-            Arc::clone(&self.inner),
+-            self.device.clone(),
+-            kept,
+-        ))
++        Ok(self.make_command_buffer(kept))
++    }
++
++    fn make_command_buffer(&self, kept: Objects) -> CommandBuffer {
++        self.device.core().counters.rise(Gauge::CommandBuffers);
++        CommandBuffer::new(Arc::clone(&self.inner), self.device.clone(), kept)
++    }
++
++    // Reserve both slots together. A full queue (or a one-slot queue) can
++    // always take the ordinary recording path without holding a slot open.
++    pub(crate) fn try_pair(&self) -> Result<Option<[CommandBuffer; 2]>, Error> {
++        let mut live = lock(&self.inner.live);
++        if self.device.core().closed() {
++            return Err(Error::Quiesced);
++        }
++        if self.inner.max - live.count < 2 {
++            return Ok(None);
++        }
++        live.count += 2;
++        let kept = std::array::from_fn(|_| live.objects.pop().unwrap_or_default());
++        drop(live);
++        Ok(Some(kept.map(|objects| self.make_command_buffer(objects))))
+     }
+
+--- a/crates/metal2vulkan-runtime/src/blit.rs
++++ b/crates/metal2vulkan-runtime/src/blit.rs
+@@ -184,4 +184,48 @@
+             fills: None,
+         })
++    }
++}
++
++impl crate::CommandQueue {
++    /// Begin restoring one shared image while the consumer records its draws.
++    /// Returns the committed read-only upload and its uncommitted successor,
++    /// or None for ordinary recording. The caller holds exclusive use of the
++    /// image and its bytes through both completions, even on a recording error.
++    /// Commit the successor on this queue before any intervening writes.
++    pub fn command_buffer_restoring(
++        &self,
++        texture: &Texture,
++    ) -> Result<Option<(CommandBuffer, CommandBuffer)>, Error> {
++        let image = texture.object();
++        if !texture.is_of(self.device().core()) {
++            return Err(Error::Refused(Refusal::OtherDevice));
++        }
++        if !image.copied_shared()
++            || image.plane_texture().is_some()
++            || image.copied_over().is_none_or(|(_, copy)| copy.on_events)
++        {
++            return Ok(None);
++        }
++        let Some([upload, commands]) = self.try_pair()? else {
++            return Ok(None);
++        };
++        // The first segment takes the normal leading copy, including its
++        // barriers. This fully initializes the successor's image. Register
++        // that first use without a second copy or a fictitious write. The
++        // usual span tracking still invalidates it on aliasing writes.
++        for (buffer, reached) in [
++            (&upload, Reached::Texture(image)),
++            (&commands, Reached::Whole(image)),
++        ] {
++            let mut encoder = buffer.blit_command_encoder()?;
++            let building = encoder.building();
++            building.open_segment()?;
++            building.keep_texture(texture);
++            building.overs_before([(reached, Access::Read)], false)?;
++            let _ = building.ordered_command()?;
++            encoder.end_encoding();
++        }
++        upload.commit()?;
++        Ok(Some((upload, commands)))
+     }
+ }

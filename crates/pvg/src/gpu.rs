@@ -94,15 +94,32 @@ struct Profile {
 }
 pub struct Recording {
     buffer: rt::CommandBuffer,
+    restore: Restore,
     start: Option<std::time::Instant>,
     count: u64,
 }
 
-pub struct Completion(rt::CommandBuffer);
+// The restore may already be reading guest pages when encoding, adding
+// a completion handler or committing the guest commands fails. Never
+// return host access (including a retry) until that read has drained.
+struct Restore(Option<rt::CommandBuffer>);
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        if let Some(upload) = &self.0 {
+            let _ = upload.wait_until_completed();
+        }
+    }
+}
+
+pub struct Completion {
+    buffer: rt::CommandBuffer,
+    restore: Restore,
+}
 impl Completion {
     pub fn ready(&self) -> bool {
         matches!(
-            self.0.status(),
+            self.buffer.status(),
             rt::CommandBufferStatus::Completed | rt::CommandBufferStatus::Error
         )
     }
@@ -1207,15 +1224,79 @@ impl Gpu {
     /// Place every encoder in one recording, preserving its pass actions.
     /// Dropping a failed recording submits no part of it to the queue.
     pub fn record(&self, segments: &[Segment]) -> Result<Recording> {
+        self.record_inner(segments, None)
+    }
+
+    /// Overlap one large, preserved color upload with recording. The group
+    /// has already passed the guest wait, residency and alias checks.
+    pub(crate) fn record_group(&self, segments: &[Segment], min_pixels: u64) -> Result<Recording> {
+        use crate::abi::render::{Cmd, Load};
+        // Two passes on the same target often use different render areas.
+        // Splitting this pair costs CPU for little overlap. The linear
+        // experiment can select a different image.
+        let color = |s: &Segment| match s.ops.first() {
+            Some(Op::Render(Cmd::Color { slot: 0, id, .. })) => Some(*id),
+            _ => None,
+        };
+        if cfg!(pvg_linear)
+            || segments.len() < 2
+            || matches!(segments, [a, b] if color(a) == color(b))
+        {
+            return self.record(segments);
+        }
+        let restore = segments
+            .iter()
+            .enumerate()
+            .find_map(|(i, segment)| {
+                let Op::Render(Cmd::Color {
+                    slot: 0,
+                    id,
+                    location: [0, 0, 0],
+                    load: Load::Preserve,
+                    store: true,
+                    resolve: None,
+                }) = segment.ops.first()?
+                else {
+                    return None;
+                };
+                let t = self.textures.get(id)?;
+                // Never start a separate restore for a pass that may switch
+                // to writing guest rows directly while we record the group.
+                (matches!(t.backing, Backing::Adaptive(_))
+                    && u64::from(t.desc.width) * u64::from(t.desc.height) >= min_pixels)
+                .then_some((i, *id, &t.image))
+            })
+            .and_then(|(i, id, image)| {
+                // An earlier clear or direct write to this color would
+                // immediately invalidate a speculative upload of the old rows.
+                (!segments[..i].iter().any(|s| color(s) == Some(id))).then_some(image)
+            });
+        self.record_inner(segments, restore)
+    }
+
+    fn record_inner(
+        &self,
+        segments: &[Segment],
+        restore: Option<&rt::Texture>,
+    ) -> Result<Recording> {
         ensure!(!segments.is_empty(), "empty batch");
         let start = self.start_sample();
-        let buffer = self.queue.command_buffer()?;
+        let pair = restore
+            .map(|image| self.queue.command_buffer_restoring(image))
+            .transpose()?
+            .flatten();
+        let (upload, buffer) = match pair {
+            Some((upload, buffer)) => (Some(upload), buffer),
+            None => (None, self.queue.command_buffer()?),
+        };
+        let restore = Restore(upload);
         for (i, segment) in segments.iter().enumerate() {
             self.encode(&buffer, segment)
                 .with_context(|| format!("encode segment {i}"))?;
         }
         Ok(Recording {
             buffer,
+            restore,
             start,
             count: segments.len() as u64,
         })
@@ -1229,6 +1310,7 @@ impl Gpu {
     ) -> Result<Completion> {
         let Recording {
             buffer,
+            restore,
             start,
             count,
         } = recording;
@@ -1241,16 +1323,22 @@ impl Gpu {
             p.segments += count;
             p.grouped += count - 1;
         }
-        Ok(Completion(buffer))
+        Ok(Completion { buffer, restore })
     }
 
-    pub fn retire(&self, job: Completion) -> Result<()> {
+    pub fn retire(&self, mut job: Completion) -> Result<()> {
         let start = self.start_sample();
-        Self::complete(&job.0)?;
+        Self::complete(&job.buffer)?;
+        let upload = job.restore.0.take();
+        if let Some(buffer) = &upload {
+            Self::complete(buffer)?;
+        }
         if let Some(time) = start {
             let mut p = self.profile.as_ref().unwrap().borrow_mut();
             p.wait_us += time.elapsed().as_micros() as u64;
-            p.gpu_us += job.0.gpu_end_time().saturating_sub(job.0.gpu_start_time()) / 1000;
+            for cb in upload.iter().chain([&job.buffer]) {
+                p.gpu_us += cb.gpu_end_time().saturating_sub(cb.gpu_start_time()) / 1000;
+            }
         }
         Ok(())
     }

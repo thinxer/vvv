@@ -1535,6 +1535,19 @@ diagnostic rounds to about 28 FPS and was removed.
   placements and retry the head alone so a bad later packet faults at
   its own cursor. Never replay committed work.
 
+For a group with a large preserved color attachment, C1 can start a
+[read-only upload](../../tools/vmapple/pvg/experiments/early-restore.patch)
+before recording the draws. The runtime reserves two queue slots together
+or falls back to ordinary recording. The second command buffer tracks
+aliases as usual and can use the uploaded pixels without copying them
+again. The worker waits for both completions before publishing stamps.
+If recording fails, it drains the upload before rolling back. This is
+limited to copied shared attachments of at least 4,194,304 pixels.
+It skips uploads that an earlier write to the same primary color in
+the group could invalidate.
+Single packets and two passes on the same color target do too little
+independent work to justify the extra submission.
+
 Run both variants using the same benchmark procedure above. Leave
 `VVV_C1_PROFILE` unset for the comparison. When profiling is enabled,
 `grouped` counts the extra encoders recorded alongside the first.

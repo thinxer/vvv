@@ -17,6 +17,7 @@ It builds a separate copy keyed by revision and patch contents using
 patches for [constant tables](experiments/constant-tables.patch),
 [two-plane copies](experiments/alpha-blit.patch), [texture memory](experiments/texture-pages.patch),
 [deferred sample uploads](experiments/host-sampling.patch),
+[overlapping restores](experiments/early-restore.patch),
 [GPU progress](experiments/gpu-progress.patch) and
 [memory reporting](experiments/renderer-memory.patch).
 Linear attachments and copy timing require explicit experimental builds.
