@@ -202,6 +202,14 @@ clear leaves the guest bytes authoritative. A surviving view can still
 synchronize the image to the original pages after the guest reuses the
 parent's object number.
 
+For a shared texture made from a buffer with shader-read usage alone,
+C1 [defers uploads](../../tools/vmapple/pvg/experiments/host-sampling.patch)
+when the pitched rows occupy at most 1 MiB. An in-place image over a
+host pointer needs a blocking save and restore during creation. For
+bursts of small glyphs, copying the rows on the GPU at use avoids a
+separate wait per glyph. The runtime tracks later writes and restores
+fresh contents after CPU edits. This choice leaves IOSurfaces alone.
+
 The [scheduler](src/live.rs) keeps up to 32 guest packets in flight from
 one task on one FIFO. It visits live FIFOs in order, including children
 created by the root in the current sweep. While a burst can still run

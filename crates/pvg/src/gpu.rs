@@ -27,6 +27,7 @@ use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AttachmentUse {
     General,
+    BufferTexture,
     LinearAllowed,
     Adaptive,
     DiscardedColor,
@@ -752,7 +753,18 @@ impl Gpu {
             layout.is_none() || spec.samples == 1,
             "multisampled linear texture"
         );
-        let desc = Self::descriptor(spec, policy)?;
+        let mut desc = Self::descriptor(spec, policy)?;
+        // Small shared glyphs often arrive in batches. Creating an in-place
+        // host image blocks the CPU on a layout transition for each glyph.
+        // Let the runtime restore the rows on use, including after CPU edits.
+        desc.prefer_host_copy = policy == AttachmentUse::BufferTexture
+            && spec.storage == 0
+            && spec.usage == 1
+            && layout.is_some_and(|rows| {
+                rows.row_bytes
+                    .checked_mul(spec.height.into())
+                    .is_some_and(|n| n <= 1 << 20)
+            });
         // A persistent image may be read before the first write. Only a
         // memoryless color discarded on entry and exit can skip a fresh
         // allocation and the runtime's initial zero fill.

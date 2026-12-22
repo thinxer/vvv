@@ -555,7 +555,9 @@ impl Task {
                     } else {
                         None
                     };
-                    let policy = if kind == 9
+                    let policy = if layout.is_some() {
+                        AttachmentUse::BufferTexture
+                    } else if kind == 9
                         && word(d, 0)? == 52
                         && matches!(first_use, FirstUse::Binding(op) if discarded_color(op))
                     {

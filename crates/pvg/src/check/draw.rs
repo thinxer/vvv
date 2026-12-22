@@ -554,11 +554,11 @@ fn verify_sampling(
             size: PAGE as u64,
         }],
     )?;
-    let sample = || Segment {
+    let sample = |id| Segment {
         encoder: abi::Encoder::Compute,
         ops: vec![
             Op::Pipeline(12),
-            Op::Texture { slot: 0, id: 2 },
+            Op::Texture { slot: 0, id },
             Op::Sampler { slot: 0, id: 13 },
             Op::Buffer {
                 slot: 0,
@@ -581,17 +581,52 @@ fn verify_sampling(
         Ok(())
     };
     let before = gpu.texture_copies();
-    gpu.run(&[sample()])?;
+    gpu.run(&[sample(2)])?;
     let copies = gpu.texture_copies() - before;
     ensure!(!require_linear || copies == 0, "unexpected sampled restore");
     verify([255, 0, 0, 255])?;
     for y in 0..128 {
         file.write_all_at(&[0, 0, 0, 60, 0, 0, 0, 60], y * 2048)?;
     }
-    gpu.run(&[sample()])?;
+    gpu.run(&[sample(2)])?;
     verify([0, 255, 0, 255])?;
-    gpu.run_batch(&[red_draw, sample()])?;
+    gpu.run_batch(&[red_draw, sample(2)])?;
     verify([255, 0, 0, 255])?;
+    let before = gpu.texture_copies();
+    let placement = gpu.texture(
+        15,
+        abi::Texture2D {
+            usage: 1,
+            storage: 0,
+            ..gpu.texture_info(2)?
+        },
+        Some(ImageLayout {
+            buffer: 1,
+            offset: 0,
+            row_bytes: 2048,
+        }),
+        AttachmentUse::BufferTexture,
+    )?;
+    ensure!(
+        placement == Placement::Copied && gpu.texture_copies() == before,
+        "unexpected synchronous sample setup"
+    );
+    for (texel, rgba) in [
+        ([0, 0, 0, 60, 0, 0, 0, 60], [0, 255, 0, 255]),
+        ([0, 60, 0, 0, 0, 0, 0, 60], [255, 0, 0, 255]),
+    ] {
+        for y in 0..128 {
+            file.write_all_at(&texel, y * 2048)?;
+        }
+        gpu.run(&[sample(15)])?;
+        verify(rgba)?;
+    }
+    ensure!(
+        gpu.texture_copies() == before + 2,
+        "sample did not reload shared rows"
+    );
+    gpu.delete(15);
+    println!("verified small buffer texture uploads after two CPU edits");
     println!(
         "verified RGBA16Float samples after CPU edits and same-batch color writes, {copies} backing copies on first read"
     );
