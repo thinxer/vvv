@@ -47,12 +47,84 @@ class DesktopTest(unittest.TestCase):
         self.assertAlmostEqual(result["output_p95_ms"], 15e-6)
         self.assertAlmostEqual(result["scan_mean_ms"], 3e-6)
 
+    def test_video_counts_an_output_stall_at_the_interval_edge(self):
+        rows = [
+            (1, 3, 1, 2, 100_000_002, 1, 2, 3),
+            (2, 3, 100_000_001, 100_000_002, 110_000_002, 1, 2, 3),
+        ]
+        with tempfile.TemporaryDirectory() as name:
+            root = Path(name)
+            (root / "frames.log").write_text("1 1 4 2 1\n100000001 2 4 2 2\n")
+            with patch.dict(video["summarize"].__globals__, Path=lambda file: root / file):
+                result = video["summarize"](rows, 1, 120_000_002, None, None)
+        self.assertEqual(result["producer_p99_ms"], 100)
+        self.assertEqual(result["producer_over_100ms"], 0)
+        self.assertEqual(result["output_over_100ms"], 1)
+        self.assertEqual(result["output_p99_ms"], 100.000001)
+        self.assertEqual(result["output_longest_ms"], 100.000001)
+
     def test_gap_budget_uses_complete_intervals_and_exact_60hz(self):
         mean, p95, late = bench["gap_stats"](
             [0, 16_666_666, 33_333_333], (0, 25_000_000))
         self.assertAlmostEqual(mean, 16.6666665)
         self.assertEqual(p95, 25)
         self.assertEqual(late, 50)
+
+    def test_scene_checks_window_order_scale_and_geometry(self):
+        desktop = [["Finder", {"X": 500}], ["Safari", {"X": 582}]]
+        monitor = [["Activity Monitor", {"X": 702}], *desktop]
+        check = bench["check_scene"]
+        first = check("desktop", dict(scale=2, windows=desktop))
+        check("monitor", dict(scale=2, windows=monitor))
+        for scale, windows in [(1, desktop), (2, desktop[::-1]), (2, monitor),
+                               (2, [["Finder", {"X": 501}], desktop[1]])]:
+            with self.assertRaises(SystemExit):
+                check("desktop", dict(scale=scale, windows=windows), first)
+        with self.assertRaises(SystemExit):
+            check("monitor", first)
+
+    def test_motion_checks_scene_before_returning_focus(self):
+        script = bench["motion_script"]
+        active = script(2, False, True)
+        self.assertLess(active.index(b"BEGIN-MOTION-2"), active.index(b"PVG-LAYOUT"))
+        self.assertLess(active.index(b"PVG-LAYOUT"), active.index(b"END-MOTION-2"))
+        self.assertLess(active.index(b"END-MOTION-2"), active.index(b"previous.activate"))
+        self.assertLess(active.index(b"previous.activate"), active.index(b"w.orderOut"))
+        self.assertLess(max(map(len, active.splitlines())), 1024)
+        background = script(2, True, True)
+        self.assertIn(b"PVG-LAYOUT", background)
+        self.assertNotIn(b"previous.activate", background)
+        self.assertNotIn(b"PVG-LAYOUT", script(2, False, False))
+
+    def test_motion_rejects_missing_or_changed_layout_before_exit(self):
+        finish = bench["finish_motion"]
+        layout = dict(scale=2, windows=[])
+        end = b"END-MOTION-2 623\n"
+        expected = b'PVG-LAYOUT {"scale":2,"windows":[]}\r\n'
+        self.assertEqual(finish(io.BytesIO(expected + end), 2, layout)[1], b"623")
+        for output in [end, expected.replace(b"2", b"1") + end]:
+            with self.assertRaises(SystemExit):
+                finish(io.BytesIO(output), 2, layout)
+        self.assertEqual(finish(io.BytesIO(end), 2, None)[1], b"623")
+
+    def test_tail_uses_nearest_rank_and_strict_stall_limit(self):
+        self.assertEqual(bench["gap_tail"]([5]), (None, 0))
+        # 98 short gaps, one exactly 100 ms and one just over.
+        times = [*range(99), 100_000_098, 200_000_099]
+        self.assertEqual(bench["gap_tail"](times), (100, 1))
+
+    def test_desktop_budget_checks_each_limit_before_rounding(self):
+        result = dict(moved=1080, p95_ms=16.67, p99_ms=25, over_100ms=0,
+                      cpu_seconds={"worker": 10.8, "total": 32.4})
+        self.assertEqual(list(bench["budget_failures"](result)), [])
+        for key, value in (("p95_ms", 16.670001), ("p99_ms", 25.000001), ("over_100ms", 1)):
+            self.assertEqual(len(list(bench["budget_failures"]({**result, key: value}))), 1)
+        for component in ("worker", "total"):
+            cpu = result["cpu_seconds"].copy()
+            cpu[component] += .0001
+            self.assertEqual(len(list(bench["budget_failures"]({**result, "cpu_seconds": cpu}))), 1)
+        del result["cpu_seconds"]
+        self.assertEqual(list(bench["budget_failures"](result)), ["missing CPU measurements"])
 
     def test_single_frame_has_only_boundary_gaps(self):
         self.assertEqual(bench["gap_stats"]([123]), (None, None, None))
@@ -79,6 +151,9 @@ class DesktopTest(unittest.TestCase):
                 result = measure(1, False, (8, 8), trace=trace)
         self.assertEqual(result["received"], 4)
         self.assertEqual(result["moved"], 1)
+        self.assertEqual(result["over_100ms"], 1)
+        self.assertEqual(result["producer_over_100ms"], 0)
+        self.assertEqual(result["producer_p99_ms"], 10 / 1e6)
         self.assertEqual(trace, [
             (1, start, start + 1, 1, 2, 0),
             (2, start + 10, start + 11, None, None, 0),

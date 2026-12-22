@@ -37,14 +37,20 @@ def summarize(rows, start, end, first, last):
     output = [r[4] for r in frames]
     producer_mean, producer_p95, producer_late = gap_stats(presents)
     output_mean, output_p95, output_late = gap_stats(output, (output[0] - start, end - output[-1]))
+    producer_p99, producer_stalls = bench["gap_tail"](presents)
+    edges = [start, *output, end]
+    output_p99, output_stalls = bench["gap_tail"](edges)
     interval = (end - start) / 1e9
     summary = dict(start_ns=start, completed=len(presents), encoded=len(frames),
                    formats=dict(Counter(r[1] for r in frames)),
                    fps=round(len(frames) / interval, 2),
                    bytes=sum(r[7] for r in frames),
                    producer_mean_ms=producer_mean, producer_p95_ms=producer_p95,
+                   producer_p99_ms=producer_p99, producer_over_100ms=producer_stalls,
                    producer_60hz_miss_percent=producer_late,
                    output_mean_ms=output_mean, output_p95_ms=output_p95,
+                   output_p99_ms=output_p99, output_over_100ms=output_stalls,
+                   output_longest_ms=max(b-a for a, b in zip(edges, edges[1:])) / 1e6,
                    output_60hz_miss_percent=output_late,
                    delivery_mean_ms=statistics.mean(r[4]-r[2] for r in frames)/1e6,
                    delivery_p95_ms=p95([(r[4]-r[2])/1e6 for r in frames]),
@@ -64,7 +70,7 @@ def summarize(rows, start, end, first, last):
     return summary
 
 
-def measure(binary, shell, native, chroma, log_path, size):
+def measure(binary, shell, native, chroma, log_path, size, layout=None):
     env = dict(os.environ, VVV_BENCH_SCANOUT=str(Path("streamer.sock").resolve()))
     for key in ("VVV_C1_BGRA", "VVV_BENCH_420"):
         env.pop(key, None)
@@ -82,18 +88,16 @@ def measure(binary, shell, native, chroma, log_path, size):
                 raise SystemExit("Unexpected scanout dimensions")
             if roots:
                 roots["streamer"] = proc.pid
-            motion = bench["MOTION"].replace(
-                b"w.orderFrontRegardless;", b"app.setActivationPolicy(0); "
-                b"app.activateIgnoringOtherApps(true); w.makeKeyAndOrderFront(null);")
+            motion = bench["motion_script"](1, False, layout is not None)
             with bench["guest_command"](motion, shell) as guest:
-                bench["wait"](guest, rb"BEGIN-MOTION[\r\n]")
+                bench["wait"](guest, rb"BEGIN-MOTION-1[\r\n]")
                 time.sleep(1)
                 start = time.monotonic_ns()
                 end = start + 18_000_000_000
                 first = bench["cpu_snapshot"](roots)
                 time.sleep(max(0, (end - time.monotonic_ns())/1e9))
                 last = bench["cpu_snapshot"](roots)
-                bench["wait"](guest, rb"END-MOTION (\d+)[\r\n]")
+                bench["finish_motion"](guest, 1, layout)
         finally:
             proc.stdin.close()
             try:
@@ -112,6 +116,7 @@ def main():
     parser.add_argument("session", type=Path)
     parser.add_argument("--guest-shell", required=True, type=Path)
     parser.add_argument("--size", default="3840x2160")
+    parser.add_argument("--check-scene", choices=("desktop", "monitor"))
     parser.add_argument("--chroma", choices=["444", "420"], default="444")
     parser.add_argument("--rounds", type=int, default=4, help="number of pairs")
     args = parser.parse_args()
@@ -122,6 +127,7 @@ def main():
     os.umask(0o077)
     os.chdir(args.session)
     bench["probe"](shell)
+    layout = bench["scene_layout"](shell, args.check_scene) if args.check_scene else None
     name = f"hevc-{args.chroma}-{time.time_ns()}"
     result = Path(name + ".json")
     print(result.resolve(), flush=True)
@@ -129,7 +135,10 @@ def main():
     for pair in range(args.rounds):
         for native in ([False, True] if pair % 2 == 0 else [True, False]):
             path = Path(f"{name}-{len(rounds)+1}.log")
-            row = measure(binary, shell, native, args.chroma, path, args.size)
+            row = measure(binary, shell, native, args.chroma, path, args.size, layout)
+            if layout is not None:
+                row["scene"] = args.check_scene
+                row["layout"] = bench["scene_layout"](shell, args.check_scene, layout)
             row.update(native=native, pair=pair+1, chroma=args.chroma, size=args.size)
             rounds.append(row)
             result.write_text(json.dumps(rounds, indent=2))

@@ -144,6 +144,69 @@ def probe(shell=None):
     print("Finder, Dock, WindowServer and Metal blit verified", flush=True)
 
 
+# Keep titles and other application data out of the result. Window order
+# is front to back. The two workloads use an English 27.3 desktop.
+LAYOUT = b"""
+ObjC.import("AppKit")
+ObjC.import("CoreGraphics")
+const screen = $.NSScreen.mainScreen
+const list = $.CGWindowListCopyWindowInfo(1 | 16, 0)
+const windows = ObjC.deepUnwrap(ObjC.castRefToObject(list))
+    .filter(w => w.kCGWindowLayer === 0 && w.kCGWindowAlpha > 0)
+    .map(w => [w.kCGWindowOwnerName, w.kCGWindowBounds])
+console.log("PVG-LAYOUT " + JSON.stringify({scale: screen.backingScaleFactor, windows}))
+"""
+
+
+def check_scene(name, current, expected=None):
+    apps = ["Finder", "Safari"]
+    if name == "monitor":
+        apps.insert(0, "Activity Monitor")
+    if current["scale"] != 2 or [app for app, _ in current["windows"]] != apps:
+        raise SystemExit(f"Expected {name} at 2x with {apps} front to back, got {current}")
+    if expected is not None and current != expected:
+        raise SystemExit(f"Window geometry changed from {expected} to {current}")
+    return current
+
+
+def scene_layout(shell, name, expected=None):
+    with guest_command(b"osascript -l JavaScript -e '" + LAYOUT + b"'\n", shell) as log:
+        match, _ = wait(log, rb"PVG-LAYOUT (\{[^\r\n]*\})[\r\n]")
+    return check_scene(name, json.loads(match[1]), expected)
+
+
+def motion_script(index, background, check_layout):
+    motion = MOTION.replace(b"-MOTION", b"-MOTION-%d" % index)
+    if not background:
+        motion = motion.replace(b"w.orderFrontRegardless;", b"app.setActivationPolicy(0); "
+                                b"app.activateIgnoringOtherApps(true); w.makeKeyAndOrderFront(null);")
+    if check_layout:
+        # Check the layer-zero windows while the motion window is still
+        # above them. macOS can activate Finder when osascript quits.
+        motion = motion.replace(b'console.log("END-', LAYOUT + b'console.log("END-')
+        if not background:
+            motion = motion.replace(b"app.setActivationPolicy(0);", b"""
+const workspace = $.NSWorkspace.sharedWorkspace
+const previous = workspace.frontmostApplication
+app.setActivationPolicy(0);""")
+            motion = motion.replace(b"w.orderOut(null);", b"""
+if (workspace.frontmostApplication.processIdentifier === $.NSProcessInfo.processInfo.processIdentifier) {
+    previous.activateWithOptions(2)
+    $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.25))
+}
+w.orderOut(null);""")
+    return motion
+
+
+def finish_motion(serial, index, layout):
+    match, output = wait(serial, rb"END-MOTION-%d (\d+)[\r\n]" % index)
+    if layout is not None:
+        actual = re.search(rb"PVG-LAYOUT (\{[^\r\n]*\})[\r\n]", output)
+        if actual is None or json.loads(actual[1]) != layout:
+            raise SystemExit("Window layout changed during motion")
+    return match
+
+
 def surfaces(index, shell=None):
     # Keep each input line short enough for the serial console. Feed the
     # checked-in benchmark to osascript without writing to the guest disk.
@@ -297,11 +360,34 @@ def gap_stats(stamps, boundary=()):
             100 * sum(gap * 60 > 1_000_000_000 for gap in gaps) / len(gaps) if gaps else None)
 
 
-def measure(index, background, size, shell=None, bridge=False, trace=None):
-    motion = MOTION.replace(b"-MOTION", b"-MOTION-%d" % index)
-    if not background:
-        motion = motion.replace(b"w.orderFrontRegardless;", b"app.setActivationPolicy(0); "
-                                b"app.activateIgnoringOtherApps(true); w.makeKeyAndOrderFront(null);")
+def gap_tail(stamps):
+    """Return nearest-rank p99 in ms and the number of gaps longer than 100 ms."""
+    gaps = sorted(b - a for a, b in zip(stamps, stamps[1:]))
+    if not gaps:
+        return None, 0
+    return gaps[math.ceil(.99 * len(gaps)) - 1] / 1e6, sum(g > 100_000_000 for g in gaps)
+
+
+def budget_failures(result):
+    """Check raw per-round times so rounding the printed numbers cannot hide a miss."""
+    if result["moved"] < 60 * 18:
+        yield "below 60 visible FPS"
+    if result["p95_ms"] > 16.67:
+        yield "visible p95 over 16.67 ms"
+    if result["p99_ms"] > 25:
+        yield "visible p99 over 25 ms"
+    if result["over_100ms"]:
+        yield "visible gap over 100 ms"
+    if "cpu_seconds" not in result:
+        yield "missing CPU measurements"
+        return
+    for key, limit in (("worker", 10), ("total", 30)):
+        if result["cpu_seconds"][key] * 1000 > limit * result["moved"]:
+            yield f"{key} CPU over {limit} ms per move"
+
+
+def measure(index, background, size, shell=None, bridge=False, trace=None, layout=None):
+    motion = motion_script(index, background, layout is not None)
     changed = []
     received = leased = 0
     last_position = last_seq = None
@@ -344,7 +430,7 @@ def measure(index, background, size, shell=None, bridge=False, trace=None):
         else:
             raise SystemExit("Display stream ended during motion")
         reader.close()
-        match, _ = wait(serial, rb"END-MOTION-%d (\d+)[\r\n]" % index)
+        match = finish_motion(serial, index, layout)
     completed = []
     presents = []
     for line in Path("frames.log").read_bytes().splitlines():
@@ -364,6 +450,11 @@ def measure(index, background, size, shell=None, bridge=False, trace=None):
     longest = max(b - a for a, b in zip(edges, edges[1:]))
     visible_mean, visible_p95, visible_late = gap_stats(changed, (changed[0] - start, end - changed[-1]))
     producer_mean, producer_p95, producer_late = gap_stats(presents)
+    visible_p99, visible_stalls = gap_tail(edges)
+    producer_p99, producer_stalls = gap_tail(presents)
+    cpu = cpu_delta(first, last, len(changed))
+    if cpu:
+        cpu["worker_cpu_ms_per_move"] = round(cpu["cpu_seconds"]["worker"] * 1000 / len(changed), 2)
     seconds = [sum((t - start) // 10**9 == i for t in changed) for i in range(18)]
     return dict(round=index, size=size, start_ns=start, moves_in_20s=int(match[1]),
                 source="streamer.sock" if bridge else "display.sock",
@@ -371,12 +462,14 @@ def measure(index, background, size, shell=None, bridge=False, trace=None):
                 completed=len(completed), received=received, leased=leased, moved=len(changed),
                 distinct_positions=len(positions), motion_fps=round(len(changed) / 18, 2),
                 slowest_second=min(seconds), p95_ms=visible_p95,
+                p99_ms=visible_p99, over_100ms=visible_stalls,
+                producer_p99_ms=producer_p99, producer_over_100ms=producer_stalls,
                 visible_mean_ms=visible_mean, visible_60hz_miss_percent=visible_late,
                 producer_mean_ms=producer_mean, producer_p95_ms=producer_p95,
                 producer_60hz_miss_percent=producer_late,
                 delivery_mean_ms=statistics.mean(delivery_ms),
                 delivery_p95_ms=p95(delivery_ms), longest_ms=round(longest / 1e6, 2),
-                **cpu_delta(first, last, len(changed)))
+                **cpu)
 
 
 def main():
@@ -385,6 +478,10 @@ def main():
     parser.add_argument("--guest-shell", type=Path, help="executable accepting one guest shell command")
     parser.add_argument("--bridge", action="store_true", help="read BGRA leases from streamer.sock")
     parser.add_argument("--max-p95-ms", type=float, help="also require each motion round to meet this gap")
+    parser.add_argument("--check-scene", choices=("desktop", "monitor"),
+                        help="verify the 2x Finder/Safari scene, optionally with Activity Monitor in front")
+    parser.add_argument("--desktop-budget", action="store_true",
+                        help="check the GB10 desktop frame-time and CPU targets every motion round")
     parser.add_argument("--trace-motion", action="store_true", help="write frame times and window edges to CSV per round")
     parser.add_argument("--surfaces", action="store_true", help="run verified Metal IOSurface blits")
     parser.add_argument("--rounds", type=int, default=3)
@@ -398,6 +495,10 @@ def main():
         parser.error("need at least one round")
     if args.bridge and args.surfaces:
         parser.error("--bridge requires a motion test")
+    if args.check_scene and args.surfaces:
+        parser.error("--check-scene requires a motion test")
+    if args.desktop_budget and args.surfaces:
+        parser.error("--desktop-budget requires a motion test")
     if args.trace_motion and args.surfaces:
         parser.error("--trace-motion requires a motion test")
     if args.max_p95_ms is not None and (args.surfaces or not 0 < args.max_p95_ms < math.inf):
@@ -406,6 +507,7 @@ def main():
     os.umask(0o077)
     os.chdir(args.session)
     probe(shell)
+    layout = scene_layout(shell, args.check_scene) if args.check_scene else None
     results = []
     workload = "surfaces" if args.surfaces else "motion"
     path = Path(f"{workload}-{time.time_ns()}.json")
@@ -414,9 +516,12 @@ def main():
         trace = [] if args.trace_motion else None
         before = host_memory()
         result = surfaces(i, shell) if args.surfaces else measure(
-            i, args.background, size, shell, args.bridge, trace)
+            i, args.background, size, shell, args.bridge, trace, layout)
         if memory := host_memory_delta(before, host_memory()):
             result["host_memory"] = memory
+        if layout is not None:
+            result["scene"] = args.check_scene
+            result["layout"] = scene_layout(shell, args.check_scene, layout)
         if trace is not None:
             output = path.with_name(f"{path.stem}-{i}.csv")
             with output.open("x", newline="") as stream:
@@ -446,6 +551,12 @@ def main():
         if all(r[mean] is not None for r in results):
             delta = statistics.median(r[tail] - r[mean] for r in results)
             print(f"{label} median p95 minus mean {delta:.2f} ms")
+    print(f"Median p99 gap {statistics.median(r['p99_ms'] for r in results):.2f} ms")
+    print(f"Visible gaps over 100 ms {sum(r['over_100ms'] for r in results)}")
+    if args.desktop_budget:
+        misses = [f"Round {r['round']} {reason}" for r in results for reason in budget_failures(r)]
+        if misses:
+            raise SystemExit("\n".join(misses))
     if args.max_p95_ms is not None and any(r["p95_ms"] > args.max_p95_ms for r in results):
         raise SystemExit(f"Above {args.max_p95_ms} ms p95 gap in at least one round")
     if any(r["moved"] < 60 * 18 for r in results):

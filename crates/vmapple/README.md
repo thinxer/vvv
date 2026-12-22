@@ -422,7 +422,49 @@ With `--max-p95-ms`, each round must also meet the specified p95 gap
 between visible changes, including the interval edges. The JSON reports
 producer gaps and time from presentation to receipt separately. When the
 supervisor's VM, worker and bridge processes are identifiable, their
-combined CPU time is also reported per visible change.
+combined CPU time and the worker's CPU time are also reported per visible
+change. Visible p99 and the count of gaps over 100 ms include partial
+intervals at both ends, like visible p95. Producer statistics use complete
+present intervals only.
+
+Use `--desktop-budget` for the GB10 motion test. Each scored round needs
+at least 60 visible changes per second, visible p95 at most 16.67 ms,
+p99 at most 25 ms, and no gap over 100 ms. Worker CPU must stay at or
+below 10 ms per visible change, with 30 ms for the VM, worker and bridge
+combined. The check fails if CPU measurements are unavailable. It leaves
+the existing default of 60 visible changes per second alone.
+
+Run a warm-up separately before scoring each scene. On 27.3 use
+3840 × 2160 at 2× and 120 Hz, eight vCPUs on X925 and the renderer on
+A725. Keep the [local chart page](../../tools/vmapple/pvg/bench-desktop.html)
+at the top in Safari. Put a Finder window showing a folder with six
+subfolders in front. The second scene adds Activity Monitor in front of
+Finder. Use the same guest snapshot, window positions, content and update
+frequency across builds.
+
+On an English test desktop, `--check-scene` checks the scale and visible
+application order before the first round, at the end of motion and after
+each round. It records window bounds without titles in the JSON and
+fails if they change. When the motion app still has focus at the end,
+it returns focus to the previous app before exiting. Use the same
+recorded bounds for all comparisons. The HEVC benchmark
+[`bench-video`](../../tools/vmapple/pvg/bench-video) accepts the same
+scene check. Our 27.3 measurements used these rectangles in points
+from the upper left.
+
+| Window | X | Y | Width | Height |
+| --- | ---: | ---: | ---: | ---: |
+| Safari | 582 | 266 | 1157 | 536 |
+| Finder | 500 | 162 | 920 | 436 |
+| Activity Monitor | 702 | 463 | 891 | 530 |
+
+```sh
+tools/vmapple/bench "$session" --bridge --check-scene desktop --rounds 1
+tools/vmapple/bench "$session" --bridge --check-scene desktop --trace-motion --desktop-budget
+# Bring Activity Monitor to the front on the same test desktop.
+tools/vmapple/bench "$session" --bridge --check-scene monitor --rounds 1
+tools/vmapple/bench "$session" --bridge --check-scene monitor --trace-motion --desktop-budget
+```
 
 On Linux the optional `host_memory` object covers the entire round,
 including setup and teardown. It reports changes in the host's
