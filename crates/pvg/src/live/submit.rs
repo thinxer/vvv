@@ -313,8 +313,8 @@ fn discarded_color(op: &Op) -> bool {
 }
 
 impl Task {
-    /// No new imports, paging, invalidations or explicit synchronization
-    /// inside a group. Only private placements can be realized speculatively.
+    /// Only resident resources, private placements and standalone discarded
+    /// colors. No new imports, staging transfers or explicit synchronization.
     pub(super) fn resident_segment(
         &mut self,
         ram: &Ram,
@@ -329,8 +329,18 @@ impl Task {
         }
         for record in resources {
             let id = word(record, 0).ok()?;
-            used.add(&self.imports, id)?;
-            if id != 0 && (record[4] & 5 != 0 || !self.gpu.resident(id, record[4])) {
+            if id == 0 {
+                continue;
+            }
+            let first = used.track(&self.imports, id)?;
+            let flags = record[4];
+            // The guest can mark freshly filled buffer bytes valid. The
+            // ordinary path's validity() is a no-op on a plain import.
+            // Never let this cross an earlier use or a physical alias.
+            if flags & 4 != 0
+                || flags & 1 != 0 && !(first && self.gpu.plain_buffer(id))
+                || !self.gpu.resident(id, flags)
+            {
                 return None;
             }
         }
@@ -347,7 +357,11 @@ impl Task {
         }
         bindings(&segment, |id| used.add(&self.imports, id).ok_or(())).ok()?;
         let before = created.len();
-        if bindings(&segment, |id| self.prepare_binding(ram, id, created)).is_err() {
+        if visit_bindings(&segment, |id, op| {
+            self.prepare_binding(ram, id, op, created)
+        })
+        .is_err()
+        {
             for id in created.drain(before..) {
                 self.delete(id);
             }
@@ -364,18 +378,37 @@ impl Task {
         Some(segment)
     }
 
-    fn prepare_binding(&mut self, ram: &Ram, id: u32, created: &mut Vec<u32>) -> Result<()> {
+    fn prepare_binding(
+        &mut self,
+        ram: &Ram,
+        id: u32,
+        op: &Op,
+        created: &mut Vec<u32>,
+    ) -> Result<()> {
         if self.gpu.resident(id, 0) {
             return Ok(());
         }
-        ensure!(!self.gpu.contains(id), "needs upload");
+        ensure!(
+            !self.gpu.contains(id) && !self.bundles.contains_key(&id),
+            "needs upload"
+        );
         let (kind, d) = self.object(ram, id)?;
-        ensure!(kind == 8 && word(&d, 0)? == 56, "not a private placement");
-        let levels = word(&d, 16 + 19)? & 65535;
-        let spec = texture_levels(id, &d, levels)?;
-        ensure!(spec.storage == 2, "not a private texture");
-        self.gpu
-            .heap_texture(id, spec, levels, word(&d, 12)?, wide(&d, 60)?)?;
+        match (kind, word(&d, 0)?) {
+            (8, 56) => {
+                let levels = word(&d, 16 + 19)? & 65535;
+                let spec = texture_levels(id, &d, levels)?;
+                ensure!(spec.storage == 2, "not a private texture");
+                self.gpu
+                    .heap_texture(id, spec, levels, word(&d, 12)?, wide(&d, 60)?)?;
+            }
+            (9, 52) if discarded_color(op) => {
+                let spec = texture(id, &d)?;
+                ensure!(spec.storage == 3, "not memoryless");
+                self.gpu
+                    .texture(id, spec, None, AttachmentUse::DiscardedColor)?;
+            }
+            _ => bail!("not a private placement or a discarded color"),
+        }
         created.push(id);
         Ok(())
     }
@@ -1935,6 +1968,31 @@ mod tests {
         assert_ne!(bind(Load::Discard, true, None)?, cached);
         assert_ne!(bind(Load::Discard, false, Some(5))?, cached);
         assert_eq!(bind(Load::Discard, false, None)?, cached);
+
+        let color = |load, store, resolve| {
+            Op::Render(Cmd::Color {
+                id: 4,
+                slot: 1,
+                location: [0; 3],
+                load,
+                store,
+                resolve,
+            })
+        };
+        let mut created = Vec::new();
+        for op in [
+            color(Load::Preserve, false, None),
+            color(Load::Discard, true, None),
+            color(Load::Discard, false, Some(5)),
+        ] {
+            assert!(task.prepare_binding(&ram, 4, &op, &mut created).is_err());
+            assert!(created.is_empty() && !task.gpu.contains(4));
+        }
+        task.prepare_binding(&ram, 4, &color(Load::Discard, false, None), &mut created)?;
+        assert_eq!(created, [4]);
+        assert_eq!(task.gpu.texture_host_info(4)?[1], cached);
+        task.delete(4);
+        assert!(!task.gpu.contains(4));
         Ok(())
     }
 

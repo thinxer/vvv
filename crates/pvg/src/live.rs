@@ -99,7 +99,7 @@ pub(crate) fn run_worker(stream: UnixStream, scanout: Option<PathBuf>) -> Result
         pending: VecDeque::new(),
         burst: 0,
         outstanding: 0,
-        group: std::env::var_os("VVV_C1_GROUP").is_some(),
+        group: std::env::var("VVV_C1_GROUP").as_deref() != Ok("0"),
         mmio: mmio.clone(),
         irq: fds.irq_gpu_fd,
         stamp_irq: None,
@@ -450,15 +450,7 @@ impl Device {
                     continue;
                 };
                 let stamps = page(self.regs[12]);
-                let mut ready = true;
-                for &(slot, target) in &cmd.waits {
-                    let current = self.ram.word(stamps + u64::from(slot) * 4)?;
-                    if (current.wrapping_sub(target) as i32) < 0 {
-                        ready = false;
-                        break;
-                    }
-                }
-                if !ready {
+                if !cmd.ready(&self.ram, stamps)? {
                     continue;
                 }
                 let slot = q.stamp;
@@ -635,6 +627,7 @@ impl Device {
                 let task_id = word(p, 0)?;
                 let more = (self.group && cmd.opcode == 67 && id != 0).then(|| batch::Lookahead {
                     fifo: &self.fifos[&id],
+                    stamps: page(self.regs[12]),
                     skip: cmd.len,
                     capacity: MAX_PENDING - self.outstanding,
                     task_id,

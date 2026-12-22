@@ -833,6 +833,12 @@ impl Gpu {
         Ok(placement)
     }
 
+    // Paged textures can own a buffer under the same ID. Only a plain
+    // buffer has no texture validity or staging state to refresh.
+    pub(crate) fn plain_buffer(&self, id: u32) -> bool {
+        self.buffers.contains_key(&id) && !self.textures.contains_key(&id)
+    }
+
     fn buffer(&self, id: u32) -> Result<&rt::Buffer> {
         Ok(self.shared_buffer(id)?.as_ref())
     }

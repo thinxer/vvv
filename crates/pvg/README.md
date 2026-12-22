@@ -234,9 +234,9 @@ readbacks](src/gpu/staging.rs) to the same command buffer. Every image
 still has its own blit encoder. The worker waits once for the whole
 packet before marking guest memory current and publishing its stamp.
 Private textures keep their existing synchronization rules.
-By default each guest command keeps its own completion boundary.
-An [optional experiment](#grouping-ready-guest-submissions) lets adjacent
-packets share a GPU command buffer.
+By default C1 [groups ready submissions](#grouping-ready-guest-submissions)
+from the same child FIFO. It publishes each original stamp in order
+after the group completes. Set `VVV_C1_GROUP=0` to disable grouping.
 
 For aligned RGBA16Float scanout, the default [compute shader](src/gpu/scanout.comp)
 reads the guest's pages and writes a packed BGRA frame to a host memfd.
@@ -1491,8 +1491,8 @@ round for unknown reasons and supplied no measurements.
 
 ### Grouping ready guest submissions
 
-Set `VVV_C1_GROUP=1` to try [grouped submission](src/live/batch.rs).
-Leave the variable unset to submit each packet separately. In a temporary
+C1 [groups ready submissions](src/live/batch.rs) by default.
+Set `VVV_C1_GROUP=0` to submit each packet separately. In a temporary
 trace of three 4K motion rounds, all 39,394 indirect submissions had one
 segment. Each had its own stamp, and 22,684 already had more bytes waiting
 in the same ring. Combining segments inside a single packet would miss
@@ -1506,14 +1506,26 @@ never waits for the queue to fill. A separate experiment waiting for an
 earlier GPU completion to collect more packets dropped the first two
 diagnostic rounds to about 28 FPS and was removed.
 
-- End the group before a packet with a wait, a different task or opcode,
-  an explicit synchronize, an invalidation or a transfer that needs host
-  access. Missing objects take the ordinary path except for private
-  textures on an existing heap.
-  Create those before recording so the runtime sees the heap placements.
+- End the group before a different task or opcode, an explicit
+  synchronize, a transfer that needs host access or a wait for an
+  unpublished stamp. Check waits against guest RAM using the same
+  wrapping comparison as normal dispatch. A wait for a stamp in the
+  proposed group still ends it.
+- A flag marking new guest contents normally ends the group. On the
+  first use of an already imported plain buffer there is no staged
+  state to refresh. Allow that case only after checking its pages
+  against all earlier uses, including views.
+- Missing objects take the ordinary path with two exceptions. Create
+  private textures on an existing heap before recording so the runtime
+  sees the placements. A standalone memoryless color attachment can
+  also be created when its first binding discards both incoming and
+  outgoing contents and has no resolve target.
 - [Track imported pages](src/live/imports.rs) across bindings and texture
   views. Two different imports over a common physical page end the group.
-  The runtime handles ranges and hazards within each block.
+  The runtime handles ranges and hazards within each block. For large
+  scattered mappings, remember disjoint pairs by weak references to
+  their immutable page lists. Reusing an object number cannot reuse
+  the old comparison.
 - Keep every encoder and its original load/store actions. Record all
   passes in a single command buffer. Any later packet in the group was
   queued before the guest could observe the first completion. After GPU
@@ -1554,9 +1566,9 @@ deletion and a guard against grouping without page tracking.
 
 Grouping cut sampled submissions by 20% and worker CPU by 15% in this
 pair. Texture copy counts stayed high. Visible FPS and the p95 gap both
-got worse, with overlapping FPS ranges across rounds. Keep grouping
-opt-in. The default averaged 29.17 ms per visible change and still needs
-to save 6.95 ms to reach 45 FPS.
+got worse, with overlapping FPS ranges across rounds. Grouping remained
+opt-in at that point. Individual submissions averaged 29.17 ms per
+visible change.
 
 A separate grouped boot with the page tracking fixes used the
 [copy probe](#measuring-backing-copies-during-motion) with its default
@@ -1715,8 +1727,8 @@ the required regions into a shadow image for those reads. The periodic
 `present` lines and offline replays report these bytes separately.
 
 To measure the direct path with [grouping](#grouping-ready-guest-submissions)
-and GPU timestamps, use the commands below. For an unprofiled grouped
-comparison, add just `VVV_C1_GROUP=1` to the first launch above.
+and GPU timestamps, use the commands below. For an unprofiled comparison
+without grouping, add `VVV_C1_GROUP=0` to the first launch above.
 
 ```sh
 tools/vmapple/pvg/rt build-linear-timing
@@ -1851,8 +1863,9 @@ tools/vmapple/pvg/rt test -- --include-ignored
 The last command includes [GPU readback tests](src/gpu/staging.rs) for
 scattered mip chains, volumes, views, asynchronous completion and private
 readback. The [grouping test](src/live/batch.rs) checks the effects of
-adjacent fills on shared RAM, alias rejection, synchronization boundaries
-and rollback when a later encoder fails. The [scanout test](src/live/display.rs)
+adjacent fills on shared RAM, first-use buffer validity, alias rejection,
+published and pending stamp waits, explicit synchronization and rollback
+when a later encoder fails. The [scanout test](src/live/display.rs)
 checks all 65,536 half-float bit patterns on scattered rows with padding.
 There is also a [daemon test](tests/daemon.rs) without macOS or KVM.
 A simulated VMM connects three times to one daemon. It checks graphics-only

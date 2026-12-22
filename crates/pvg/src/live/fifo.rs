@@ -22,6 +22,18 @@ pub struct Command {
     pub len: u32,
 }
 
+impl Command {
+    pub(super) fn ready(&self, ram: &Ram, stamps: u64) -> Result<bool> {
+        for &(slot, target) in &self.waits {
+            let current = ram.word(stamps + u64::from(slot) * 4)?;
+            if (current.wrapping_sub(target) as i32) < 0 {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
 impl Fifo {
     pub fn root(ram: &Ram, base: u32, start: u32, size: u32) -> Result<Self> {
         ensure!(
@@ -157,6 +169,28 @@ impl Fifo {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn all_waits_must_be_satisfied_across_stamp_wrap() -> Result<()> {
+        let ram = Ram::new(crate::memory::ram(PAGE as usize)?, page(1), PAGE, 0)?;
+        let stamps = page(1);
+        let cmd = Command {
+            opcode: 67,
+            stamp: 0,
+            waits: vec![(0, u32::MAX - 255), (31, 256)],
+            payload: vec![],
+            len: 28,
+        };
+        ram.put(stamps, 0)?;
+        ram.put(stamps + 4 * 31, u32::MAX - 255)?;
+        assert!(!cmd.ready(&ram, stamps)?);
+        ram.put(stamps + 4 * 31, 256)?;
+        assert!(cmd.ready(&ram, stamps)?);
+        ram.put(stamps, u32::MAX - 511)?;
+        assert!(!cmd.ready(&ram, stamps)?);
+        assert!(cmd.ready(&ram, page(2)).is_err());
+        Ok(())
+    }
+
     #[test]
     fn header_crosses_ring_end_and_free_running_counter_wraps() -> Result<()> {
         let ram = Ram::new(crate::memory::ram(PAGE as usize * 2)?, page(5), PAGE, PAGE)?;

@@ -2,11 +2,49 @@
 //! ranges within one block, but can't see physical aliases across blocks.
 use super::ram::PAGE;
 use std::{
+    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 
-type Runs = Rc<[(u64, u64)]>;
+type Runs = Rc<Mapping>;
+
+struct Mapping {
+    runs: Box<[(u64, u64)]>,
+    disjoint: RefCell<Vec<Weak<Mapping>>>,
+}
+
+// Scattered surfaces can bring the same thousands of alternating runs to
+// every packet. Remember only proven, non-overlapping pairs. The page lists
+// are immutable. A weak reference preserves identity without retaining the
+// pages or mistaking a new object under the same guest ID for the old one.
+fn aliases(left: &Runs, right: &Runs) -> bool {
+    let (a, b) = if left.runs.len() <= right.runs.len() {
+        (left, right)
+    } else {
+        (right, left)
+    };
+    if a.runs.len() < 16 {
+        return overlaps(&a.runs, &b.runs);
+    }
+    let other = Rc::downgrade(b);
+    let mut known = a.disjoint.borrow_mut();
+    if known.iter().any(|old| old.ptr_eq(&other)) {
+        return false;
+    }
+    if overlaps(&a.runs, &b.runs) {
+        return true;
+    }
+    const LIMIT: usize = 8;
+    if known.len() == LIMIT {
+        known.retain(|old| old.strong_count() != 0);
+        if known.len() == LIMIT {
+            known.remove(0);
+        }
+    }
+    known.push(other);
+    false
+}
 
 #[derive(Default)]
 pub(super) struct Imports(BTreeMap<u32, Runs>);
@@ -25,7 +63,13 @@ impl Imports {
                 runs.push((page, page));
             }
         }
-        self.0.insert(id, runs.into());
+        self.0.insert(
+            id,
+            Rc::new(Mapping {
+                runs: runs.into(),
+                disjoint: RefCell::default(),
+            }),
+        );
     }
 
     pub fn inherit(&mut self, id: u32, source: u32) {
@@ -46,6 +90,7 @@ impl Imports {
             let Some(runs) = self.0.get(id) else {
                 return false;
             };
+            let runs = &runs.runs;
             let i = runs.partition_point(|&(_, end)| end < page);
             runs.get(i).is_some_and(|&(start, _)| start <= page)
         })
@@ -55,36 +100,129 @@ impl Imports {
 #[derive(Default)]
 pub(super) struct Accesses(Vec<Runs>);
 
-impl Accesses {
-    pub fn add(&mut self, imports: &Imports, id: u32) -> Option<()> {
-        let Some(runs) = imports.0.get(&id) else {
-            return Some(());
-        };
-        for previous in &self.0 {
-            if Rc::ptr_eq(previous, runs) {
-                return Some(());
-            }
-            let mut earlier = &previous[..];
-            for &(start, end) in runs.iter() {
-                while let Some(&(a, b)) = earlier.first() {
-                    if a > end {
-                        break;
-                    }
-                    if b >= start {
-                        return None;
-                    }
-                    earlier = &earlier[1..];
-                }
+// Both lists contain sorted, inclusive physical page ranges. A scanout
+// can have thousands of runs while an argument buffer has only one.
+fn overlaps(a: &[(u64, u64)], b: &[(u64, u64)]) -> bool {
+    let (a, mut b) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    if a.is_empty() || a.last().unwrap().1 < b[0].0 || b.last().unwrap().1 < a[0].0 {
+        return false;
+    }
+    let sparse = a.len() * 8 < b.len();
+    for &(start, end) in a {
+        if sparse {
+            b = &b[b.partition_point(|&(_, hi)| hi < start)..];
+        } else {
+            while b.first().is_some_and(|&(_, hi)| hi < start) {
+                b = &b[1..];
             }
         }
+        let Some(&(lo, _)) = b.first() else {
+            return false;
+        };
+        if lo <= end {
+            return true;
+        }
+    }
+    false
+}
+
+impl Accesses {
+    pub fn add(&mut self, imports: &Imports, id: u32) -> Option<()> {
+        self.track(imports, id).map(drop)
+    }
+
+    // None denotes an alias. Only a first use of a known import returns
+    // true. A view inherits its parent's run list and counts as the same use.
+    pub fn track(&mut self, imports: &Imports, id: u32) -> Option<bool> {
+        let Some(runs) = imports.0.get(&id) else {
+            return Some(false);
+        };
+        // Each list was checked against every other list at insertion.
+        // Rebinding it needs no further page comparisons.
+        if self.0.iter().any(|old| Rc::ptr_eq(old, runs)) {
+            return Some(false);
+        }
+        if self.0.iter().any(|old| aliases(old, runs)) {
+            return None;
+        }
         self.0.push(runs.clone());
-        Some(())
+        Some(true)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_remapped_id_cannot_reuse_an_old_disjoint_result() {
+        let mut imports = Imports::default();
+        let pages = |start| {
+            (0..32u64)
+                .map(|i| (start + 32 * i) * PAGE)
+                .collect::<Vec<_>>()
+        };
+        let together = |imports: &Imports, a, b| {
+            let mut used = Accesses::default();
+            used.add(imports, a).unwrap();
+            used.add(imports, b).is_some()
+        };
+        imports.insert(1, &pages(1));
+        imports.insert(2, &pages(2));
+        imports.inherit(3, 2);
+        assert!(together(&imports, 1, 2));
+        assert!(together(&imports, 1, 3));
+        assert_eq!(imports.0[&1].disjoint.borrow().len(), 1);
+        for id in 4..20 {
+            imports.insert(id, &pages(u64::from(id)));
+            assert!(together(&imports, 1, id));
+        }
+        assert!(together(&imports, 1, 2));
+        for id in [2, 3] {
+            imports.remove(id);
+            imports.insert(id, &pages(1));
+            assert!(!together(&imports, 1, id));
+            assert!(!together(&imports, id, 1));
+        }
+    }
+
+    #[test]
+    fn physical_alias_checks_match_page_membership() {
+        let mut imports = Imports::default();
+        imports.insert(
+            1,
+            &(0..1024).map(|i| (i * 4 + 1) * PAGE).collect::<Vec<_>>(),
+        );
+        imports.inherit(2, 1);
+        for (id, pages, alias) in [
+            (3, vec![], false),
+            (4, vec![PAGE], true),
+            (5, vec![4093 * PAGE], true),
+            (6, vec![4094 * PAGE], false),
+            (7, vec![4092 * PAGE, 4093 * PAGE], true),
+            (8, vec![1022 * PAGE, 1022 * PAGE, 1023 * PAGE], false),
+            (9, (0..1024).map(|i| (i * 4 + 2) * PAGE).collect(), false),
+            (
+                10,
+                (0..1024)
+                    .map(|i| (i * 4 + 2) * PAGE)
+                    .chain([4093 * PAGE])
+                    .collect(),
+                true,
+            ),
+        ] {
+            imports.insert(id, &pages);
+            for order in [[1, id], [id, 1]] {
+                let mut used = Accesses::default();
+                assert_eq!(used.track(&imports, order[0]), Some(true));
+                assert_eq!(used.track(&imports, order[1]).is_none(), alias);
+            }
+        }
+        let mut used = Accesses::default();
+        assert_eq!(used.track(&imports, 11), Some(false));
+        assert_eq!(used.track(&imports, 1), Some(true));
+        assert_eq!(used.track(&imports, 2), Some(false));
+    }
+
     #[test]
     fn view_follows_original_import_across_object_reuse() {
         let mut imports = Imports::default();

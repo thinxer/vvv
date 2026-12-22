@@ -15,6 +15,7 @@ const LIMIT: usize = 16;
 
 pub(super) struct Lookahead<'a> {
     pub fifo: &'a Fifo,
+    pub stamps: u64,
     pub skip: u32,
     pub capacity: usize,
     pub task_id: u32,
@@ -29,8 +30,12 @@ impl Lookahead<'_> {
         // Recheck the producer cursor but never wait for another packet.
         let written = ram.word(self.fifo.node?).ok()?;
         let cmd = self.fifo.peek_at(ram, written, self.skip).ok()??;
-        (cmd.opcode == 67 && cmd.waits.is_empty() && word(&cmd.payload, 0).ok()? == self.task_id)
-            .then_some(cmd)
+        // Read only stamps already published. A wait for any packet
+        // in this proposed group still splits the group.
+        (cmd.opcode == 67
+            && word(&cmd.payload, 0).ok()? == self.task_id
+            && cmd.ready(ram, self.stamps).ok()?)
+        .then_some(cmd)
     }
 
     pub fn enqueue(
@@ -45,14 +50,18 @@ impl Lookahead<'_> {
         let mut created = Vec::new();
         let mut used = Accesses::default();
         let mut writes = Vec::new();
-        let ready = resources.len() <= 1024
+        // Check for a candidate before walking the first packet's page
+        // lists. A lone packet needs no cross-packet alias check.
+        let mut next = self.next(ram);
+        let ready = next.is_some()
+            && resources.len() <= 1024
             && !resources.iter().any(|r| r[4] & 4 != 0)
             && resources
                 .iter()
                 .all(|r| word(r, 0).is_ok_and(|id| used.add(&task.imports, id).is_some()))
             && bindings(&segments[0], |id| used.add(&task.imports, id).ok_or(())).is_ok();
         if ready {
-            while let Some(cmd) = self.next(ram) {
+            while let Some(cmd) = next {
                 let Some(pass) =
                     task.resident_segment(ram, &cmd.payload, &mut created, &mut used, &mut writes)
                 else {
@@ -61,6 +70,7 @@ impl Lookahead<'_> {
                 self.skip += cmd.len;
                 self.following.push(cmd);
                 segments.push(pass);
+                next = self.next(ram);
             }
         }
         // Materialize *all* private placements before encoding, so the
@@ -165,10 +175,12 @@ mod tests {
             (67, 4, 2, 4, 7, LIMIT, false),
             (69, 3, 2, 4, 7, LIMIT, false),
             (67 | (1 << 16), 3, 2, 4, 7, LIMIT, false),
+            (67 | (1 << 16), 3, 2, 4, 7, LIMIT, true),
             (67, 3, 2, PAGE as u32, 7, LIMIT, false),
         ] {
             let mut tail = words(&[op, 48, 512, task_id, 1, 1, 7, flags, 40, 0, 40, 0]);
             if op >> 16 != 0 {
+                ram.put(page(6), u32::from(expected))?;
                 tail.splice(12..12, words(&[0, 1]));
                 tail[4..8].copy_from_slice(&56u32.to_le_bytes());
             }
@@ -182,6 +194,7 @@ mod tests {
             let mut following = Vec::new();
             let more = Lookahead {
                 fifo: &fifo,
+                stamps: page(6),
                 skip: 48,
                 capacity,
                 task_id: 3,
@@ -204,6 +217,20 @@ mod tests {
             assert_eq!(actual[4..], [if expected { 34 } else { 0 }; 4]);
         }
 
+        // A refresh of an unused, directly imported buffer needs no
+        // transfer. A refresh after an earlier use or alias stays separate.
+        let refresh = words(&[3, 1, 1, 7, 1, 0, 0, 40, 0]);
+        for (prior, allowed) in [(None, true), (Some(7), false), (Some(10), false)] {
+            let mut used = Accesses::default();
+            if let Some(id) = prior {
+                used.add(&task.imports, id).unwrap();
+            }
+            assert_eq!(
+                task.resident_segment(&ram, &refresh, &mut Vec::new(), &mut used, &mut Vec::new())
+                    .is_some(),
+                allowed
+            );
+        }
         task.delete_object(1012, 10);
         let mut used = Accesses::default();
         let imports = &task.imports;
@@ -244,6 +271,7 @@ mod tests {
         let mut following = Vec::new();
         let more = Lookahead {
             fifo: &fifo,
+            stamps: page(6),
             skip: 48,
             capacity: LIMIT,
             task_id: 3,
@@ -273,6 +301,7 @@ mod tests {
         let mut following = Vec::new();
         let more = Lookahead {
             fifo: &fifo,
+            stamps: page(6),
             skip: 48,
             capacity: MAX_PENDING,
             task_id: 3,
