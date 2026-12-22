@@ -42,6 +42,7 @@ impl PvgBus {
         vm: &Arc<KvmVm>,
         socket_path: &Path,
         args: &crate::Args,
+        gb10_split: bool,
         exit_tx: mpsc::Sender<Result<ExitCode>>,
     ) -> Result<Self> {
         let mut ram_region = None;
@@ -99,6 +100,7 @@ impl PvgBus {
             refresh_hz: args.refresh,
             bridged: args.input_dir.is_some(),
             touchscreen: args.touchscreen,
+            gb10_split,
             work_dir: canonical_dir,
         };
         let (mmio_shm, mmio_shm_fd) = MmioShm::create().context("creating PVG MMIO shm page")?;

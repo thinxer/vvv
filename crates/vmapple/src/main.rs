@@ -564,8 +564,10 @@ fn main() -> Result<std::process::ExitCode> {
     let mmio_bus = Arc::new(Bus::new(BusType::Mmio));
     let io_bus = Arc::new(Bus::new(BusType::Io));
 
+    let gb10_split =
+        args.pvg_socket.is_some() && vvv_pvg_proto::gb10::saved_split(&args.pvg, args.cpus);
     if let Some(pvg_sock) = args.pvg_socket.as_ref() {
-        let proxy = pvg_proxy::PvgBus::connect(&vm, pvg_sock, &args, tx.clone())?;
+        let proxy = pvg_proxy::PvgBus::connect(&vm, pvg_sock, &args, gb10_split, tx.clone())?;
         mmio_bus.insert(
             Arc::new(CrosvmMutex::new(proxy)),
             PVG_MMIO_BASE,
@@ -668,6 +670,7 @@ fn main() -> Result<std::process::ExitCode> {
     kvm::set_entry(&boot, FIRMWARE)?;
     let machine = Arc::new(Machine {
         mmio_bus,
+        gb10_split,
         cpus: StdMutex::new(cpus),
         until: args.until,
         tx,
@@ -716,6 +719,7 @@ const MAX_UNMAPPED_MMIO_LOGS: usize = 32;
 
 struct Machine {
     mmio_bus: Arc<Bus>,
+    gb10_split: bool,
     cpus: StdMutex<Vec<Option<Arc<KvmVcpu>>>>,
     until: Option<uart::Milestone>,
     tx: mpsc::Sender<Result<std::process::ExitCode>>,
@@ -734,6 +738,11 @@ impl Machine {
             .name(format!("vcpu{id}"))
             .stack_size(16 << 20)
             .spawn(move || {
+                // CPU_ON spawns each secondary from a running vCPU, so it
+                // inherits this mask. Keep the VMM's I/O threads unrestricted.
+                if id == 0 && m.gb10_split {
+                    vvv_pvg_proto::gb10::Pool::Vcpu.bind_current();
+                }
                 let result =
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| m.run(id, cpu)))
                         .unwrap_or_else(|_| Err(anyhow::anyhow!("vCPU panic")));

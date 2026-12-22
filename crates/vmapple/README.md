@@ -313,14 +313,30 @@ can use separate CPU pools for guest execution and rendering.
 ```sh
 tools/vmapple/gb10 --split macos-273
 tools/vmapple/gb10 --restore macos-273
+tools/vmapple/gb10 --split --save macos-273
+tools/vmapple/gb10 --restore --save macos-273
 ```
 
 `--split` puts the eight vCPU threads on the ten X925 cores and the
 live C1 worker, including its driver threads, on the ten A725 cores.
 The supervisor, bridge and mux retain their affinity. The command checks
 the existing masks before changing them and refuses custom placements.
-`--restore` allows all 20 cores again. These settings apply to the
-running threads only. Reapply after a restart or worker replacement.
+`--restore` allows all 20 cores again. Both commands affect the running
+guest. Add `--save` to apply that choice to subsequent boots too.
+The split is recorded by an empty `gb10-split` file in that session's
+directory. Saving a restore removes it. Without `--save`, the helper
+leaves the boot preference alone.
+
+At boot the VMM checks for eight vCPUs, the expected GB10 CPU layout
+and an unrestricted CPU mask. Only the boot vCPU and the secondaries
+it starts are limited to X925. The VMM requests the renderer split in
+the PVG handshake. Each live worker checks its own inherited mask
+before selecting A725, so its Vulkan and runtime threads start there.
+Rebuild both binaries with `tools/vmapple/build-pvg` for this behavior.
+Sessions without a saved split keep their existing placement.
+When testing worktree binaries, `vvv stop` followed by `vvv start` keeps
+the saved executable paths. `vvv restart` takes the binary overrides
+from the calling shell again.
 See the [4K measurements](../pvg/README.md#eight-vcpu-placement-on-gb10).
 
 ### Streaming from a C1 worker

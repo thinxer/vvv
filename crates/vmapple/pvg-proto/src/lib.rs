@@ -4,6 +4,8 @@
 //! (`0x10` IOSurface, `0x11` PVG) via `SCM_RIGHTS`. The worker replies
 //! `b"OK\0\0"` when ready. Runtime MMIO uses the shared page.
 
+pub mod gb10;
+
 use std::{
     io::{self, Read, Write},
     mem::{MaybeUninit, size_of},
@@ -32,6 +34,7 @@ const MAX_WORK_DIR_LEN: usize = 4096;
 pub const FLAG_BRIDGED: u8 = 1 << 0;
 // Bits 1 and 2 are retired. Ignore them from older VMMs.
 const FLAG_TOUCHSCREEN: u8 = 1 << 3;
+const FLAG_GB10_SPLIT: u8 = 1 << 4;
 
 pub const OP_READ: u8 = 1;
 pub const OP_WRITE: u8 = 2;
@@ -63,6 +66,7 @@ pub struct PvgInit {
     pub refresh_hz: u16,
     pub bridged: bool,
     pub touchscreen: bool,
+    pub gb10_split: bool,
     pub work_dir: PathBuf,
 }
 
@@ -224,6 +228,9 @@ pub fn send_init(
     }
     if init.touchscreen {
         flags |= FLAG_TOUCHSCREEN;
+    }
+    if init.gb10_split {
+        flags |= FLAG_GB10_SPLIT;
     }
     header[30] = flags;
     header[32..34].copy_from_slice(&(dir_bytes.len() as u16).to_le_bytes());
@@ -396,6 +403,7 @@ pub fn recv_init(mut stream: &UnixStream) -> io::Result<(PvgInit, PvgInitFds)> {
         ram_shm_offset: u64::from_le_bytes(header[20..28].try_into().unwrap()),
         refresh_hz: u16::from_le_bytes([header[28], header[29]]),
         touchscreen: (flags & FLAG_TOUCHSCREEN) != 0,
+        gb10_split: (flags & FLAG_GB10_SPLIT) != 0,
         bridged: (flags & FLAG_BRIDGED) != 0,
         work_dir,
     };
@@ -951,17 +959,21 @@ mod tests {
 
     #[test]
     fn handshake_eventfd_and_mmio_roundtrip() -> io::Result<()> {
-        handshake(false, READY_ACK)?;
-        handshake(true, READY_ACK)
+        for touchscreen in [false, true] {
+            for split in [false, true] {
+                handshake(touchscreen, split, READY_ACK)?;
+            }
+        }
+        Ok(())
     }
 
     #[test]
     fn reject_unknown_ready_ack() {
-        let err = handshake(false, *b"????").unwrap_err();
+        let err = handshake(false, false, *b"????").unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 
-    fn handshake(touchscreen: bool, reply: [u8; 4]) -> io::Result<()> {
+    fn handshake(touchscreen: bool, gb10_split: bool, reply: [u8; 4]) -> io::Result<()> {
         let (client, server) = UnixStream::pair()?;
         let memfd_raw =
             unsafe { libc::memfd_create(c"pvg-proto-test".as_ptr(), libc::MFD_CLOEXEC) };
@@ -979,6 +991,7 @@ mod tests {
             refresh_hz: 144,
             bridged: true,
             touchscreen,
+            gb10_split,
             work_dir: PathBuf::from("/tmp/boot-test"),
         };
         let expected_srv = expected.clone();

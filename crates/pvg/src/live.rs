@@ -58,6 +58,10 @@ fn termination_fd() -> std::io::Result<OwnedFd> {
 
 pub(crate) fn run_worker(stream: UnixStream, scanout: Option<PathBuf>) -> Result<()> {
     let (init, fds) = wire::recv_init(&stream)?;
+    if init.gb10_split {
+        // Bind before loading Vulkan so the ICD and runtime inherit the mask.
+        wire::gb10::Pool::Renderer.bind_current();
+    }
     let bridge = init.bridged.then(|| {
         let path = scanout.unwrap_or_else(|| init.work_dir.join("scanout.sock"));
         (path, init.refresh_hz)

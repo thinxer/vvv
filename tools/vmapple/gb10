@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
-# Set desktop CPU affinity for one running VMApple session on a GB10.
+# Set CPU affinity for one running VMApple session, optionally saving it.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 mode=split
-case ${1:-} in
-    --restore) mode=restore; shift ;;
-    --split) mode=split; shift ;;
-esac
+save=false
+while (( $# )); do
+    case $1 in
+        --restore) mode=restore ;;
+        --split) mode=split ;;
+        --save) save=true ;;
+        *) break ;;
+    esac
+    shift
+done
 if [[ $# -gt 1 || ${1:-} == -* ]]; then
-    echo "usage: $0 [--split|--restore] [SESSION]" >&2
+    echo "usage: $0 [--split|--restore] [--save] [SESSION]" >&2
     exit 2
 fi
 session=${1:-macos}
@@ -27,11 +33,25 @@ gpu_pid=$(sed -n 's/.* gpu_pid=\([0-9]*\).*/\1/p' <<< "$status")
     echo "Expected running vvv-pvg daemon" >&2
     exit 1
 }
+if $save; then
+    # Only the named, supervised session should receive a boot preference.
+    dir=$(sed -n 's/^supervisor_pid=.* dir=//p' <<< "$status")
+    [[ -n $dir && -f $dir/session.conf && $dir -ef /proc/$vm_pid/cwd ]] || {
+        echo "Cannot verify VMApple session directory" >&2
+        exit 1
+    }
+    marker=$dir/gb10-split
+    if [[ -L $marker || ( -e $marker && ( ! -f $marker || -s $marker ) ) ]]; then
+        echo "Unexpected GB10 preference at $marker" >&2
+        exit 1
+    fi
+fi
 # Refuse a different CPU layout. Leave host settings and other VMs alone.
 [[ $(cat /sys/devices/system/cpu/online) == 0-19 ]]
 cores=5-9,15-19
 for cpu in {5..9} {15..19}; do
-    [[ $(cat "/sys/devices/system/cpu/cpu$cpu/cpufreq/cpuinfo_max_freq") == 3900000 ]]
+    midr=$(cat "/sys/devices/system/cpu/cpu$cpu/regs/identification/midr_el1")
+    (( (midr >> 4 & 0xfff) == 0xd85 ))
 done
 if [[ $mode == restore ]]; then
     cores=0-19
@@ -79,5 +99,15 @@ for tid in "${!target[@]}"; do
     changed+=("$tid")
     [[ $(awk '/^Cpus_allowed_list:/ {print $2}' "/proc/$tid/status") == "${target[$tid]}" ]]
 done
+if $save; then
+    if [[ $mode == split && ! -e $marker ]]; then
+        ( set -C; : > "$marker" )
+    elif [[ $mode == restore && -f $marker ]]; then
+        unlink "$marker"
+    fi
+fi
 trap - EXIT
 echo "$session vCPUs on $cores, C1 renderer on ${target[${workers[0]}]}"
+if $save; then
+    echo "Saved $mode for subsequent boots of $session"
+fi

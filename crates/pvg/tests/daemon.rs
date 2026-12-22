@@ -129,6 +129,7 @@ fn consecutive_boots_have_fresh_devices_and_capture_sockets() -> io::Result<()> 
             refresh_hz: 60,
             bridged,
             touchscreen,
+            gb10_split: false,
             work_dir: ".".into(),
         };
         let gpu_irq = wire::create_eventfd()?;
