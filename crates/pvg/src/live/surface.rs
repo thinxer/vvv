@@ -9,6 +9,7 @@ use std::{
 
 pub struct Surface {
     scanout: std::cell::OnceCell<crate::memory::View>,
+    pub texture_buffer: crate::gpu::SurfaceBuffer,
     pub gpu_source: std::cell::OnceCell<crate::gpu::scanout::Source>,
     desc: u64,
     pub pages: Vec<u64>,
@@ -185,6 +186,7 @@ impl Mapper {
         }
         let s = Surface {
             scanout: Default::default(),
+            texture_buffer: Default::default(),
             gpu_source: Default::default(),
             planes,
             desc,
@@ -347,6 +349,7 @@ mod tests {
         let ram = Ram::new(crate::memory::ram(PAGE as usize * 2)?, page(3), PAGE * 2, 0)?;
         let s = Surface {
             scanout: Default::default(),
+            texture_buffer: Default::default(),
             gpu_source: Default::default(),
             desc: 0,
             pages: vec![page(4), page(3)],

@@ -8,11 +8,14 @@ use super::{
 };
 use crate::{
     abi::{self, Op, Side, Texture2D, render::Cmd, state},
-    gpu::{AttachmentUse, Completion, Gpu, Shape},
-    memory::{BufferRange, ImageLayout},
+    gpu::{AttachmentUse, Completion, Shape},
+    memory::ImageLayout,
 };
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::BTreeSet;
+
+mod uploads;
+use uploads::{PagedLayout, paged_layout};
 
 pub(super) fn texture(id: u32, record: &[u8]) -> Result<Texture2D> {
     texture_levels(id, record, 1)
@@ -372,7 +375,20 @@ impl Task {
                             let pixels = s.codes(ram, spec.width, spec.height)?;
                             return self.gpu.rgb_codes(id, spec, mapping, &pixels);
                         }
-                        self.import(ram, id, &s.pages, s.size)?;
+                        if plane == 0 && s.planes.is_empty() {
+                            // Key the shared buffer by this mapping, never by the
+                            // reusable guest surface number or a page fingerprint.
+                            self.gpu.import_surface(
+                                &s.texture_buffer,
+                                id,
+                                &s.pages,
+                                s.size,
+                                || ram.view(&s.pages),
+                            )?;
+                            self.imports.insert(id, &s.pages);
+                        } else {
+                            self.import(ram, id, &s.pages, s.size)?;
+                        }
                         if plane == 0 && self.gpu.planar(id, spec, &s.planes, s.format)? {
                             return Ok(());
                         }
@@ -477,38 +493,12 @@ impl Task {
                 2 | 3 | 12 => {
                     let size = wide(d, 0)?;
                     let pages = self.pages(ram, page(word(d, 8)?), size)?;
-                    let dimensions = word(d, 12)?;
-                    let levels = dimensions & 0x3fff;
-                    ensure!(
-                        (1..=15).contains(&levels),
-                        "invalid plane or level count {dimensions:#x}"
-                    );
-                    let plane_len = 24 + 36 * levels as usize;
-                    let split = 12 + plane_len * if kind == 12 { 2 } else { 1 };
-                    let record = d.get(split..).context("short planes")?;
-                    let (spec, mut shape) = texture_shape(texture_record(id, record)?, levels)?;
-                    let compressed = dimensions & 0x8000 != 0;
-                    if compressed {
-                        let block =
-                            Gpu::block_size(spec.format)?.context("expected compressed texture")?;
-                        ensure!(
-                            kind != 12 && block == [d[32], d[33]].map(u32::from) && d[34] == 1,
-                            "bad compressed block"
-                        );
-                    }
-                    if kind == 12 {
-                        ensure!(
-                            matches!(spec.format, 255 | 260) && shape == Shape::Flat,
-                            "unsupported two-plane texture {}",
-                            spec.format
-                        );
-                        shape = Shape::DepthStencil;
-                    }
-                    let slices = (dimensions >> 16) * if dimensions & 0x4000 != 0 { 6 } else { 1 };
-                    ensure!(
-                        slices == shape.slices(),
-                        "unexpected slice count {slices} for {shape:?}"
-                    );
+                    let PagedLayout {
+                        spec,
+                        shape,
+                        compressed,
+                        layouts,
+                    } = paged_layout(id, kind, d, size)?;
                     if spec.samples > 1 {
                         // A multisample attachment has no linear buffer view.
                         // Its samples stay on the GPU, and resolve writes the
@@ -518,38 +508,16 @@ impl Task {
                         return Ok(());
                     }
                     self.import(ram, id, &pages, size)?;
-                    let mut layouts = Vec::new();
-                    for plane in d[12..split].chunks_exact(plane_len) {
-                        ensure!(
-                            word(plane, 0)? == dimensions,
-                            "inconsistent plane dimensions"
-                        );
-                        let base = wide(plane, 4)?;
-                        let pitch = wide(plane, 12)?;
-                        ensure!(slices == 1 || pitch > 0, "empty slice");
-                        for slice in 0..slices {
-                            let start = pitch
-                                .checked_mul(slice.into())
-                                .and_then(|n| n.checked_add(base))
-                                .context("slice overflow")?;
-                            for mip in plane[24..].as_chunks::<36>().0 {
-                                let offset =
-                                    start.checked_add(wide(mip, 0)?).context("mip overflow")?;
-                                ensure!(offset < size, "mip outside allocation");
-                                layouts.push(ImageLayout {
-                                    buffer: id,
-                                    offset,
-                                    row_bytes: wide(mip, 16)?,
-                                });
-                            }
-                        }
-                    }
                     // A paged private texture has a GPU owner between explicit
                     // PVG paging operations. Wrapping its bytes as a shared
                     // image forces a full restore on every submission.
                     // Depth and stencil formats also require their own image,
                     // even when WebGPU asks Metal for shared storage.
-                    if compressed || shape != Shape::Flat || levels > 1 || spec.needs_staging()? {
+                    if compressed
+                        || shape != Shape::Flat
+                        || layouts.len() > 1
+                        || spec.needs_staging()?
+                    {
                         self.gpu.upload_levels(id, spec, shape, &layouts)?;
                     } else {
                         self.gpu
@@ -652,54 +620,6 @@ impl Task {
         self.submit(ram, surfaces, cmd, tag, more, wake)
             .with_context(|| format!("task {id}"))
     }
-    /// Each argument table can occupy a whole guest allocation. Import a
-    /// batch of disjoint pages together and keep the original buffer bounds
-    /// and page lists for validation and hazard tracking.
-    fn import_small_buffers(&mut self, ram: &Ram, resources: &[[u8; 8]]) -> Result<()> {
-        use super::ram::PAGE;
-        use std::collections::BTreeSet;
-        for batch in resources.chunks(256) {
-            let mut pages = Vec::new();
-            let mut ranges = Vec::new();
-            let mut seen = BTreeSet::new();
-            let mut ids = BTreeSet::new();
-            for entry in batch {
-                let id = word(entry, 0)?;
-                if id == 0
-                    || self.gpu.contains(id)
-                    || self.bundles.contains_key(&id)
-                    || !ids.insert(id)
-                {
-                    continue;
-                }
-                let (kind, record) = self.object(ram, id)?;
-                if !matches!(kind, 1 | 19) {
-                    continue;
-                }
-                let size = wide(&record, 0)?;
-                if !(1..=PAGE).contains(&size) {
-                    continue;
-                }
-                let addr = page(word(&record, 8)?);
-                self.check(addr, size)?;
-                let (pa, _) = self.translate(ram, addr)?;
-                if !seen.insert(pa) {
-                    continue;
-                }
-                let offset = pages.len() as u64 * PAGE;
-                ranges.push(BufferRange { id, offset, size });
-                pages.push(pa);
-            }
-            if ranges.len() >= 2 {
-                self.gpu.import(ram.view(&pages)?, &ranges)?;
-                for (range, pa) in ranges.iter().zip(pages) {
-                    self.imports.insert(range.id, &[pa]);
-                }
-            }
-        }
-        Ok(())
-    }
-
     // One compute segment and its shared texture copies have a single
     // guest completion boundary. Keep separate waits for explicit syncs
     // and distinct host mappings which may alias in physical memory.
@@ -742,16 +662,21 @@ impl Task {
         wake: impl FnOnce() + Send + 'static,
     ) -> Result<Option<Completion>> {
         let (resources, commands) = indirect_parts(&cmd.payload)?;
-        if resources.len() >= 128 {
-            self.import_small_buffers(ram, resources)?;
-        }
+        // A first redraw can issue dozens of small allocations in
+        // medium-sized packets. Leave small sets eligible for later reuse.
+        let mut uploaded = if resources.len() >= 8 {
+            let minimum = if resources.len() >= 128 { 2 } else { 4 };
+            self.import_batch(ram, resources, minimum)?
+        } else {
+            BTreeSet::new()
+        };
         // The guest may retire the object descriptor after declaring a
         // resource, even if this segment never binds it directly.
         let mut writeback = false;
         for record in resources {
             let id = word(record, 0)?;
             if id != 0 {
-                if record[4] & 1 != 0 {
+                if !uploaded.remove(&id) && record[4] & 1 != 0 {
                     self.gpu.validity(id, [1, 0, 0, 1]);
                 }
                 self.ensure_object(ram, surfaces, id, 0)
@@ -938,6 +863,7 @@ impl Task {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gpu::Gpu;
 
     #[test]
     fn cancellation_requires_dependent_deletes_for_every_declared_resource() -> Result<()> {
@@ -1152,14 +1078,20 @@ mod tests {
     }
 
     fn test_buffers() -> Result<(Ram, Task)> {
+        mapped_buffers(&[3, 4, 5])
+    }
+
+    fn mapped_buffers(pages: &[u32]) -> Result<(Ram, Task)> {
         use crate::{live::ram::PAGE, memory};
-        let ram = Ram::new(memory::ram(5 * PAGE as usize)?, page(1), 5 * PAGE, 0)?;
+        let len = pages.len() as u64 * PAGE;
+        let size = len + 2 * PAGE;
+        let ram = Ram::new(memory::ram(size as usize)?, page(1), size, 0)?;
         ram.put(page(1), 2)?;
         ram.put(page(1) + 4, 1)?;
-        for i in 0..3 {
-            ram.put(page(2) + 4 * i, 3 + i as u32)?;
+        for (i, &pn) in pages.iter().enumerate() {
+            ram.put(page(2) + 4 * i as u64, pn)?;
         }
-        let mut task = Task::new(Gpu::new()?, &ram, 1, 3 * PAGE)?;
+        let mut task = Task::new(Gpu::new()?, &ram, 1, len)?;
         task.set_lists(&ram, (0, 12 * 6), (0, 0))?;
         for (i, pn) in [(1, 1), (2, 2), (3, 1)] {
             let rec = 256 + 16 * i;
@@ -1315,12 +1247,124 @@ mod tests {
 
     #[test]
     #[ignore = "requires Vulkan host pointer import"]
+    fn grouped_mip_upload_keeps_per_image_bounds_pixels_and_lifetimes() -> Result<()> {
+        let _device = crate::gpu::TEST_DEVICE.lock().unwrap();
+        let (ram, mut task) = test_buffers()?;
+        // Two levels on each of two different guest pages. A third
+        // texture aliases the first and must stay outside the import.
+        for (id, pn) in [(1u8, 1u8), (2, 2), (3, 1)] {
+            let mut d = [0u8; 160];
+            d[..8].copy_from_slice(&4096u64.to_le_bytes());
+            d[8] = pn;
+            d[12..16].copy_from_slice(&0x10002u32.to_le_bytes());
+            d[52..60].copy_from_slice(&256u64.to_le_bytes());
+            d[72..80].copy_from_slice(&2048u64.to_le_bytes());
+            d[88..96].copy_from_slice(&256u64.to_le_bytes());
+            d[108] = 52;
+            d[112] = 52;
+            d[116] = id;
+            let spec = &mut d[120..];
+            spec[0] = 2;
+            spec[1] = 115;
+            spec[3] = 1;
+            spec[7] = 8;
+            spec[11] = 4;
+            spec[15] = 1;
+            spec[19] = 2;
+            spec[21] = 1;
+            spec[23] = 1;
+            spec[25] = 1 << 4;
+            spec[35..39].copy_from_slice(&[2, 3, 4, 5]);
+            let entry = page(3) + u64::from(id) * 12;
+            let addr = 512 + u64::from(id) * 256;
+            ram.put(entry, 2 | ((d.len() as u32) << 8))?;
+            ram.write(entry + 4, &addr.to_le_bytes())?;
+            ram.write(page(3) + addr, &d)?;
+        }
+        for pn in [4, 5] {
+            ram.write(page(pn), &[pn as u8; 4096])?;
+        }
+        let refs = [1u64, 1, 2, 3].map(u64::to_le_bytes);
+        assert!(task.import_batch(&ram, &refs[..2], 2)?.is_empty());
+        // A malformed second level on the last texture must not publish
+        // either texture or leave a buffer hiding the missing image.
+        let second = page(3) + 512 + 2 * 256;
+        ram.write(second + 72, &4088u64.to_le_bytes())?;
+        assert!(task.import_batch(&ram, &refs, 2).is_err());
+        for id in [1, 2] {
+            assert!(!task.gpu.contains(id));
+            assert_eq!(task.imports.writer(&[id].into(), page(id + 3)), None);
+        }
+        ram.write(second + 72, &2048u64.to_le_bytes())?;
+        let before = task.gpu.submissions();
+        assert_eq!(task.import_batch(&ram, &refs, 2)?, [1, 2].into());
+        assert_eq!(task.gpu.submissions() - before, 1);
+        assert!(!task.gpu.contains(3));
+        for id in [1, 2] {
+            assert_eq!(task.gpu.buffer_length(id)?, 4096);
+            assert_eq!(task.imports.writer(&[id].into(), page(id + 3)), Some(id));
+        }
+        task.gpu.texture_view(4, 1, 115, 2, (1..2, 0..1), None)?;
+        task.delete(1);
+        for (id, pn) in [(2, 5), (4, 4)] {
+            ram.write(page(pn), &[0; 4096])?;
+            task.gpu.validity(id, [1, 2, 1, 0]);
+            task.gpu.synchronize(id)?;
+            for (base, bytes) in [(0, 64), (2048, 32)] {
+                let mut actual = [0; 256];
+                ram.read(page(pn) + base, &mut actual)?;
+                assert!(actual[..bytes].iter().all(|&b| b == pn as u8));
+                assert!(actual[bytes..].iter().all(|&b| b == 0));
+            }
+            task.gpu.delete(id);
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires Vulkan host pointer import"]
+    fn small_buffer_group_tracks_scattered_pages_and_partial_tails() -> Result<()> {
+        use crate::live::ram::PAGE;
+        let _device = crate::gpu::TEST_DEVICE.lock().unwrap();
+        let (ram, mut task) = mapped_buffers(&[3, 6, 4, 5])?;
+        let record = |id: u64| page(3) + 256 + 16 * id;
+        ram.write(record(1), &(PAGE + 16).to_le_bytes())?;
+        ram.put(record(2) + 8, 3)?;
+        ram.put(record(3) + 8, 2)?; // Aliases the partial tail of buffer 1.
+        task.import_batch(&ram, &[1u64, 2, 3].map(u64::to_le_bytes), 2)?;
+        assert_eq!(task.gpu.buffer_length(1)?, PAGE + 16);
+        assert_eq!(task.gpu.buffer_length(2)?, 1024);
+        assert!(!task.gpu.contains(3));
+        for pn in [6, 4] {
+            assert_eq!(task.imports.writer(&[1].into(), page(pn)), Some(1));
+        }
+        assert_eq!(task.imports.writer(&[1].into(), page(5)), None);
+        task.delete(2);
+        task.gpu.run(&[abi::Segment {
+            encoder: abi::Encoder::Blit,
+            ops: vec![Op::Fill {
+                id: 1,
+                start: PAGE - 4,
+                end: PAGE + 16,
+                value: 0x66,
+            }],
+        }])?;
+        assert_eq!(task.read(&ram, 2 * PAGE - 4, 20)?, [0x66; 20]);
+        assert_eq!(task.read(&ram, 2 * PAGE + 16, 4)?, [0; 4]);
+        assert_eq!(task.read(&ram, 3 * PAGE, 4)?, [0; 4]);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires Vulkan host pointer import"]
     fn small_buffer_group_preserves_bounds_and_independent_lifetimes() -> Result<()> {
         use crate::live::ram::PAGE;
         let _device = crate::gpu::TEST_DEVICE.lock().unwrap();
         let (ram, mut task) = test_buffers()?;
         let refs = [1u64, 1, 2, 3].map(u64::to_le_bytes);
-        task.import_small_buffers(&ram, &refs)?;
+        task.import_batch(&ram, &refs, 4)?;
+        assert!(!task.gpu.contains(1));
+        task.import_batch(&ram, &refs, 2)?;
         assert_eq!(task.gpu.buffer_length(1)?, 1024);
         assert_eq!(task.gpu.buffer_length(2)?, 1024);
         // An alias still needs the normal independent import.
@@ -1340,6 +1384,14 @@ mod tests {
             task.read(&ram, 2 * PAGE, 8)?,
             [0x55, 0x55, 0x55, 0x55, 0, 0, 0, 0]
         );
+        task.delete(2);
+        task.import(&ram, 1, &[page(4)], 1024)?;
+        task.delete(1);
+        assert!(task.gpu.cached_import(&[page(4)], 1024));
+        assert!(!task.gpu.cached_import(&[page(4)], 512));
+        task.import_batch(&ram, &refs, 2)?;
+        assert!(!task.gpu.contains(1) && !task.gpu.contains(2));
+        assert!(task.gpu.cached_import(&[page(4)], 1024));
         Ok(())
     }
 

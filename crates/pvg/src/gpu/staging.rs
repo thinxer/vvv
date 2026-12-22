@@ -136,6 +136,35 @@ impl Gpu {
         shape: Shape,
         levels: &[ImageLayout],
     ) -> Result<()> {
+        self.upload_batch([(id, spec, shape, levels)])
+    }
+
+    /// Each image keeps its own level layouts, buffer ranges and validity.
+    /// Publish the images only once the whole upload has completed.
+    pub(crate) fn upload_batch<'a>(
+        &mut self,
+        images: impl IntoIterator<Item = (u32, Texture2D, Shape, &'a [ImageLayout])>,
+    ) -> Result<()> {
+        let cb = self.queue.command_buffer()?;
+        let mut ready = Vec::new();
+        for (id, spec, shape, levels) in images {
+            let image = self.record_upload(&cb, id, spec, shape, levels)?;
+            ready.push((id, Rc::new(image)));
+        }
+        cb.commit()?;
+        Self::complete(&cb)?;
+        self.textures.extend(ready);
+        Ok(())
+    }
+
+    fn record_upload(
+        &self,
+        cb: &rt::CommandBuffer,
+        id: u32,
+        spec: Texture2D,
+        shape: Shape,
+        levels: &[ImageLayout],
+    ) -> Result<Texture> {
         let mut desc = Self::descriptor(spec, AttachmentUse::General)?;
         match shape {
             Shape::Flat | Shape::DepthStencil => {}
@@ -192,19 +221,15 @@ impl Gpu {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        self.transfer_levels(&image, &levels, true)?;
+        Self::encode_levels(cb, &image, &levels, true)?;
         let staged = Staged::new(Source::Levels(levels));
-        self.textures.insert(
-            id,
-            Rc::new(Texture {
-                image,
-                _index: lease,
-                desc: spec,
-                rows: None,
-                backing: Backing::Staged(staged),
-            }),
-        );
-        Ok(())
+        Ok(Texture {
+            image,
+            _index: lease,
+            desc: spec,
+            rows: None,
+            backing: Backing::Staged(staged),
+        })
     }
 
     fn transfer_levels(

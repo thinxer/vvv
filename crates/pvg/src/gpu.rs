@@ -18,6 +18,7 @@ use crate::abi::{Encoder, Op, Segment, Side, Texture2D};
 use crate::blit;
 use crate::memory::{BufferRange, ImageLayout, View};
 use anyhow::{Context, Result, bail, ensure};
+pub(crate) use imports::SurfaceBuffer;
 use metal2vulkan_runtime as rt;
 use staging::Backing;
 pub(crate) use staging::Shape;
@@ -327,7 +328,7 @@ impl Gpu {
         self.import_block(view, ranges).map(drop)
     }
 
-    fn import_block(&mut self, view: View, ranges: &[BufferRange]) -> Result<rt::Block> {
+    fn import_view(&self, view: View) -> Result<rt::Block> {
         let ptr = view.base();
         let len = view.len() as u64;
         if let Some(p) = &self.profile {
@@ -335,6 +336,16 @@ impl Gpu {
             p.imports += 1;
             p.import_bytes += len;
         }
+        let release = Box::new(move || drop(view));
+        // SAFETY: the release callback owns the complete, fixed, shared RW
+        // mapping. The RAM file is sealed against shrinking. On refusal the
+        // runtime drops the closure without retaining the pointer.
+        let (block, _) = unsafe { self.device.import_host_memory(ptr, len, Some(release)) }
+            .context("import guest RAM by host pointer")?;
+        Ok(block)
+    }
+
+    fn import_block(&mut self, view: View, ranges: &[BufferRange]) -> Result<rt::Block> {
         view.validate(ranges)?;
         for range in ranges {
             ensure!(
@@ -343,12 +354,7 @@ impl Gpu {
                 range.id
             );
         }
-        let release = Box::new(move || drop(view));
-        // SAFETY: the release callback owns the complete, fixed, shared RW
-        // mapping. The RAM file is sealed against shrinking. On refusal the
-        // runtime drops the closure without retaining the pointer.
-        let (block, _) = unsafe { self.device.import_host_memory(ptr, len, Some(release)) }
-            .context("import guest RAM by host pointer")?;
+        let block = self.import_view(view)?;
         let mut buffers = Vec::with_capacity(ranges.len());
         for &BufferRange { id, offset, size } in ranges {
             let buffer = self.device.new_buffer(block.id, offset, size, None)?;

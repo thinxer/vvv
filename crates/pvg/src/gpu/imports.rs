@@ -1,6 +1,6 @@
 //! Retain the mapping of a retired guest allocation. A new Metal buffer
 //! still gets its own bounds, and textures and their validity start fresh.
-use super::{BufferRange, Gpu, View, rt};
+use super::{Gpu, View, rt};
 use crate::memory::PAGE;
 use anyhow::{Result, ensure};
 use std::{
@@ -31,10 +31,16 @@ struct Pool {
 }
 
 fn insert(entries: &mut VecDeque<Entry>, entry: Entry) {
-    let mut total = entry.pages.len() + entries.iter().map(|e| e.pages.len()).sum::<usize>();
-    while total > MAX_PAGES || entries.len() >= MAX_IMPORTS {
-        // An active buffer keeps its own reference to an evicted block.
-        total -= entries.pop_front().unwrap().pages.len();
+    let total = entry.pages.len() + entries.iter().map(|e| e.pages.len()).sum::<usize>();
+    if total > MAX_PAGES || entries.len() >= MAX_IMPORTS {
+        // The driver can hold queue submissions behind a series of frees.
+        // Replace the oldest mapping that makes enough room on its own.
+        // An active buffer always retains its own reference to the block.
+        let needed = total.saturating_sub(MAX_PAGES);
+        let Some(oldest) = entries.iter().position(|e| e.pages.len() >= needed) else {
+            return;
+        };
+        entries.remove(oldest);
     }
     entries.push_back(entry);
 }
@@ -79,19 +85,52 @@ impl GuestImports {
         }
     }
 
-    fn take(&self, pages: &[u64], size: u64) -> Option<Entry> {
-        let mut pool = self.pool.borrow_mut();
-        let pos = pool.retired.iter().rposition(|e| {
+    fn available(&self, pages: &[u64], size: u64) -> Option<usize> {
+        self.pool.borrow().retired.iter().rposition(|e| {
             e.size == size
                 && Rc::ptr_eq(&self.task, &e.task)
                 && e.users.strong_count() == 0
                 && &*e.pages == pages
-        })?;
-        pool.retired.remove(pos)
+        })
+    }
+
+    fn take(&self, pages: &[u64], size: u64) -> Option<Entry> {
+        let pos = self.available(pages, size)?;
+        self.pool.borrow_mut().retired.remove(pos)
     }
 }
 
+/// The mapper owns one of these for the lifetime of an IOSurface mapping.
+/// Unlike a retired block, this is the very same live buffer. Two tasks
+/// given this mapping by the guest can bind it under different object IDs.
+#[derive(Default)]
+pub(crate) struct SurfaceBuffer(RefCell<Weak<rt::Buffer>>);
+
 impl Gpu {
+    pub(crate) fn cached_import(&self, pages: &[u64], size: u64) -> bool {
+        self.guest_imports.available(pages, size).is_some()
+    }
+
+    pub(crate) fn import_surface(
+        &mut self,
+        surface: &SurfaceBuffer,
+        id: u32,
+        pages: &[u64],
+        size: u64,
+        map: impl FnOnce() -> Result<View>,
+    ) -> Result<()> {
+        let mut current = surface.0.borrow_mut();
+        if let Some(buffer) = current.upgrade() {
+            ensure!(!self.buffers.contains_key(&id), "live buffer {id}");
+            ensure!(buffer.length() == size, "changed surface length");
+            self.buffers.insert(id, buffer);
+        } else {
+            self.import_pages(id, pages, size, map)?;
+            *current = Rc::downgrade(self.shared_buffer(id)?);
+        }
+        Ok(())
+    }
+
     /// A live task always uses one RAM window. Compare the freshly translated
     /// physical pages in order, including the final partially used page.
     pub fn import_pages(
@@ -101,37 +140,45 @@ impl Gpu {
         size: u64,
         map: impl FnOnce() -> Result<View>,
     ) -> Result<()> {
-        let range = BufferRange {
-            id,
-            offset: 0,
-            size,
-        };
-        if pages.len() > MAX_PAGES {
-            return self.import(map()?, &[range]);
-        }
         ensure!(!self.buffers.contains_key(&id), "live buffer {id}");
-        let entry = if let Some(mut entry) = self.guest_imports.take(pages, size) {
-            // The identical range was checked by import_block on its first use.
-            let buffer = self.device.new_buffer(entry.block.id, 0, size, None)?;
-            self.buffers.insert(id, Rc::new(buffer));
-            entry.users = Weak::new();
-            entry
-        } else {
-            let view = map()?;
-            ensure!(
-                view.len() == pages.len() * PAGE,
-                "guest page count mismatch"
-            );
-            Entry {
-                task: self.guest_imports.task.clone(),
-                pages: pages.into(),
-                size,
-                block: self.import_block(view, &[range])?,
-                users: Weak::new(),
-            }
-        };
-        insert(&mut self.guest_imports.pool.borrow_mut().live, entry);
+        let (buffer, entry) = self.guest_buffer(pages, size, map)?;
+        self.buffers.insert(id, buffer);
+        if let Some(entry) = entry {
+            insert(&mut self.guest_imports.pool.borrow_mut().live, entry);
+        }
         Ok(())
+    }
+
+    fn guest_buffer(
+        &self,
+        pages: &[u64],
+        size: u64,
+        map: impl FnOnce() -> Result<View>,
+    ) -> Result<(Rc<rt::Buffer>, Option<Entry>)> {
+        if let Some(mut entry) = self.guest_imports.take(pages, size) {
+            let buffer = self.device.new_buffer(entry.block.id, 0, size, None)?;
+            entry.users = Weak::new();
+            return Ok((Rc::new(buffer), Some(entry)));
+        }
+        let view = map()?;
+        ensure!(
+            view.len() / PAGE == pages.len(),
+            "guest page count mismatch"
+        );
+        ensure!(
+            size > 0 && size <= view.len() as u64,
+            "buffer exceeds guest view"
+        );
+        let block = self.import_view(view)?;
+        let buffer = self.device.new_buffer(block.id, 0, size, None)?;
+        let entry = (pages.len() <= MAX_PAGES).then(|| Entry {
+            task: self.guest_imports.task.clone(),
+            pages: pages.into(),
+            size,
+            block,
+            users: Weak::new(),
+        });
+        Ok((Rc::new(buffer), entry))
     }
 }
 
@@ -144,6 +191,65 @@ mod tests {
         memory,
     };
     use std::os::unix::fs::FileExt;
+
+    #[test]
+    #[ignore = "requires Vulkan host pointer import"]
+    fn surface_mapping_shares_only_its_live_buffer() -> Result<()> {
+        let _guard = TEST_DEVICE.lock().unwrap();
+        let device = Gpu::new()?;
+        let mut writer = device.task();
+        let mut reader = device.task();
+        let file = memory::ram(2 * PAGE)?;
+        let size = PAGE as u64;
+        let mapping = SurfaceBuffer::default();
+        let fresh = SurfaceBuffer::default();
+        let map = || View::map(&file, &[0]);
+        let unexpected = || anyhow::bail!("imported live surface twice");
+        writer.import_surface(&mapping, 1, &[0], size, map)?;
+        reader.import_surface(&mapping, 4, &[0], size, unexpected)?;
+        assert!(Rc::ptr_eq(
+            writer.shared_buffer(1)?,
+            reader.shared_buffer(4)?
+        ));
+        assert!(
+            reader
+                .import_surface(&mapping, 4, &[0], size, unexpected)
+                .is_err()
+        );
+        assert!(
+            reader
+                .import_surface(&mapping, 5, &[0], 4, unexpected)
+                .is_err()
+        );
+
+        writer.delete(1);
+        let old = reader.buffer(4)?.block();
+        // A different surface can use the same number while the previous
+        // mapping is still bound in a different task.
+        writer.import_surface(&fresh, 1, &[size], size, || View::map(&file, &[1]))?;
+        assert_ne!(writer.buffer(1)?.block(), old);
+        writer.import_pages(2, &[0], size, map)?;
+        assert_ne!(writer.buffer(2)?.block(), old);
+        drop(writer);
+        reader.run(&[Segment {
+            encoder: Encoder::Blit,
+            ops: vec![Op::Fill {
+                id: 4,
+                start: 0,
+                end: 4,
+                value: 0x5a,
+            }],
+        }])?;
+        let mut bytes = [0; 4];
+        file.read_exact_at(&mut bytes, 0)?;
+        assert_eq!(bytes, [0x5a; 4]);
+        file.read_exact_at(&mut bytes, size)?;
+        assert_eq!(bytes, [0; 4]);
+        reader.delete(4);
+        assert!(mapping.0.borrow().upgrade().is_none());
+        reader.import_surface(&mapping, 6, &[0], size, map)?;
+        Ok(())
+    }
 
     #[test]
     #[ignore = "requires Vulkan host pointer import"]
@@ -317,6 +423,41 @@ mod tests {
         assert_eq!(result, [4, 5, 6, 7]);
         file.read_exact_at(&mut result, 0)?;
         assert_eq!(result, [0x55; 4]);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires Vulkan host pointer import"]
+    fn one_import_does_not_displace_multiple_retired_blocks() -> Result<()> {
+        let _guard = TEST_DEVICE.lock().unwrap();
+        let mut gpu = Gpu::new()?;
+        let file = memory::ram(MAX_PAGES * PAGE)?;
+        let pool = gpu.guest_imports.pool.clone();
+        let mut retire = |count: usize| -> Result<()> {
+            let pages = (0..count as u64).collect::<Vec<_>>();
+            let offsets = (0..count).collect::<Vec<_>>();
+            gpu.import_pages(1, &pages, (count * PAGE) as u64, || {
+                View::map(&file, &offsets)
+            })?;
+            gpu.delete(1);
+            Ok(())
+        };
+        let cached = || {
+            pool.borrow()
+                .retired
+                .iter()
+                .map(|e| e.pages.len())
+                .collect::<Vec<_>>()
+        };
+        let quarter = MAX_PAGES / 4;
+        retire(quarter)?;
+        retire(3 * quarter)?;
+        // Skip the oldest mapping when it cannot make enough room.
+        retire(2 * quarter)?;
+        assert_eq!(cached(), [quarter, 2 * quarter]);
+        // Replacing either mapping alone would still exceed the budget.
+        retire(MAX_PAGES)?;
+        assert_eq!(cached(), [quarter, 2 * quarter]);
         Ok(())
     }
 

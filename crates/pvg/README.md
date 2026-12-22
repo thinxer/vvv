@@ -772,10 +772,20 @@ The [import cache](src/gpu/imports.rs) keeps up to 128 retired Vulkan
 memory blocks covering at most 64 MiB across the device. It tracks live
 imports separately, under the same limits. Those mappings are already
 required by live buffers. Keeping their page lists costs at most 32 KiB
-of page numbers. Creating new buffers leaves the retired list alone
-until a matching block is reused or another buffer retires.
+of page numbers.
 
-Each single-buffer import walks the guest page tables or uses the
+Each insertion can displace at most one mapping. The oldest mapping large
+enough to make room goes first. If that would take multiple evictions,
+C1 skips the new cache entry. This limits bursts of Vulkan frees that
+can delay queue submission even when another thread releases the memory.
+
+Single-plane IOSurface textures on the same live mapping share the
+imported buffer, even when a second task samples the surface under a
+different object number. Each task still creates its own texture and
+tracks the physical pages for alias checks. The mapper holds only a weak
+reference. Unmapping and reusing the surface number starts a new binding.
+
+For retired blocks, each lookup walks the guest page tables or uses the
 current surface mapping. A hit requires the same live task, byte length
 and exact ordered physical pages. The scheduler drains GPU work before
 deleting a guest object. A texture, a staged mip level or a view can
@@ -2042,10 +2052,21 @@ IOSurface planes (R8 luma and half-resolution RG8 chroma). Each pair must
 come from one surface. The snapshot uses the draw's declared resources
 and still goes through the usual handle checks.
 
-For large submissions C1 imports small buffers in groups of up to 256
-distinct pages. Each buffer keeps its own length, object lifetime and
-page list. An alias uses the ordinary import path. This limits the number
-of Vulkan imports during Animometer's 20,000 draws. Its WebKit GPU process
+For submissions with at least eight resources C1 [groups new imports](src/live/submit/uploads.rs)
+in batches of up to 256 declarations. A buffer group takes up to 4 MiB
+of distinct pages, with at most 512 KiB per buffer. It needs four new
+buffers, or two for submissions with at least 128 resources. A cached
+mapping can still be reused separately. Each buffer keeps its own length,
+object lifetime and page list. An alias uses the ordinary import path.
+
+Sampled, read-only RGBA16Float mip chains use a separate group because
+views can keep them alive. C1 uploads two or more such images in one
+command buffer, up to 1 MiB per image and 8 MiB per group. All their
+levels must fit in the individual buffers. A failed upload removes the
+new bindings so a retry can materialize the images again.
+
+Buffer grouping limits the number of Vulkan imports during Animometer's
+20,000 draws. Its WebKit GPU process
 previously terminated in the command-buffer watchdog.
 
 For gallery checks, verify the title and actual canvas after loading
