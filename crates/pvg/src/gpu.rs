@@ -142,6 +142,7 @@ pub struct Gpu {
     samplers: BTreeMap<u32, State<rt::SamplerState>>,
     sampler_indices: Rc<RefCell<Indices>>,
     indices: Rc<RefCell<Indices>>,
+    gb10: bool,
     pending: Vec<rt::CommandBuffer>,
     queue: rt::CommandQueue,
     device: rt::Device,
@@ -175,6 +176,10 @@ impl Gpu {
 
     pub(crate) fn quiesce(&self, timeout: std::time::Duration) -> bool {
         self.device.quiesce(timeout)
+    }
+
+    pub(crate) fn is_gb10(&self) -> bool {
+        self.gb10
     }
 
     pub fn new() -> Result<Self> {
@@ -219,6 +224,7 @@ impl Gpu {
             samplers: BTreeMap::new(),
             sampler_indices: Rc::default(),
             indices: Rc::default(),
+            gb10,
             pending: Vec::new(),
             heaps: BTreeMap::new(),
             buffers: BTreeMap::new(),
@@ -248,6 +254,7 @@ impl Gpu {
             pending: Vec::new(),
             sampler_indices: self.sampler_indices.clone(),
             indices: self.indices.clone(),
+            gb10: self.gb10,
             device: self.device.clone(),
             queue: self.queue.clone(),
         }

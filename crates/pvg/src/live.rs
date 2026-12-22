@@ -98,6 +98,7 @@ pub(crate) fn run_worker(stream: UnixStream, scanout: Option<PathBuf>) -> Result
         ram,
         pending: VecDeque::new(),
         burst: 0,
+        activity: gpu.is_gb10().then(Activity::default),
         outstanding: 0,
         group: std::env::var("VVV_C1_GROUP").as_deref() != Ok("0"),
         mmio: mmio.clone(),
@@ -134,7 +135,7 @@ pub(crate) fn run_worker(stream: UnixStream, scanout: Option<PathBuf>) -> Result
         shutdown.close();
     });
     let failure = RefCell::new(None);
-    mmio.serve_with_timer(
+    mmio.serve_with_poll(
         |addr, size| state.borrow_mut().read(addr, size),
         |addr, size, value| {
             if failure.borrow().is_none()
@@ -166,6 +167,12 @@ pub(crate) fn run_worker(stream: UnixStream, scanout: Option<PathBuf>) -> Result
                 }
             }
         },
+        || {
+            let device = state.borrow();
+            device.activity.as_ref().map_or(Duration::ZERO, |active| {
+                active.poll_for(Instant::now(), device.outstanding != 0)
+            })
+        },
     );
     let mut device = state.into_inner();
     if let Some(error) = failure.into_inner() {
@@ -187,6 +194,39 @@ pub(crate) fn run_worker(stream: UnixStream, scanout: Option<PathBuf>) -> Result
 const MAX_PENDING: usize = 32;
 const IRQ_INTERVAL: usize = 4;
 
+// Multi-packet bursts on the A725 repeatedly lose the core's active clock
+// between an interrupt and the next FIFO doorbell. Cover short gaps while
+// that workload lasts. Single submissions, cursor updates and unrelated
+// MMIO never extend the window.
+#[derive(Default)]
+struct Activity {
+    until: Option<Instant>,
+}
+impl Activity {
+    const WINDOW: Duration = Duration::from_millis(32);
+    // A completion normally follows a commit quickly. An empty GPU
+    // queue leaves a longer gap until the next guest doorbell.
+    const COMPLETION: Duration = Duration::from_micros(900);
+    const DOORBELL: Duration = Duration::from_micros(3_750);
+
+    fn submitted(&mut self, burst: usize, now: Instant) {
+        if burst >= 3 {
+            self.until = Some(now + Self::WINDOW);
+        }
+    }
+
+    fn poll_for(&self, now: Instant, pending: bool) -> Duration {
+        let budget = if pending {
+            Self::COMPLETION
+        } else {
+            Self::DOORBELL
+        };
+        self.until.map_or(Duration::ZERO, |end| {
+            end.saturating_duration_since(now).min(budget)
+        })
+    }
+}
+
 // An irqfd edge can be consumed before the guest reads the stamp mask.
 // Later completions join that mask without postponing its first retry.
 struct StampIrq {
@@ -206,6 +246,7 @@ struct Submission {
 struct Device {
     pending: VecDeque<Submission>,
     burst: usize,
+    activity: Option<Activity>,
     // Count guest packets, including each stamp in a group.
     outstanding: usize,
     group: bool,
@@ -510,6 +551,9 @@ impl Device {
                             stamps.push(next.stamp);
                         }
                         self.burst += 1 + stamps.len();
+                        if let Some(active) = &mut self.activity {
+                            active.submitted(self.burst, Instant::now());
+                        }
                         self.outstanding += 1 + stamps.len();
                         self.pending.push_back(Submission {
                             fifo: id,
@@ -802,6 +846,25 @@ impl Device {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn burst_polling_stops_without_new_multi_packet_work() {
+        let mut activity = Activity::default();
+        let start = Instant::now();
+        activity.submitted(2, start);
+        assert_eq!(activity.poll_for(start, true), Duration::ZERO);
+        activity.submitted(3, start);
+        assert_eq!(activity.poll_for(start, true), Activity::COMPLETION);
+        assert_eq!(activity.poll_for(start, false), Activity::DOORBELL);
+        let end = start + Activity::WINDOW;
+        let tail = Duration::from_micros(50);
+        activity.submitted(1, end - tail);
+        assert_eq!(activity.poll_for(end - tail, true), tail);
+        assert_eq!(activity.poll_for(end - tail, false), tail);
+        assert_eq!(activity.poll_for(end, true), Duration::ZERO);
+        activity.submitted(4, end);
+        assert_eq!(activity.poll_for(end, true), Activity::COMPLETION);
+    }
 
     #[test]
     fn bounded_profile_advertises_compute_imageblocks_without_tile_shaders() {

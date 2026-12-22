@@ -227,6 +227,14 @@ scheduled handler releases the queue lock. Blocked work, device loss and
 shutdown remain with the submit thread. The completion thread still
 observes GPU progress and calls the worker back.
 
+On the GB10's A725 cores, short sleeps between packets can leave the
+renderer running at a lower clock for the next batch. Once a burst reaches
+three packets, C1 on GB10 polls for up to 0.9 ms while a completion is
+outstanding and 3.75 ms while waiting for the next doorbell. The extra
+polling expires 32 ms after the last qualifying submission. Every wait
+is capped at the next interrupt retry. An arriving request or completion
+is dispatched immediately. Display pacing is unchanged.
+
 Reading register `0x1018` takes the pending FIFO mask. Until that read,
 C1 retries the interrupt after 32 ms, then after 128 ms, 512 ms and
 at one-second intervals. Later completions join the same mask without

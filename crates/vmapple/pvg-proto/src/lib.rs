@@ -13,7 +13,7 @@ use std::{
     },
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering, fence},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub const PVG_MMIO_BASE: u64 = 0x3020_0000;
@@ -780,20 +780,36 @@ impl MmioShm {
     /// Service a local timer after each dispatch batch and just before
     /// sleeping. The timer returns the time left until its next deadline,
     /// or None to block indefinitely. It must tolerate early wakeups.
-    pub fn serve_with_timer<R, W, H, T>(
-        &self,
-        mut on_read: R,
-        mut on_write: W,
-        mut on_host: H,
-        mut timer: T,
-    ) where
+    pub fn serve_with_timer<R, W, H, T>(&self, on_read: R, on_write: W, on_host: H, timer: T)
+    where
         R: FnMut(u64, u8) -> u64,
         W: FnMut(u64, u8, u64),
         H: FnMut(),
         T: FnMut() -> Option<Duration>,
     {
+        self.serve_with_poll(on_read, on_write, on_host, timer, || Duration::ZERO);
+    }
+
+    /// After a batch, the server may keep polling for a bounded interval
+    /// when more requests are imminent. Idle wakeups never renew the budget.
+    /// Both the policy and the timer belong to this server alone.
+    pub fn serve_with_poll<R, W, H, T, P>(
+        &self,
+        mut on_read: R,
+        mut on_write: W,
+        mut on_host: H,
+        mut timer: T,
+        mut poll: P,
+    ) where
+        R: FnMut(u64, u8) -> u64,
+        W: FnMut(u64, u8, u64),
+        H: FnMut(),
+        T: FnMut() -> Option<Duration>,
+        P: FnMut() -> Duration,
+    {
         let p = self.page();
         let mut idle_spins = 0u32;
+        let mut poll_until = None;
         loop {
             let mut did_work = false;
             // The client publishes preceding writes before req_seq. Snapshot
@@ -844,12 +860,24 @@ impl MmioShm {
                 did_work = true;
             }
             if did_work {
-                timer();
+                let timeout = timer().unwrap_or(Duration::MAX);
+                let budget = poll().min(timeout);
+                poll_until = if budget.is_zero() {
+                    None
+                } else {
+                    Instant::now().checked_add(budget)
+                };
                 idle_spins = 0;
                 continue;
             }
             if p.closed.load(Ordering::Acquire) != 0 {
                 return;
+            }
+            // Amortize clock reads while still checking for work and
+            // closure on every iteration.
+            if idle_spins == SPIN_ITERS_SERVER && poll_until.is_some_and(|end| Instant::now() < end)
+            {
+                idle_spins -= 64;
             }
             if idle_spins < SPIN_ITERS_SERVER {
                 idle_spins += 1;
@@ -857,6 +885,7 @@ impl MmioShm {
                 continue;
             }
 
+            poll_until = None;
             let timeout = timer();
             let w = p.wake_word.load(Ordering::Acquire);
             p.pvg_sleeping.store(1, Ordering::Release);
@@ -1112,14 +1141,23 @@ mod tests {
 
     #[test]
     fn idle_timer_wakes_without_host_or_guest_traffic() -> io::Result<()> {
-        use std::{cell::Cell, sync::mpsc, time::Instant};
+        check_idle_timer(Duration::ZERO)
+    }
+
+    #[test]
+    fn polling_yields_to_the_timer_deadline() -> io::Result<()> {
+        check_idle_timer(Duration::from_secs(10))
+    }
+
+    fn check_idle_timer(poll: Duration) -> io::Result<()> {
+        use std::{cell::Cell, sync::mpsc};
 
         let (client, fd) = MmioShm::create()?;
         let server = MmioShm::map(fd.as_fd())?;
         let (tx, rx) = mpsc::channel();
         let srv = thread::spawn(move || {
             let deadline = Cell::new(None);
-            server.serve_with_timer(
+            server.serve_with_poll(
                 |_, _| u64::from(deadline.get().is_some()),
                 |_, _, _| deadline.set(Some(Instant::now() + Duration::from_millis(20))),
                 || panic!("timer expiry is not a host event"),
@@ -1133,6 +1171,7 @@ mod tests {
                         Some(remaining)
                     }
                 },
+                || poll,
             );
         });
         let start = Instant::now();
