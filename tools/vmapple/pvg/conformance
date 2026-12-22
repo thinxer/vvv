@@ -9,7 +9,7 @@ mkdir -p "$base"
 if [[ ! -d $src ]]; then
     tmp=$(mktemp -d "$base/source.XXXXXXXX")
     curl -fsSL "https://codeload.github.com/steelbrain/metal2vulkan/tar.gz/$rev" -o "$tmp/source.tar.gz"
-    echo "12e4996361f4373fabe834f2ed688cd6a22fa529a9dfaaa8938768860cc7025e  $tmp/source.tar.gz" | sha256sum --check
+    echo "f551c335bf2c8621e1abf1421a431a6be39c5dffbf38219738b877266be29920  $tmp/source.tar.gz" | sha256sum --check
     tar -xzf "$tmp/source.tar.gz" -C "$tmp"
     # The upstream source archive excludes the workspace lockfile.
     cp "$(dirname "$0")/conformance.lock" "$tmp/metal2vulkan-$rev/Cargo.lock"

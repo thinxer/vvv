@@ -4,7 +4,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../../.." && pwd)
 main=$(dirname "$(git -C "$root" rev-parse --path-format=absolute --git-common-dir)")
 out="$root/.cache/pvg-rt"
-rev=97e6de68fd3218c14998c293bf2125ec40ea9337
+rev=b266d42e7b3719dac7ba86c977c4f1dde6066889
 case "${1:-}" in
     build|build-linear|build-timing|build-linear-timing|test|conformance|serve|check|check-linear|jump-flood|inspect|blur|render|render-linear) action=$1; shift ;;
     *) echo "usage: $0 build | build-linear | build-timing | build-linear-timing | test | conformance [--worker | --candidate] [--suite-tests | --runtime-tests | --resource-tests | --import-tests | --graphics-tests | CASE ...] | serve SOCKET | (check|check-linear) [--bench-clear|--bench-draw] | jump-flood DIR [--edges] | inspect DIR [render] | (blur|render|render-linear) DIR [ITERATIONS] [--batch]" >&2; exit 2 ;;

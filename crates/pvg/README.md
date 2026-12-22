@@ -1967,7 +1967,7 @@ negotiation, a fresh display socket, reset register state and a supervisor
 shutdown with the last guest still connected.
 
 The [wrapper](../../tools/vmapple/pvg/rt) fetches the three product crates
-from an [unmodified metal2vulkan revision](https://github.com/steelbrain/metal2vulkan/tree/97e6de68fd3218c14998c293bf2125ec40ea9337)
+from an [unmodified metal2vulkan revision](https://github.com/steelbrain/metal2vulkan/tree/b266d42e7b3719dac7ba86c977c4f1dde6066889)
 into `.cache/pvg-rt/sources/<revision>`. It also accepts a clean existing
 `.cache/pvg-rt/upstream` at the pinned commit. The wrapper copies that
 checkout to a directory keyed by revision and patch contents and applies
@@ -2391,13 +2391,23 @@ device operations. The Apple recording verdicts are reported separately.
 The host denied access to instruction counters and no lock counter was
 configured. Those checks supplied no measurements.
 
+On GB10 at `b266d42`, the worker and candidate each passed 135 graphics
+tests with one ignored subprocess helper. The candidate checks shader
+fetch for dynamic vertex strides with indirect command buffer support
+both enabled and disabled, including a five-byte stride.
+
 Replay compares the runtime against recordings of Metal, independently
 of the guest. `announced` means the case accepts the reported differences.
 The upstream checker also diagnoses gaps that have closed but are still
-listed. At `97e6de6` on GB10 the worker and stock agreed on every one
-of the 1,572 cases. The candidate gained 146 exact or announced results
-over stock and lost none. Two divergences reached a later
-refusal while reading the texture cache, hazard tracking and optimization
+listed. At `b266d42` on GB10 the worker and stock agreed on all 1,574
+recordings. The 1,572 recordings from `97e6de6` are unchanged. Of those,
+nine former refusals now give exact or announced results and five now
+diverge. Neither runtime lost an accepted case. Both new BGR10_XR blend
+recordings (`modulate` and `screen`) diverge on GB10.
+
+The candidate gained 146 exact or announced results over stock and lost
+none. Two divergences reached a later refusal while reading the
+texture cache, hazard tracking and optimization
 properties (`texture-pairs-storage-crossings` and `texture-pairs-usage-crossings`).
 All three runs exited nonzero. Two cases require separate CPU and GPU copies of
 managed buffers. Metal itself never returned in three recordings. Remaining
@@ -2406,9 +2416,9 @@ Sampling and format conversion differences also remain on the GB10.
 
 | Runtime | Exact | Announced | Divergent | Refused | Lacks feature | Never returned |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Stock | 193 | 467 | 261 | 646 | 2 | 3 |
-| Worker | 193 | 467 | 261 | 646 | 2 | 3 |
-| Candidate | 326 | 480 | 258 | 503 | 2 | 3 |
+| Stock | 194 | 475 | 268 | 632 | 2 | 3 |
+| Worker | 194 | 475 | 268 | 632 | 2 | 3 |
+| Candidate | 327 | 488 | 265 | 489 | 2 | 3 |
 
 To see per-case changes, save the full output of the stock and candidate
 replays separately. The [comparison script](../../tools/vmapple/pvg/compare-conformance.py)

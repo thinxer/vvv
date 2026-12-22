@@ -9,7 +9,7 @@ after upgrading. C1 is the only PVG renderer. See the
 ## Renderer
 
 The [runtime wrapper](rt) fetches the product crates at
-[metal2vulkan 97e6de6](https://github.com/steelbrain/metal2vulkan/tree/97e6de68fd3218c14998c293bf2125ec40ea9337).
+[metal2vulkan b266d42](https://github.com/steelbrain/metal2vulkan/tree/b266d42e7b3719dac7ba86c977c4f1dde6066889).
 Each new pin gets its own checkout in `.cache/pvg-rt/sources/<revision>`.
 The wrapper can reuse a clean `.cache/pvg-rt/upstream` at the same commit.
 It builds a separate copy keyed by revision and patch contents using

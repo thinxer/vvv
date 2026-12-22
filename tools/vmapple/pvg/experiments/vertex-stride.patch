@@ -1,6 +1,6 @@
 --- a/crates/metal2vulkan/src/pipeline/link/vertex.rs
 +++ b/crates/metal2vulkan/src/pipeline/link/vertex.rs
-@@ -200,6 +200,15 @@
+@@ -199,6 +199,15 @@
          let (vk_format, signed) = class_format(attr.format, numeric, a)?;
          let fetch = fetch_as(vk_format, layout.step_function, layout.step_rate, p)?;
          let emitted = binding_stride(fetch, layout);
@@ -18,17 +18,39 @@
                  let size = format.block().map_or(u32::MAX, |b| b.size);
 --- a/crates/metal2vulkan-runtime/src/tests/vertex_strides.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/vertex_strides.rs
-@@ -1,7 +1,7 @@
+@@ -1,8 +1,7 @@
  //! A render pipeline state whose vertex descriptor has a layout of `MTLBufferLayoutStrideDynamic`
  //! draws each vertex at the stride the encoder bound its buffer with
 -//! (`setVertexBuffer:offset:attributeStride:atIndex:` and its forms), through fixed-function vertex
 -//! input and through the shader's fetch of a state made for indirect command buffers, as an Apple
-+//! (`setVertexBuffer:offset:attributeStride:atIndex:` and its forms), with and without indirect command
-+//! buffer support, as an Apple
- //! M3 Max draws it (the conformance crate's `vertex-stride-*` recordings).
+-//! M3 Max draws it (the conformance crate's `vertex-stride-*` recordings).
++//! (`setVertexBuffer:offset:attributeStride:atIndex:` and its forms). Both direct and indirect
++//! pipelines must match the Apple M3 Max `vertex-stride-*` recordings.
  //! A static layout outside the device's offset, stride or alignment limits reads the same
- //! attribute in the shader, even for direct draws.
-@@ -187,21 +187,22 @@
+ //! attribute in the shader, even for direct draws. So does an integer input read as a float
+ //! when its scaled format is unavailable.
+@@ -49,16 +48,15 @@
+             .collect()
+     }
+
+-    /// The fixture's state, rasterization disabled, into an `RGBA32Uint` target, its attribute at
+-    /// a layout of `MTLBufferLayoutStrideDynamic`; made for indirect command buffers where
+-    /// `pulled`, which fetches the attribute in the shader.
+-    fn descriptor(fixture: &crate::Library, entry: &str, pulled: bool) -> RenderPipelineDescriptor {
++    /// The fixture disables rasterization and uses a dynamic vertex stride.
++    /// The shader reads the attribute whether or not the pipeline supports indirect commands.
++    fn descriptor(fixture: &crate::Library, entry: &str, icb: bool) -> RenderPipelineDescriptor {
+         let function = (fixture.function(entry)).expect("the function");
+         let mut d =
+             RenderPipelineDescriptor::new(StageSource::Function(FunctionDescriptor::new(function)));
+         d.color_attachments[0] = Some(ColorAttachmentDescriptor::new(PixelFormat::RGBA32Uint));
+         d.rasterization_enabled = false;
+-        d.support_indirect_command_buffers = pulled;
++        d.support_indirect_command_buffers = icb;
+         let mut vertex = VertexDescriptor::new();
+         let attribute = VertexAttributeDescriptor::new(VertexFormat::UInt, 0, ATTRIBUTES);
+         vertex.attributes.insert(0, attribute);
+@@ -262,31 +260,32 @@
      /// Each draw binds `out` at its own segment and the attributes at a stride of its own, by each
      /// stride-taking bind: 4 and 8 by `set_vertex_buffer_with_attribute_stride`, 12 from bind
      /// offset 4 by `set_vertex_buffer_offset_with_attribute_stride`, 8 by
@@ -57,14 +79,28 @@
              }
              assert_eq!(want.len() as u64, (at as u64 + 1) * SEGMENT / 4);
          }
-@@ -240,12 +241,14 @@
+         each_device(Label::VertexStrides, |name, _, device| {
+-            for pulled in [false, true] {
+-                let label = format!("{name}, pulled {pulled}");
++            for icb in [false, true] {
++                let label = format!("{name}, ICB support {icb}");
+                 let mut buffers = Buffers::new(&device);
+                 let attributes = buffers.of(&device, &attribute_bytes());
+                 let out = buffers.of(&device, &vec![0xee; DRAWS.len() * SEGMENT as usize]);
+-                let in_shader = drawn(&label, &device, &descriptor(&library, ENTRY, pulled), |e| {
++                let in_shader = drawn(&label, &device, &descriptor(&library, ENTRY, icb), |e| {
+                     let draw = |e: &mut RenderCommandEncoder, at: u64| {
+                         ok(&label, e.set_vertex_buffer(Some(&out), at * SEGMENT, 0));
+                         ok(
+@@ -315,12 +314,14 @@
                      draw(e, 3);
                      ok(&label, attribute_stride(e, 0));
                      draw(e, 4);
 +                    ok(&label, attribute_stride(e, 5));
 +                    draw(e, 5);
                  });
-                 assert_eq!(in_shader, pulled, "{label}");
+-                assert_eq!(in_shader, pulled, "{label}");
++                assert!(in_shader, "{label}: dynamic strides require shader fetch");
                  let got = words(&out, want.len());
                  assert_eq!(got, want, "{label}: each vertex's element and id");
              }
