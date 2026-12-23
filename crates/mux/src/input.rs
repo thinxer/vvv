@@ -166,10 +166,8 @@ impl Swipe {
         let (x, y) = self.start.pixel(size);
         let (ex, ey) = end.pixel(size);
         let (dx, dy) = (ex - x, ey - y);
-        let threshold = |length| (i32::from(length) / 8).clamp(40, 160);
-        if dy >= threshold(size.1) && dy >= 2 * dx.abs() {
-            Some(Target::Outside)
-        } else if dx.abs() >= threshold(size.0) && dx.abs() >= 2 * dy.abs() {
+        let threshold = (i32::from(size.0) / 8).clamp(40, 160);
+        if dx.abs() >= threshold && dx.abs() >= 2 * dy.abs() {
             Some(if dx < 0 {
                 Target::Next
             } else {
@@ -181,6 +179,76 @@ impl Swipe {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PinchDirection {
+    In,
+    Out,
+}
+
+struct Pinch {
+    ids: [u8; 2],
+    start: f32,
+    card: Option<Guest>,
+}
+
+impl Pinch {
+    fn distance(a: TouchContact, b: TouchContact, size: (u16, u16)) -> f32 {
+        let (ax, ay) = a.pixel(size);
+        let (bx, by) = b.pixel(size);
+        ((bx - ax) as f32).hypot((by - ay) as f32)
+    }
+
+    fn start(state: &State, a: TouchContact, b: TouchContact) -> Option<Self> {
+        let size = state.size();
+        let card = if state.view == View::Grid {
+            let (ax, ay) = a.pixel(size);
+            let (bx, by) = b.pixel(size);
+            let mid = ((ax + bx) / 2, (ay + by) / 2);
+            match state.pick_at(mid.0, mid.1) {
+                Some(Pick::Card(_, guest)) => Some(guest),
+                _ => return None,
+            }
+        } else {
+            None
+        };
+        Some(Self {
+            ids: [a.id, b.id],
+            start: Self::distance(a, b, size),
+            card,
+        })
+    }
+
+    fn matches(&self, a: TouchContact, b: TouchContact) -> bool {
+        (a.id == self.ids[0] && b.id == self.ids[1])
+            || (a.id == self.ids[1] && b.id == self.ids[0])
+    }
+
+    fn direction(
+        &self,
+        a: TouchContact,
+        b: TouchContact,
+        size: (u16, u16),
+    ) -> Option<PinchDirection> {
+        let dist = Self::distance(a, b, size);
+        let min_delta = (i32::from(size.0.min(size.1)) / 16).clamp(24, 64) as f32;
+        if dist - self.start >= min_delta && dist >= self.start * 1.25 {
+            Some(PinchDirection::Out)
+        } else if self.start - dist >= min_delta && dist <= self.start * 0.8 {
+            Some(PinchDirection::In)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Default)]
+enum TouchPinch {
+    #[default]
+    Done,
+    Armed,
+    Active(Pinch),
+}
+
 #[derive(Default)]
 enum Touch {
     #[default]
@@ -189,6 +257,7 @@ enum Touch {
         tap: Option<Tap>,
         hold: Option<Hold>,
         swipe: Option<Swipe>,
+        pinch: TouchPinch,
     },
     // Never pass part of a touch sequence to a different desktop.
     IgnoreUntilLift,
@@ -343,6 +412,34 @@ impl State {
             self.transitioning = false;
             self.browsing = Some(Instant::now());
             self.reflow();
+        }
+    }
+
+    fn pinch_in(&mut self) -> bool {
+        if matches!(self.view, View::Observe(_)) {
+            self.switch_to(View::Grid);
+            return true;
+        }
+        false
+    }
+
+    fn pinch_out(&mut self, card: Option<Guest>) -> bool {
+        match &self.view {
+            View::Grid => {
+                if let Some(guest) = card
+                    && let Some(index) = self.guests.iter().position(|g| g == &guest)
+                {
+                    self.focus = index;
+                    self.switch_to(View::Observe(guest));
+                    return true;
+                }
+                false
+            }
+            View::Observe(guest) if self.browsing.is_none() => {
+                self.switch_to(View::Open(guest.clone()));
+                true
+            }
+            View::Observe(_) | View::Open(_) => false,
         }
     }
 
@@ -594,7 +691,7 @@ impl Controls {
             return true;
         }
         let attached = s.attached().is_some();
-        let (tap, hold, swipe) = match previous {
+        let (tap, hold, swipe, pinch) = match previous {
             Touch::Idle => {
                 if !attached {
                     s.grid.hints = Hints::Touch;
@@ -616,20 +713,32 @@ impl Controls {
                         s.grid.expanded && !attached && s.grid.in_preview(x, y)
                     })
                     .map(|start| Swipe { start, last: start });
+                let pinch = if !attached {
+                    TouchPinch::Armed
+                } else {
+                    TouchPinch::Done
+                };
                 if !attached {
                     s.grid.hovered = None;
                     s.grid.disconnect_focused = false;
                     self.notify(&mut s);
                 }
-                (tap, hold, swipe)
+                (tap, hold, swipe, pinch)
             }
-            Touch::Tracking { tap, hold, swipe } => (tap, hold, swipe),
+            Touch::Tracking {
+                tap,
+                hold,
+                swipe,
+                pinch,
+            } => (tap, hold, swipe, pinch),
             Touch::IgnoreUntilLift => unreachable!(),
         };
         if let Some(c) = first {
             s.taps.interrupt();
             let second = iter.next();
-            let single = second.is_none() && matches!(update, TouchUpdate::Snapshot);
+            let third = second.and_then(|_| iter.next());
+            let snapshot = matches!(update, TouchUpdate::Snapshot);
+            let single = second.is_none() && snapshot;
             let swipe = swipe
                 .filter(|sw| single && sw.start.id == c.id)
                 .map(|sw| Swipe { last: c, ..sw });
@@ -645,10 +754,59 @@ impl Controls {
                 s.grid.pressed = pressed;
                 self.notify(&mut s);
             }
+            let pinch = if !snapshot || third.is_some() {
+                TouchPinch::Done
+            } else if let Some(b) = second {
+                match pinch {
+                    TouchPinch::Armed => Pinch::start(&s, c, b)
+                        .map_or(TouchPinch::Done, TouchPinch::Active),
+                    TouchPinch::Active(active) if active.matches(c, b) => {
+                        match active.direction(c, b, s.size()) {
+                            Some(PinchDirection::Out) => {
+                                let changed = s.pinch_out(active.card.clone());
+                                if changed {
+                                    s.touch = Touch::IgnoreUntilLift;
+                                    self.notify(&mut s);
+                                    return true;
+                                }
+                                TouchPinch::Done
+                            }
+                            Some(PinchDirection::In) => {
+                                if s.pinch_in() {
+                                    s.touch = Touch::IgnoreUntilLift;
+                                    self.notify(&mut s);
+                                    return true;
+                                }
+                                TouchPinch::Active(active)
+                            }
+                            None => TouchPinch::Active(active),
+                        }
+                    }
+                    TouchPinch::Active(_) | TouchPinch::Done => TouchPinch::Done,
+                }
+            } else {
+                match pinch {
+                    TouchPinch::Armed => TouchPinch::Armed,
+                    TouchPinch::Active(_) | TouchPinch::Done => TouchPinch::Done,
+                }
+            };
             let hold = hold
-                .filter(|_| matches!(update, TouchUpdate::Snapshot))
-                .and_then(|h| h.track(std::iter::once(c).chain(second).chain(iter), now));
-            s.touch = Touch::Tracking { tap, hold, swipe };
+                .filter(|_| snapshot)
+                .and_then(|h| {
+                    h.track(
+                        std::iter::once(c)
+                            .chain(second)
+                            .chain(third)
+                            .chain(iter),
+                        now,
+                    )
+                });
+            s.touch = Touch::Tracking {
+                tap,
+                hold,
+                swipe,
+                pinch,
+            };
         } else if !attached {
             let end = |last| match update {
                 TouchUpdate::Lift(end) => end,
@@ -884,22 +1042,92 @@ mod tests {
     }
 
     #[test]
-    fn preview_accepts_swipe_down_and_outside_taps_without_opening() {
-        for swipe in [true, false] {
-            let (c, a, _) = grid();
-            c.key(SPACE, true);
-            c.key(SPACE, false);
-            {
-                let mut s = c.state.lock().unwrap();
-                s.reflow();
-                s.transitioning = false;
-            }
-            let end = TouchContact::from_pixel(a.id, 315, 610, (1280, 720));
-            let outside = TouchContact::from_pixel(a.id, 12, 360, (1280, 720));
-            c.touch([if swipe { a } else { outside }], TouchUpdate::Snapshot);
-            c.touch([], TouchUpdate::Lift(if swipe { end } else { outside }));
-            assert_eq!(c.state.lock().unwrap().view, View::Grid);
+    fn preview_ignores_swipe_down_and_accepts_outside_taps_without_opening() {
+        let (c, a, _) = grid();
+        c.key(SPACE, true);
+        c.key(SPACE, false);
+        {
+            let mut s = c.state.lock().unwrap();
+            s.reflow();
+            s.transitioning = false;
         }
+        let end = TouchContact::from_pixel(a.id, 315, 610, (1280, 720));
+        c.touch([a], TouchUpdate::Snapshot);
+        c.touch([], TouchUpdate::Lift(end));
+        assert!(matches!(c.state.lock().unwrap().view, View::Observe(_)));
+
+        let outside = TouchContact::from_pixel(a.id, 12, 360, (1280, 720));
+        c.touch([outside], TouchUpdate::Snapshot);
+        c.touch([], TouchUpdate::Lift(outside));
+        assert_eq!(c.state.lock().unwrap().view, View::Grid);
+    }
+
+    #[test]
+    fn touch_pinch_enters_observe_opens_guest_and_returns_to_grid() {
+        let (c, _, b) = grid();
+        let size = (1280, 720);
+        let (bx, by) = b.pixel(size);
+        let pair = |half: i32| {
+            [
+                TouchContact::from_pixel(1, bx - half, by, size),
+                TouchContact::from_pixel(2, bx + half, by, size),
+            ]
+        };
+
+        // Sequential touchdown on card 1, then pinch out enters Observe without leaking on lift.
+        let [p0, p1] = pair(40);
+        assert!(c.touch([p0], TouchUpdate::Snapshot));
+        assert!(c.touch([p0, p1], TouchUpdate::Snapshot));
+        assert_eq!(c.state.lock().unwrap().grid.pressed, None);
+        assert!(c.touch(pair(120), TouchUpdate::Snapshot));
+        {
+            let mut s = c.state.lock().unwrap();
+            assert_eq!(s.view, View::Observe(s.guests[1].clone()));
+            assert_eq!(s.focus, 1);
+            assert!(matches!(s.touch, Touch::IgnoreUntilLift));
+            s.reflow();
+            s.transitioning = false;
+        }
+        // Further spread before lift must not immediately open the guest.
+        assert!(c.touch(pair(200), TouchUpdate::Snapshot));
+        assert!(matches!(c.state.lock().unwrap().view, View::Observe(_)));
+        assert!(c.touch([], TouchUpdate::Snapshot));
+
+        // Pinch in from Observe returns to Grid and preserves focus.
+        assert!(c.touch(pair(160), TouchUpdate::Snapshot));
+        assert!(c.touch(pair(60), TouchUpdate::Snapshot));
+        {
+            let mut s = c.state.lock().unwrap();
+            assert_eq!(s.view, View::Grid);
+            assert_eq!(s.focus, 1);
+            s.reflow();
+            s.transitioning = false;
+        }
+        assert!(c.touch([], TouchUpdate::Snapshot));
+
+        // Simultaneous pinch out on card 1 enters Observe, then pinch out while browsing is blocked.
+        assert!(c.touch(pair(40), TouchUpdate::Snapshot));
+        assert!(c.touch(pair(120), TouchUpdate::Snapshot));
+        {
+            let mut s = c.state.lock().unwrap();
+            assert_eq!(s.view, View::Observe(s.guests[1].clone()));
+            s.reflow();
+            s.transitioning = false;
+            s.browsing = Some(Instant::now());
+        }
+        assert!(c.touch([], TouchUpdate::Snapshot));
+        assert!(c.touch(pair(40), TouchUpdate::Snapshot));
+        assert!(c.touch(pair(120), TouchUpdate::Snapshot));
+        assert!(matches!(c.state.lock().unwrap().view, View::Observe(_)));
+        assert!(c.touch([], TouchUpdate::Snapshot));
+
+        // Once settled, pinch out in Observe opens the guest.
+        c.state.lock().unwrap().browsing = None;
+        assert!(c.touch(pair(40), TouchUpdate::Snapshot));
+        assert!(c.touch(pair(120), TouchUpdate::Snapshot));
+        let s = c.state.lock().unwrap();
+        assert_eq!(s.view, View::Open(s.guests[1].clone()));
+        assert!(matches!(s.touch, Touch::IgnoreUntilLift));
     }
 
     #[test]

@@ -288,15 +288,15 @@ impl Grid {
         }
         match (self.expanded, self.hints) {
             (false, Hints::Initial) => "Click or tap to open     Right-click or hold to observe",
-            (false, Hints::Touch) => "Tap to open     Hold to observe",
+            (false, Hints::Touch) => "Tap to open     Hold or pinch out to observe",
             (false, Hints::Mouse) => "Click to open     Right-click to observe",
             (false, Hints::Keyboard) => {
                 "Enter to open     Space to observe     Arrows to select     Tab for Disconnect"
             }
             (true, Hints::Touch) if self.count > 1 => {
-                "Tap to open     Swipe to switch     Swipe down to return"
+                "Tap to open     Swipe to switch     Pinch in to return"
             }
-            (true, Hints::Touch) => "Tap to open     Swipe down to return",
+            (true, Hints::Touch) => "Tap to open     Pinch in to return",
             (true, Hints::Mouse) => "Click to open     Right-click to return",
             (true, _) if self.count > 1 => {
                 "Enter to open     Esc to return     Left / Right to switch"

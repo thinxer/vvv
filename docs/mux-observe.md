@@ -4,9 +4,10 @@ Use **Observe** to check a running guest without changing its desktop.
 For example, you can check a build from a phone without resizing the
 guest to portrait, even when nobody else is connected.
 
-Right-click a tile, hold one finger on it for 450 ms, or focus it with
-the arrow keys and press **Space**. On touch, the tile depresses and a
-border starts filling after 150 ms. Moving away cancels the hold.
+Right-click a tile, hold one finger on it for 450 ms, pinch out on a tile,
+or focus it with the arrow keys and press **Space**. On touch, the tile
+depresses and a border starts filling after 150 ms. Moving away cancels
+the hold.
 
 The tile expands in place with a **Viewing** indicator. Lifting your
 finger leaves the preview open. The Sessions header, guest name and
@@ -16,11 +17,12 @@ memory readings stay in place, and input stays local to the mux.
   guest. Swipe right or use the left arrow to go back. With a mouse,
   click the arrows on either side. Browsing stops at the first and last
   guests.
-- To return to the grid, swipe down, tap outside the tile, right-click
+- To return to the grid, pinch in, tap outside the tile, right-click
   again or press **Esc** or **Space**. Holding three fingers still for
   800 ms also works. The last guest you observed stays highlighted.
-- To join the guest, tap or left-click the tile or press **Enter**. If
-  someone else has control, they keep it until you choose **Take control**.
+- To join the guest, tap or left-click the tile, pinch out, or press
+  **Enter**. If someone else has control, they keep it until you choose
+  **Take control**.
 - **Disconnect** closes only your connection.
 
 ## How it works
