@@ -20,7 +20,7 @@ use anyhow::Result;
 use cuda_scanout::{buffer::DmabufBuffer, overlay::CanvasPool};
 use grid::{Grid, Renderer, Zoom};
 use input::View;
-pub use input::{Controls, TouchUpdate};
+pub use input::{Controls, TouchUpdate, TrackpadMotion, TrackpadPhase};
 use std::{
     collections::HashMap,
     path::PathBuf,

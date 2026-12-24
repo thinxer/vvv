@@ -25,6 +25,19 @@ memory readings stay in place, and input stays local to the mux.
   **Take control**.
 - **Disconnect** closes only your connection.
 
+## Trackpad in Apple Screen Sharing
+
+Point at a tile and spread two fingers to observe it. Lift both fingers
+before spreading again to join. Pinch in to return to the grid. The mux
+uses the tile under the pointer at the start of the pinch.
+
+On a grid with multiple pages, swipe left with two fingers for the next
+page or right for the previous one. In Observe, the same swipe switches
+guests with the pointer anywhere in the viewer. Each swipe moves at most
+one page or guest. Vertical scrolling, momentum and mouse wheel clicks leave
+the selection alone. After joining, use three **Esc** taps to return to
+the grid. New trackpad gestures go to the guest under the usual control rules.
+
 ## How it works
 
 An ordinary secondary viewer can become the primary when the controller
@@ -76,3 +89,11 @@ under the same name, the mux returns to the grid.
 5. Browse rapidly between idle guests. Check that pictures and names
    switch together, with no empty tile between them. Keep a full-size
    native video stream open and verify its format stays the same.
+6. In Apple Screen Sharing, swipe between grid pages and verify that
+   swiping past either end keeps focus in place. Spread two fingers over
+   a tile and keep spreading through the expansion. Check that it stays
+   read-only.
+   Swipe across the preview, let it coast and check that only one guest
+   changes. Pinch in to check the highlighted tile. Observe again, lift
+   and spread to join. Verify that the opening pinch causes no guest
+   zoom and that a fresh pinch works in the guest.

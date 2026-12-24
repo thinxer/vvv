@@ -35,6 +35,7 @@ pub enum Hints {
     #[default]
     Initial,
     Mouse,
+    Trackpad,
     Touch,
     Keyboard,
 }
@@ -221,7 +222,9 @@ impl Grid {
             (Target::Next, w - margin, self.first + 1 < self.count),
         ]
         .into_iter()
-        .filter(move |(_, _, available)| self.expanded && self.hints == Hints::Mouse && *available)
+        .filter(move |(_, _, available)| {
+            self.expanded && matches!(self.hints, Hints::Mouse | Hints::Trackpad) && *available
+        })
         .map(move |(target, x, _)| {
             (
                 target,
@@ -290,6 +293,10 @@ impl Grid {
             (false, Hints::Initial) => "Click or tap to open     Right-click or hold to observe",
             (false, Hints::Touch) => "Tap to open     Hold or pinch out to observe",
             (false, Hints::Mouse) => "Click to open     Right-click to observe",
+            (false, Hints::Trackpad) if self.count > PAGE => {
+                "Click to open     Pinch out to observe     Swipe to turn pages"
+            }
+            (false, Hints::Trackpad) => "Click to open     Pinch out to observe",
             (false, Hints::Keyboard) => {
                 "Enter to open     Space to observe     Arrows to select     Tab for Disconnect"
             }
@@ -297,6 +304,10 @@ impl Grid {
                 "Tap to open     Swipe to switch     Pinch in to return"
             }
             (true, Hints::Touch) => "Tap to open     Pinch in to return",
+            (true, Hints::Trackpad) if self.count > 1 => {
+                "Pinch out to open     Swipe to switch     Pinch in to return"
+            }
+            (true, Hints::Trackpad) => "Pinch out to open     Pinch in to return",
             (true, Hints::Mouse) => "Click to open     Right-click to return",
             (true, _) if self.count > 1 => {
                 "Enter to open     Esc to return     Left / Right to switch"

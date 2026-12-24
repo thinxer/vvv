@@ -110,6 +110,8 @@ Each streamer discovers the workspace automatically or uses `VVV_ROOT`. It reads
 
 [Observe](docs/mux-observe.md) is video-only. It sends no input, clipboard or display changes to the guest and omits audio and the separate guest cursor. You stay read-only even when the last controller leaves. Reconnecting after observing starts on the grid.
 
+In **Apple Screen Sharing**, point at a tile and spread two fingers on the trackpad to observe it. Lift and spread again to join, or pinch in to return to the grid. Swipe horizontally with two fingers to turn grid pages or switch guests in Observe. Once you join, new gestures go to the guest as usual.
+
 With Apple Screen Sharing or a touch-enabled RDP client, the tile highlights on contact. A border fills as you hold to observe. Drag before the hold completes to cancel. The guest never receives the opening tap. To return to the grid from either view, **hold three or more fingers still for 800 ms**, then lift them all. This works only if the client forwards individual touches. Mux forwards the primary viewer’s touches immediately, so an open guest may react before the hold completes.
 
 Opening a live tile or returning to the grid takes about 200 ms of zoom animation. Each connection keeps its own resolution across switches. Only a viewer resize changes that resolution. The primary viewer requests a matching guest display in the background. While the guest resizes, or if it ignores the request, mux fits the desktop without stretching it and maps pointer and touch input to the visible area. Once the dimensions match, the primary viewer receives the guest frame directly.

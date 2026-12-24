@@ -12,6 +12,9 @@ use std::{
 use vvv_bridge_client::TouchContact;
 use vvv_desktop::DisplayLayout;
 
+mod trackpad;
+pub use trackpad::{TrackpadMotion, TrackpadPhase};
+
 const ESC: u16 = 1;
 const SPACE: u16 = 57;
 const TAB: u16 = 15;
@@ -19,6 +22,9 @@ const TAP: Duration = Duration::from_millis(350);
 const PREVIEW: Duration = Duration::from_millis(450);
 const PROGRESS_START: Duration = Duration::from_millis(150);
 const HOLD: Duration = Duration::from_millis(800);
+// Relative change in the distance between the two fingers.
+const PINCH_OUT: f64 = 0.25;
+const PINCH_IN: f64 = -0.20;
 // Contacts span the viewer's full 16-bit coordinate range on both protocols.
 const DRIFT: u16 = u16::MAX / 100;
 
@@ -165,10 +171,13 @@ impl Swipe {
         }
         let (x, y) = self.start.pixel(size);
         let (ex, ey) = end.pixel(size);
-        let (dx, dy) = (ex - x, ey - y);
-        let threshold = (i32::from(size.0) / 8).clamp(40, 160);
-        if dx.abs() >= threshold && dx.abs() >= 2 * dy.abs() {
-            Some(if dx < 0 {
+        let threshold = (size.0 / 8).clamp(40, 160);
+        Self::horizontal(f64::from(ex - x), f64::from(ey - y), threshold)
+    }
+
+    fn horizontal(dx: f64, dy: f64, threshold: u16) -> Option<Target> {
+        if dx.abs() >= f64::from(threshold) && dx.abs() >= 2.0 * dy.abs() {
+            Some(if dx < 0.0 {
                 Target::Next
             } else {
                 Target::Previous
@@ -219,8 +228,7 @@ impl Pinch {
     }
 
     fn matches(&self, a: TouchContact, b: TouchContact) -> bool {
-        (a.id == self.ids[0] && b.id == self.ids[1])
-            || (a.id == self.ids[1] && b.id == self.ids[0])
+        (a.id == self.ids[0] && b.id == self.ids[1]) || (a.id == self.ids[1] && b.id == self.ids[0])
     }
 
     fn direction(
@@ -231,9 +239,9 @@ impl Pinch {
     ) -> Option<PinchDirection> {
         let dist = Self::distance(a, b, size);
         let min_delta = (i32::from(size.0.min(size.1)) / 16).clamp(24, 64) as f32;
-        if dist - self.start >= min_delta && dist >= self.start * 1.25 {
+        if dist - self.start >= min_delta && dist >= self.start * (1.0 + PINCH_OUT as f32) {
             Some(PinchDirection::Out)
-        } else if self.start - dist >= min_delta && dist <= self.start * 0.8 {
+        } else if self.start - dist >= min_delta && dist <= self.start * (1.0 + PINCH_IN as f32) {
             Some(PinchDirection::In)
         } else {
             None
@@ -283,6 +291,7 @@ pub(crate) struct State {
     click: Option<Pick>,
     buttons: [bool; 2],
     touch: Touch,
+    trackpad: trackpad::Trackpad,
 }
 
 impl State {
@@ -307,6 +316,7 @@ impl State {
     }
 
     pub fn switch_to(&mut self, view: View) {
+        self.trackpad.cancel();
         self.browsing = None;
         self.view = view;
         self.transitioning = true;
@@ -447,6 +457,10 @@ impl State {
         self.layout.map_or((1280, 720), |l| l.backing)
     }
 
+    fn logical_size(&self) -> (u16, u16) {
+        self.layout.map_or(self.size(), |layout| layout.logical)
+    }
+
     pub fn update(&mut self, guests: Vec<Guest>) {
         let selected = match &self.view {
             View::Observe(guest) => Some(guest),
@@ -477,6 +491,14 @@ impl State {
         grid.hints = self.grid.hints;
         grid.progress = self.grid.progress;
         self.grid = grid;
+    }
+
+    fn page_focus(&self, next: bool) -> usize {
+        if next {
+            (self.focus + PAGE).min(self.guests.len().saturating_sub(1))
+        } else {
+            self.focus.saturating_sub(PAGE)
+        }
     }
 
     fn navigate(&mut self, key: u16) {
@@ -512,8 +534,7 @@ impl State {
             106 => self.focus = (self.focus + 1).min(last),
             103 => self.focus = self.focus.saturating_sub(cols),
             108 => self.focus = (self.focus + cols).min(last),
-            104 => self.focus = self.focus.saturating_sub(PAGE),
-            109 => self.focus = (self.focus + PAGE).min(last),
+            104 | 109 => self.focus = self.page_focus(key == 109),
             SPACE | 28 | 96 | 2..=10 => {
                 let index = if (2..=10).contains(&key) {
                     self.grid.first + usize::from(key - 2)
@@ -602,6 +623,7 @@ impl Controls {
         if down {
             s.consumed.insert(code);
             if !s.stop && !s.transitioning {
+                s.trackpad.cancel();
                 s.navigate(code);
                 self.notify(&mut s);
             }
@@ -625,7 +647,7 @@ impl Controls {
         if s.stop || s.transitioning || !matches!(s.touch, Touch::Idle) {
             return true;
         }
-        if s.grid.hints != Hints::Mouse {
+        if !matches!(s.grid.hints, Hints::Mouse | Hints::Trackpad) {
             s.grid.hints = Hints::Mouse;
             self.notify(&mut s);
         }
@@ -648,6 +670,7 @@ impl Controls {
             self.notify(&mut s);
         }
         if buttons != old {
+            s.trackpad.cancel();
             if buttons == [false, false] {
                 s.grid.pressed = None;
                 if let Some(pick) = s.click.take() {
@@ -694,6 +717,7 @@ impl Controls {
         let (tap, hold, swipe, pinch) = match previous {
             Touch::Idle => {
                 if !attached {
+                    s.trackpad.cancel();
                     s.grid.hints = Hints::Touch;
                     s.click = None;
                 }
@@ -758,8 +782,9 @@ impl Controls {
                 TouchPinch::Done
             } else if let Some(b) = second {
                 match pinch {
-                    TouchPinch::Armed => Pinch::start(&s, c, b)
-                        .map_or(TouchPinch::Done, TouchPinch::Active),
+                    TouchPinch::Armed => {
+                        Pinch::start(&s, c, b).map_or(TouchPinch::Done, TouchPinch::Active)
+                    }
                     TouchPinch::Active(active) if active.matches(c, b) => {
                         match active.direction(c, b, s.size()) {
                             Some(PinchDirection::Out) => {
@@ -790,17 +815,12 @@ impl Controls {
                     TouchPinch::Active(_) | TouchPinch::Done => TouchPinch::Done,
                 }
             };
-            let hold = hold
-                .filter(|_| snapshot)
-                .and_then(|h| {
-                    h.track(
-                        std::iter::once(c)
-                            .chain(second)
-                            .chain(third)
-                            .chain(iter),
-                        now,
-                    )
-                });
+            let hold = hold.filter(|_| snapshot).and_then(|h| {
+                h.track(
+                    std::iter::once(c).chain(second).chain(third).chain(iter),
+                    now,
+                )
+            });
             s.touch = Touch::Tracking {
                 tap,
                 hold,
@@ -844,6 +864,7 @@ impl Controls {
         let mut s = self.state.lock().unwrap();
         s.reset_inputs();
         s.touch = Touch::Idle;
+        s.trackpad = Default::default();
         self.notify(&mut s);
     }
 
@@ -851,6 +872,9 @@ impl Controls {
     /// display reply must describe a frame that's already available.
     pub fn layout(&self, layout: DisplayLayout) -> Option<DisplayLayout> {
         let mut s = self.state.lock().unwrap();
+        if s.size() != layout.backing || s.logical_size() != layout.logical {
+            s.trackpad.cancel();
+        }
         if s.attached().is_none() && s.size() != layout.backing {
             s.click = None;
             s.grid.hovered = None;
@@ -1128,6 +1152,373 @@ mod tests {
         let s = c.state.lock().unwrap();
         assert_eq!(s.view, View::Open(s.guests[1].clone()));
         assert!(matches!(s.touch, Touch::IgnoreUntilLift));
+    }
+
+    #[test]
+    fn retina_pinches_match_the_pointer_on_each_tile_and_use_absolute_magnification() {
+        use TrackpadMotion::Magnify;
+        use TrackpadPhase::*;
+
+        let (c, _, _) = grid();
+        {
+            let mut s = c.state.lock().unwrap();
+            let guest = s.guests[0].clone();
+            s.layout = Some(DisplayLayout::from_rdp((2752, 2064), Some(200)));
+            s.update(
+                (0..4)
+                    .map(|i| Guest {
+                        name: i.to_string(),
+                        ..guest.clone()
+                    })
+                    .collect(),
+            );
+        }
+        // On a 2x viewer, scaling the first position twice hits tile four.
+        // Scaling the next two moves them outside the framebuffer.
+        for (i, (x, y)) in [(1020, 576), (2023, 513), (882, 1363), (2020, 1363)]
+            .into_iter()
+            .enumerate()
+        {
+            c.pointer(x.into(), y.into(), None, None);
+            assert_eq!(c.state.lock().unwrap().grid.hovered, Some(Target::Card(i)));
+            let pos = (x, y);
+            c.trackpad(pos, Begin, Magnify(0.062));
+            for amount in [0.100, 0.138, 0.24997] {
+                c.trackpad(pos, Update, Magnify(amount));
+                assert_eq!(c.state.lock().unwrap().view, View::Grid);
+            }
+            c.trackpad(pos, Update, Magnify(0.320));
+            c.trackpad(pos, End, Magnify(0.0));
+            {
+                let mut s = c.state.lock().unwrap();
+                assert_eq!(s.view, View::Observe(s.guests[i].clone()));
+                s.reflow();
+                s.transitioning = false;
+            }
+            c.trackpad(pos, Begin, Magnify(-0.093));
+            c.trackpad(pos, Update, Magnify(-0.179));
+            assert!(matches!(c.state.lock().unwrap().view, View::Observe(_)));
+            c.trackpad(pos, Update, Magnify(-0.252));
+            c.trackpad(pos, End, Magnify(0.0));
+            let mut s = c.state.lock().unwrap();
+            assert_eq!(s.view, View::Grid);
+            assert_eq!(s.focus, i);
+            s.reflow();
+            s.transitioning = false;
+        }
+    }
+
+    #[test]
+    fn trackpad_pinches_anchor_in_pixels_and_stay_local_through_attachment() {
+        use TrackpadMotion::{Boundary, Magnify};
+        use TrackpadPhase::*;
+
+        let (c, _, b) = grid();
+        let size = (1280, 720);
+        let (x, y) = b.pixel(size);
+        let start = (x as u16, y as u16);
+        let elsewhere = (100, 120);
+        c.state.lock().unwrap().layout = Some(DisplayLayout::from_rdp(size, Some(200)));
+        assert!(c.trackpad(start, Begin, Boundary));
+        assert!(c.trackpad(elsewhere, Begin, Magnify(0.1)));
+        assert_eq!(c.state.lock().unwrap().view, View::Grid);
+        assert!(c.trackpad(elsewhere, Update, Magnify(0.15)));
+        assert_eq!(c.state.lock().unwrap().view, View::Grid);
+        assert!(c.trackpad(elsewhere, Update, Magnify(0.25)));
+        {
+            let mut s = c.state.lock().unwrap();
+            assert_eq!(s.view, View::Observe(s.guests[1].clone()));
+            assert_eq!(s.focus, 1);
+            s.reflow();
+            s.transitioning = false;
+        }
+        assert!(c.trackpad(start, Update, Magnify(0.5)));
+        assert!(c.trackpad(start, End, Magnify(0.0)));
+        assert!(c.trackpad(start, Begin, Magnify(0.5)));
+        assert!(c.trackpad(start, End, Magnify(0.0)));
+        assert!(c.trackpad(start, End, Boundary));
+        assert!(matches!(c.state.lock().unwrap().view, View::Observe(_)));
+
+        assert!(c.trackpad(start, Begin, Boundary));
+        assert!(c.trackpad(start, Update, Magnify(-0.1)));
+        assert!(c.trackpad(start, End, Magnify(-0.20)));
+        assert!(c.trackpad(start, End, Boundary));
+        {
+            let mut s = c.state.lock().unwrap();
+            assert_eq!(s.view, View::Grid);
+            assert_eq!(s.focus, 1);
+            s.reflow();
+            s.transitioning = false;
+        }
+        assert!(c.trackpad(start, Begin, Magnify(0.3)));
+        assert!(c.trackpad(start, End, Boundary));
+        {
+            let mut s = c.state.lock().unwrap();
+            s.reflow();
+            s.transitioning = false;
+        }
+        assert!(c.trackpad(start, Begin, Magnify(0.3)));
+        {
+            let mut s = c.state.lock().unwrap();
+            assert_eq!(s.view, View::Open(s.guests[1].clone()));
+            s.transitioning = false;
+        }
+        assert!(c.trackpad(start, Update, Magnify(0.5)));
+        assert!(c.trackpad(start, End, Magnify(0.2)));
+        assert!(c.trackpad(start, End, Boundary));
+        assert!(!c.trackpad(start, Begin, Magnify(-0.5)));
+        assert!(!c.trackpad(start, End, Boundary));
+        assert!(c.current_guest().is_some());
+    }
+
+    #[test]
+    fn trackpad_never_retargets_a_pinch_or_combines_canceled_gestures() {
+        use TrackpadMotion::Magnify;
+        use TrackpadPhase::*;
+
+        let (c, a, _) = grid();
+        let (x, y) = a.pixel((1280, 720));
+        let point = (x as u16, y as u16);
+        c.trackpad((5, 5), Begin, Magnify(0.1));
+        c.trackpad(point, End, Magnify(0.3));
+        c.trackpad(point, Begin, Magnify(0.2));
+        c.trackpad(point, Cancel, Magnify(0.3));
+        c.trackpad(point, End, Magnify(0.3));
+        c.trackpad(point, Begin, Magnify(0.1));
+        c.trackpad(point, End, Magnify(0.1));
+        c.trackpad(point, Begin, Magnify(f64::INFINITY));
+        c.trackpad(point, End, Magnify(0.4));
+        c.trackpad(point, Begin, Magnify(0.1));
+        {
+            let mut s = c.state.lock().unwrap();
+            assert_eq!(s.view, View::Grid);
+            let mut guests = s.guests.clone();
+            guests[0].supervisor_pid += 1;
+            s.update(guests);
+        }
+        c.trackpad(point, End, Magnify(0.3));
+        assert_eq!(c.state.lock().unwrap().view, View::Grid);
+    }
+
+    #[test]
+    fn trackpad_cannot_follow_a_key_or_click_into_another_view() {
+        use TrackpadMotion::{Magnify, Scroll};
+        use TrackpadPhase::*;
+
+        let (c, a, _) = grid();
+        let (x, y) = a.pixel((1280, 720));
+        let point = (x as u16, y as u16);
+        c.trackpad(point, Begin, Magnify(0.15));
+        c.key(SPACE, true);
+        c.key(SPACE, false);
+        {
+            let mut s = c.state.lock().unwrap();
+            s.reflow();
+            s.transitioning = false;
+        }
+        c.trackpad(point, End, Magnify(0.30));
+        assert!(matches!(c.state.lock().unwrap().view, View::Observe(_)));
+        let scroll = Scroll {
+            dx: -180.0,
+            dy: 0.0,
+        };
+        assert!(c.trackpad(point, Begin, scroll));
+        c.pointer(x, y, Some(true), None);
+        c.pointer(x, y, Some(false), None);
+        c.state.lock().unwrap().transitioning = false;
+        assert!(c.current_guest().is_some());
+        assert!(c.trackpad(point, End, scroll));
+        assert!(c.trackpad(point, Momentum, scroll));
+        assert!(!c.trackpad(point, Begin, scroll));
+        assert!(!c.trackpad(point, End, scroll));
+        assert!(!c.trackpad(point, Momentum, scroll));
+    }
+
+    #[test]
+    fn trackpad_turns_one_grid_page_per_swipe_and_stops_at_the_edges() {
+        use TrackpadMotion::{Boundary, Magnify, Scroll, Swipe};
+        use TrackpadPhase::*;
+
+        let (c, _, _) = grid();
+        let point = (640, 320);
+        let check = |first, focus| {
+            let s = c.state.lock().unwrap();
+            assert_eq!(s.view, View::Grid);
+            assert_eq!((s.grid.first, s.focus), (first, focus));
+            assert!(s.browsing.is_none());
+        };
+        c.trackpad(point, End, Swipe { next: true });
+        check(0, 0);
+        let gap = {
+            let mut s = c.state.lock().unwrap();
+            let guest = s.guests[0].clone();
+            s.update(
+                (0..2 * PAGE + 2)
+                    .map(|i| Guest {
+                        name: i.to_string(),
+                        ..guest.clone()
+                    })
+                    .collect(),
+            );
+            s.focus = 4;
+            let r = s.grid.cards[0];
+            ((r.x + r.width) as u16, (r.y + r.height / 2) as u16)
+        };
+        c.trackpad(point, End, Swipe { next: false });
+        check(0, 4);
+        let left = Scroll {
+            dx: -300.0,
+            dy: 0.0,
+        };
+        c.trackpad(gap, Begin, Boundary);
+        c.trackpad(gap, Begin, left);
+        c.trackpad(gap, End, left);
+        c.trackpad(gap, End, Swipe { next: true });
+        c.trackpad(gap, End, Boundary);
+        c.trackpad(gap, Momentum, left);
+        check(PAGE, PAGE + 4);
+        c.trackpad(point, End, Swipe { next: true });
+        check(2 * PAGE, 2 * PAGE + 1);
+        c.trackpad(point, End, Swipe { next: true });
+        check(2 * PAGE, 2 * PAGE + 1);
+        c.trackpad(point, End, Swipe { next: false });
+        check(PAGE, PAGE + 1);
+
+        // Pinching a tile after paging must use the visible page's guest.
+        let r = c.state.lock().unwrap().grid.cards[0];
+        c.trackpad((r.x as u16 + 5, r.y as u16 + 5), Begin, Magnify(0.3));
+        let s = c.state.lock().unwrap();
+        assert_eq!(s.view, View::Observe(s.guests[PAGE].clone()));
+    }
+
+    #[test]
+    fn observe_trackpad_swipes_use_finger_motion_across_the_viewer() {
+        use TrackpadMotion::Scroll;
+        use TrackpadPhase::*;
+
+        let (c, _, _) = grid();
+        {
+            let mut s = c.state.lock().unwrap();
+            s.layout = Some(DisplayLayout::from_rdp((2752, 2064), Some(200)));
+            s.view = View::Observe(s.guests[0].clone());
+            s.reflow();
+        }
+        let swipe = |pos, samples: &[(i32, i32)], index: usize| {
+            for (i, &(x, y)) in samples.iter().enumerate() {
+                let phase = if i == 0 { Begin } else { Update };
+                assert!(c.trackpad(
+                    pos,
+                    phase,
+                    Scroll {
+                        dx: x.into(),
+                        dy: y.into()
+                    }
+                ));
+            }
+            assert!(c.trackpad(pos, End, Scroll { dx: 0.0, dy: 0.0 }));
+            let coast = if index == 1 { 300.0 } else { -300.0 };
+            assert!(c.trackpad(pos, Momentum, Scroll { dx: coast, dy: 0.0 }));
+            let s = c.state.lock().unwrap();
+            assert_eq!(s.focus, index, "swipe at {pos:?}");
+            assert_eq!(s.view, View::Observe(s.guests[index].clone()));
+        };
+        // Scroll reports from a 2x viewer. The first two start beyond the
+        // logical desktop width. The short flick starts over the header.
+        swipe(
+            (2018, 1229),
+            &[
+                (-8, 0),
+                (-13, 0),
+                (-22, 1),
+                (-24, 0),
+                (-41, 2),
+                (-45, 0),
+                (-54, 2),
+                (-56, 1),
+                (-54, 2),
+                (-22, 0),
+            ],
+            1,
+        );
+        swipe(
+            (2079, 1505),
+            &[
+                (2, 0),
+                (13, 1),
+                (26, 3),
+                (41, 4),
+                (47, 5),
+                (37, 4),
+                (40, 4),
+                (48, 3),
+                (42, 2),
+                (34, 1),
+            ],
+            0,
+        );
+        swipe(
+            (949, 142),
+            &[
+                (-2, 0),
+                (-7, 0),
+                (-8, 1),
+                (-8, 1),
+                (-6, 1),
+                (-7, 0),
+                (-9, 1),
+                (-9, 0),
+                (-7, 0),
+            ],
+            1,
+        );
+        swipe((28, 440), &[(31, 0), (29, 2)], 0);
+    }
+
+    #[test]
+    fn trackpad_browses_on_horizontal_release_only_and_blocks_join_while_loading() {
+        use TrackpadMotion::{Boundary, Magnify, Scroll, Swipe};
+        use TrackpadPhase::*;
+
+        let (c, _, _) = grid();
+        let point = (640, 300);
+        c.key(SPACE, true);
+        c.key(SPACE, false);
+        {
+            let mut s = c.state.lock().unwrap();
+            s.reflow();
+            s.transitioning = false;
+        }
+        let scroll = |dx, dy| Scroll { dx, dy };
+        let left = scroll(-100.0, 5.0);
+        for (start, motion, phase) in [
+            (left, left, Cancel),
+            (left, scroll(-90.0, 100.0), End),
+            (scroll(-20.0, 0.0), scroll(-27.0, 0.0), End),
+            (left, scroll(95.0, 0.0), End),
+        ] {
+            c.trackpad(point, Begin, start);
+            c.trackpad(point, Update, motion);
+            c.trackpad(point, phase, Boundary);
+            assert_eq!(c.state.lock().unwrap().focus, 0);
+        }
+        c.trackpad(point, Begin, left);
+        c.trackpad(point, Update, left);
+        assert_eq!(c.state.lock().unwrap().focus, 0);
+        c.trackpad(point, End, Boundary);
+        c.trackpad(point, Momentum, scroll(500.0, 0.0));
+        c.trackpad(point, Begin, Magnify(0.5));
+        c.trackpad(point, End, Boundary);
+        {
+            let s = c.state.lock().unwrap();
+            assert_eq!(s.view, View::Observe(s.guests[1].clone()));
+            assert!(s.browsing.is_some());
+        }
+        c.trackpad(point, Begin, Magnify(0.1));
+        c.state.lock().unwrap().browsing = None;
+        c.trackpad(point, End, Magnify(0.3));
+        assert!(matches!(c.state.lock().unwrap().view, View::Observe(_)));
+        c.trackpad(point, End, Swipe { next: false });
+        assert_eq!(c.state.lock().unwrap().focus, 0);
     }
 
     #[test]

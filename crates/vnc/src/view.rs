@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use vvv_bridge_client::ViewerSeat;
 use vvv_bridge_client::{InputDevice, Screen, TouchDevice, Viewer, VirtioInput};
 use vvv_desktop::DisplayLayout;
-use vvv_mux::{Controls, Guest};
+use vvv_mux::{Controls, Guest, TrackpadMotion, TrackpadPhase};
 
 const RESUME_WINDOW: Duration = Duration::from_secs(30);
 
@@ -187,6 +187,102 @@ struct AppleInput {
     extent: (u32, u32),
 }
 
+fn trackpad_phase(phase: u64) -> TrackpadPhase {
+    match phase {
+        1 => TrackpadPhase::Begin,
+        4 => TrackpadPhase::End,
+        8 => TrackpadPhase::Cancel,
+        // Older magnify reports use Begin/End around phase-less updates.
+        _ => TrackpadPhase::Update,
+    }
+}
+
+type TrackpadEvent = ((u16, u16), TrackpadPhase, TrackpadMotion);
+
+fn trackpad_gesture(event: &Gesture) -> Option<TrackpadEvent> {
+    use TrackpadPhase::*;
+    match *event {
+        Gesture::Begin { x, y, .. } => Some(((x, y), Begin, TrackpadMotion::Boundary)),
+        Gesture::End { x, y, .. } => Some(((x, y), End, TrackpadMotion::Boundary)),
+        // Screen Sharing sends the pointer in framebuffer pixels even at 2x.
+        // Magnification is relative to the start, and goes back to zero on lift.
+        Gesture::Magnify {
+            magnification,
+            x,
+            y,
+            phase,
+            ..
+        } => Some((
+            (x, y),
+            trackpad_phase(phase),
+            TrackpadMotion::Magnify(magnification),
+        )),
+        Gesture::GestureScroll {
+            dx,
+            dy,
+            natural,
+            phase,
+            x,
+            y,
+            ..
+        } => {
+            // Convert horizontal wheel motion into the picture's displacement.
+            let sign = if natural { -1.0 } else { 1.0 };
+            Some((
+                (x, y),
+                trackpad_phase(phase.into()),
+                TrackpadMotion::Scroll {
+                    dx: f64::from(dx) * sign,
+                    dy: f64::from(dy),
+                },
+            ))
+        }
+        Gesture::Swipe {
+            motion,
+            swipe_mask: 4,
+            progress,
+            x,
+            y,
+        } if motion != 2 && progress.is_finite() && progress.abs() >= 0.5 => Some((
+            (x, y),
+            End,
+            TrackpadMotion::Swipe {
+                next: progress < 0.0,
+            },
+        )),
+        _ => None,
+    }
+}
+
+fn trackpad_scroll(event: &ScrollEvent) -> Option<TrackpadEvent> {
+    // Ordinary wheel detents have no finger phases.
+    let phase = if event.momentum_phase != 0 {
+        TrackpadPhase::Momentum
+    } else if event.scroll_phase != 0 {
+        trackpad_phase(event.scroll_phase.into())
+    } else {
+        return None;
+    };
+    Some((
+        // Like magnify, the origin is already in framebuffer pixels at 2x.
+        (event.x, event.y),
+        phase,
+        TrackpadMotion::Scroll {
+            dx: f64::from(event.point_x),
+            dy: f64::from(event.point_y),
+        },
+    ))
+}
+
+impl AppleInput {
+    fn mux_trackpad(&self, event: Option<TrackpadEvent>) -> bool {
+        self.controls.as_ref().is_some_and(|m| match event {
+            Some((point, phase, motion)) => m.trackpad(point, phase, motion),
+            None => m.interrupt(),
+        })
+    }
+}
+
 impl InputSink for AppleInput {
     fn disconnect_requested(&self) -> bool {
         self.controls
@@ -251,7 +347,7 @@ impl InputSink for AppleInput {
     }
 
     fn scroll(&mut self, event: &ScrollEvent) -> Result<()> {
-        if self.controls.as_ref().is_some_and(|m| m.interrupt()) {
+        if self.mux_trackpad(trackpad_scroll(event)) {
             return Ok(());
         }
         self.viewer
@@ -260,7 +356,7 @@ impl InputSink for AppleInput {
     }
 
     fn gesture(&mut self, ev: &Gesture) -> Result<()> {
-        if self.controls.as_ref().is_some_and(|m| m.interrupt()) {
+        if self.mux_trackpad(trackpad_gesture(ev)) {
             return Ok(());
         }
         self.viewer
@@ -498,6 +594,82 @@ mod tests {
     use cuda_scanout::buffer::DmabufBuffer;
     use vvv_bridge_client::start_view_updates;
     use vvv_desktop::CursorImage;
+
+    #[test]
+    fn trackpad_maps_apple_phases_and_only_completed_horizontal_swipes() {
+        use TrackpadPhase::*;
+
+        for (phase, expected) in [(0, Update), (1, Begin), (2, Update), (4, End), (8, Cancel)] {
+            let pinch = Gesture::Magnify {
+                magnification: -0.25,
+                x: 100,
+                y: 200,
+                phase,
+                mask: 4,
+            };
+            assert_eq!(
+                trackpad_gesture(&pinch),
+                Some(((100, 200), expected, TrackpadMotion::Magnify(-0.25)))
+            );
+        }
+        let swipe = |motion, swipe_mask, progress| {
+            trackpad_gesture(&Gesture::Swipe {
+                motion,
+                swipe_mask,
+                progress,
+                x: 100,
+                y: 200,
+            })
+        };
+        assert_eq!(swipe(2, 4, 0.9), None);
+        assert_eq!(swipe(0, 2, 0.9), None);
+        assert_eq!(swipe(0, 4, 0.2), None);
+        for (progress, next) in [(-0.8, true), (0.8, false)] {
+            assert_eq!(
+                swipe(0, 4, progress),
+                Some(((100, 200), End, TrackpadMotion::Swipe { next }))
+            );
+        }
+    }
+
+    #[test]
+    fn trackpad_scroll_distinguishes_fingers_momentum_and_wheel_detents() {
+        let mut scroll = ScrollEvent {
+            x: 12,
+            y: 34,
+            point_x: -40,
+            point_y: 3,
+            ..Default::default()
+        };
+        assert_eq!(trackpad_scroll(&scroll), None);
+        scroll.scroll_phase = 2;
+        let motion = TrackpadMotion::Scroll { dx: -40.0, dy: 3.0 };
+        assert_eq!(
+            trackpad_scroll(&scroll),
+            Some(((12, 34), TrackpadPhase::Update, motion))
+        );
+        for (natural, dx) in [(true, 40.0), (false, -40.0)] {
+            let pan = Gesture::GestureScroll {
+                dx,
+                dy: 3.0,
+                dz: 0.0,
+                natural,
+                phase: 2,
+                mask: 0,
+                x: 12,
+                y: 34,
+            };
+            assert_eq!(
+                trackpad_gesture(&pan),
+                Some(((12, 34), TrackpadPhase::Update, motion))
+            );
+        }
+        scroll.momentum_phase = 1;
+        assert_eq!(
+            trackpad_scroll(&scroll),
+            Some(((12, 34), TrackpadPhase::Momentum, motion))
+        );
+    }
 
     #[test]
     fn mux_resume_is_per_user_once_and_expires_at_thirty_seconds() {

@@ -61,7 +61,7 @@ pub struct ScrollEvent {
     pub momentum_phase: u32,
     pub scroll_count: i32,
     pub flags: u32,
-    /// Desktop points, not framebuffer pixels.
+    /// Pointer position in framebuffer pixels. The point_x and point_y deltas use points.
     pub x: u16,
     pub y: u16,
 }
