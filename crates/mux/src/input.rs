@@ -885,7 +885,9 @@ impl Controls {
     /// display reply must describe a frame that's already available.
     pub fn layout(&self, layout: DisplayLayout) -> Option<DisplayLayout> {
         let mut s = self.state.lock().unwrap();
-        if s.size() != layout.backing || s.logical_size() != layout.logical {
+        if s.attached().is_none()
+            && (s.size() != layout.backing || s.logical_size() != layout.logical)
+        {
             s.trackpad.cancel();
         }
         if s.attached().is_none() && s.size() != layout.backing {
@@ -1321,6 +1323,46 @@ mod tests {
         assert!(!c.trackpad(start, Begin, Magnify(-0.5)));
         assert!(!c.trackpad(start, End, Boundary));
         assert!(c.current_guest().is_some());
+    }
+
+    #[test]
+    fn trackpad_pinch_cannot_follow_a_guest_back_to_the_grid() {
+        use TrackpadMotion::{Boundary, Magnify};
+        use TrackpadPhase::*;
+
+        for grouped in [false, true] {
+            let (c, _, b) = grid();
+            let (x, y) = b.pixel((1280, 720));
+            let point = (x as u16, y as u16);
+            attach(&c);
+            if grouped {
+                assert!(!c.trackpad(point, Begin, Boundary));
+            }
+            assert!(!c.trackpad(point, Begin, Magnify(0.05)));
+            c.layout(DisplayLayout::from_rdp((1280, 720), Some(200)));
+            assert!(!c.trackpad(point, Update, Magnify(0.15)));
+            if grouped {
+                assert!(!c.trackpad(point, End, Magnify(0.0)));
+            }
+            {
+                let mut s = c.state.lock().unwrap();
+                s.reset_after_guest();
+                s.reflow();
+                s.transitioning = false;
+            }
+            if grouped {
+                assert!(c.trackpad(point, Begin, Magnify(0.05)));
+            }
+            assert!(c.trackpad(point, Update, Magnify(0.4)));
+            assert!(c.trackpad(point, End, Magnify(0.0)));
+            if grouped {
+                assert!(c.trackpad(point, End, Boundary));
+            }
+            assert_eq!(c.state.lock().unwrap().view, View::Grid);
+            assert!(c.trackpad(point, Begin, Magnify(0.3)));
+            let s = c.state.lock().unwrap();
+            assert_eq!(s.view, View::Observe(s.guests[1].clone()));
+        }
     }
 
     #[test]

@@ -39,6 +39,8 @@ pub(super) struct Trackpad {
 enum Sequence {
     #[default]
     Idle,
+    // Keep ownership until lift even if no report arrives during guest exit.
+    Guest,
     Tracking {
         card: Option<Guest>,
         can_swipe: bool,
@@ -53,7 +55,7 @@ enum Sequence {
 
 impl Trackpad {
     pub(super) fn cancel(&mut self) {
-        if matches!(self.sequence, Sequence::Tracking { .. }) {
+        if matches!(self.sequence, Sequence::Tracking { .. } | Sequence::Guest) {
             self.sequence = Sequence::Consumed;
         }
     }
@@ -90,6 +92,11 @@ impl Sequence {
 }
 
 impl State {
+    fn guest_owns_trackpad(&self) -> bool {
+        self.attached().is_some()
+            && matches!(self.trackpad.sequence, Sequence::Idle | Sequence::Guest)
+    }
+
     fn trackpad_motion(&mut self, phase: TrackpadPhase, motion: TrackpadMotion) -> bool {
         let Sequence::Tracking {
             card,
@@ -162,7 +169,7 @@ impl Controls {
         let mut s = self.state.lock().unwrap();
         s.taps.interrupt();
         if phase == Momentum {
-            return s.attached().is_none() || !matches!(s.trackpad.sequence, Sequence::Idle);
+            return !s.guest_owns_trackpad();
         }
         // Some clients wrap one or more phased motions in a single Begin/End.
         // Only the outer begin can rearm navigation or change the original tile.
@@ -176,11 +183,17 @@ impl Controls {
             }
             s.trackpad.sequence = Sequence::Idle;
         }
-        if matches!(s.trackpad.sequence, Sequence::Idle) && s.attached().is_some() {
-            return false;
-        }
         if boundary {
             s.trackpad.grouped = phase == Begin;
+        }
+        let finished = matches!(phase, End | Cancel) && !s.trackpad.grouped;
+        if s.guest_owns_trackpad() {
+            s.trackpad.sequence = if finished {
+                Sequence::Idle
+            } else {
+                Sequence::Guest
+            };
+            return false;
         }
         if phase == Cancel
             || s.stop
@@ -201,10 +214,10 @@ impl Controls {
             self.notify(&mut s);
         }
         if matches!(phase, End | Cancel) {
-            s.trackpad.sequence = if s.trackpad.grouped {
-                Sequence::Consumed
-            } else {
+            s.trackpad.sequence = if finished {
                 Sequence::Finished
+            } else {
+                Sequence::Consumed
             };
         }
         true
