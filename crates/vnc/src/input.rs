@@ -118,7 +118,28 @@ const MAGNIFY_STEP: f64 = 0.08;
 
 #[derive(Default)]
 struct GestureState {
-    magnify_accum: f64,
+    zoom_steps: i8,
+}
+
+impl GestureState {
+    fn magnify(&mut self, amount: f64, phase: u64) -> i16 {
+        if phase == 1 {
+            self.zoom_steps = 0;
+        }
+        // Screen Sharing reports the total change since touchdown. A zero
+        // on lift ends the pinch without undoing the guest's zoom.
+        let mut delta = 0;
+        if amount.is_finite() && phase != 8 && !(phase == 4 && amount == 0.0) {
+            // Bound the number of wheel events even for extreme input.
+            let steps = (amount / MAGNIFY_STEP) as i8;
+            delta = i16::from(steps) - i16::from(self.zoom_steps);
+            self.zoom_steps = steps;
+        }
+        if matches!(phase, 4 | 8) {
+            self.zoom_steps = 0;
+        }
+        delta
+    }
 }
 
 pub(super) fn contacts(report: &TouchReport) -> impl Iterator<Item = TouchContact> + '_ {
@@ -256,20 +277,9 @@ impl InputSink for GuestInput {
                 phase,
                 ..
             } => {
-                if phase == 1 || phase == 4 || phase == 8 {
-                    self.gesture.magnify_accum = 0.0;
-                }
-                self.gesture.magnify_accum += magnification;
-                while self.gesture.magnify_accum >= MAGNIFY_STEP {
-                    self.gesture.magnify_accum -= MAGNIFY_STEP;
-                    self.emit_zoom_step(true)?;
-                }
-                while self.gesture.magnify_accum <= -MAGNIFY_STEP {
-                    self.gesture.magnify_accum += MAGNIFY_STEP;
-                    self.emit_zoom_step(false)?;
-                }
-                if phase == 4 || phase == 8 {
-                    self.gesture.magnify_accum = 0.0;
+                let delta = self.gesture.magnify(magnification, phase);
+                for _ in 0..delta.unsigned_abs() {
+                    self.emit_zoom_step(delta > 0)?;
                 }
                 Ok(())
             }
@@ -297,7 +307,7 @@ impl InputSink for GuestInput {
                 Ok(())
             }
             Gesture::Begin { .. } | Gesture::End { .. } => {
-                self.gesture.magnify_accum = 0.0;
+                self.gesture = GestureState::default();
                 Ok(())
             }
             Gesture::Rotate { .. } | Gesture::Lookup { .. } | Gesture::LegacyScroll => Ok(()),
@@ -312,7 +322,7 @@ impl InputSink for GuestInput {
         self.held_buttons = 0;
         self.suppressed_buttons = 0;
         self.wheel = Default::default();
-        self.gesture.magnify_accum = 0.0;
+        self.gesture = GestureState::default();
         let _ = self.touch.release_all();
         let actions = self.keyboard.release_all();
         self.shift.apply(actions, |c, d| self.keys.key(c, d))?;
@@ -327,6 +337,40 @@ mod tests {
     use std::os::fd::AsFd;
     use std::os::unix::net::UnixStream;
     use vvv_bridge_client::InputDevice;
+
+    #[test]
+    fn guest_zoom_is_independent_of_pinch_sample_rate() {
+        // One Screen Sharing spread, replayed with and without intermediate reports.
+        let samples = [
+            0.062, 0.100, 0.138, 0.24997, 0.31996, 0.388, 0.504, 0.564, 0.624, 0.67993, 0.734,
+            0.778, 0.822,
+        ];
+        let mut gesture = GestureState::default();
+        for trace in [samples.as_slice(), &[0.062, 0.822], &[0.822, 0.822]] {
+            let mut total = 0;
+            for (i, &amount) in trace.iter().enumerate() {
+                let delta = gesture.magnify(amount, if i == 0 { 1 } else { 2 });
+                assert!(delta >= 0);
+                total += delta;
+            }
+            assert_eq!(total, 10);
+            assert_eq!(gesture.magnify(0.0, 4), 0);
+        }
+    }
+
+    #[test]
+    fn guest_zoom_handles_reversals_and_pinch_boundaries() {
+        let mut gesture = GestureState::default();
+        assert_eq!(gesture.magnify(-0.18, 1), -2);
+        assert_eq!(gesture.magnify(f64::INFINITY, 2), 0);
+        assert_eq!(gesture.magnify(-0.25, 2), -1);
+        assert_eq!(gesture.magnify(-0.10, 2), 2);
+        assert_eq!(gesture.magnify(-0.50, 8), 0);
+        assert_eq!(gesture.magnify(0.18, 0), 2);
+        assert_eq!(gesture.magnify(0.18, 1), 2);
+        assert_eq!(gesture.magnify(0.25, 4), 1);
+        assert_eq!(gesture.magnify(0.18, 0), 2);
+    }
 
     #[test]
     fn shifted_keysym_synthesizes_left_shift() {
