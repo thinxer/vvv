@@ -1570,6 +1570,9 @@ diagnostic rounds to about 28 FPS and was removed.
   scattered mappings, remember up to 128 disjoint peers per mapping
   through weak references to immutable page lists. Reusing an object
   number cannot reuse the old comparison.
+- Reuse residency checks only within a group on the same task and FIFO.
+  Match the full object ID and access mode. A read cannot authorize a
+  write. Always recheck refresh and synchronization requests.
 - Keep every encoder and its original load/store actions. Record all
   passes in a single command buffer. Any later packet in the group was
   queued before the guest could observe the first completion. After GPU

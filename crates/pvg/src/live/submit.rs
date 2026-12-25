@@ -312,6 +312,36 @@ fn discarded_color(op: &Op) -> bool {
     )
 }
 
+/// Valid only while collecting one same-task group. Its followers can
+/// add private textures, but cannot replace a binding, change staged
+/// validity or remove a mapping. Rejection ends the group before rollback
+/// can make a successful check stale.
+pub(super) struct GroupResources {
+    pub created: Vec<u32>,
+    // Store the full ID so a collision only costs another lookup. A write
+    // also proves read residency, but a shared staged read cannot prove a
+    // write. Refresh and sync always need the original checks.
+    checked: [(u32, u8); 128],
+}
+
+impl GroupResources {
+    pub fn new() -> Self {
+        Self {
+            created: Vec::new(),
+            checked: [(0, 0); 128],
+        }
+    }
+
+    fn covers(&self, id: u32, flags: u8) -> bool {
+        let (known, access) = self.checked[id as usize % self.checked.len()];
+        id != 0 && id == known && flags & !access == 0
+    }
+
+    fn remember(&mut self, id: u32, flags: u8) {
+        self.checked[id as usize % self.checked.len()] = (id, flags & 2);
+    }
+}
+
 impl Task {
     /// Only resident resources, private placements and standalone discarded
     /// colors. No new imports, staging transfers or explicit synchronization.
@@ -319,7 +349,7 @@ impl Task {
         &mut self,
         ram: &Ram,
         p: &[u8],
-        created: &mut Vec<u32>,
+        group: &mut GroupResources,
         used: &mut Accesses,
         writes: &mut Vec<u32>,
     ) -> Option<abi::Segment> {
@@ -332,8 +362,11 @@ impl Task {
             if id == 0 {
                 continue;
             }
-            let first = used.track(&self.imports, id)?;
             let flags = record[4];
+            if group.covers(id, flags) {
+                continue;
+            }
+            let first = used.track(&self.imports, id)?;
             // The guest can mark freshly filled buffer bytes valid. The
             // ordinary path's validity() is a no-op on a plain import.
             // Never let this cross an earlier use or a physical alias.
@@ -343,6 +376,7 @@ impl Task {
             {
                 return None;
             }
+            group.remember(id, flags);
         }
         let len = wide(commands, 8).ok()?;
         if len > 128 << 10 {
@@ -355,14 +389,24 @@ impl Task {
         if self.needs_resolution(&segment) {
             return None;
         }
-        bindings(&segment, |id| used.add(&self.imports, id).ok_or(())).ok()?;
-        let before = created.len();
-        if visit_bindings(&segment, |id, op| {
-            self.prepare_binding(ram, id, op, created)
+        bindings(&segment, |id| {
+            if group.covers(id, 0) {
+                return Ok(());
+            }
+            used.add(&self.imports, id).ok_or(())
+        })
+        .ok()?;
+        let before = group.created.len();
+        if visit_bindings(&segment, |id, op| -> Result<()> {
+            if !group.covers(id, 0) {
+                self.prepare_binding(ram, id, op, &mut group.created)?;
+                group.remember(id, 0);
+            }
+            Ok(())
         })
         .is_err()
         {
-            for id in created.drain(before..) {
+            for id in group.created.drain(before..) {
                 self.delete(id);
             }
             return None;
@@ -1023,6 +1067,26 @@ impl Task {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn group_checks_cover_only_the_same_id_and_proven_access() {
+        let mut group = GroupResources::new();
+        assert!(!group.covers(0, 0));
+        group.remember(7, 0);
+        assert!(group.covers(7, 0));
+        assert!(!group.covers(7, 2));
+        group.remember(7, 3);
+        assert!(group.covers(7, 0));
+        assert!(group.covers(7, 2));
+        for flags in [1, 3, 4, 6, 8] {
+            assert!(!group.covers(7, flags));
+        }
+        let other = 7 + group.checked.len() as u32;
+        assert!(!group.covers(other, 0));
+        group.remember(other, 0);
+        assert!(!group.covers(7, 0));
+        assert!(!GroupResources::new().covers(other, 0));
+    }
 
     #[test]
     fn cancellation_requires_dependent_deletes_for_every_declared_resource() -> Result<()> {

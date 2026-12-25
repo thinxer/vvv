@@ -6,7 +6,7 @@ use super::{
     Command, Fifo, Task,
     imports::Accesses,
     ram::{Ram, word},
-    submit::bindings,
+    submit::{GroupResources, bindings},
 };
 use crate::{abi::Segment, gpu::Completion};
 use anyhow::Result;
@@ -63,9 +63,10 @@ impl Lookahead<'_> {
                 .all(|r| word(r, 0).is_ok_and(|id| used.add(&task.imports, id).is_some()))
             && bindings(&segments[0], |id| used.add(&task.imports, id).ok_or(())).is_ok();
         if ready {
+            let mut group = GroupResources::new();
             while let Some(cmd) = next {
                 let Some(pass) =
-                    task.resident_segment(ram, &cmd.payload, &mut created, &mut used, &mut writes)
+                    task.resident_segment(ram, &cmd.payload, &mut group, &mut used, &mut writes)
                 else {
                     break;
                 };
@@ -74,6 +75,7 @@ impl Lookahead<'_> {
                 segments.push(pass);
                 next = self.next(ram);
             }
+            created = group.created;
         }
         // Materialize *all* private placements before encoding, so the
         // runtime knows about every heap alias when recording the first use.
@@ -229,9 +231,33 @@ mod tests {
                 used.add(&task.imports, id).unwrap();
             }
             assert_eq!(
-                task.resident_segment(&ram, &refresh, &mut Vec::new(), &mut used, &mut Vec::new())
-                    .is_some(),
+                task.resident_segment(
+                    &ram,
+                    &refresh,
+                    &mut GroupResources::new(),
+                    &mut used,
+                    &mut Vec::new()
+                )
+                .is_some(),
                 allowed
+            );
+        }
+        // A checked follower can declare the same write again. Keep
+        // both writes for mark_written and still reject refresh, sync and
+        // an alias even when the first binding is already known.
+        for (id, flags) in [(7, 1), (7, 4), (10, 2)] {
+            let mut group = GroupResources::new();
+            let mut used = Accesses::default();
+            let mut writes = Vec::new();
+            for _ in 0..2 {
+                task.resident_segment(&ram, &first.payload, &mut group, &mut used, &mut writes)
+                    .unwrap();
+            }
+            assert_eq!(writes, [7, 7]);
+            let conflict = words(&[3, 1, 1, id, flags, 0, 0, 40, 0]);
+            assert!(
+                task.resident_segment(&ram, &conflict, &mut group, &mut used, &mut writes)
+                    .is_none()
             );
         }
         task.delete_object(1012, 10);
@@ -258,18 +284,18 @@ mod tests {
         ram.write(page(3) + 640, &texture)?;
         ram.write(page(3) + 40, &words(&[40, 2, 306, 32, 8, 4, 0, 4, 0, 34]))?;
         let tail = words(&[3, 1, 1, 7, 2, 40, 0, 40, 0]);
-        let mut created = Vec::new();
+        let mut group = GroupResources::new();
         assert!(
             task.resident_segment(
                 &ram,
                 &tail,
-                &mut created,
+                &mut group,
                 &mut Accesses::default(),
                 &mut Vec::new()
             )
             .is_some()
         );
-        assert_eq!(created, [8]);
+        assert_eq!(group.created, [8]);
         task.delete(8);
         let mut following = Vec::new();
         let more = Lookahead {
