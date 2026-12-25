@@ -878,6 +878,52 @@ fn verify_sampling(
     );
     gpu.delete(15);
     println!("verified small buffer texture uploads after two CPU edits");
+
+    // WindowServer repeatedly binds a shader-read BGRA view of a live
+    // IOSurface owned by another task. Check both a new guest ID and an
+    // edit made after the view has already been sampled.
+    let (width, height) = (2496, 448);
+    let pitch = u64::from(width) * 4;
+    let size = pitch * u64::from(height);
+    let pages: Vec<_> = (0..size).step_by(PAGE).collect();
+    let surface = crate::gpu::SurfaceBuffer::default();
+    let pixels = memory::ram(size as usize)?;
+    let mut owner = gpu.task();
+    owner.import_surface(&surface, 1, &pages, size, || {
+        View::map(&pixels, &(0..pages.len()).collect::<Vec<_>>())
+    })?;
+    for id in [15, 16] {
+        gpu.import_surface(&surface, id, &pages, size, || {
+            anyhow::bail!("remapped a live IOSurface")
+        })?;
+        gpu.texture(
+            id,
+            abi::Texture2D {
+                samples: 1,
+                width,
+                height,
+                format: 80,
+                usage: 1,
+                storage: 1,
+                swizzle: [2, 3, 4, 5],
+            },
+            Some(ImageLayout {
+                buffer: id,
+                offset: 0,
+                row_bytes: pitch,
+            }),
+            AttachmentUse::surface(),
+        )?;
+        for bgra in [[0, 0, 255, 255], [255, 0, 0, 255]] {
+            for row in 0..u64::from(height) {
+                pixels.write_all_at(&bgra, row * pitch)?;
+            }
+            gpu.run(&[sample(id)])?;
+            verify([bgra[2], bgra[1], bgra[0], bgra[3]])?;
+        }
+        gpu.delete(id);
+    }
+    println!("verified BGRA IOSurface samples across CPU edits and guest ID changes");
     println!(
         "verified RGBA16Float samples after CPU edits and same-batch color writes, {copies} backing copies on first read"
     );

@@ -850,6 +850,12 @@ different object number. Each task still creates its own texture and
 tracks the physical pages for alias checks. The mapper holds only a weak
 reference. Unmapping and reusing the surface number starts a new binding.
 
+A task can reuse a shader-read image over the same live IOSurface buffer
+after deleting the old binding. The row offset, pitch and texture descriptor
+must match. A surviving view prevents reuse. The device retains up to 16
+idle images covering at most 128 MiB of live buffers. They share the
+original pixels and avoid a blocking save and restore on creation.
+
 For retired blocks, each lookup walks the guest page tables or uses the
 current surface mapping. A hit requires the same live task, byte length
 and exact ordered physical pages. The scheduler drains GPU work before

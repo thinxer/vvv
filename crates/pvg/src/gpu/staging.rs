@@ -32,6 +32,7 @@ impl Shape {
 
 pub(super) enum Backing {
     Direct,
+    SampledSurface,
     Heap {
         heap: u32,
         block: rt::BlockId,
@@ -110,6 +111,7 @@ impl Gpu {
         loop {
             match &texture.backing {
                 Backing::Direct
+                | Backing::SampledSurface
                 | Backing::Heap { .. }
                 | Backing::DiscardedColor
                 | Backing::Adaptive(_) => return None,

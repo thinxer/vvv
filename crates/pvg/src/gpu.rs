@@ -306,6 +306,11 @@ impl Gpu {
         {
             match texture.backing {
                 Backing::DiscardedColor => self.recycle_color(texture),
+                Backing::SampledSurface => {
+                    if let Some(image) = Rc::into_inner(texture) {
+                        self.guest_imports.recycle_image(image);
+                    }
+                }
                 Backing::Heap { heap, block, .. }
                     if self.heaps.get(&heap).is_some_and(|h| h.0.id == block) =>
                 {
@@ -811,6 +816,23 @@ impl Gpu {
             "multisampled linear texture"
         );
         let mut desc = Self::descriptor(spec, policy)?;
+        // Creating a linear image over a host import waits for a save
+        // and restore of the guest pixels. A retired shader-read image
+        // already in place over this same live buffer needs neither.
+        let sampled = policy == AttachmentUse::Adaptive
+            && spec.usage == 1
+            && spec.storage <= 1
+            && layout.is_some_and(|rows| rows.buffer == id);
+        if sampled && let Some(rows) = layout {
+            ensure!(!self.textures.contains_key(&id), "duplicate texture {id}");
+            if let Some(image) = self
+                .guest_imports
+                .take_image(self.shared_buffer(id)?, rows, spec)
+            {
+                self.textures.insert(id, Rc::new(image));
+                return Ok(Placement::InPlace);
+            }
+        }
         // Small shared glyphs often arrive in batches. Creating an in-place
         // host image blocks the CPU on a layout transition for each glyph.
         // Let the runtime restore the rows on use, including after CPU edits.
@@ -871,6 +893,7 @@ impl Gpu {
             ),
         };
         let backing = match layout {
+            Some(_) if sampled && placement == Placement::InPlace => Backing::SampledSurface,
             Some(place) if policy == AttachmentUse::Adaptive && placement == Placement::Copied => {
                 self.direct_image(id, spec, place)?
             }

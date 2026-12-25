@@ -1,7 +1,7 @@
 //! Retain the mapping of a retired guest allocation. A new Metal buffer
 //! still gets its own bounds, and textures and their validity start fresh.
-use super::{Gpu, View, rt};
-use crate::memory::PAGE;
+use super::{Gpu, Texture, Texture2D, View, rt};
+use crate::memory::{ImageLayout, PAGE};
 use anyhow::{Result, ensure};
 use std::{
     cell::RefCell,
@@ -11,6 +11,21 @@ use std::{
 
 const MAX_PAGES: usize = (64 << 20) / PAGE;
 const MAX_IMPORTS: usize = 128;
+
+const MAX_IMAGES: usize = 16;
+const MAX_IMAGE_BYTES: u64 = 128 << 20;
+
+// In-place views have no separate pixel storage. Keep their descriptor
+// leases, but never let an idle view keep the Rust buffer identity live.
+// A new buffer over the same pages or even the same block must miss.
+struct IdleImage {
+    task: Weak<()>,
+    buffer: Weak<rt::Buffer>,
+    offset: u64,
+    pitch: u64,
+    bytes: u64,
+    texture: Texture,
+}
 
 struct Entry {
     pages: Box<[u64]>,
@@ -28,6 +43,7 @@ struct Pool {
     // them separately so their creation does not evict reusable mappings.
     live: VecDeque<Entry>,
     retired: VecDeque<Entry>,
+    images: VecDeque<IdleImage>,
 }
 
 fn insert(entries: &mut VecDeque<Entry>, entry: Entry) {
@@ -59,10 +75,61 @@ impl Drop for GuestImports {
         let other = |e: &Entry| !Rc::ptr_eq(&self.task, &e.task);
         pool.live.retain(other);
         pool.retired.retain(other);
+        let task = Rc::downgrade(&self.task);
+        pool.images
+            .retain(|image| !image.task.ptr_eq(&task) && image.buffer.strong_count() != 0);
     }
 }
 
 impl GuestImports {
+    pub(super) fn recycle_image(&self, mut texture: Texture) {
+        let Some((rows, buffer)) = texture.rows.take() else {
+            return;
+        };
+        // Both the row binding and the ID being deleted are about to go
+        // away. Only another live owner can present this same buffer again.
+        let bytes = buffer.length();
+        if Rc::strong_count(&buffer) <= 2 || bytes > (MAX_PAGES * PAGE) as u64 {
+            return;
+        }
+        let mut pool = self.pool.borrow_mut();
+        let images = &mut pool.images;
+        images.retain(|image| image.buffer.strong_count() != 0);
+        let mut total = bytes + images.iter().map(|image| image.bytes).sum::<u64>();
+        while images.len() >= MAX_IMAGES || total > MAX_IMAGE_BYTES {
+            total -= images.pop_front().unwrap().bytes;
+        }
+        images.push_back(IdleImage {
+            task: Rc::downgrade(&self.task),
+            buffer: Rc::downgrade(&buffer),
+            offset: rows.offset,
+            pitch: rows.row_bytes,
+            bytes,
+            texture,
+        });
+    }
+
+    pub(super) fn take_image(
+        &self,
+        buffer: &Rc<rt::Buffer>,
+        rows: ImageLayout,
+        spec: Texture2D,
+    ) -> Option<Texture> {
+        let task = Rc::downgrade(&self.task);
+        let source = Rc::downgrade(buffer);
+        let mut pool = self.pool.borrow_mut();
+        let pos = pool.images.iter().rposition(|image| {
+            image.buffer.ptr_eq(&source)
+                && image.task.ptr_eq(&task)
+                && image.offset == rows.offset
+                && image.pitch == rows.row_bytes
+                && image.texture.desc == spec
+        })?;
+        let mut texture = pool.images.remove(pos)?.texture;
+        texture.rows = Some((rows, buffer.clone()));
+        Some(texture)
+    }
+
     pub(super) fn task(&self) -> Self {
         Self {
             pool: self.pool.clone(),
@@ -78,6 +145,10 @@ impl GuestImports {
     pub(super) fn retire(&self, buffer: &Rc<rt::Buffer>) {
         let id = buffer.block();
         let mut pool = self.pool.borrow_mut();
+        if Rc::strong_count(buffer) == 1 && !pool.images.is_empty() {
+            let last = Rc::downgrade(buffer);
+            pool.images.retain(|image| !image.buffer.ptr_eq(&last));
+        }
         if let Some(pos) = pool.live.iter().position(|e| e.block.id == id) {
             let mut entry = pool.live.remove(pos).unwrap();
             entry.users = Rc::downgrade(buffer);
@@ -265,6 +336,108 @@ mod tests {
         reader.delete(4);
         assert!(mapping.0.borrow().upgrade().is_none());
         reader.import_surface(&mapping, 6, &[0], size, map)?;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires Vulkan host pointer import"]
+    fn sampled_surface_reuse_requires_the_same_live_buffer_task_and_layout() -> Result<()> {
+        use super::super::{AttachmentUse, Placement};
+        let _guard = TEST_DEVICE.lock().unwrap();
+        let mut owner = Gpu::new()?;
+        let mut reader = owner.task();
+        let file = memory::ram(2 * PAGE)?;
+        let surface = SurfaceBuffer::default();
+        let size = PAGE as u64;
+        owner.import_surface(&surface, 1, &[0], size, || View::map(&file, &[0]))?;
+        let bind = |gpu: &mut Gpu, id| {
+            gpu.import_surface(&surface, id, &[0], size, || {
+                anyhow::bail!("duplicate import")
+            })
+        };
+        let rows = |buffer| ImageLayout {
+            buffer,
+            offset: 0,
+            row_bytes: 256,
+        };
+        let spec = Texture2D {
+            samples: 1,
+            width: 64,
+            height: 64,
+            format: 80,
+            usage: 1,
+            storage: 1,
+            swizzle: [2, 3, 4, 5],
+        };
+        let pool = reader.guest_imports.pool.clone();
+        bind(&mut reader, 2)?;
+        let policy = AttachmentUse::Adaptive;
+        let placement = reader.texture(2, spec, Some(rows(2)), policy)?;
+        reader.delete(2);
+        if placement == Placement::Copied {
+            assert!(pool.borrow().images.is_empty());
+            assert!(!reader.is_gb10());
+            return Ok(());
+        }
+        assert_eq!(pool.borrow().images.len(), 1);
+        let original = owner.shared_buffer(1)?;
+        let misses = |gpu: &Gpu, buffer: &Rc<rt::Buffer>, layout, desc| {
+            assert!(gpu.guest_imports.take_image(buffer, layout, desc).is_none());
+        };
+        misses(&owner, original, rows(1), spec);
+        misses(
+            &reader,
+            original,
+            ImageLayout {
+                offset: 64,
+                ..rows(2)
+            },
+            spec,
+        );
+        misses(
+            &reader,
+            original,
+            ImageLayout {
+                row_bytes: 512,
+                ..rows(2)
+            },
+            spec,
+        );
+        misses(&reader, original, rows(2), Texture2D { width: 32, ..spec });
+        reader.import_pages(2, &[size], size, || View::map(&file, &[1]))?;
+        misses(&reader, reader.shared_buffer(2)?, rows(2), spec);
+        reader.delete(2);
+        bind(&mut reader, 3)?;
+        assert_eq!(
+            reader.texture(3, spec, Some(rows(3)), policy)?,
+            Placement::InPlace
+        );
+        assert!(pool.borrow().images.is_empty());
+        assert_eq!(reader.texture_by_id(3)?.rows.as_ref().unwrap().0.buffer, 3);
+        reader.texture_view(4, 3, spec.format, 2, (0..1, 0..1), None)?;
+        reader.delete(3);
+        assert!(pool.borrow().images.is_empty());
+        reader.delete(4);
+        bind(&mut reader, 5)?;
+        reader.texture(5, spec, Some(rows(5)), policy)?;
+        reader.delete(5);
+        assert_eq!(pool.borrow().images.len(), 1);
+
+        // Concurrent bindings cannot borrow each other's descriptor.
+        // After retirement the limit applies across all the reader IDs.
+        let ids = 6..=6 + MAX_IMAGES as u32;
+        for id in ids.clone() {
+            bind(&mut reader, id)?;
+            reader.texture(id, spec, Some(rows(id)), policy)?;
+        }
+        assert!(pool.borrow().images.is_empty());
+        for id in ids {
+            reader.delete(id);
+        }
+        assert_eq!(pool.borrow().images.len(), MAX_IMAGES);
+        owner.delete(1);
+        assert!(pool.borrow().images.is_empty());
+        assert!(surface.0.borrow().upgrade().is_none());
         Ok(())
     }
 
