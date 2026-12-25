@@ -231,7 +231,8 @@ impl Session {
                     (code == 273).then_some(down),
                 )
             }
-            RdpEvent::Button { .. } | RdpEvent::Wheel120 { .. } => controls.interrupt(),
+            RdpEvent::Wheel120 { x, y } => controls.wheel(x, y),
+            RdpEvent::Button { .. } => controls.interrupt(),
             RdpEvent::Reset => {
                 controls.reset();
                 false

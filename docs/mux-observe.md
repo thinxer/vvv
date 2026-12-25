@@ -44,6 +44,19 @@ one page or guest. Vertical scrolling, momentum and mouse wheel clicks leave
 the selection alone. After joining, use three **Esc** taps to return to
 the grid. New trackpad gestures go to the guest under the usual control rules.
 
+## Trackpad in Windows App on iPadOS
+
+Right-click a tile to observe it. Scroll horizontally with two fingers
+to switch guests in Observe or turn grid pages. Click to join or
+right-click again to return to the grid. For pinch navigation, select
+**Direct Touch** and use the iPad screen. Pinching the physical trackpad
+zooms the client locally.
+
+RDP sends horizontal wheel movement without finger or momentum phases.
+The mux groups events until a 140 ms pause and moves at most once per
+group. A horizontal mouse wheel works the same way. Vertical scrolling
+leaves the selection alone. Fresh scrolls after joining go to the guest.
+
 ## How it works
 
 An ordinary secondary viewer can become the primary when the controller
@@ -107,3 +120,7 @@ under the same name, the mux returns to the grid.
 7. On a touchscreen with more than nine guests, swipe across a tile and
    lift. Verify that the grid turns one page without opening a guest.
    Swipe back from a gap between tiles and try a pinch on a tile.
+8. In Windows App on iPadOS, right-click a tile and make two quick
+   horizontal trackpad swipes. Check that each moves one guest and that
+   vertical scrolling leaves the preview in place. Join a guest and
+   verify that horizontal scrolling reaches it.

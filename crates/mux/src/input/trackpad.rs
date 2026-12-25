@@ -1,8 +1,17 @@
 use super::{Controls, Guest, PINCH_IN, PINCH_OUT, Pick, State, Swipe, Touch, View};
 use crate::grid::{Hints, PAGE, Target};
+use std::time::{Duration, Instant};
 
 // Trackpads report relative motion in points, independent of the viewer width.
 const SWIPE_POINTS: u16 = 48;
+
+// RDP wheel events have no finger or momentum phases. Treat a continuous
+// stream (including coasting) as one gesture until the input goes quiet.
+// Windows App on iPadOS delivered samples up to 26 ms apart, with a
+// 191 ms pause between quick consecutive swipes.
+const WHEEL_IDLE: Duration = Duration::from_millis(140);
+// Three detents, beyond the range of any single RDP wheel packet.
+const WHEEL_SWIPE: u16 = 3 * 120;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrackpadPhase {
@@ -33,6 +42,7 @@ pub enum TrackpadMotion {
 pub(super) struct Trackpad {
     grouped: bool,
     sequence: Sequence,
+    last_wheel: Option<Instant>,
 }
 
 #[derive(Default)]
@@ -41,6 +51,10 @@ enum Sequence {
     Idle,
     // Keep ownership until lift even if no report arrives during guest exit.
     Guest,
+    Wheel {
+        dx: f64,
+        dy: f64,
+    },
     Tracking {
         card: Option<Guest>,
         can_swipe: bool,
@@ -55,7 +69,10 @@ enum Sequence {
 
 impl Trackpad {
     pub(super) fn cancel(&mut self) {
-        if matches!(self.sequence, Sequence::Tracking { .. } | Sequence::Guest) {
+        if matches!(
+            self.sequence,
+            Sequence::Tracking { .. } | Sequence::Wheel { .. } | Sequence::Guest
+        ) {
             self.sequence = Sequence::Consumed;
         }
     }
@@ -92,6 +109,13 @@ impl Sequence {
 }
 
 impl State {
+    fn trackpad_blocked(&self) -> bool {
+        self.stop
+            || self.transitioning
+            || !matches!(self.touch, Touch::Idle)
+            || self.buttons != [false; 2]
+    }
+
     fn guest_owns_trackpad(&self) -> bool {
         self.attached().is_some()
             && matches!(self.trackpad.sequence, Sequence::Idle | Sequence::Guest)
@@ -145,6 +169,49 @@ impl State {
 }
 
 impl Controls {
+    /// Unphased RDP wheel events in 1/120 detent units. Keep the whole
+    /// stream on the desktop that received the first packet.
+    pub fn wheel(&self, x: i32, y: i32) -> bool {
+        self.wheel_at(x, y, Instant::now())
+    }
+
+    pub(super) fn wheel_at(&self, x: i32, y: i32, now: Instant) -> bool {
+        let mut s = self.state.lock().unwrap();
+        s.taps.interrupt();
+        let attached = s.attached().is_some();
+        let last = s.trackpad.last_wheel.replace(now);
+        if last.is_none_or(|t| now.saturating_duration_since(t) >= WHEEL_IDLE) {
+            s.trackpad.sequence = if attached {
+                Sequence::Guest
+            } else if s.view == View::Grid
+                && (s.guests.len() <= PAGE || s.grid.hovered == Some(Target::Disconnect))
+            {
+                Sequence::Consumed
+            } else {
+                Sequence::Wheel { dx: 0.0, dy: 0.0 }
+            };
+        }
+        if attached {
+            return !s.guest_owns_trackpad();
+        }
+        if s.trackpad_blocked() || !s.consumed.is_empty() {
+            s.trackpad.cancel();
+        }
+        if let Sequence::Wheel { dx, dy } = &mut s.trackpad.sequence {
+            // Positive horizontal rotation scrolls right (picture moves left).
+            // Count vertical movement even when jitter reverses its direction.
+            *dx -= f64::from(x);
+            *dy += f64::from(y).abs();
+            if let Some(action) = Swipe::horizontal(*dx, *dy, WHEEL_SWIPE) {
+                s.trackpad.sequence = Sequence::Consumed;
+                s.grid.hints = Hints::Wheel;
+                s.swipe(action == Target::Next);
+                self.notify(&mut s);
+            }
+        }
+        true
+    }
+
     /// Positions are framebuffer pixels. Return true for the whole sequence
     /// if it began in the picker.
     pub fn trackpad(
@@ -183,12 +250,7 @@ impl Controls {
             };
             return false;
         }
-        if phase == Cancel
-            || s.stop
-            || s.transitioning
-            || !matches!(s.touch, Touch::Idle)
-            || s.buttons != [false; 2]
-        {
+        if phase == Cancel || s.trackpad_blocked() {
             s.trackpad.sequence = Sequence::Consumed;
         }
         if matches!(s.trackpad.sequence, Sequence::Idle) {

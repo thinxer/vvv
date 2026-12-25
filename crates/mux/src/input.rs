@@ -693,7 +693,7 @@ impl Controls {
         if s.stop || s.transitioning || !matches!(s.touch, Touch::Idle) {
             return true;
         }
-        if !matches!(s.grid.hints, Hints::Mouse | Hints::Trackpad) {
+        if !s.grid.hints.uses_pointer() {
             s.grid.hints = Hints::Mouse;
             self.notify(&mut s);
         }
@@ -1499,6 +1499,181 @@ mod tests {
                 })
                 .collect(),
         );
+    }
+
+    #[test]
+    fn ipad_wheel_swipes_turn_one_page_each_including_rapid_repeats() {
+        let (c, _, _) = grid();
+        populate_pages(&c);
+        let start = Instant::now();
+        // Windows App on iPadOS. Each pair is (milliseconds from the
+        // first packet of this flick, signed horizontal wheel units).
+        let flick = |ms, samples: &[(u64, i32)], first| {
+            for &(dt, x) in samples {
+                assert!(c.wheel_at(x, 0, start + Duration::from_millis(ms + dt)));
+            }
+            let s = c.state.lock().unwrap();
+            assert_eq!(s.view, View::Grid);
+            assert_eq!(s.grid.first, first, "at {ms} ms");
+            assert!(s.grid.hints == Hints::Wheel);
+        };
+        flick(
+            0,
+            &[
+                (0, 14),
+                (7, 61),
+                (15, 121),
+                (23, 243),
+                (35, 255),
+                (40, 255),
+                (48, 255),
+                (57, 255),
+                (83, 255),
+                (83, 255),
+            ],
+            PAGE,
+        );
+        flick(
+            274,
+            &[
+                (0, 29),
+                (7, 90),
+                (15, 122),
+                (24, 199),
+                (32, 255),
+                (41, 255),
+                (49, 255),
+            ],
+            2 * PAGE,
+        );
+        flick(
+            1139,
+            &[
+                (0, -64),
+                (8, -86),
+                (17, -198),
+                (25, -256),
+                (33, -256),
+                (41, -256),
+                (53, -256),
+                (58, -256),
+            ],
+            PAGE,
+        );
+        flick(
+            1414,
+            &[
+                (0, -54),
+                (9, -71),
+                (17, -162),
+                (25, -256),
+                (34, -256),
+                (44, -256),
+            ],
+            0,
+        );
+    }
+
+    #[test]
+    fn wheel_ignores_small_movements_vertical_scroll_and_coasting() {
+        let (c, _, _) = grid();
+        populate_pages(&c);
+        let start = Instant::now();
+        let wheel = |ms, x, y, first| {
+            assert!(c.wheel_at(x, y, start + Duration::from_millis(ms)));
+            let s = c.state.lock().unwrap();
+            assert_eq!(s.view, View::Grid);
+            assert_eq!(s.grid.first, first, "at {ms} ms");
+        };
+        wheel(0, 255, 0, 0);
+        wheel(300, 0, -120, 0);
+        wheel(312, 0, 120, 0);
+        wheel(314, 200, 0, 0);
+        wheel(320, 200, 0, 0);
+        wheel(600, 170, 0, 0);
+        wheel(608, 0, 12, 0);
+        wheel(612, 189, 0, 0);
+        wheel(616, 1, 0, PAGE);
+        // Coasting keeps the burst alive past its original deadline.
+        wheel(700, 220, 0, PAGE);
+        wheel(820, 200, 0, PAGE);
+        wheel(900, 180, 0, PAGE);
+        wheel(920, -120, 0, PAGE);
+    }
+
+    #[test]
+    fn wheel_switches_previews_and_never_follows_a_view_change() {
+        let (c, _, _) = grid();
+        let start = Instant::now();
+        let wheel = |ms, x| {
+            let now = start + Duration::from_millis(ms);
+            let consumed = c.wheel_at(x, 0, now);
+            assert_eq!(c.wheel_at(x, 0, now + Duration::from_millis(5)), consumed);
+            consumed
+        };
+        let key = |code| {
+            c.key(code, true);
+            c.key(code, false);
+        };
+        assert!(wheel(0, 80));
+        key(SPACE);
+        {
+            let mut s = c.state.lock().unwrap();
+            s.transitioning = false;
+            s.reflow();
+        }
+        assert!(wheel(30, 200));
+        assert_eq!(c.state.lock().unwrap().focus, 0);
+        assert!(wheel(400, 200));
+        assert!(wheel(420, -200));
+        {
+            let mut s = c.state.lock().unwrap();
+            assert_eq!(s.view, View::Observe(s.guests[1].clone()));
+            assert!(s.grid.hints == Hints::Wheel);
+            s.browsing = None;
+        }
+        key(28);
+        c.state.lock().unwrap().transitioning = false;
+        assert!(c.current_guest().is_some());
+        assert!(wheel(470, 120));
+        assert!(!wheel(800, -1));
+        assert!(!wheel(810, 120));
+        {
+            let mut s = c.state.lock().unwrap();
+            s.reset_after_guest();
+            s.transitioning = false;
+            s.reflow();
+        }
+        populate_pages(&c);
+        assert!(wheel(840, 200));
+        assert_eq!(c.state.lock().unwrap().grid.first, 0);
+        assert!(wheel(1200, 200));
+        assert_eq!(c.state.lock().unwrap().grid.first, PAGE);
+    }
+
+    #[test]
+    fn wheel_does_not_combine_with_clicks_keys_or_touch() {
+        let (c, a, _) = grid();
+        populate_pages(&c);
+        let start = Instant::now();
+        let wheel = |ms, x, y| {
+            assert!(c.wheel_at(x, y, start + Duration::from_millis(ms)));
+            assert_eq!(c.state.lock().unwrap().grid.first, 0);
+        };
+        c.key(29, true);
+        wheel(0, 200, 0);
+        wheel(10, 0, 60);
+        c.key(29, false);
+        wheel(30, 200, 0);
+        wheel(400, 200, 0);
+        c.touch([a], TouchUpdate::Snapshot);
+        c.touch([], TouchUpdate::Cancel);
+        wheel(440, 200, 0);
+        c.pointer(5, 5, Some(true), None);
+        wheel(800, 200, 0);
+        c.pointer(5, 5, Some(false), None);
+        wheel(850, 200, 0);
+        assert_eq!(c.state.lock().unwrap().view, View::Grid);
     }
 
     #[test]
