@@ -60,7 +60,8 @@ planes at tile resolution and leaves the encoder's format choice alone.
 
 While browsing, the previous picture and caption stay together until
 the new frame is ready. Arrows and swipes can change the target again.
-Enter, clicks and taps during the wait cannot open a guest. If the
+Enter, clicks, taps and pinches started during the wait cannot open a
+guest. Lift and spread again once the new picture appears. If the
 selected capture closes or produces no frame within two seconds, the
 mux returns to the grid.
 

@@ -77,7 +77,7 @@ impl Sequence {
             }
             // Observe has a single target. An indirect swipe can start with the
             // pointer anywhere, even while a new preview is still loading.
-            View::Observe(guest) => (s.browsing.is_none().then(|| guest.clone()), true),
+            View::Observe(_) => (s.ready_preview(), true),
             View::Open(_) => return Self::Consumed,
         };
         Self::Tracking {
@@ -109,7 +109,7 @@ impl State {
                 if amount >= PINCH_OUT {
                     let card = card.take();
                     self.trackpad.sequence = Sequence::Consumed;
-                    return card.is_some() && self.pinch_out(card);
+                    return self.pinch_out(card);
                 }
                 return amount <= PINCH_IN && self.pinch_in();
             }
