@@ -731,27 +731,28 @@ impl Controls {
         let attached = s.attached().is_some();
         let (tap, hold, swipe, pinch) = match previous {
             Touch::Idle => {
+                // A digitizer may report only resting fingers. An empty
+                // snapshot matters only when it ends a real touch sequence.
+                let Some(start) = first else {
+                    return !attached;
+                };
                 if !attached {
                     s.trackpad.cancel();
                     s.grid.hints = Hints::Touch;
                     s.click = None;
                 }
-                let tap = first.and_then(|start| {
-                    s.touch_pick(start)
-                        .filter(|p| s.browsing.is_none() || !matches!(p, Pick::Card(..)))
-                        .map(|pick| Tap {
-                            pick,
-                            start,
-                            since: now,
-                        })
-                });
+                let tap = s
+                    .touch_pick(start)
+                    .filter(|p| s.browsing.is_none() || !matches!(p, Pick::Card(..)))
+                    .map(|pick| Tap {
+                        pick,
+                        start,
+                        since: now,
+                    });
                 let hold = (s.view != View::Grid).then(Hold::default);
-                let swipe = first
-                    .filter(|c| {
-                        let (x, y) = c.pixel(s.size());
-                        s.grid.expanded && !attached && s.grid.in_preview(x, y)
-                    })
-                    .map(|start| Swipe { start, last: start });
+                let (x, y) = start.pixel(s.size());
+                let swipe = (s.grid.expanded && !attached && s.grid.in_preview(x, y))
+                    .then_some(Swipe { start, last: start });
                 let pinch = if !attached {
                     TouchPinch::Armed(s.ready_preview())
                 } else {
@@ -1323,6 +1324,36 @@ mod tests {
         assert!(!c.trackpad(start, Begin, Magnify(-0.5)));
         assert!(!c.trackpad(start, End, Boundary));
         assert!(c.current_guest().is_some());
+    }
+
+    #[test]
+    fn empty_touch_reports_leave_trackpad_pinches_and_clicks_alone() {
+        use TrackpadMotion::Magnify;
+        use TrackpadPhase::*;
+
+        let (c, a, b) = grid();
+        let (x, y) = a.pixel((1280, 720));
+        let point = (x as u16, y as u16);
+        c.trackpad(point, Begin, Magnify(0.05));
+        c.touch([b], TouchUpdate::Snapshot);
+        c.touch([], TouchUpdate::Cancel);
+        c.trackpad(point, End, Magnify(0.4));
+        assert_eq!(c.state.lock().unwrap().view, View::Grid);
+
+        c.trackpad(point, Begin, Magnify(0.05));
+        assert!(c.touch([], TouchUpdate::Snapshot));
+        assert!(c.state.lock().unwrap().grid.hints == Hints::Trackpad);
+        c.trackpad(point, Update, Magnify(0.4));
+        let s = c.state.lock().unwrap();
+        assert_eq!(s.view, View::Observe(s.guests[0].clone()));
+        drop(s);
+
+        let (c, _, _) = grid();
+        c.pointer(x, y, Some(true), None);
+        assert!(c.touch([], TouchUpdate::Snapshot));
+        c.pointer(x, y, Some(false), None);
+        let s = c.state.lock().unwrap();
+        assert_eq!(s.view, View::Open(s.guests[0].clone()));
     }
 
     #[test]
