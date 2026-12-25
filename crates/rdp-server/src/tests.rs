@@ -21,7 +21,7 @@ use ironrdp_pdu::nego::{ConnectionConfirm, ConnectionRequest, FailureCode, Reque
 use ironrdp_pdu::rdp::ClientInfoPdu;
 use ironrdp_pdu::rdp::capability_sets::{
     Bitmap, BitmapDrawingFlags, CapabilitySet, ClientConfirmActive, CmdFlags, DemandActive,
-    General, GeneralExtraFlags,
+    General, GeneralExtraFlags, InputFlags,
 };
 use ironrdp_pdu::rdp::client_info::{
     AddressFamily, ClientInfo, ClientInfoFlags, CompressionType, Credentials, ExtendedClientInfo,
@@ -539,6 +539,10 @@ fn full_tls_handshake_skip_join_clamp_and_reactivation() {
         c,
         CapabilitySet::Bitmap(b) if b.desktop_width == 1920 && b.desktop_height == 1080
     )));
+    assert!(da.pdu.capability_sets.iter().any(|c| matches!(
+        c,
+        CapabilitySet::Input(input) if input.input_flags.contains(InputFlags::TS_MOUSE_HWHEEL)
+    )));
 
     acceptor.start_reactivation(
         session.static_channels,
@@ -695,6 +699,26 @@ fn channel_registry_attaches_static_and_dynamic_channels_and_senders() {
         .unwrap();
     assert!(rx.try_recv().is_ok());
     assert!(rx.try_recv().is_ok());
+}
+
+#[test]
+fn horizontal_wheel_preserves_direction_and_fine_deltas() {
+    use ironrdp_pdu::input::{MousePdu, mouse::PointerFlags};
+    use crate::input::MouseEvent;
+
+    for value in [-120, -1, 1, 120] {
+        let bytes = encode_vec(&MousePdu {
+            flags: PointerFlags::HORIZONTAL_WHEEL,
+            number_of_wheel_rotation_units: value,
+            x_position: 0,
+            y_position: 0,
+        })
+        .unwrap();
+        assert_eq!(
+            MouseEvent::from(decode::<MousePdu>(&bytes).unwrap()),
+            MouseEvent::HorizontalScroll { value }
+        );
+    }
 }
 
 #[test]

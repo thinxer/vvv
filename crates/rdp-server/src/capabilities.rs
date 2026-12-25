@@ -40,6 +40,7 @@ pub fn server_capabilities(size: DesktopSize, max_request_size: u32) -> Vec<Capa
             input_flags: capability_sets::InputFlags::SCANCODES
                 | capability_sets::InputFlags::MOUSE_RELATIVE
                 | capability_sets::InputFlags::MOUSEX
+                | capability_sets::InputFlags::TS_MOUSE_HWHEEL
                 | capability_sets::InputFlags::FASTPATH_INPUT
                 | capability_sets::InputFlags::UNICODE
                 | capability_sets::InputFlags::FASTPATH_INPUT_2,
