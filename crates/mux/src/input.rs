@@ -165,6 +165,19 @@ struct Swipe {
 }
 
 impl Swipe {
+    fn start(s: &State, start: TouchContact) -> Option<Self> {
+        if s.grid.size != s.size() {
+            return None;
+        }
+        let (x, y) = start.pixel(s.size());
+        let enabled = match s.view {
+            View::Grid => s.guests.len() > PAGE && !s.grid.hits_disconnect(x, y),
+            View::Observe(_) => s.grid.in_preview(x, y),
+            View::Open(_) => false,
+        };
+        enabled.then_some(Self { start, last: start })
+    }
+
     fn action(&self, end: TouchContact, size: (u16, u16)) -> Option<Target> {
         if end.id != self.start.id {
             return None;
@@ -516,6 +529,24 @@ impl State {
         }
     }
 
+    fn swipe(&mut self, next: bool) -> bool {
+        match self.view {
+            View::Grid => {
+                let focus = self.page_focus(next);
+                if focus / PAGE == self.focus / PAGE {
+                    return false;
+                }
+                self.focus = focus;
+                self.grid.hovered = None;
+                self.grid.disconnect_focused = false;
+                self.reflow();
+            }
+            View::Observe(_) => self.browse(next),
+            View::Open(_) => return false,
+        }
+        true
+    }
+
     fn navigate(&mut self, key: u16) {
         self.grid.hints = Hints::Keyboard;
         self.grid.hovered = None;
@@ -706,7 +737,7 @@ impl Controls {
         true
     }
 
-    /// A single contact can activate a mux button or swipe between previews.
+    /// A single contact can tap a control, turn a page or swipe between previews.
     /// Track a hold from the first finger, including over a button.
     pub fn touch(
         &self,
@@ -750,9 +781,7 @@ impl Controls {
                         since: now,
                     });
                 let hold = (s.view != View::Grid).then(Hold::default);
-                let (x, y) = start.pixel(s.size());
-                let swipe = (s.grid.expanded && !attached && s.grid.in_preview(x, y))
-                    .then_some(Swipe { start, last: start });
+                let swipe = Swipe::start(&s, start);
                 let pinch = if !attached {
                     TouchPinch::Armed(s.ready_preview())
                 } else {
@@ -860,7 +889,7 @@ impl Controls {
                 } else if let Some(sw) = swipe
                     && let Some(action) = sw.action(end(sw.last), s.size())
                 {
-                    s.choose(Pick::Control(action), false);
+                    s.swipe(action == Target::Next);
                 }
             }
             self.notify(&mut s);
@@ -1459,6 +1488,105 @@ mod tests {
         assert!(!c.trackpad(point, Momentum, scroll));
     }
 
+    fn populate_pages(c: &Controls) {
+        let mut s = c.state.lock().unwrap();
+        let guest = s.guests[0].clone();
+        s.update(
+            (0..2 * PAGE + 2)
+                .map(|i| Guest {
+                    name: i.to_string(),
+                    ..guest.clone()
+                })
+                .collect(),
+        );
+    }
+
+    #[test]
+    fn touch_turns_one_grid_page_on_lift_and_taps_the_visible_guest() {
+        let (c, _, _) = grid();
+        populate_pages(&c);
+        let contact = |x, y| TouchContact::from_pixel(1, x, y, (1280, 720));
+        let tile = |i: usize| {
+            let r = c.state.lock().unwrap().grid.cards[i];
+            contact((r.x + r.width / 2) as i32, (r.y + r.height / 2) as i32)
+        };
+        let check = |first| {
+            let s = c.state.lock().unwrap();
+            assert_eq!(s.view, View::Grid);
+            assert_eq!(s.grid.first, first);
+            assert_eq!(s.grid.pressed, None);
+            assert!(s.browsing.is_none());
+        };
+        let start = tile(4);
+        let (x, y) = start.pixel((1280, 720));
+        let left = contact(x - 400, y);
+        let right = contact(x + 400, y);
+        c.touch([start], TouchUpdate::Snapshot);
+        c.touch([], TouchUpdate::Lift(right));
+        check(0);
+
+        // Apple omits the lifted contact. Motion alone must not page.
+        c.touch([start], TouchUpdate::Snapshot);
+        c.touch([left], TouchUpdate::Snapshot);
+        check(0);
+        c.touch([], TouchUpdate::Snapshot);
+        check(PAGE);
+
+        // RDPEI may supply the entire displacement in the final lift.
+        c.touch([start], TouchUpdate::Snapshot);
+        c.touch([], TouchUpdate::Lift(left));
+        check(2 * PAGE);
+        let gap = contact(640, 360);
+        assert!(c.state.lock().unwrap().touch_pick(gap).is_none());
+        c.touch([gap], TouchUpdate::Snapshot);
+        c.touch([], TouchUpdate::Lift(left));
+        check(2 * PAGE);
+        c.touch([gap], TouchUpdate::Snapshot);
+        c.touch([], TouchUpdate::Lift(right));
+        check(PAGE);
+
+        let a = tile(0);
+        c.touch([a], TouchUpdate::Snapshot);
+        c.touch([], TouchUpdate::Lift(a));
+        let s = c.state.lock().unwrap();
+        assert_eq!(s.view, View::Open(s.guests[PAGE].clone()));
+    }
+
+    #[test]
+    fn touch_grid_paging_requires_one_uninterrupted_horizontal_swipe() {
+        let (c, _, _) = grid();
+        populate_pages(&c);
+        let contact = |x, y| TouchContact::from_pixel(1, x, y, (1280, 720));
+        let start = contact(900, 360);
+        let end = contact(300, 360);
+        let button = c.state.lock().unwrap().grid.disconnect_rect();
+        let disconnect = contact(button.x as i32 + 8, button.y as i32 + 8);
+        for (down, up) in [
+            (start, contact(800, 360)),
+            (start, contact(650, 560)),
+            (start, TouchContact { id: 2, ..end }),
+            (disconnect, contact(300, button.y as i32 + 8)),
+        ] {
+            c.touch([down], TouchUpdate::Snapshot);
+            c.touch([], TouchUpdate::Lift(up));
+            assert_eq!(c.state.lock().unwrap().grid.first, 0);
+        }
+        c.touch([start], TouchUpdate::Snapshot);
+        c.touch([end], TouchUpdate::Snapshot);
+        c.touch([], TouchUpdate::Cancel);
+        c.touch([start], TouchUpdate::Snapshot);
+        c.touch(
+            [start, TouchContact { id: 2, ..end }],
+            TouchUpdate::Snapshot,
+        );
+        c.touch([end], TouchUpdate::Snapshot);
+        c.touch([], TouchUpdate::Snapshot);
+        let s = c.state.lock().unwrap();
+        assert!(!s.stop);
+        assert_eq!(s.view, View::Grid);
+        assert_eq!(s.grid.first, 0);
+    }
+
     #[test]
     fn trackpad_turns_one_grid_page_per_swipe_and_stops_at_the_edges() {
         use TrackpadMotion::{Boundary, Magnify, Scroll, Swipe};
@@ -1474,17 +1602,9 @@ mod tests {
         };
         c.trackpad(point, End, Swipe { next: true });
         check(0, 0);
+        populate_pages(&c);
         let gap = {
             let mut s = c.state.lock().unwrap();
-            let guest = s.guests[0].clone();
-            s.update(
-                (0..2 * PAGE + 2)
-                    .map(|i| Guest {
-                        name: i.to_string(),
-                        ..guest.clone()
-                    })
-                    .collect(),
-            );
             s.focus = 4;
             let r = s.grid.cards[0];
             ((r.x + r.width) as u16, (r.y + r.height / 2) as u16)

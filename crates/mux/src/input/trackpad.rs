@@ -140,19 +140,7 @@ impl State {
                 None => return false,
             },
         };
-        if self.view == View::Grid {
-            let focus = self.page_focus(next);
-            if focus / PAGE == self.focus / PAGE {
-                return false;
-            }
-            self.focus = focus;
-            self.grid.hovered = None;
-            self.grid.disconnect_focused = false;
-            self.reflow();
-        } else {
-            self.browse(next);
-        }
-        true
+        self.swipe(next)
     }
 }
 

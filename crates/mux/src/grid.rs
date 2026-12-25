@@ -291,6 +291,9 @@ impl Grid {
         }
         match (self.expanded, self.hints) {
             (false, Hints::Initial) => "Click or tap to open     Right-click or hold to observe",
+            (false, Hints::Touch) if self.count > PAGE => {
+                "Tap to open     Hold or pinch out to observe     Swipe to turn pages"
+            }
             (false, Hints::Touch) => "Tap to open     Hold or pinch out to observe",
             (false, Hints::Mouse) => "Click to open     Right-click to observe",
             (false, Hints::Trackpad) if self.count > PAGE => {

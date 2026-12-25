@@ -25,6 +25,12 @@ memory readings stay in place, and input stays local to the mux.
   **Take control**.
 - **Disconnect** closes only your connection.
 
+## Touchscreen grid pages
+
+When there are more than nine guests, swipe left with one finger for the
+next page or right for the previous page. Start on a tile or between
+tiles. The grid turns one page on lift and stops at either end.
+
 ## Trackpad in Apple Screen Sharing
 
 Point at a tile and spread two fingers to observe it. Lift both fingers
@@ -98,3 +104,6 @@ under the same name, the mux returns to the grid.
    changes. Pinch in to check the highlighted tile. Observe again, lift
    and spread to join. Verify that the opening pinch causes no guest
    zoom and that a fresh pinch works in the guest.
+7. On a touchscreen with more than nine guests, swipe across a tile and
+   lift. Verify that the grid turns one page without opening a guest.
+   Swipe back from a gap between tiles and try a pinch on a tile.
