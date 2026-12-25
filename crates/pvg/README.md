@@ -1567,9 +1567,9 @@ diagnostic rounds to about 28 FPS and was removed.
 - [Track imported pages](src/live/imports.rs) across bindings and texture
   views. Two different imports over a common physical page end the group.
   The runtime handles ranges and hazards within each block. For large
-  scattered mappings, remember disjoint pairs by weak references to
-  their immutable page lists. Reusing an object number cannot reuse
-  the old comparison.
+  scattered mappings, remember up to 128 disjoint peers per mapping
+  through weak references to immutable page lists. Reusing an object
+  number cannot reuse the old comparison.
 - Keep every encoder and its original load/store actions. Record all
   passes in a single command buffer. Any later packet in the group was
   queued before the guest could observe the first completion. After GPU

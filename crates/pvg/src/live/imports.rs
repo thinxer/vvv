@@ -9,6 +9,10 @@ use std::{
 
 type Runs = Rc<Mapping>;
 
+// A Retina scroll revisits dozens of scattered surfaces per packet.
+// Grow on demand, up to 1 KiB of weak references per fragmented mapping.
+const MAX_DISJOINT: usize = 128;
+
 struct Mapping {
     runs: Box<[(u64, u64)]>,
     disjoint: RefCell<Vec<Weak<Mapping>>>,
@@ -35,10 +39,9 @@ fn aliases(left: &Runs, right: &Runs) -> bool {
     if overlaps(&a.runs, &b.runs) {
         return true;
     }
-    const LIMIT: usize = 8;
-    if known.len() == LIMIT {
+    if known.len() == MAX_DISJOINT {
         known.retain(|old| old.strong_count() != 0);
-        if known.len() == LIMIT {
+        if known.len() == MAX_DISJOINT {
             known.remove(0);
         }
     }
@@ -156,9 +159,11 @@ mod tests {
     #[test]
     fn a_remapped_id_cannot_reuse_an_old_disjoint_result() {
         let mut imports = Imports::default();
+        // Interleave disjoint page lists so their bounding ranges overlap.
+        let extra = MAX_DISJOINT as u32 + 3;
         let pages = |start| {
             (0..32u64)
-                .map(|i| (start + 32 * i) * PAGE)
+                .map(|i| (start + u64::from(extra) * i) * PAGE)
                 .collect::<Vec<_>>()
         };
         let together = |imports: &Imports, a, b| {
@@ -172,10 +177,14 @@ mod tests {
         assert!(together(&imports, 1, 2));
         assert!(together(&imports, 1, 3));
         assert_eq!(imports.0[&1].disjoint.borrow().len(), 1);
-        for id in 4..20 {
+        let first = Rc::downgrade(&imports.0[&2]);
+        for id in 4..extra {
             imports.insert(id, &pages(u64::from(id)));
             assert!(together(&imports, 1, id));
         }
+        let root = &imports.0[&1];
+        assert_eq!(root.disjoint.borrow().len(), MAX_DISJOINT);
+        assert!(root.disjoint.borrow()[0].ptr_eq(&first));
         assert!(together(&imports, 1, 2));
         for id in [2, 3] {
             imports.remove(id);
@@ -183,6 +192,12 @@ mod tests {
             assert!(!together(&imports, 1, id));
             assert!(!together(&imports, id, 1));
         }
+        assert!(first.upgrade().is_none());
+        imports.insert(extra, &pages(u64::from(extra)));
+        assert!(together(&imports, 1, extra));
+        let known = imports.0[&1].disjoint.borrow();
+        assert_eq!(known.len(), MAX_DISJOINT);
+        assert!(known.iter().all(|peer| peer.strong_count() > 0));
     }
 
     #[test]
