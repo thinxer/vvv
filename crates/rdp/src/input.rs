@@ -184,11 +184,25 @@ impl Input {
                 }
             }
             RdpEvent::Wheel120 { x, y } => {
-                let mut events = Vec::with_capacity(4);
-                self.wheel
-                    .report(x, y, |kind, code, value| events.push((kind, code, value)));
+                // RDP has no finger phases. Sub-detent values need the
+                // high-resolution tablet even after relative pointer motion.
+                let precise = x % 120 != 0 || y % 120 != 0;
+                let mut events = Vec::with_capacity(5);
+                if precise {
+                    let hint = vvv_bridge_client::VirtioInputEvent::SCROLL_GESTURE;
+                    events.push((hint.kind, hint.code, hint.value));
+                }
+                // A whole wheel click must still produce its legacy step
+                // after a fine scroll in the opposite direction.
+                let wheel = if precise {
+                    &mut self.wheel
+                } else {
+                    &mut vvv_desktop::wheel::Wheel::default()
+                };
+                wheel.report(x, y, |kind, code, value| events.push((kind, code, value)));
                 if !events.is_empty() {
-                    if self.last_relative
+                    if !precise
+                        && self.last_relative
                         && let Some(mouse) = &mut self.mouse
                     {
                         mouse.send(&events);
@@ -388,6 +402,33 @@ mod tests {
         assert_eq!(t_ev[0], [(3, 0, 32767), (3, 1, 0)]);
         assert_eq!(t_ev[1][0], (3, 0, 32767));
         assert!(t_ev.len() >= 3);
+    }
+
+    #[test]
+    fn fine_scroll_after_relative_motion_uses_the_high_resolution_tablet() {
+        let tablet = Arc::new(Mutex::new(Vec::new()));
+        let mouse = Arc::new(Mutex::new(Vec::new()));
+        let mut input = Input::from_devices(
+            Box::new(SharedDev(Default::default())),
+            Box::new(SharedDev(tablet.clone())),
+        )
+        .with_mouse(Box::new(SharedDev(mouse.clone())));
+        input.event(RdpEvent::Relative { dx: 5, dy: 0 });
+        input.event(RdpEvent::Wheel120 { x: -8, y: 8 });
+        assert_eq!(mouse.lock().unwrap().len(), 1);
+        assert_eq!(
+            tablet.lock().unwrap().as_slice(),
+            &[vec![(4, 2, 1), (2, 12, -8), (2, 11, 8)]]
+        );
+        input.event(RdpEvent::Wheel120 { x: 0, y: -120 });
+        assert_eq!(mouse.lock().unwrap()[1], [(2, 11, -120), (2, 8, -1)]);
+
+        // The whole click left the previous eight fine units intact.
+        input.event(RdpEvent::Wheel120 { x: 0, y: 112 });
+        assert_eq!(
+            tablet.lock().unwrap()[1],
+            [(4, 2, 1), (2, 11, 112), (2, 8, 1)]
+        );
     }
 
     #[test]

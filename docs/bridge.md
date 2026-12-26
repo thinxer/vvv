@@ -67,6 +67,12 @@ Screen Sharing uses eight wheel units per point and forwards movement
 during client momentum. The guest receives wheel deltas without the
 original finger and momentum phases.
 
+RDP wheel messages have no finger phases. When either axis includes a
+fraction of a detent (120 units per detent), the streamer marks the
+report and sends it through the tablet even after relative mouse motion.
+Whole detents stay on the active pointer device and leave the fractional
+remainder intact.
+
 Linux exposes these reports as high-resolution wheel motion. In the Arch KDE
 test image, libinput combined the first two one-point samples after idle and
 preserved the total distance. Apps that consume only whole clicks can still
