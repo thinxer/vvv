@@ -255,7 +255,8 @@ impl NvencEncoder {
     ) -> Result<()> {
         let start = Instant::now();
         let width = self.layout.width as usize;
-        let gpu = frame.buffer.is_gpu() && !self.hdr;
+        // HDR handles both SDR GPU sources and native PQ through PqFrame.
+        let sdr_gpu = frame.buffer.is_gpu() && !self.hdr;
         let subsampling = if self.chroma == Chroma::Yuv420 { 2 } else { 1 };
         use cuda_scanout::buffer::Format;
         let wanted = if self.chroma == Chroma::Yuv444 {
@@ -268,8 +269,10 @@ impl NvencEncoder {
         } else {
             None
         };
-        let pq = self.hdr.then(|| frame.buffer.p3_pq10()).transpose()?;
-        if !gpu && pq.is_none() && planes.is_none() {
+        let mut pq = self
+            .hdr
+            .then(|| cuda_scanout::hdr::PqFrame::new(&frame.buffer));
+        if !sdr_gpu && pq.is_none() && planes.is_none() {
             let pixels = width * self.layout.height as usize;
             let chroma_pixels = if self.chroma == Chroma::Yuv444 {
                 pixels
@@ -302,7 +305,7 @@ impl NvencEncoder {
         meta.timings.convert = start.elapsed();
         // Queue only this frame. NVENC sees one HEVC sequence in planner order,
         // and each strip owns its input and output until its bitstream is read.
-        if gpu {
+        if sdr_gpu {
             for pic in pics {
                 meta.timings.convert += self.handle.submit_tile(
                     &frame.buffer,
@@ -328,13 +331,15 @@ impl NvencEncoder {
             }
         }
         for pic in pics {
-            let data = if gpu || planes.is_some() {
+            let data = if sdr_gpu || planes.is_some() {
                 self.handle.finish(pic.tile)?
-            } else if let Some(rgb) = &pq {
-                let offset = self.layout.tile_y(pic.tile) as usize * width;
-                let (data, converted) =
-                    self.handle
-                        .encode_pq(&rgb[offset..], self.layout.tile_rows(pic.tile), pic)?;
+            } else if let Some(source) = &mut pq {
+                let (data, converted) = self.handle.encode_pq(
+                    source,
+                    self.layout.tile_y(pic.tile),
+                    self.layout.tile_rows(pic.tile),
+                    pic,
+                )?;
                 meta.timings.convert += converted;
                 data
             } else {

@@ -560,6 +560,7 @@ mod tests {
         let tex_src = GpuSource::texture(tex, w, h, true);
 
         let badge = Stamp::status("Apple", 2);
+        crate::hdr::tests::check_sdr_sources([linear_src, tex_src], &bgra, &badge)?;
         let mut nv12_lin = Nv12Surface::new(w, h.next_multiple_of(16))?;
         let mut nv12_tex = Nv12Surface::new(w, h.next_multiple_of(16))?;
         nv12_lin.convert(linear_src, 0, ColorSpace::Bt709Limited, Some(&badge))?;

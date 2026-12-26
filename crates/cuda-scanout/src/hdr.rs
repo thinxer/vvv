@@ -1,8 +1,13 @@
 //! Full-range Display P3 (D65) RGB, SMPTE ST 2084, 10 bits per component.
 //! SDR desktop reference white is 203 cd/m² (ITU-R BT.2408).
-use crate::driver::{driver, ok};
-use anyhow::{Result, ensure};
-use std::sync::LazyLock;
+use crate::{
+    GpuSource, GpuSourceData,
+    buffer::DmabufBuffer,
+    driver::{Driver, driver, ok},
+    overlay::Stamp,
+};
+use anyhow::{Context, Result, ensure};
+use std::{borrow::Cow, sync::LazyLock};
 
 use vvv_bridge_proto::hdr::{SDR_NITS, linear, pq10};
 
@@ -23,26 +28,91 @@ pub fn from_bgrx(px: &[u8]) -> u32 {
         | code(0.017083 * r + 0.072397 * g + 0.910520 * b) << 20
 }
 
-fn load_kernel() -> Result<usize> {
+/// Delay host conversion until a CPU fallback actually needs it. Cache it
+/// across all strips so even the fallback reads back a GPU frame only once.
+pub struct PqFrame<'a> {
+    buffer: &'a DmabufBuffer,
+    packed: Option<Cow<'a, [u32]>>,
+}
+
+impl<'a> PqFrame<'a> {
+    pub fn new(buffer: &'a DmabufBuffer) -> Self {
+        Self {
+            buffer,
+            packed: None,
+        }
+    }
+
+    pub fn packed_strip(&mut self, top: u32, rows: u32) -> Result<&[u32]> {
+        let range = self.strip_range(top, rows)?;
+        if self.packed.is_none() {
+            self.packed = Some(self.buffer.p3_pq10()?);
+        }
+        self.packed
+            .as_deref()
+            .and_then(|pixels| pixels.get(range))
+            .context("invalid packed PQ strip")
+    }
+
+    fn strip_range(&self, top: u32, rows: u32) -> Result<std::ops::Range<usize>> {
+        ensure!(
+            rows > 0 && rows <= self.buffer.height && top <= self.buffer.height - rows,
+            "invalid HDR source rows"
+        );
+        let w = self.buffer.width as usize;
+        Ok(top as usize * w..(top + rows) as usize * w)
+    }
+}
+
+// Kernel argument layout in pq.cu. The badge coordinates are strip-relative.
+#[repr(C)]
+#[derive(Default)]
+struct SdrSource {
+    source: u64,
+    linear: u64,
+    pq: u64,
+    badge: u64,
+    pitch: u32,
+    top: u32,
+    bgra: u32,
+    bx: i32,
+    by: i32,
+    bw: i32,
+    bh: i32,
+    badge_stride: i32,
+}
+const _: () = assert!(size_of::<SdrSource>() == 64);
+
+#[derive(Clone, Copy)]
+struct Kernels {
+    yuv: usize,
+    sdr: usize,
+}
+
+fn load_kernels() -> Result<Kernels> {
     let d = driver()?;
     let _ctx = d.enter()?;
     let mut module = 0;
-    let mut kernel = 0;
+    let mut kernels = Kernels { yuv: 0, sdr: 0 };
     unsafe {
         ok(
             (d.load_module)(&mut module, concat!(include_str!("pq.ptx"), "\0").as_ptr()),
             "load PQ kernel",
         )?;
         ok(
-            (d.function)(&mut kernel, module, c"pq_to_yuv".as_ptr().cast()),
+            (d.function)(&mut kernels.yuv, module, c"pq_to_yuv".as_ptr().cast()),
             "find PQ kernel",
         )?;
+        ok(
+            (d.function)(&mut kernels.sdr, module, c"sdr_to_pq".as_ptr().cast()),
+            "find SDR to PQ kernel",
+        )?;
     }
-    Ok(kernel)
+    Ok(kernels)
 }
 
 /// Reusable 10-bit NVENC input, followed in the same allocation by tightly
-/// packed RGB10 upload space. Only the pitched YUV planes are registered.
+/// packed RGB10 scratch space and lookup tables. Only YUV is registered.
 pub struct PqSurface {
     yuv: u64,
     rgb: u64,
@@ -50,7 +120,9 @@ pub struct PqSurface {
     height: u32,
     pitch: u32,
     full_chroma: bool,
-    kernel: usize,
+    kernels: Kernels,
+    linear: u64,
+    pq: u64,
 }
 
 impl PqSurface {
@@ -61,9 +133,9 @@ impl PqSurface {
                 && (width | height).is_multiple_of(2),
             "invalid PQ surface size {width}x{height}"
         );
-        static KERNEL: LazyLock<Result<usize, String>> =
-            LazyLock::new(|| load_kernel().map_err(|e| e.to_string()));
-        let kernel = *KERNEL.as_ref().map_err(|e| anyhow::anyhow!("{e}"))?;
+        static KERNELS: LazyLock<Result<Kernels, String>> =
+            LazyLock::new(|| load_kernels().map_err(|e| e.to_string()));
+        let kernels = *KERNELS.as_ref().map_err(|e| anyhow::anyhow!("{e}"))?;
         let pitch = (width * 2).next_multiple_of(256);
         let rows = if full_chroma {
             3 * height
@@ -73,16 +145,34 @@ impl PqSurface {
         let yuv_bytes = pitch * rows;
         let d = driver()?;
         let _ctx = d.enter()?;
-        let yuv = d.alloc_mem((yuv_bytes + width * height * 4) as usize)?;
-        Ok(Self {
+        let image_bytes = (yuv_bytes + width * height * 4) as usize;
+        let yuv = d.alloc_mem(image_bytes + size_of_val(&*LINEAR) + size_of_val(&*PQ))?;
+        let linear = yuv + image_bytes as u64;
+        let pq = linear + size_of_val(&*LINEAR) as u64;
+        let surface = Self {
             yuv,
             rgb: yuv + u64::from(yuv_bytes),
             width,
             height,
             pitch,
             full_chroma,
-            kernel,
-        })
+            kernels,
+            linear,
+            pq,
+        };
+        // Both tables live as long as the registered surface. Even dimensions
+        // keep the double-precision table aligned after the packed pixels.
+        unsafe {
+            ok(
+                (d.htod)(linear, LINEAR.as_ptr().cast(), size_of_val(&*LINEAR)),
+                "upload sRGB table",
+            )?;
+            ok(
+                (d.htod)(pq, PQ.as_ptr().cast(), size_of_val(&*PQ)),
+                "upload PQ table",
+            )?;
+        }
+        Ok(surface)
     }
 
     pub fn device_ptr(&self) -> u64 {
@@ -94,14 +184,142 @@ impl PqSurface {
         self.pitch
     }
 
+    /// Convert one strip of either native PQ or SDR without passing GPU
+    /// images through a host bitmap. The source stays locked through sync.
+    pub fn convert_frame(&mut self, frame: &mut PqFrame<'_>, top: u32, rows: u32) -> Result<()> {
+        let buffer = frame.buffer;
+        let range = frame.strip_range(top, rows)?;
+        ensure!(
+            buffer.width == self.width && rows <= self.height && rows.is_multiple_of(2),
+            "invalid HDR strip"
+        );
+        if let Some(result) =
+            buffer.with_gpu_source(|src, badge| self.convert_sdr(src, top, rows, badge, None))
+        {
+            return result;
+        }
+        if let Some((bytes, badge)) = buffer.bgra_for_pq() {
+            // The packed upload area doubles as in-place BGRA input. One
+            // thread reads and replaces one pixel before the YUV pass.
+            let src = GpuSource::linear(self.rgb, self.width * 4, self.width, buffer.height, true);
+            return self.convert_sdr(
+                src,
+                top,
+                rows,
+                badge,
+                Some(&bytes[range.start * 4..range.end * 4]),
+            );
+        }
+        self.convert(frame.packed_strip(top, rows)?, rows)
+    }
+
+    fn convert_sdr(
+        &mut self,
+        src: GpuSource,
+        top: u32,
+        mut rows: u32,
+        badge: Option<&Stamp>,
+        upload: Option<&[u8]>,
+    ) -> Result<()> {
+        ensure!(
+            src.width == self.width
+                && rows > 0
+                && rows <= self.height
+                && rows.is_multiple_of(2)
+                && top.checked_add(rows).is_some_and(|end| end <= src.height),
+            "invalid SDR conversion region"
+        );
+        let mut input = SdrSource {
+            linear: self.linear,
+            pq: self.pq,
+            bgra: src.is_bgra().into(),
+            top,
+            ..Default::default()
+        };
+        match src.data {
+            GpuSourceData::Linear { ptr, pitch } => {
+                ensure!(pitch >= self.width * 4, "invalid SDR pitch");
+                input.source = ptr;
+                input.pitch = pitch;
+            }
+            GpuSourceData::Texture { tex } => input.source = tex,
+        }
+        if let Some(stamp) = badge {
+            let (x, y, w, h) = stamp.rect(src.width as usize, src.height as usize, true);
+            input.badge = stamp.gpu_ptr()?;
+            input.bx = x as i32;
+            input.by = y as i32 - top as i32;
+            input.bw = w as i32;
+            input.bh = h as i32;
+            input.badge_stride = stamp.width() as i32;
+        }
+        let d = driver()?;
+        let _ctx = d.enter()?;
+        if let Some(bytes) = upload {
+            ensure!(
+                bytes.len() == (rows * self.width * 4) as usize,
+                "invalid SDR upload length"
+            );
+            input.top = 0;
+            unsafe {
+                ok(
+                    (d.htod)(self.rgb, bytes.as_ptr().cast(), bytes.len()),
+                    "upload SDR pixels",
+                )?;
+            }
+        }
+        let mut args = [
+            (&raw mut input).cast(),
+            (&raw mut self.rgb).cast(),
+            (&raw mut self.width).cast(),
+            (&raw mut rows).cast(),
+        ];
+        unsafe {
+            ok(
+                (d.launch)(
+                    self.kernels.sdr,
+                    self.width.div_ceil(32),
+                    rows.div_ceil(8),
+                    1,
+                    32,
+                    8,
+                    1,
+                    0,
+                    0,
+                    args.as_mut_ptr(),
+                    std::ptr::null_mut(),
+                ),
+                "convert SDR to PQ",
+            )?;
+        }
+        // Keep the source and badge alive through both launches, even if
+        // launching the second kernel fails. Synchronize only once.
+        let converted = self.launch_yuv(d, rows);
+        let synced = unsafe { ok((d.sync)(), "finish SDR to YUV conversion") };
+        converted.and(synced)
+    }
+
     /// Upload only the real rows of a strip. The kernel pads to the coded height.
-    pub fn convert(&mut self, pixels: &[u32], mut rows: u32) -> Result<()> {
+    fn convert(&mut self, pixels: &[u32], rows: u32) -> Result<()> {
         ensure!(
             (2..=self.height).contains(&rows)
                 && rows.is_multiple_of(2)
                 && pixels.len() == (self.width * rows) as usize,
             "invalid PQ strip"
         );
+        let d = driver()?;
+        let _ctx = d.enter()?;
+        unsafe {
+            ok(
+                (d.htod)(self.rgb, pixels.as_ptr().cast(), size_of_val(pixels)),
+                "upload PQ strip",
+            )?;
+        }
+        self.launch_yuv(d, rows)?;
+        unsafe { ok((d.sync)(), "finish PQ conversion") }
+    }
+
+    fn launch_yuv(&mut self, d: &Driver, mut rows: u32) -> Result<()> {
         let mut stride = self.pitch / 2;
         let mut full_chroma = u32::from(self.full_chroma);
         let mut args = [
@@ -113,18 +331,12 @@ impl PqSurface {
             (&raw mut stride).cast(),
             (&raw mut full_chroma).cast(),
         ];
-        let d = driver()?;
-        let _ctx = d.enter()?;
-        // The input slice covers exactly the uploaded rows. Each 16x8 block
-        // writes 32x16 pixels, bounded by the even, validated surface size.
+        // Each 16x8 block writes 32x16 pixels, bounded by the even,
+        // validated surface size. The last row pads the final strip.
         unsafe {
             ok(
-                (d.htod)(self.rgb, pixels.as_ptr().cast(), size_of_val(pixels)),
-                "upload PQ strip",
-            )?;
-            ok(
                 (d.launch)(
-                    self.kernel,
+                    self.kernels.yuv,
                     self.width.div_ceil(32),
                     self.height.div_ceil(16),
                     1,
@@ -137,8 +349,7 @@ impl PqSurface {
                     std::ptr::null_mut(),
                 ),
                 "convert PQ to 10-bit YUV",
-            )?;
-            ok((d.sync)(), "finish PQ conversion")
+            )
         }
     }
 }
@@ -154,8 +365,68 @@ impl Drop for PqSurface {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::driver::{Copy2D, CopySide};
+
+    // Reuse the CUarray and pitched linear fixtures from nv12::tests.
+    pub(crate) fn check_sdr_sources(
+        srcs: [GpuSource; 2],
+        bgra: &[u8],
+        badge: &Stamp,
+    ) -> Result<()> {
+        let (w, h) = (srcs[0].width, srcs[0].height);
+        let mut marked = bgra.to_vec();
+        badge.draw_bitmap(&mut marked, w as usize, h as usize, true);
+        let cpu = DmabufBuffer::from_bgrx(w, h, bgra.to_vec())?
+            .with_badge(Some(std::sync::Arc::new(badge.clone())));
+        let mut frame = PqFrame::new(&cpu);
+        let mut surface = PqSurface::new(w, 128, true)?;
+        // Split through the badge. The second strip starts partway through
+        // its source and the coded surface extends below the frame.
+        for (top, rows) in [(0, 96), (96, 72), (168, h - 168)] {
+            let start = (top * w * 4) as usize;
+            let expected: Vec<_> = marked[start..start + (w * rows * 4) as usize]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|px| from_bgrx(px))
+                .collect();
+            for src in srcs {
+                surface.convert_sdr(src, top, rows, Some(badge), None)?;
+                assert_eq!(read_packed(&surface, rows)?, expected);
+            }
+            surface.convert_frame(&mut frame, top, rows)?;
+            assert!(frame.packed.is_none(), "unexpected host PQ conversion");
+            assert_eq!(read_packed(&surface, rows)?, expected);
+        }
+        Ok(())
+    }
+
+    fn read_packed(surface: &PqSurface, rows: u32) -> Result<Vec<u32>> {
+        let mut actual = vec![0; (surface.width * rows) as usize];
+        let pitch = (surface.width * 4) as usize;
+        let copy = Copy2D {
+            src: CopySide {
+                kind: 2,
+                device: surface.rgb,
+                pitch,
+                ..Default::default()
+            },
+            dst: CopySide {
+                kind: 1,
+                host: actual.as_mut_ptr() as usize,
+                pitch,
+                ..Default::default()
+            },
+            width: pitch,
+            height: rows as usize,
+        };
+        let d = driver()?;
+        let _ctx = d.enter()?;
+        unsafe { ok((d.copy)(&copy), "read packed PQ fixture")? };
+        Ok(actual)
+    }
 
     #[test]
     fn pq_rejects_unsupported_dimensions_before_loading_cuda() {
@@ -167,7 +438,6 @@ mod tests {
     #[test]
     #[ignore = "requires an NVIDIA GPU and driver"]
     fn pq_planes_have_limited_range_and_repeat_the_last_row() -> Result<()> {
-        use crate::driver::{Copy2D, CopySide};
         let pixels = [0, 0x3fff_ffff, 1023, 1023 << 20]; // black, white, red, blue
         for full in [true, false] {
             let mut surface = PqSurface::new(2, 4, full)?;

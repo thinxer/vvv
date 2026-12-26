@@ -1,21 +1,6 @@
 // Build: nvcc -ptx -arch=compute_75 nv12.cu -o nv12.ptx
 
-struct LinearFetch {
-    const unsigned char *src;
-    int src_stride;
-
-    __device__ __forceinline__ uchar4 read(int x, int y) const {
-        return reinterpret_cast<const uchar4 *>(src + (size_t)y * (size_t)src_stride)[x];
-    }
-};
-
-struct TexFetch {
-    cudaTextureObject_t tex;
-
-    __device__ __forceinline__ uchar4 read(int x, int y) const {
-        return tex2D<uchar4>(tex, (float)x, (float)y);
-    }
-};
+#include "rgb.cuh"
 
 struct YuvCoeffs {
     int yr, yg, yb;
@@ -33,34 +18,6 @@ __device__ __forceinline__ YuvCoeffs load_coeffs(int color_mode) {
         return YuvCoeffs{16829, 33038, 6416, -9714, -19070, 28784, 28784, -24103, -4681, 16};
     }
     return YuvCoeffs{11966, 40254, 4064, -6596, -22189, 28784, 28784, -26145, -2639, 16};
-}
-
-template <typename Fetch>
-__device__ __forceinline__ void sample_rgb(
-    const Fetch &fetch,
-    int sx,
-    int sy,
-    int is_bgra,
-    const uchar4 *badge,
-    int bx,
-    int by,
-    int bw,
-    int bh,
-    int badge_stride,
-    unsigned int &r,
-    unsigned int &g,
-    unsigned int &b) {
-    uchar4 px = fetch.read(sx, sy);
-    r = is_bgra ? px.z : px.x;
-    g = px.y;
-    b = is_bgra ? px.x : px.z;
-    if (badge && sx >= bx && sx < bx + bw && sy >= by && sy < by + bh) {
-        uchar4 fg = badge[(sy - by) * badge_stride + (sx - bx)];
-        unsigned int a = fg.w;
-        r = (fg.x * a + r * (255u - a) + 127u) / 255u;
-        g = (fg.y * a + g * (255u - a) + 127u) / 255u;
-        b = (fg.z * a + b * (255u - a) + 127u) / 255u;
-    }
 }
 
 __device__ __forceinline__ unsigned char clamp_u8(int v) {

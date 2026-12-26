@@ -46,3 +46,40 @@ extern "C" __global__ void pq_to_yuv(const unsigned *rgb, unsigned short *dst,
         dst[pos + 1] = word(sum_v / 4.f);
     }
 }
+
+#include "rgb.cuh"
+
+// Matches SdrSource in hdr.rs. A zero pitch selects a CUDA texture.
+struct SdrSource {
+    unsigned long long source;
+    const double *linear;
+    const unsigned *pq;
+    const uchar4 *badge;
+    int pitch, top, bgra;
+    int bx, by, bw, bh, badge_stride;
+
+    __device__ __forceinline__ uchar4 read(int x, int y) const {
+        if (pitch == 0) return TexFetch{source}.read(x, top + y);
+        return LinearFetch{reinterpret_cast<const unsigned char *>(source), pitch}.read(x, top + y);
+    }
+
+    __device__ __forceinline__ unsigned code(double v) const {
+        // The matrix has nonnegative weights summing to one per channel.
+        return pq[(unsigned)(v * 4095.0 + 0.5)];
+    }
+};
+
+// Match hdr::from_bgrx exactly, including double precision, lookup tables
+// and rounding. The following pq_to_yuv launch consumes this strip on device.
+extern "C" __global__ void sdr_to_pq(SdrSource src, unsigned *rgb, int width, int rows) {
+    int x = blockIdx.x * blockDim.x + threadIdx.x;
+    int y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= width || y >= rows) return;
+    unsigned r8, g8, b8;
+    sample_rgb(src, x, y, src.bgra, src.badge, src.bx, src.by, src.bw, src.bh,
+               src.badge_stride, r8, g8, b8);
+    double r = src.linear[r8], g = src.linear[g8], b = src.linear[b8];
+    rgb[y * width + x] = src.code(0.822462 * r + 0.177538 * g)
+                      | src.code(0.033194 * r + 0.966806 * g) << 10
+                      | src.code(0.017083 * r + 0.072397 * g + 0.910520 * b) << 20;
+}

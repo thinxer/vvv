@@ -192,7 +192,9 @@ Apple High Performance sessions start at up to 8 Mbps in standard mode and 6 Mbp
 
 Apple HP uses GPU-pipelined HEVC with the NVENC `P4` preset, single-pass `LOW_LATENCY` tuning and spatial adaptive quantization. The encoder adjusts its buffer size with frame rate and tile count. It prefers 4:4:4 and falls back to 4:2:0 when necessary. Use `--apple-420` to force 4:2:0.
 
-Apple HP automatically uses 10-bit HDR when the viewer requests it and NVENC supports a compatible 10-bit HEVC input. Otherwise it uses 8-bit SDR. CUDA converts packed HDR pixels to 10-bit 4:4:4 or 4:2:0 directly in a reusable NVENC input surface. If CUDA input preparation fails, the session continues with CPU conversion. The media log reports the median and 95th percentile for input preparation (`convert_p50_ms`, `convert_p95_ms`) separately from NVENC submission and readback (`encode_p50_ms`, `encode_p95_ms`).
+Apple HP automatically uses 10-bit HDR when the viewer requests it and NVENC supports a compatible 10-bit HEVC input. Otherwise it uses 8-bit SDR. The mux keeps the negotiated bit depth when switching guests. A viewer can switch between 8-bit SDR and 10-bit HDR by negotiating a new display mode.
+
+For HDR streams, CUDA converts SDR textures and linear GPU frames to Display P3 PQ at 203 nits reference white without a host readback. Host BGRA and native packed PQ strips are uploaded directly. CUDA writes 10-bit 4:4:4 or 4:2:0 into a reusable NVENC input surface. If CUDA input preparation fails, the session continues with CPU conversion. The media log reports the median and 95th percentile for input preparation (`convert_p50_ms`, `convert_p95_ms`) separately from NVENC submission and readback (`encode_p50_ms`, `encode_p95_ms`).
 
 [macOS guests](crates/vmapple/README.md#hdr-on-macos) start in SDR, follow the controlling viewer’s negotiated mode and keep the last profile across disconnects.
 

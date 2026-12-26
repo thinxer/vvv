@@ -160,6 +160,24 @@ impl DmabufBuffer {
         (*format == next && next != Format::Bgra).then(|| pixels.as_ref().as_ref())
     }
 
+    /// Upload initial or SDR-only BGRA pixels directly. Preserve the request
+    /// for a native PQ lease while the producer is switching formats.
+    pub(crate) fn bgra_for_pq(&self) -> Option<(&[u8], Option<&Stamp>)> {
+        let bytes = match &self.storage {
+            Storage::Cpu(data) => data.as_ref().as_ref(),
+            Storage::Leased {
+                pixels,
+                format: Format::Bgra,
+                ..
+            } => {
+                self.video_planes(Format::P3Pq10);
+                pixels.as_ref().as_ref()
+            }
+            _ => return None,
+        };
+        Some((bytes, self.badge.as_deref()))
+    }
+
     /// Borrow a native HDR frame for the lifetime of its read-only lease.
     /// During a format transition keep sending the SDR image in PQ.
     pub fn p3_pq10(&self) -> Result<Cow<'_, [u32]>> {
@@ -387,9 +405,12 @@ mod tests {
             DmabufBuffer::from_lease(1, 1, pixels, format, Some(preference.clone()))
         };
         let sdr = frame(Format::Bgra, &[255; 4])?;
+        assert_eq!(sdr.bgra_for_pq().unwrap().0, &[255; 4]);
+        assert_eq!(preference.get(), Format::P3Pq10);
         assert_eq!(sdr.p3_pq10()?.as_ref(), &[594 * 0x100401]);
         assert_eq!(preference.get(), Format::P3Pq10);
         let hdr = frame(Format::P3Pq10, &peak.to_le_bytes())?;
+        assert!(hdr.bgra_for_pq().is_none());
         assert_eq!(hdr.p3_pq10()?.as_ref(), &[peak]);
         assert_eq!(preference.get(), Format::P3Pq10);
         hdr.with_read(|reader| assert!(reader.bytes()[0] > 250))?;
