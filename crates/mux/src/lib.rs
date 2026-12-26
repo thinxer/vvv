@@ -17,8 +17,8 @@ pub fn notify_listening(listen: std::net::SocketAddr) {
 }
 
 use anyhow::Result;
-use cuda_scanout::{buffer::DmabufBuffer, overlay::CanvasPool};
-use grid::{Grid, Renderer, Zoom};
+use cuda_scanout::buffer::DmabufBuffer;
+use grid::{Grid, Pools, Renderer, Zoom};
 use input::View;
 pub use input::{Controls, TouchUpdate, TrackpadMotion, TrackpadPhase};
 use std::{
@@ -197,7 +197,7 @@ impl Worker {
     }
 
     fn zoom(&self, zoom: &Zoom, opening: bool) {
-        let mut pool = CanvasPool::default();
+        let mut pool = Pools::default();
         self.animate(zoom.size(), opening, |t| zoom.frame(&mut pool, t).map(Some));
     }
 
@@ -343,8 +343,7 @@ impl Worker {
         let background = self.screen.next_frame(0, Duration::ZERO)?.buffer;
         let desktop = preview?.screen.next_frame(0, Duration::ZERO)?.buffer;
         // A late GPU preview can't use a plain bitmap placeholder for zoom.
-        // Both GPU and PQ canvases can scale it on the GPU first.
-        if desktop.is_gpu() && !background.is_gpu() && background.pq_canvas().is_none() {
+        if desktop.is_gpu() && !background.is_gpu() {
             return None;
         }
         let zoom = Zoom {
@@ -1055,6 +1054,14 @@ mod tests {
                 let i = ((rect.y + rect.height / 2) * frame.buffer.width + rect.x + rect.width / 2)
                     as usize;
                 if pq {
+                    if frame.buffer.is_gpu() && frame.buffer.is_pq_canvas() {
+                        return frame
+                            .buffer
+                            .with_read(|p| {
+                                (p.bytes()[4 * i..4 * i + 3] == hdr::bgr(word)).then_some(())
+                            })
+                            .unwrap();
+                    }
                     let pixels = frame.buffer.pq_canvas()?;
                     assert_eq!(pixels[i], word);
                     assert!(matches!(
@@ -1063,7 +1070,7 @@ mod tests {
                     ));
                     Some(())
                 } else {
-                    if frame.buffer.pq_canvas().is_some() {
+                    if frame.buffer.is_pq_canvas() {
                         return None;
                     }
                     frame
@@ -1078,7 +1085,7 @@ mod tests {
         check(&apple, false, false);
         apple.controls.set_hdr(true);
         let first = apple.screen.next_frame(0, Duration::ZERO).unwrap();
-        assert!(first.buffer.pq_canvas().is_some());
+        assert!(first.buffer.is_pq_canvas());
         check(&apple, false, true);
         check(&sdr, false, false);
         assert!(apple.controls.key(57, true));
@@ -1086,7 +1093,7 @@ mod tests {
         check(&apple, true, true);
         apple.controls.set_hdr(false);
         let first = apple.screen.next_frame(0, Duration::ZERO).unwrap();
-        assert!(first.buffer.pq_canvas().is_none());
+        assert!(!first.buffer.is_pq_canvas());
         check(&apple, true, false);
         apple.controls.set_hdr(true);
         check(&apple, true, true);

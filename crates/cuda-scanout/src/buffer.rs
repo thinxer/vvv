@@ -29,6 +29,7 @@ enum Storage {
     P3Pq10(Arc<Vec<u32>>),
     Dmabuf(Arc<ImportedDmabuf>),
     Fitted(Arc<Mutex<crate::Frame>>),
+    DevicePq(Arc<Mutex<crate::Frame>>),
 }
 
 pub struct ReadGuard<'a> {
@@ -69,6 +70,30 @@ impl DmabufBuffer {
             Storage::P3Pq10(pixels) if self.badge.is_none() => Some(pixels),
             _ => None,
         }
+    }
+
+    pub(crate) fn from_device_pq(frame: Arc<Mutex<crate::Frame>>) -> Self {
+        let image = frame.lock().unwrap();
+        let (width, height) = (image.width.into(), image.height.into());
+        drop(image);
+        Self {
+            width,
+            height,
+            storage: Storage::DevicePq(frame),
+            lease: None,
+            badge: None,
+        }
+    }
+
+    pub(crate) fn device_pq(&self) -> Option<&Arc<Mutex<crate::Frame>>> {
+        match &self.storage {
+            Storage::DevicePq(frame) => Some(frame),
+            _ => None,
+        }
+    }
+
+    pub fn is_pq_canvas(&self) -> bool {
+        self.device_pq().is_some() || self.pq_canvas().is_some()
     }
 
     /// Keep the original storage alive across clones and deferred reads.
@@ -123,6 +148,9 @@ impl DmabufBuffer {
     /// must not feed an encoder preference back to the producer.
     pub fn preview_planes(&self) -> Option<(Format, &[u8])> {
         match &self.storage {
+            Storage::Cpu(data) if self.badge.is_none() => {
+                Some((Format::Bgra, data.as_ref().as_ref()))
+            }
             Storage::Leased { pixels, format, .. } if self.badge.is_none() => {
                 Some((*format, pixels.as_ref().as_ref()))
             }
@@ -181,6 +209,10 @@ impl DmabufBuffer {
     /// Borrow a native HDR frame for the lifetime of its read-only lease.
     /// During a format transition keep sending the SDR image in PQ.
     pub fn p3_pq10(&self) -> Result<Cow<'_, [u32]>> {
+        ensure!(
+            self.device_pq().is_none(),
+            "CUDA PQ canvas requires device conversion"
+        );
         if let Some(pixels) = self.pq_canvas() {
             return Ok(Cow::Borrowed(pixels));
         }
@@ -261,7 +293,10 @@ impl DmabufBuffer {
     }
 
     pub fn is_gpu(&self) -> bool {
-        matches!(self.storage, Storage::Dmabuf(_) | Storage::Fitted(_))
+        matches!(
+            self.storage,
+            Storage::Dmabuf(_) | Storage::Fitted(_) | Storage::DevicePq(_)
+        )
     }
 
     pub fn with_gpu_source<T>(
@@ -272,6 +307,10 @@ impl DmabufBuffer {
         match &self.storage {
             Storage::Cpu(_) | Storage::P3Pq10(_) | Storage::Leased { .. } => None,
             Storage::Dmabuf(dmabuf) => Some(f(dmabuf.gpu_source(), badge)),
+            Storage::DevicePq(frame) => Some(
+                crate::hdr::canvas::display(&frame.lock().unwrap())
+                    .and_then(|rgba| f(rgba.gpu_source(), badge)),
+            ),
             Storage::Fitted(frame) => {
                 let guard = frame.lock().unwrap();
                 Some(f(guard.gpu_source(), badge))
@@ -372,8 +411,13 @@ impl DmabufBuffer {
                 owned = bgra;
                 &owned[..]
             }
-            Storage::Fitted(frame) => {
-                let mut bgra = frame.lock().unwrap().bgra()?;
+            Storage::Fitted(frame) | Storage::DevicePq(frame) => {
+                let frame = frame.lock().unwrap();
+                let mut bgra = if self.device_pq().is_some() {
+                    crate::hdr::canvas::display(&frame)?.bgra()?
+                } else {
+                    frame.bgra()?
+                };
                 if let Some(stamp) = &self.badge {
                     stamp.draw_bitmap(&mut bgra, self.width as usize, self.height as usize, true);
                 }

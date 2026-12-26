@@ -81,6 +81,14 @@ Grid and Observe follow each viewer's negotiated range. When an Apple
 viewer negotiates HDR and the bridge supplies packed Display P3 PQ,
 the mux copies the selected 10-bit samples into the HDR canvas. It
 converts the controls and any SDR tiles to PQ at SDR brightness.
+
+On CUDA hosts the HDR grid and zoom animations use packed 10-bit GPU
+canvases. The mux uploads the painted controls when a canvas needs a
+new background and uploads shared-memory previews in their native
+format. CUDA scales the tiles and fades the backdrop. GPU previews
+stay on the device through conversion to NVENC input. The encoder can
+read the canvas while the mux draws the next frame on a separate one.
+
 SDR viewers get tone-mapped highlights from the same preview capture.
 A range change repaints even a static preview before streaming resumes.
 Previewing never switches the guest display to HDR. If the guest or

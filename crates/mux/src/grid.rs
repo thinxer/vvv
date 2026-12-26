@@ -3,7 +3,7 @@ use crate::{Guest, memory::Memory};
 use anyhow::{Result, ensure};
 use cuda_scanout::{
     buffer::{DmabufBuffer, Format},
-    hdr::from_bgrx,
+    hdr::{PqCompositor, from_bgrx},
     overlay::{CanvasPool, ObserverCanvas, glyph, viewport},
 };
 use fontdue::Font;
@@ -906,7 +906,13 @@ pub struct Renderer {
     background: Option<Background>,
     last: Vec<u64>,
     memory: Vec<Memory>,
-    pool: CanvasPool,
+    pool: Pools,
+}
+
+#[derive(Default)]
+pub struct Pools {
+    sdr: CanvasPool,
+    pq: PqCompositor,
 }
 
 type Preview = Option<(u64, Arc<DmabufBuffer>)>;
@@ -916,6 +922,9 @@ impl Renderer {
     pub fn set_hdr(&mut self, hdr: bool) {
         if self.hdr != hdr {
             self.hdr = hdr;
+            if !hdr {
+                self.pool.pq = PqCompositor::default();
+            }
             self.invalidate();
         }
     }
@@ -973,27 +982,35 @@ impl Renderer {
                 paint_memory(image, rect, grid.scale, sample, grid.expanded);
             }
             self.memory = memory.to_vec();
-            self.pool.clear();
+            self.pool.sdr.clear();
+            self.pool.pq.clear();
         }
         let (w, h) = (image.width(), image.height());
-        let buffer = if self.hdr
+        let pq_grid = self.hdr
             && frames
                 .iter()
                 .flatten()
-                .any(|(_, f)| f.lease_format() == Some(Format::P3Pq10))
-        {
+                .any(|(_, f)| f.lease_format() == Some(Format::P3Pq10) || f.is_pq_canvas());
+        let gpu = frames.iter().flatten().any(|(_, f)| f.is_gpu());
+        let buffer = if pq_grid && (gpu || PqCompositor::available()) {
+            let tiles = frames.iter().enumerate().filter_map(|(i, frame)| {
+                let (_, buf) = frame.as_ref()?;
+                Some((buf, grid.visual_rect(i, grid.previews[i])))
+            });
+            self.pool.pq.grid(grid.size, image.data(), tiles)?
+        } else if pq_grid {
             // Convert static sRGB chrome once. Only scaled tile samples need
             // updating, and the result holds no references to guest surfaces.
             let mut pixels = pq.get_or_insert_with(|| pq_background(image)).clone();
             for (i, frame) in frames.iter().enumerate() {
                 if let Some((_, buf)) = frame {
                     let rect = grid.visual_rect(i, grid.previews[i]);
-                    draw_pq_tile(&mut pixels, w as usize, &mut self.pool, buf, rect)?;
+                    draw_pq_tile(&mut pixels, w as usize, buf, rect)?;
                 }
             }
             DmabufBuffer::from_p3_pq10(w, h, pixels)?
-        } else if frames.iter().flatten().any(|(_, f)| f.is_gpu()) {
-            let (canvas, fresh) = self.pool.acquire(grid.size)?;
+        } else if gpu {
+            let (canvas, fresh) = self.pool.sdr.acquire(grid.size)?;
             if fresh {
                 canvas.frame().lock().unwrap().upload_rgba(
                     Rect {
@@ -1078,9 +1095,12 @@ impl Zoom {
         )
     }
 
-    pub fn frame(&self, pool: &mut CanvasPool, t: f32) -> Result<DmabufBuffer> {
+    pub fn frame(&self, pool: &mut Pools, t: f32) -> Result<DmabufBuffer> {
         let (rect, fade) = self.geometry(t);
         let (w, h) = (self.background.width, self.background.height);
+        if self.background.is_gpu() && self.background.is_pq_canvas() {
+            return pool.pq.zoom(&self.background, &self.desktop, rect, fade);
+        }
         if let Some(pq) = self.background.pq_canvas() {
             let bg = from_bgrx(&[24, 19, 16, 255]);
             let fade = u32::from(fade);
@@ -1093,11 +1113,11 @@ impl Zoom {
                 };
                 *pixel = channel(0) | channel(10) << 10 | channel(20) << 20;
             }
-            draw_pq_tile(&mut pixels, w as usize, pool, &self.desktop, rect)?;
+            draw_pq_tile(&mut pixels, w as usize, &self.desktop, rect)?;
             return DmabufBuffer::from_p3_pq10(w, h, pixels);
         }
         if self.background.is_gpu() {
-            let (canvas, _) = pool.acquire(self.size())?;
+            let (canvas, _) = pool.sdr.acquire(self.size())?;
             self.background
                 .with_gpu_source(|gpu, _| canvas.fade_grid(gpu, fade))
                 .unwrap()?;
@@ -1138,26 +1158,12 @@ fn pq_background(image: &Pixmap) -> Vec<u32> {
 fn draw_pq_tile(
     pixels: &mut [u32],
     stride: usize,
-    pool: &mut CanvasPool,
     buffer: &DmabufBuffer,
     rect: Rect,
 ) -> Result<()> {
-    let (w, h) = (rect.width as usize, rect.height as usize);
+    ensure!(!buffer.is_gpu(), "GPU tiles require a CUDA PQ canvas");
     let start = rect.y as usize * stride + rect.x as usize;
     let dst = &mut pixels[start..];
-    if buffer.is_gpu() {
-        // Mixed grids still scale DMA-BUFs on the GPU. Read back only the
-        // fitted tile for the host-side 10-bit encoder input.
-        let (tile, _) = pool.acquire((w as u16, h as u16))?;
-        draw_tile(tile, buffer, Rect { x: 0, y: 0, ..rect })?;
-        let bgra = tile.frame().lock().unwrap().bgra()?;
-        for (dst, src) in dst.chunks_mut(stride).zip(bgra.chunks_exact(w * 4)) {
-            for (pixel, px) in dst.iter_mut().zip(src.as_chunks::<4>().0) {
-                *pixel = from_bgrx(px);
-            }
-        }
-        return Ok(());
-    }
     let sw = buffer.width as usize;
     let n = sw * buffer.height as usize;
     let bar = from_bgrx(&[24, 19, 16, 255]);
@@ -1310,7 +1316,7 @@ mod tests {
                 height: 30,
             },
         };
-        let mut pool = CanvasPool::default();
+        let mut pool = Pools::default();
         for t in [0., 0.5, 1.] {
             let frame = zoom.frame(&mut pool, t)?;
             let pixels = frame.p3_pq10()?;
@@ -1478,7 +1484,7 @@ mod tests {
                 256
             )
         );
-        let mut pool = CanvasPool::default();
+        let mut pool = Pools::default();
         for (t, color) in [(0., [24, 39, 56]), (0.5, [24, 29, 36]), (1., [24, 19, 16])] {
             let frame = zoom.frame(&mut pool, t)?;
             frame.with_read(|p| {
@@ -1618,18 +1624,35 @@ mod tests {
                 &memory,
             )?
             .unwrap();
-        let pixels = mixed.p3_pq10()?;
-        let sample_pq = |r: Rect| pixels[((r.y + r.height / 2) * 640 + r.x + r.width / 2) as usize];
-        assert_eq!(sample_pq(grid.previews[0]), word);
-        assert_eq!(sample_pq(grid.previews[1]), from_bgrx(&[0, 0, 255, 255]));
-        assert_eq!(pixels[0], first.with_read(|g| from_bgrx(&g.bytes()[..4]))?);
+        assert!(mixed.is_pq_canvas() && mixed.is_gpu());
+        let bgr = vvv_bridge_proto::hdr::bgr;
+        let red = bgr(from_bgrx(&[0, 0, 255, 255]));
+        assert_eq!(center(&mixed, 0)?, bgr(word));
+        assert_eq!(center(&mixed, 1)?, red);
+        let hdr_zoom = Zoom {
+            background: mixed.clone(),
+            desktop: gpu([255, 0, 0, 255])?,
+            tile: grid.previews[1],
+        };
+        let mut pool = Pools::default();
+        let start = hdr_zoom.frame(&mut pool, 0.)?;
+        let end = hdr_zoom.frame(&mut pool, 1.)?;
+        assert!(end.is_gpu() && end.is_pq_canvas());
+        assert_eq!(center(&start, 0)?, bgr(word));
+        assert_eq!(center(&start, 1)?, red);
+        end.with_read(|p| {
+            let offset = p.stride * 180 + 4 * 320;
+            assert_eq!(p.bytes()[offset..offset + 3], red);
+            assert_eq!(p.bytes()[..3], bgr(from_bgrx(&[24, 19, 16, 255])));
+        })?;
+        assert_eq!(center(&mixed, 0)?, bgr(word));
         renderer.set_hdr(false);
         let zoom = Zoom {
             background: first.clone(),
             desktop: gpu([255, 0, 0, 255])?,
             tile: grid.previews[0],
         };
-        let mut pool = CanvasPool::default();
+        let mut pool = Pools::default();
         let mid = zoom.frame(&mut pool, 0.5)?;
         let end = zoom.frame(&mut pool, 1.)?;
         let sample = |frame: &DmabufBuffer, x: usize, y: usize| {

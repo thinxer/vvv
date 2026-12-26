@@ -41,6 +41,11 @@ static SRGB: LazyLock<[u8; 4096]> = LazyLock::new(|| {
     })
 });
 
+/// Lookup tables for GPU readers using the same tone mapping as `sdr_bgr`.
+pub fn sdr_tables() -> (&'static [f32; 1024], &'static [u8; 4096]) {
+    (&PQ_LINEAR, &SRGB)
+}
+
 /// Convert linear P3 in units of SDR white to an SDR bitmap. Compress the
 /// brightest quarter smoothly, scaling all channels together to retain hue.
 /// Keep in sync with the C1 display shader's edr_to_srgb.

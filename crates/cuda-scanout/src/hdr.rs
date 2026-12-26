@@ -1,5 +1,8 @@
 //! Full-range Display P3 (D65) RGB, SMPTE ST 2084, 10 bits per component.
 //! SDR desktop reference white is 203 cd/m² (ITU-R BT.2408).
+pub(crate) mod canvas;
+pub use canvas::PqCompositor;
+
 use crate::{
     GpuSource, GpuSourceData,
     buffer::DmabufBuffer,
@@ -41,6 +44,10 @@ impl<'a> PqFrame<'a> {
             buffer,
             packed: None,
         }
+    }
+
+    pub fn requires_cuda(&self) -> bool {
+        self.buffer.device_pq().is_some()
     }
 
     pub fn packed_strip(&mut self, top: u32, rows: u32) -> Result<&[u32]> {
@@ -87,32 +94,54 @@ const _: () = assert!(size_of::<SdrSource>() == 64);
 struct Kernels {
     yuv: usize,
     sdr: usize,
+    tile: usize,
+    fade: usize,
+    display: usize,
+}
+
+fn kernels() -> Result<Kernels> {
+    static KERNELS: LazyLock<Result<Kernels, String>> =
+        LazyLock::new(|| load_kernels().map_err(|e| e.to_string()));
+    KERNELS
+        .as_ref()
+        .copied()
+        .map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 fn load_kernels() -> Result<Kernels> {
     let d = driver()?;
     let _ctx = d.enter()?;
     let mut module = 0;
-    let mut kernels = Kernels { yuv: 0, sdr: 0 };
+    let mut kernels = Kernels {
+        yuv: 0,
+        sdr: 0,
+        tile: 0,
+        fade: 0,
+        display: 0,
+    };
     unsafe {
         ok(
             (d.load_module)(&mut module, concat!(include_str!("pq.ptx"), "\0").as_ptr()),
             "load PQ kernel",
         )?;
-        ok(
-            (d.function)(&mut kernels.yuv, module, c"pq_to_yuv".as_ptr().cast()),
-            "find PQ kernel",
-        )?;
-        ok(
-            (d.function)(&mut kernels.sdr, module, c"sdr_to_pq".as_ptr().cast()),
-            "find SDR to PQ kernel",
-        )?;
+        for (function, name) in [
+            (&mut kernels.yuv, c"pq_to_yuv"),
+            (&mut kernels.sdr, c"sdr_to_pq"),
+            (&mut kernels.tile, c"pq_tile"),
+            (&mut kernels.fade, c"pq_fade"),
+            (&mut kernels.display, c"pq_display"),
+        ] {
+            ok(
+                (d.function)(function, module, name.as_ptr().cast()),
+                "find PQ kernel",
+            )?;
+        }
     }
     Ok(kernels)
 }
 
 /// Reusable 10-bit NVENC input, followed in the same allocation by tightly
-/// packed RGB10 scratch space and lookup tables. Only YUV is registered.
+/// packed RGB10 scratch space. Only YUV is registered.
 pub struct PqSurface {
     yuv: u64,
     rgb: u64,
@@ -133,9 +162,7 @@ impl PqSurface {
                 && (width | height).is_multiple_of(2),
             "invalid PQ surface size {width}x{height}"
         );
-        static KERNELS: LazyLock<Result<Kernels, String>> =
-            LazyLock::new(|| load_kernels().map_err(|e| e.to_string()));
-        let kernels = *KERNELS.as_ref().map_err(|e| anyhow::anyhow!("{e}"))?;
+        let kernels = kernels()?;
         let pitch = (width * 2).next_multiple_of(256);
         let rows = if full_chroma {
             3 * height
@@ -146,10 +173,9 @@ impl PqSurface {
         let d = driver()?;
         let _ctx = d.enter()?;
         let image_bytes = (yuv_bytes + width * height * 4) as usize;
-        let yuv = d.alloc_mem(image_bytes + size_of_val(&*LINEAR) + size_of_val(&*PQ))?;
-        let linear = yuv + image_bytes as u64;
-        let pq = linear + size_of_val(&*LINEAR) as u64;
-        let surface = Self {
+        let (linear, pq) = canvas::encode_tables()?;
+        let yuv = d.alloc_mem(image_bytes)?;
+        Ok(Self {
             yuv,
             rgb: yuv + u64::from(yuv_bytes),
             width,
@@ -159,20 +185,7 @@ impl PqSurface {
             kernels,
             linear,
             pq,
-        };
-        // Both tables live as long as the registered surface. Even dimensions
-        // keep the double-precision table aligned after the packed pixels.
-        unsafe {
-            ok(
-                (d.htod)(linear, LINEAR.as_ptr().cast(), size_of_val(&*LINEAR)),
-                "upload sRGB table",
-            )?;
-            ok(
-                (d.htod)(pq, PQ.as_ptr().cast(), size_of_val(&*PQ)),
-                "upload PQ table",
-            )?;
-        }
-        Ok(surface)
+        })
     }
 
     pub fn device_ptr(&self) -> u64 {
@@ -193,6 +206,19 @@ impl PqSurface {
             buffer.width == self.width && rows <= self.height && rows.is_multiple_of(2),
             "invalid HDR strip"
         );
+        if let Some(canvas) = buffer.device_pq() {
+            let image = canvas.lock().unwrap();
+            ensure!(
+                u32::from(image.width) == self.width && top + rows <= u32::from(image.height),
+                "invalid CUDA PQ image"
+            );
+            let stride = (image.pitch / 4) as u32;
+            let ptr = image.device_ptr() + u64::from(top) * image.pitch as u64;
+            let d = driver()?;
+            let _ctx = d.enter()?;
+            self.launch_yuv(d, ptr, stride, rows)?;
+            return unsafe { ok((d.sync)(), "finish HDR canvas conversion") };
+        }
         if let Some(result) =
             buffer.with_gpu_source(|src, badge| self.convert_sdr(src, top, rows, badge, None))
         {
@@ -294,7 +320,7 @@ impl PqSurface {
         }
         // Keep the source and badge alive through both launches, even if
         // launching the second kernel fails. Synchronize only once.
-        let converted = self.launch_yuv(d, rows);
+        let converted = self.launch_yuv(d, self.rgb, self.width, rows);
         let synced = unsafe { ok((d.sync)(), "finish SDR to YUV conversion") };
         converted.and(synced)
     }
@@ -315,19 +341,26 @@ impl PqSurface {
                 "upload PQ strip",
             )?;
         }
-        self.launch_yuv(d, rows)?;
+        self.launch_yuv(d, self.rgb, self.width, rows)?;
         unsafe { ok((d.sync)(), "finish PQ conversion") }
     }
 
-    fn launch_yuv(&mut self, d: &Driver, mut rows: u32) -> Result<()> {
+    fn launch_yuv(
+        &mut self,
+        d: &Driver,
+        mut rgb: u64,
+        mut src_stride: u32,
+        mut rows: u32,
+    ) -> Result<()> {
         let mut stride = self.pitch / 2;
         let mut full_chroma = u32::from(self.full_chroma);
         let mut args = [
-            (&raw mut self.rgb).cast(),
+            (&raw mut rgb).cast(),
             (&raw mut self.yuv).cast(),
             (&raw mut self.width).cast(),
             (&raw mut rows).cast(),
             (&raw mut self.height).cast(),
+            (&raw mut src_stride).cast(),
             (&raw mut stride).cast(),
             (&raw mut full_chroma).cast(),
         ];

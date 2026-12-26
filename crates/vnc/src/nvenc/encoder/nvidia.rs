@@ -461,6 +461,7 @@ impl Nvidia {
         let mapped = match &mut self.pq_input {
             Some(input) => match input.prepare(&self.driver, source, top, rows) {
                 Ok(mapped) => Some((mapped, input.surface.pitch())),
+                Err(e) if source.requires_cuda() => return Err(e),
                 Err(e) => {
                     tracing::warn!("CUDA HDR input failed, switching to CPU conversion: {e:#}");
                     self.pq_input = None;
@@ -742,7 +743,7 @@ mod tests {
     #[ignore = "requires an NVIDIA GPU with 10-bit HEVC support"]
     fn pq_cuda_matches_cpu_and_falls_back_before_submission() -> anyhow::Result<()> {
         use crate::nvenc::{Chroma, ColorTags, Primaries, Transfer};
-        use cuda_scanout::{Frame, buffer::DmabufBuffer, overlay::Stamp};
+        use cuda_scanout::{Frame, buffer::DmabufBuffer, hdr::PqCompositor, overlay::Stamp};
         use std::sync::{Arc, Mutex};
         // Unaligned byte pitch, four strips and a padded final strip.
         let layout = TileLayout::new(258, 500);
@@ -755,7 +756,20 @@ mod tests {
             .collect();
         let (w, h) = (layout.width, layout.height);
         let rgba: Vec<_> = pixels.iter().flat_map(|p| p.to_le_bytes()).collect();
-        let native = DmabufBuffer::from_p3_pq10(w, h, pixels)?;
+        let native = Arc::new(DmabufBuffer::from_p3_pq10(w, h, pixels)?);
+        let grid = PqCompositor::default().grid(
+            (w as u16, h as u16),
+            &rgba,
+            [(
+                &native,
+                vvv_desktop::Rect {
+                    x: 0,
+                    y: 0,
+                    width: w,
+                    height: h,
+                },
+            )],
+        )?;
         let mut canvas = Frame::allocate(w, h)?;
         canvas.upload_rgba(
             vvv_desktop::Rect {
@@ -783,7 +797,7 @@ mod tests {
             cpu.pq_input = None;
             let mut gpu = Nvidia::open(layout, &cfg)?;
             assert!(gpu.pq_input.is_some());
-            let sequence = [&native, &fitted, &bitmap, &native, &fitted, &native];
+            let sequence = [native.as_ref(), &fitted, &bitmap, &grid, &fitted, &native];
             for (frame, buffer) in sequence.into_iter().enumerate() {
                 if frame == 1 {
                     cpu.rate(8_000_000)?;
@@ -799,7 +813,8 @@ mod tests {
                         gpu.format,
                     )?);
                 }
-                let mut reference = super::PqFrame::new(buffer);
+                // Frame 3 reads the same pixels from a pitched CUDA canvas.
+                let mut reference = super::PqFrame::new(if frame == 3 { &native } else { buffer });
                 let mut source = super::PqFrame::new(buffer);
                 for tile in 0..layout.tile_count {
                     let pic = TilePic {
@@ -854,7 +869,11 @@ mod tests {
             for frame in 0..=40 {
                 let pic = TilePic {
                     tile: 0,
-                    kind: if frame == 0 { PicKind::Idr } else { PicKind::Inter },
+                    kind: if frame == 0 {
+                        PicKind::Idr
+                    } else {
+                        PicKind::Inter
+                    },
                     ltr_mark_slot: None,
                     ltr_use_slot: None,
                 };
@@ -869,7 +888,10 @@ mod tests {
             times.sort_by(|a, b| a.total_cmp(b));
             let p50 = times[times.len() / 2];
             let p90 = times[times.len() * 9 / 10];
-            eprintln!("{label}: p50={p50:.2}ms p90={p90:.2}ms ({:.1} max FPS)", 1000.0 / p50);
+            eprintln!(
+                "{label}: p50={p50:.2}ms p90={p90:.2}ms ({:.1} max FPS)",
+                1000.0 / p50
+            );
         }
     }
 
