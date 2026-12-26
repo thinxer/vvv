@@ -400,8 +400,10 @@ streamer offers only SDR. SDR sessions use 8-bit HEVC. HDR sessions use
 With a full-size HDR viewer, the capture log should show `format=P3Pq10`.
 Both HEVC 4:4:4 and 4:2:0 preserve highlights. During an HDR session,
 scaling, viewer badges, conflicting viewer requests and forced BGRA use a
-tone-mapped SDR image. With an SDR controller the guest renders native
-SDR. See the [macOS 27.3 measurements and test](../pvg/README.md#extended-dynamic-range-on-macos-273).
+tone-mapped SDR image. [Grid and Observe](../../docs/mux-observe.md) preserve
+native HDR samples for HDR viewers and tone-map them for SDR viewers.
+Neither changes the guest profile. With an SDR controller the guest
+renders native SDR. See the [macOS 27.3 measurements and test](../pvg/README.md#extended-dynamic-range-on-macos-273).
 
 ### Local display capture & benchmark
 

@@ -305,6 +305,7 @@ pub(crate) struct State {
     /// Only allow joining once we have published the requested identity.
     pub browsing: Option<Instant>,
     pub layout: Option<DisplayLayout>,
+    pub hdr: bool,
     pub painted: Option<(u16, u16)>,
     taps: Taps,
     consumed: BTreeSet<u16>,
@@ -911,8 +912,30 @@ impl Controls {
         self.notify(&mut s);
     }
 
-    /// Keep the preferred canvas while the guest is detached. The Apple
-    /// display reply must describe a frame that's already available.
+    /// The Apple display and media replies must describe an available frame.
+    fn repaint(&self, mut s: std::sync::MutexGuard<'_, State>) {
+        self.notify(&mut s);
+        let _wait = self
+            .wake
+            .wait_timeout_while(s, Duration::from_secs(2), |s| {
+                !s.stop && !matches!(s.view, View::Open(_)) && s.painted != Some(s.size())
+            })
+            .unwrap();
+    }
+
+    /// Change only this viewer's preview canvas, even on an idle desktop.
+    pub fn set_hdr(&self, enabled: bool) {
+        let mut s = self.state.lock().unwrap();
+        if s.hdr != enabled {
+            s.hdr = enabled;
+            s.painted = None;
+            if !matches!(s.view, View::Open(_)) {
+                self.repaint(s);
+            }
+        }
+    }
+
+    /// Keep the preferred canvas while the guest is detached.
     pub fn layout(&self, layout: DisplayLayout) -> Option<DisplayLayout> {
         let mut s = self.state.lock().unwrap();
         if s.attached().is_none()
@@ -933,15 +956,7 @@ impl Controls {
         if let Some(guest) = s.attached() {
             return Some(layout.with_refresh_hz(layout.refresh_hz.min(guest.max_fps)));
         }
-        self.notify(&mut s);
-        if !matches!(s.view, View::Open(_)) {
-            let _wait = self
-                .wake
-                .wait_timeout_while(s, Duration::from_secs(2), |s| {
-                    !s.stop && !matches!(s.view, View::Open(_)) && s.painted != Some(layout.backing)
-                })
-                .unwrap();
-        }
+        self.repaint(s);
         None
     }
 }

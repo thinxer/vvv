@@ -427,6 +427,9 @@ impl DisplayControl for AppleDisplayControl {
     fn set_hdr(&self, id: SessionId, enabled: bool) {
         if let Some(viewer) = self.state.viewer(id) {
             viewer.set_hdr(enabled);
+            if let Some(mux) = (self.targets)(id).mux {
+                mux.controls.set_hdr(enabled);
+            }
         }
     }
 

@@ -295,6 +295,7 @@ impl Worker {
     fn expand_card(
         &self,
         grid: &Grid,
+        hdr: bool,
         guests: &[Guest],
         focus: usize,
         previews: &HashMap<Guest, Arc<Preview>>,
@@ -322,6 +323,7 @@ impl Worker {
             })
             .collect();
         let mut renderer = Renderer::default();
+        renderer.set_hdr(hdr);
         self.animate(grid.size, grid.expanded, |t| {
             renderer.render(&small.expansion(focus, t), guests, focus, &frames, &memory)
         });
@@ -340,9 +342,9 @@ impl Worker {
             .get(index.checked_sub(state.grid.first)?)?;
         let background = self.screen.next_frame(0, Duration::ZERO)?.buffer;
         let desktop = preview?.screen.next_frame(0, Duration::ZERO)?.buffer;
-        // The first GPU preview may have arrived just after the placeholder
-        // grid. Never read it back for zoom.
-        if desktop.is_gpu() && !background.is_gpu() {
+        // A late GPU preview can't use a plain bitmap placeholder for zoom.
+        // Both GPU and PQ canvases can scale it on the GPU first.
+        if desktop.is_gpu() && !background.is_gpu() && background.pq_canvas().is_none() {
             return None;
         }
         let zoom = Zoom {
@@ -384,7 +386,7 @@ impl Worker {
                 None
             };
             let rescan = scan.is_some();
-            let (grid, guests, focus, view, browsing, confirm, animate, interval) = {
+            let (grid, hdr, guests, focus, view, browsing, confirm, animate, interval) = {
                 let mut state = c.state.lock().unwrap();
                 if state.stop {
                     return None;
@@ -432,6 +434,7 @@ impl Worker {
                 state.dirty = false;
                 (
                     state.grid.clone(),
+                    state.hdr,
                     state.guests.clone(),
                     state.focus,
                     state.view.clone(),
@@ -457,7 +460,7 @@ impl Worker {
                 continue;
             }
             if animate && grid.expanded {
-                self.expand_card(&grid, &guests, focus, &previews);
+                self.expand_card(&grid, hdr, &guests, focus, &previews);
             }
             let first = grid.first / grid::PAGE * grid::PAGE;
             let page = &guests[first..(first + grid::PAGE).min(guests.len())];
@@ -555,7 +558,7 @@ impl Worker {
                 continue;
             }
             if animate && !grid.expanded {
-                self.expand_card(&grid, &guests, focus, &previews);
+                self.expand_card(&grid, hdr, &guests, focus, &previews);
             }
             let memory: Vec<_> = visible
                 .iter()
@@ -566,6 +569,7 @@ impl Worker {
                     )
                 })
                 .collect();
+            renderer.set_hdr(hdr);
             let rendered = renderer.render(&grid, &guests, focus, &frames, &memory);
             drop(frames);
             if let Ok(Some(buffer)) = &rendered {
@@ -585,6 +589,7 @@ impl Worker {
             if state.view != view
                 || state.browsing != browsing
                 || state.size() != grid.size
+                || state.hdr != hdr
                 || state.stop
             {
                 renderer.invalidate();
@@ -1012,6 +1017,86 @@ mod tests {
             (s.view == View::Observe(bridge.guest.clone()) && !s.transitioning).then_some(())
         });
         drop(desktop);
+        preview_closed(&preview)?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn hdr_and_sdr_viewers_share_an_idle_preview_across_range_changes() -> Result<()> {
+        use vvv_bridge_proto::{
+            hdr,
+            shm::{Format, LeasePool},
+        };
+        let bridge = Bridge::new("hdr")?;
+        let guest = bridge.guest.clone();
+        let mux = Mux::new(move || Ok(vec![guest.clone()]));
+        let apple = Desktop::new(mux.clone());
+        let sdr = Desktop::new(mux.clone());
+        apple.activate()?;
+        let mut preview = bridge.connect([0, 0, 0, 255], false)?;
+        expect_request(&mut preview, protocol::PreviewRequest::Next)?;
+        let word = hdr::pq10(1000.) | (hdr::pq10(406.) << 10) | (hdr::pq10(203.) << 20);
+        let fd = LeasePool::default().publish(&word.to_le_bytes())?.unwrap();
+        protocol::send_msg_blocking(
+            preview.as_fd(),
+            protocol::lease_with_format(3, 1, 1, 2, fd, Format::P3Pq10),
+        )?;
+        sdr.activate()?;
+
+        // The bridge sends no more frames, even when the viewer changes mode.
+        let check = |desktop: &Desktop, expanded: bool, pq: bool| {
+            until(|| {
+                let state = desktop.controls.state.lock().unwrap();
+                if state.transitioning || state.grid.expanded != expanded {
+                    return None;
+                }
+                let rect = state.grid.previews.first()?;
+                let frame = desktop.screen.next_frame(0, Duration::ZERO)?;
+                let i = ((rect.y + rect.height / 2) * frame.buffer.width + rect.x + rect.width / 2)
+                    as usize;
+                if pq {
+                    let pixels = frame.buffer.pq_canvas()?;
+                    assert_eq!(pixels[i], word);
+                    assert!(matches!(
+                        frame.buffer.p3_pq10().unwrap(),
+                        std::borrow::Cow::Borrowed(_)
+                    ));
+                    Some(())
+                } else {
+                    if frame.buffer.pq_canvas().is_some() {
+                        return None;
+                    }
+                    frame
+                        .buffer
+                        .with_read(|p| {
+                            (p.bytes()[4 * i..4 * i + 3] == hdr::bgr(word)).then_some(())
+                        })
+                        .unwrap()
+                }
+            });
+        };
+        check(&apple, false, false);
+        apple.controls.set_hdr(true);
+        let first = apple.screen.next_frame(0, Duration::ZERO).unwrap();
+        assert!(first.buffer.pq_canvas().is_some());
+        check(&apple, false, true);
+        check(&sdr, false, false);
+        assert!(apple.controls.key(57, true));
+        assert!(apple.controls.key(57, false));
+        check(&apple, true, true);
+        apple.controls.set_hdr(false);
+        let first = apple.screen.next_frame(0, Duration::ZERO).unwrap();
+        assert!(first.buffer.pq_canvas().is_none());
+        check(&apple, true, false);
+        apple.controls.set_hdr(true);
+        check(&apple, true, true);
+        check(&sdr, false, false);
+        assert_eq!(
+            mux.previews.lock().unwrap()[&bridge.guest].strong_count(),
+            2
+        );
+        drop(apple);
+        drop(sdr);
         preview_closed(&preview)?;
         Ok(())
     }

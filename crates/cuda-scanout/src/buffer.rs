@@ -26,6 +26,7 @@ enum Storage {
         preference: Option<Arc<Preference>>,
     },
     Cpu(Arc<dyn AsRef<[u8]> + Send + Sync>),
+    P3Pq10(Arc<Vec<u32>>),
     Dmabuf(Arc<ImportedDmabuf>),
     Fitted(Arc<Mutex<crate::Frame>>),
 }
@@ -44,6 +45,30 @@ impl ReadGuard<'_> {
 impl DmabufBuffer {
     pub fn from_bgrx(width: u32, height: u32, pixels: Vec<u8>) -> Result<Self> {
         Self::from_shared_bgrx(width, height, pixels)
+    }
+
+    /// A composed HDR canvas owns its samples independently of guest leases.
+    pub fn from_p3_pq10(width: u32, height: u32, pixels: Vec<u32>) -> Result<Self> {
+        ensure!(
+            width > 0
+                && height > 0
+                && (width as usize).checked_mul(height as usize) == Some(pixels.len()),
+            "invalid P3 PQ frame"
+        );
+        Ok(Self {
+            width,
+            height,
+            storage: Storage::P3Pq10(Arc::new(pixels)),
+            lease: None,
+            badge: None,
+        })
+    }
+
+    pub fn pq_canvas(&self) -> Option<&[u32]> {
+        match &self.storage {
+            Storage::P3Pq10(pixels) if self.badge.is_none() => Some(pixels),
+            _ => None,
+        }
     }
 
     /// Keep the original storage alive across clones and deferred reads.
@@ -138,6 +163,9 @@ impl DmabufBuffer {
     /// Borrow a native HDR frame for the lifetime of its read-only lease.
     /// During a format transition keep sending the SDR image in PQ.
     pub fn p3_pq10(&self) -> Result<Cow<'_, [u32]>> {
+        if let Some(pixels) = self.pq_canvas() {
+            return Ok(Cow::Borrowed(pixels));
+        }
         if let Some(bytes) = self.video_planes(Format::P3Pq10) {
             #[cfg(target_endian = "little")]
             {
@@ -224,7 +252,7 @@ impl DmabufBuffer {
     ) -> Option<Result<T>> {
         let badge = self.badge.as_deref();
         match &self.storage {
-            Storage::Cpu(_) | Storage::Leased { .. } => None,
+            Storage::Cpu(_) | Storage::P3Pq10(_) | Storage::Leased { .. } => None,
             Storage::Dmabuf(dmabuf) => Some(f(dmabuf.gpu_source(), badge)),
             Storage::Fitted(frame) => {
                 let guard = frame.lock().unwrap();
@@ -304,6 +332,19 @@ impl DmabufBuffer {
                 } else {
                     &data[..len]
                 }
+            }
+            Storage::P3Pq10(words) => {
+                // Standard RFB may read the last HDR canvas during fallback.
+                let mut bgra = Vec::with_capacity(len);
+                for &word in words.iter() {
+                    let [b, g, r] = vvv_bridge_proto::hdr::bgr(word);
+                    bgra.extend_from_slice(&[b, g, r, 255]);
+                }
+                if let Some(stamp) = &self.badge {
+                    stamp.draw_bitmap(&mut bgra, self.width as usize, self.height as usize, true);
+                }
+                owned = bgra;
+                &owned[..]
             }
             Storage::Dmabuf(dmabuf) => {
                 let mut bgra = dmabuf.read_bgra()?;

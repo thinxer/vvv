@@ -630,7 +630,10 @@ P3 to sRGB and produces BGRA or 8-bit video. Native SDR bypasses that
 conversion. In a 4K loopback test a single viewer switched SDR → HDR →
 SDR → HDR using each chroma layout. macOS reported 1× → 5× → 1× → 5×
 headroom and kept 5× on disconnect. Full-range SDR white stayed at 255.
-The next controlling viewer can change the guest profile after
+With only previews attached, the bridge requests packed PQ. The mux
+samples at preview resolution. It preserves the 10-bit Display P3 values
+for HDR viewers and applies the same highlight compression as C1 for SDR
+viewers. The next controlling viewer can change the guest profile after
 negotiating its mode.
 
 To repeat the patch test, use a GPU with 10-bit HEVC 4:4:4 and 4:2:0

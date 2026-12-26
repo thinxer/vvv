@@ -427,7 +427,15 @@ impl<F: Clone> BridgeCore<F> {
             .values()
             .filter(|c| c.viewer())
             .map(|c| c.format);
-        let first = formats.next().unwrap_or_default();
+        let Some(first) = formats.next() else {
+            // Retain native pixels for idle replay and previews. An sRGB
+            // display automatically substitutes BGRA for a PQ request.
+            return if self.edr_capable {
+                vvv_bridge_proto::shm::Format::P3Pq10
+            } else {
+                Default::default()
+            };
+        };
         if formats.all(|f| f == first) {
             first
         } else {

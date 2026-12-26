@@ -837,17 +837,7 @@ pub(super) fn run_media<B: FrameBuffer>(
         screen: p.external.clone(),
         last: 0,
     };
-    let Some(first) = first_frame(&mut cap, &stop)? else {
-        return Ok(MediaEnd::Stopped);
-    };
-    let (w, h) = first.buffer.size();
-    if (w, h) != p.stream_size {
-        return Ok(MediaEnd::OutputResized {
-            width: w,
-            height: h,
-            first_frame_mismatch: true,
-        });
-    }
+    let (w, h) = p.stream_size;
     let layout = if p.tiles == 1 {
         TileLayout::single(w, h)
     } else {
@@ -897,6 +887,20 @@ pub(super) fn run_media<B: FrameBuffer>(
             return Ok(MediaEnd::Stopped);
         }
         std::thread::park_timeout(Duration::from_millis(10));
+    }
+
+    // Negotiation may repaint an idle source in a different dynamic range.
+    // Sample the first frame only after the new media mode has taken effect.
+    let Some(first) = first_frame(&mut cap, &stop)? else {
+        return Ok(MediaEnd::Stopped);
+    };
+    let (width, height) = first.buffer.size();
+    if (width, height) != p.stream_size {
+        return Ok(MediaEnd::OutputResized {
+            width,
+            height,
+            first_frame_mismatch: true,
+        });
     }
 
     let (peer, first_events, first_arrival) = if let Some(known) = p.rx.latched_peer() {

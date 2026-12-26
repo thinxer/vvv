@@ -523,20 +523,25 @@ mod tests {
         }
     }
 
-    struct DummyScreen((u16, u16));
+    #[derive(Default)]
+    struct DummyScreen {
+        sampled: AtomicBool,
+    }
     impl ExternalScreen<DummyBuf> for DummyScreen {
         fn size(&self) -> (u16, u16) {
-            self.0
+            (640, 480)
         }
         fn next_frame(&self, after: u64, _timeout: Duration) -> Option<Frame<DummyBuf>> {
+            self.sampled.store(true, Ordering::Release);
             if after > 0 {
                 std::thread::sleep(Duration::from_millis(20));
                 return None;
             }
             let now = monotonic_now();
+            let (w, h) = self.size();
             Some(Frame {
                 seq: 1,
-                buffer: Arc::new(DummyBuf((self.0.0.into(), self.0.1.into()))),
+                buffer: Arc::new(DummyBuf((w.into(), h.into()))),
                 damage: vec![],
                 presented: Some(now),
                 requested_at: std::time::Instant::now(),
@@ -670,8 +675,10 @@ mod tests {
         let port = probe.local_addr().unwrap().port();
         drop(probe);
 
+        let screen = Arc::new(DummyScreen::default());
+        let source = screen.clone();
         let hp = HpServer::new_per_session(
-            Arc::new(|_| Arc::new(DummyScreen((640, 480))) as Arc<dyn ExternalScreen<DummyBuf>>),
+            Arc::new(move |_| source.clone()),
             SocketAddr::from(([127, 0, 0, 1], port)),
             port,
             Arc::new(DummyEncoderFactory),
@@ -716,6 +723,8 @@ mod tests {
         let mut buf = [0u8; 2048];
         // No SRTP video is emitted before the 1010 type-2 TCP answer has flushed.
         assert!(c1.recv(&mut buf).is_err());
+        // The display can still be repainting the picker for HDR.
+        assert!(!screen.sampled.load(Ordering::Acquire));
 
         c1.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         hp.answer_sent(1);
@@ -726,6 +735,7 @@ mod tests {
         let mut dec2 = SrtpContext::new(&[0x30; KEY_LEN]);
 
         let n1 = c1.recv(&mut buf).unwrap();
+        assert!(screen.sampled.load(Ordering::Acquire));
         let mut p1 = buf[..n1].to_vec();
         assert!(dec1.unprotect_rtp(&mut p1).is_ok());
 
@@ -769,7 +779,7 @@ mod tests {
 
         let opened = Arc::new(Mutex::new(Vec::new()));
         let hp = HpServer::new_per_session(
-            Arc::new(|_| Arc::new(DummyScreen((640, 480))) as Arc<dyn ExternalScreen<DummyBuf>>),
+            Arc::new(|_| Arc::new(DummyScreen::default())),
             SocketAddr::from(([127, 0, 0, 1], port)),
             port,
             Arc::new(RecordingFactory(opened.clone())),

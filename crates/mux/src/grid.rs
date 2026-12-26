@@ -2,7 +2,8 @@
 use crate::{Guest, memory::Memory};
 use anyhow::{Result, ensure};
 use cuda_scanout::{
-    buffer::DmabufBuffer,
+    buffer::{DmabufBuffer, Format},
+    hdr::from_bgrx,
     overlay::{CanvasPool, ObserverCanvas, glyph, viewport},
 };
 use fontdue::Font;
@@ -896,10 +897,12 @@ struct Background {
     focus: usize,
     live: Vec<bool>,
     image: Pixmap,
+    pq: Option<Vec<u32>>,
 }
 
 #[derive(Default)]
 pub struct Renderer {
+    hdr: bool,
     background: Option<Background>,
     last: Vec<u64>,
     memory: Vec<Memory>,
@@ -909,6 +912,14 @@ pub struct Renderer {
 type Preview = Option<(u64, Arc<DmabufBuffer>)>;
 
 impl Renderer {
+    /// The source can be idle when the encoder changes range.
+    pub fn set_hdr(&mut self, hdr: bool) {
+        if self.hdr != hdr {
+            self.hdr = hdr;
+            self.invalidate();
+        }
+    }
+
     /// Discard an unpublished composition while retaining the canvas pool.
     pub fn invalidate(&mut self) {
         self.background = None;
@@ -945,10 +956,12 @@ impl Renderer {
                 focus,
                 live,
                 image,
+                pq: None,
             });
         }
-        let image = &mut self.background.as_mut().unwrap().image;
+        let Background { image, pq, .. } = self.background.as_mut().unwrap();
         if changed || memory_changed {
+            *pq = None;
             for (i, sample) in memory.iter().enumerate() {
                 if (grid.expanded && i + grid.first != focus)
                     || (!changed && self.memory[i] == *sample)
@@ -963,7 +976,23 @@ impl Renderer {
             self.pool.clear();
         }
         let (w, h) = (image.width(), image.height());
-        let buffer = if frames.iter().flatten().any(|(_, f)| f.is_gpu()) {
+        let buffer = if self.hdr
+            && frames
+                .iter()
+                .flatten()
+                .any(|(_, f)| f.lease_format() == Some(Format::P3Pq10))
+        {
+            // Convert static sRGB chrome once. Only scaled tile samples need
+            // updating, and the result holds no references to guest surfaces.
+            let mut pixels = pq.get_or_insert_with(|| pq_background(image)).clone();
+            for (i, frame) in frames.iter().enumerate() {
+                if let Some((_, buf)) = frame {
+                    let rect = grid.visual_rect(i, grid.previews[i]);
+                    draw_pq_tile(&mut pixels, w as usize, &mut self.pool, buf, rect)?;
+                }
+            }
+            DmabufBuffer::from_p3_pq10(w, h, pixels)?
+        } else if frames.iter().flatten().any(|(_, f)| f.is_gpu()) {
             let (canvas, fresh) = self.pool.acquire(grid.size)?;
             if fresh {
                 canvas.frame().lock().unwrap().upload_rgba(
@@ -1051,6 +1080,22 @@ impl Zoom {
 
     pub fn frame(&self, pool: &mut CanvasPool, t: f32) -> Result<DmabufBuffer> {
         let (rect, fade) = self.geometry(t);
+        let (w, h) = (self.background.width, self.background.height);
+        if let Some(pq) = self.background.pq_canvas() {
+            let bg = from_bgrx(&[24, 19, 16, 255]);
+            let fade = u32::from(fade);
+            let mut pixels = pq.to_vec();
+            for pixel in &mut pixels {
+                let channel = |shift: u32| -> u32 {
+                    let src = (*pixel >> shift) & 1023u32;
+                    let dst = (bg >> shift) & 1023u32;
+                    (src * (256 - fade) + dst * fade + 128) >> 8
+                };
+                *pixel = channel(0) | channel(10) << 10 | channel(20) << 20;
+            }
+            draw_pq_tile(&mut pixels, w as usize, pool, &self.desktop, rect)?;
+            return DmabufBuffer::from_p3_pq10(w, h, pixels);
+        }
         if self.background.is_gpu() {
             let (canvas, _) = pool.acquire(self.size())?;
             self.background
@@ -1059,7 +1104,6 @@ impl Zoom {
             draw_tile(canvas, &self.desktop, rect)?;
             return Ok(DmabufBuffer::from_fitted(canvas.frame().clone()));
         }
-        let (w, h) = (self.background.width, self.background.height);
         let mut pixels = self.background.with_read(|p| p.bytes().to_vec())?;
         for px in pixels.as_chunks_mut::<4>().0 {
             for (c, bg) in px.iter_mut().zip([24u16, 19, 16]) {
@@ -1079,33 +1123,106 @@ impl Zoom {
     }
 }
 
+fn pq_background(image: &Pixmap) -> Vec<u32> {
+    // Most rows have long runs of the same panel or background color.
+    let rgba = image.data().as_chunks::<4>().0;
+    let mut pixels = Vec::with_capacity(rgba.len());
+    for run in rgba.chunk_by(|a, b| a == b) {
+        let [r, g, b, a] = run[0];
+        pixels.resize(pixels.len() + run.len(), from_bgrx(&[b, g, r, a]));
+    }
+    pixels
+}
+
+/// Keep PQ samples intact. Sample previews without voting for a lease format.
+fn draw_pq_tile(
+    pixels: &mut [u32],
+    stride: usize,
+    pool: &mut CanvasPool,
+    buffer: &DmabufBuffer,
+    rect: Rect,
+) -> Result<()> {
+    let (w, h) = (rect.width as usize, rect.height as usize);
+    let start = rect.y as usize * stride + rect.x as usize;
+    let dst = &mut pixels[start..];
+    if buffer.is_gpu() {
+        // Mixed grids still scale DMA-BUFs on the GPU. Read back only the
+        // fitted tile for the host-side 10-bit encoder input.
+        let (tile, _) = pool.acquire((w as u16, h as u16))?;
+        draw_tile(tile, buffer, Rect { x: 0, y: 0, ..rect })?;
+        let bgra = tile.frame().lock().unwrap().bgra()?;
+        for (dst, src) in dst.chunks_mut(stride).zip(bgra.chunks_exact(w * 4)) {
+            for (pixel, px) in dst.iter_mut().zip(src.as_chunks::<4>().0) {
+                *pixel = from_bgrx(px);
+            }
+        }
+        return Ok(());
+    }
+    let sw = buffer.width as usize;
+    let n = sw * buffer.height as usize;
+    let bar = from_bgrx(&[24, 19, 16, 255]);
+    sample_tile(buffer, rect, dst, stride, bar, |format, bytes, i| {
+        if format == Format::P3Pq10 {
+            u32::from_le_bytes(bytes.as_chunks::<4>().0[i])
+        } else {
+            let [b, g, r] = format.bgr(bytes, sw, n, i);
+            from_bgrx(&[b, g, r, 255])
+        }
+    })
+}
+
 fn bitmap_tile(buffer: &DmabufBuffer, rect: Rect) -> Result<Vec<u8>> {
+    let (w, h) = (rect.width as usize, rect.height as usize);
+    let sw = buffer.width as usize;
+    let n = sw * buffer.height as usize;
+    let mut tile = vec![0; w * h * 4];
+    sample_tile(
+        buffer,
+        rect,
+        tile.as_chunks_mut::<4>().0,
+        w,
+        [16, 19, 24, 255],
+        |format, bytes, i| {
+            let [b, g, r] = format.bgr(bytes, sw, n, i);
+            [r, g, b, 255]
+        },
+    )?;
+    Ok(tile)
+}
+
+/// Aspect-fit in the source format and convert only the visible samples.
+fn sample_tile<P: Copy>(
+    buffer: &DmabufBuffer,
+    rect: Rect,
+    dst: &mut [P],
+    pitch: usize,
+    bar: P,
+    sample: impl Fn(Format, &[u8], usize) -> P,
+) -> Result<()> {
     let (w, h) = (rect.width as usize, rect.height as usize);
     let (sw, sh) = (buffer.width as usize, buffer.height as usize);
     let (left, top, fw, fh) = viewport(sw, sh, w, h);
-    let scale = |bytes: &[u8], stride: usize, format: cuda_scanout::buffer::Format| {
-        let mut tile = [16, 19, 24, 255].repeat(w * h);
-        for y in 0..fh {
-            let row = y * sh / fh * stride;
-            for x in 0..fw {
-                let src = row + x * sw / fw;
-                let [b, g, r] = format.bgr(bytes, sw, sw * sh, src);
-                let dst = 4 * ((y + top) * w + x + left);
-                tile[dst..dst + 4].copy_from_slice(&[r, g, b, 255]);
+    let columns: Vec<_> = (0..fw).map(|x| x * sw / fw).collect();
+    let mut draw = |format: Format, bytes: &[u8], stride: usize| {
+        for (y, row) in dst.chunks_mut(pitch).take(h).enumerate() {
+            let row = &mut row[..w];
+            if !(top..top + fh).contains(&y) {
+                row.fill(bar);
+                continue;
+            }
+            row[..left].fill(bar);
+            row[left + fw..].fill(bar);
+            let source = (y - top) * sh / fh * stride;
+            for (pixel, x) in row[left..left + fw].iter_mut().zip(&columns) {
+                *pixel = sample(format, bytes, source + x);
             }
         }
-        tile
     };
     if let Some((format, bytes)) = buffer.preview_planes() {
-        Ok(scale(bytes, sw, format))
+        draw(format, bytes, sw);
+        Ok(())
     } else {
-        buffer.with_read(|read| {
-            scale(
-                read.bytes(),
-                read.stride / 4,
-                cuda_scanout::buffer::Format::Bgra,
-            )
-        })
+        buffer.with_read(|guard| draw(Format::Bgra, guard.bytes(), guard.stride / 4))
     }
 }
 
@@ -1137,6 +1254,84 @@ mod tests {
                 "{format:?}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn sdr_preview_tone_maps_hdr_at_the_output_resolution() -> Result<()> {
+        use vvv_bridge_proto::{
+            hdr::pq10,
+            shm::{Format, LeasePool, Mapping},
+        };
+        let gray = |nits| pq10(nits) * 0x100401;
+        let words = [gray(0.), gray(203.), gray(406.), gray(1000.), pq10(101.5)];
+        let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
+        let mut pool = LeasePool::default();
+        let fd = pool.publish(&bytes)?.unwrap();
+        // SAFETY: the backing stays leased while the preview is sampled.
+        let pixels = unsafe { Mapping::with_format(fd, 5, 1, Format::P3Pq10)? };
+        let buffer = DmabufBuffer::from_lease(5, 1, pixels, Format::P3Pq10, None)?;
+        let tile = bitmap_tile(
+            &buffer,
+            Rect {
+                x: 0,
+                y: 0,
+                width: 5,
+                height: 1,
+            },
+        )?;
+        assert_eq!(&tile[..4], &[0, 0, 0, 255]);
+        assert!(tile[4] < tile[8] && tile[8] < tile[12]);
+        // Half-intensity P3 red gains intensity in sRGB.
+        assert!(tile[16].abs_diff(205) <= 1);
+        assert_eq!(&tile[17..], &[0, 0, 255]);
+        assert_eq!(tile[4], Format::P3Pq10.to_bgra(&bytes, 5, 1)[4]);
+        Ok(())
+    }
+
+    #[test]
+    fn pq_tiles_keep_highlights_and_letterboxing_through_zoom() -> Result<()> {
+        use vvv_bridge_proto::shm::{LeasePool, Mapping, Preference};
+        let codes = [594, 669, 769].map(|v| v * 0x100401u32);
+        let bytes: Vec<_> = codes.into_iter().flat_map(u32::to_le_bytes).collect();
+        let fd = LeasePool::default().publish(&bytes)?.unwrap();
+        // SAFETY: the published descriptor keeps the immutable backing alive.
+        let pixels = unsafe { Mapping::with_format(fd, 3, 1, Format::P3Pq10)? };
+        let pref = Arc::new(Preference::default());
+        pref.set(Format::Nv12);
+        let desktop = DmabufBuffer::from_lease(3, 1, pixels, Format::P3Pq10, Some(pref.clone()))?;
+        let zoom = Zoom {
+            background: DmabufBuffer::from_p3_pq10(120, 80, vec![codes[0]; 120 * 80])?,
+            desktop: Arc::new(desktop),
+            tile: Rect {
+                x: 8,
+                y: 8,
+                width: 60,
+                height: 30,
+            },
+        };
+        let mut pool = CanvasPool::default();
+        for t in [0., 0.5, 1.] {
+            let frame = zoom.frame(&mut pool, t)?;
+            let pixels = frame.p3_pq10()?;
+            let (r, _) = zoom.geometry(t);
+            let row = (r.y + r.height / 2) * 120 + r.x;
+            assert_eq!(
+                [1, 3, 5].map(|x| pixels[(row + r.width * x / 6) as usize]),
+                codes
+            );
+            if t == 1. {
+                assert_eq!(pixels[0], from_bgrx(&[24, 19, 16, 255]));
+                frame.with_read(|guard| {
+                    let offset = 4 * row as usize;
+                    assert_eq!(
+                        guard.bytes()[offset],
+                        vvv_bridge_proto::hdr::bgr(codes[0])[0]
+                    );
+                })?;
+            }
+        }
+        assert_eq!(pref.get(), Format::Nv12);
         Ok(())
     }
 
@@ -1404,6 +1599,31 @@ mod tests {
         assert_eq!(center(&first, 1)?, [0, 0, 255]);
         assert_eq!(center(&second, 0)?, [0, 0, 255]);
         assert_eq!(center(&second, 1)?, [255, 0, 0]);
+        // A native HDR tile and an SDR DMA-BUF can share the same canvas.
+        let word = 769u32 * 0x100401;
+        let fd = vvv_bridge_proto::shm::LeasePool::default()
+            .publish(&word.to_le_bytes())?
+            .unwrap();
+        // SAFETY: the descriptor retains the published immutable pixel.
+        let pixels =
+            unsafe { vvv_bridge_proto::shm::Mapping::with_format(fd, 1, 1, Format::P3Pq10)? };
+        let pq = DmabufBuffer::from_lease(1, 1, pixels, Format::P3Pq10, None)?;
+        renderer.set_hdr(true);
+        let mixed = renderer
+            .render(
+                &grid,
+                &guests,
+                0,
+                &[Some((3, Arc::new(pq))), Some((4, gpu([255, 0, 0, 255])?))],
+                &memory,
+            )?
+            .unwrap();
+        let pixels = mixed.p3_pq10()?;
+        let sample_pq = |r: Rect| pixels[((r.y + r.height / 2) * 640 + r.x + r.width / 2) as usize];
+        assert_eq!(sample_pq(grid.previews[0]), word);
+        assert_eq!(sample_pq(grid.previews[1]), from_bgrx(&[0, 0, 255, 255]));
+        assert_eq!(pixels[0], first.with_read(|g| from_bgrx(&g.bytes()[..4]))?);
+        renderer.set_hdr(false);
         let zoom = Zoom {
             background: first.clone(),
             desktop: gpu([255, 0, 0, 255])?,

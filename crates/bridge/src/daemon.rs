@@ -1373,6 +1373,25 @@ mod tests {
     }
 
     #[test]
+    fn previews_keep_native_pixels_without_selecting_hdr() {
+        use protocol::{Subscription, subscribe};
+        use vvv_bridge_proto::shm::Format;
+        let mut core = BridgeCore::<u32>::new();
+        let preview = core.connect_streamer();
+        core.feed_streamer_bytes(preview, &subscribe(Subscription::Preview).bytes, 0);
+        assert_eq!(core.scanout_format(), Format::Bgra);
+        core.edr_capable = true;
+        assert_eq!(core.scanout_format(), Format::P3Pq10);
+        assert_eq!(core.primary_hdr(), None);
+        let viewer = core.connect_viewer();
+        core.feed_streamer_bytes(viewer, &protocol::request_format(Format::Nv12).bytes, 1);
+        assert_eq!(core.scanout_format(), Format::Nv12);
+        core.disconnect_streamer(viewer, 2);
+        assert_eq!(core.scanout_format(), Format::P3Pq10);
+        assert_eq!(core.primary_hdr(), None);
+    }
+
+    #[test]
     fn preview_pulls_only_the_latest_and_never_votes_or_joins() {
         use protocol::{PreviewRequest::*, Subscription, next_frame, subscribe};
         use vvv_bridge_proto::shm::Format;

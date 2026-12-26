@@ -77,6 +77,15 @@ request after a pause replays the latest frame even on an idle guest.
 Subsequent requests wait for a change. The mux samples native YUV
 planes at tile resolution and leaves the encoder's format choice alone.
 
+Grid and Observe follow each viewer's negotiated range. When an Apple
+viewer negotiates HDR and the bridge supplies packed Display P3 PQ,
+the mux copies the selected 10-bit samples into the HDR canvas. It
+converts the controls and any SDR tiles to PQ at SDR brightness.
+SDR viewers get tone-mapped highlights from the same preview capture.
+A range change repaints even a static preview before streaming resumes.
+Previewing never switches the guest display to HDR. If the guest or
+the shared capture is SDR, only SDR detail is available.
+
 While browsing, the previous picture and caption stay together until
 the new frame is ready. Arrows and swipes can change the target again.
 Enter, clicks, taps and pinches started during the wait cannot open a
@@ -124,3 +133,8 @@ under the same name, the mux returns to the grid.
    horizontal trackpad swipes. Check that each moves one guest and that
    vertical scrolling leaves the preview in place. Join a guest and
    verify that horizontal scrolling reaches it.
+9. Show an idle HDR pattern with patches at 1×, 2× and 5× SDR white.
+   Switch between HDR and SDR in both Grid and Observe. The first HDR
+   frame should preserve the three PQ levels. In SDR the highlights
+   should compress smoothly. Check that a second viewer keeps its own
+   range and that neither preview switches the guest profile.
