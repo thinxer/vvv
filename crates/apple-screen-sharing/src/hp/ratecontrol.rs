@@ -2,7 +2,8 @@
 //!
 //! Use the viewer's RCTL bandwidth estimate and one-way relative delay for
 //! the normal encoder ramp. A busy sender with timely frame ACKs can probe
-//! above a low estimate. Delay alone can reduce the rate to the quality floor.
+//! above a low estimate. Light traffic can also earn a bounded probe on
+//! a consistently fast path. Delay alone can reduce the rate to the quality floor.
 //! Packet loss, delayed ACKs with a low estimate or recurring deep
 //! bandwidth troughs under load can take production below that floor.
 //! Loss, ACK delay and receiver queueing share one decrease timer.
@@ -83,6 +84,11 @@ const FAST_RAMP_PER_SEC: f64 = 0.35;
 pub const COLD_START_BPS: u32 = 8_000_000;
 /// Maximum unprobed target bitrate an idle desktop may ramp to without sustained wire traffic.
 pub const IDLE_RAMP_CAP_BPS: u32 = 8_000_000;
+const FAST_PATH_RTT: f64 = 0.010;
+// A frame ACK includes receiver processing. Allow the same margin for RTT
+// jitter once we have qualified the path.
+const FAST_PATH_MAX_DELAY: f64 = 0.020;
+const FAST_PATH_WINDOW: Duration = Duration::from_secs(2);
 /// Minimum resumed target across in-session renegotiations unless `cfg.max_bps` is lower.
 pub const RESUME_FLOOR_BPS: u32 = 2_500_000;
 const MIN_DECREASE_GAP: Duration = Duration::from_millis(300);
@@ -237,7 +243,7 @@ pub struct RateController {
     recovering: bool,
     feedback: FeedbackHistory,
     last_bwe_bps: u32,
-    // Encoder ceiling earned by busy, timely delivery above the receiver estimate.
+    // Temporary encoder ceiling earned by timely delivery above the receiver estimate.
     probe_target: f64,
     probe_expires: Duration,
     submitted_bps: f64,
@@ -250,6 +256,9 @@ pub struct RateController {
     next_probe: Duration,
     last_step: Option<Duration>,
     fallback_max: f64,
+    // First clean report in a continuous run with low RTT and timely frame ACKs.
+    fast_since: Option<Duration>,
+    low_bandwidth: bool,
     tx_bps: Option<f64>,
     socket_failed: bool,
     last_feedback: Option<Duration>,
@@ -269,7 +278,7 @@ pub struct RateController {
 impl RateController {
     pub fn new(cfg: RateConfig) -> Self {
         let start = f64::from(cfg.start_bps.clamp(cfg.min_bps, cfg.max_bps));
-        Self::build(cfg, start, start)
+        Self::build(cfg, start, start, false)
     }
 
     /// Creates a session rate controller: cold sessions start conservatively at up to
@@ -300,10 +309,10 @@ impl RateController {
                 .min(COLD_START_BPS)
                 .clamp(cfg.min_bps, cfg.max_bps),
         };
-        Self::build(cfg, f64::from(initial), fallback_max)
+        Self::build(cfg, f64::from(initial), fallback_max, low_bandwidth)
     }
 
-    fn build(cfg: RateConfig, start: f64, fallback_max: f64) -> Self {
+    fn build(cfg: RateConfig, start: f64, fallback_max: f64, low_bandwidth: bool) -> Self {
         RateController {
             cfg,
             target: start,
@@ -323,6 +332,8 @@ impl RateController {
             next_probe: Duration::ZERO,
             last_step: None,
             fallback_max,
+            fast_since: None,
+            low_bandwidth,
             tx_bps: None,
             socket_failed: false,
             last_feedback: None,
@@ -457,6 +468,9 @@ impl RateController {
             self.stalled = false;
         }
         self.socket_failed = failed;
+        if failed {
+            self.fast_since = None;
+        }
         self.fresh_load = self.has_video_load() && !self.stalled;
         self.on_tx_sample(primary_bps, dt);
     }
@@ -557,6 +571,7 @@ impl RateController {
     }
 
     fn on_reports(&mut self, blocks: &[ReportBlock], now: Duration) -> Result<(), StaleFeedback> {
+        let was_fast = self.fast_path(now);
         let report = self
             .feedback
             .accept(blocks, self.last_feedback.is_some(), now)?;
@@ -570,6 +585,24 @@ impl RateController {
         }
         if self.delay.observe_rtt(&report, now) {
             self.sustainable = SustainableRate::default();
+        }
+        // Qualify on advancing reports, never on a timer or the receiver's
+        // bandwidth hint alone. Allow modest RTT jitter after qualification.
+        let rtt_limit = if was_fast {
+            FAST_PATH_MAX_DELAY
+        } else {
+            FAST_PATH_RTT
+        };
+        if report.clean
+            && report.rtt.is_some_and(|rtt| rtt < rtt_limit)
+            && self.has_estimate(now)
+            && self.timely_ack(now)
+            && !self.socket_failed
+            && !self.stalled
+        {
+            self.fast_since.get_or_insert(now);
+        } else {
+            self.fast_since = None;
         }
 
         if report.loss >= RR_LOSS_HIGH {
@@ -952,8 +985,46 @@ impl RateController {
         self.stalled = stalled;
     }
 
+    // Quiet desktops can send a single frame just over a second apart.
+    fn timely_ack(&self, now: Duration) -> bool {
+        self.delay
+            .recent_ack(now, FAST_PATH_WINDOW)
+            .is_some_and(|d| d < FAST_PATH_MAX_DELAY)
+    }
+
+    fn fast_path(&self, now: Duration) -> bool {
+        self.fast_since
+            .zip(self.feedback.last.as_ref())
+            .is_some_and(|(since, report)| {
+                report.at.saturating_sub(since) >= FAST_PATH_WINDOW
+                    && now.saturating_sub(report.at) <= RR_MAX_GAP
+            })
+    }
+
+    // When the encoder isn't filling its budget, a low receiver estimate
+    // and rising relative delay can just reflect sparse video. Let timely
+    // delivery earn the configured start rate, never the full link ceiling.
+    // Use the existing probe so the pacer gets matching headroom and a
+    // burst must confirm delivery under load before the probe expires.
+    pub(crate) fn can_probe_light_traffic(&self, now: Duration) -> bool {
+        !self.low_bandwidth
+            && self.fallback_max > f64::from(IDLE_RAMP_CAP_BPS)
+            && self.fast_path(now)
+            && self.has_estimate(now)
+            && self.timely_ack(now)
+            && self.tx_bps.is_some()
+            && !self.has_video_load()
+            && !self.recovering
+            && self.can_ramp(now)
+            && !self.loss_limited(now, LOSS_FAST_RAMP_COOLDOWN)
+            && self.sustainable_budget(now).is_none()
+    }
+
     fn on_feedback(&mut self, fb: &RateFeedback, now: Duration) -> &'static str {
         self.observe_delivery(fb, now);
+        if !self.fresh_feedback(now) || fb.bwe_bps == 0 || self.stalled || !self.timely_ack(now) {
+            self.fast_since = None;
+        }
         // One independent load observation per socket interval. Avoid
         // learning a low ceiling from idle desktops or our own stall cap.
         let loaded = std::mem::take(&mut self.fresh_load) && !self.stalled && fb.bwe_bps > 0;
@@ -973,6 +1044,8 @@ impl RateController {
             self.probe_target = 0.0;
         }
 
+        let before = self.target;
+        let light_probe = self.can_probe_light_traffic(now);
         let ceiling = if fb.bwe_bps == 0 {
             f64::from(self.cfg.max_bps)
         } else {
@@ -980,8 +1053,8 @@ impl RateController {
                 .max(self.probe_target)
                 .clamp(f64::from(self.cfg.min_bps), f64::from(self.cfg.max_bps))
         };
-        let before = self.target;
-        if queueing > QUEUE_HIGH
+        if !light_probe
+            && queueing > QUEUE_HIGH
             && !self
                 .delay
                 .possible_path_change(now, self.feedback.last.as_ref())
@@ -999,6 +1072,14 @@ impl RateController {
         }
         // A lower receiver ceiling applies even during a backoff cooldown.
         self.target = self.target.min(ceiling);
+        if light_probe {
+            // Take the larger step without compounding the two ramps.
+            // Ordinary growth can carry us past the light-traffic limit.
+            let next = (before * (1.0 + FAST_RAMP_PER_SEC * dt)).min(self.fallback_max);
+            self.target = self.target.max(next);
+            self.probe_target = self.probe_target.max(next);
+            self.probe_expires = now + PROBE_TTL;
+        }
         tracing::debug!(
             bwe_kbps = fb.bwe_bps / 1000,
             owrd_ms = (fb.owrd * 1e3).round(),
@@ -1008,7 +1089,9 @@ impl RateController {
             target_kbps = (self.target / 1e3).round(),
             "RCTL"
         );
-        if self.target >= before {
+        if light_probe && self.target >= before && self.target <= self.fallback_max {
+            "light_probe"
+        } else if self.target >= before {
             "rctl_ramp"
         } else if self.target < ceiling {
             "rctl_queue"
@@ -1116,7 +1199,8 @@ impl RateController {
     fn report(&mut self) -> Option<u32> {
         let target = self.target;
         let at_bound = (target == f64::from(self.cfg.min_bps)
-            || target == f64::from(self.cfg.max_bps))
+            || target == f64::from(self.cfg.max_bps)
+            || (target == self.fallback_max && self.probe_target == target))
             && (target as u32) != (self.reported as u32);
         if (target - self.reported).abs() >= self.reported * REPORT_STEP || at_bound {
             self.reported = target;
@@ -2259,6 +2343,164 @@ mod tests {
             ssrc: 1,
             media_ssrc: 2,
         }
+    }
+
+    // Like the media loop, sample the socket every 250 ms, even when
+    // there's almost nothing to encode. A fast RCTL alone isn't proof.
+    fn light_desktop(rc: &mut RateController, rtt_ms: f64, ack_ms: f64, bwe_kbps: u16) {
+        for t in (0..=10_000).step_by(50) {
+            let now = Duration::from_millis(t);
+            if t % 250 == 0 {
+                rc.on_socket_sample(200_000, false, PROBE_INTERVAL);
+            }
+            rc.on_event(&rctl(bwe_kbps, 0), now);
+            rc.on_ack_delay(ack_ms, now);
+            if t % 1000 == 0 {
+                rc.on_rtt(rtt_ms);
+                rc.on_event(&rr(t as u32, 0), now);
+            }
+            // The first advancing report arrives at 1 s. Two more
+            // seconds of clean reports must precede the first probe.
+            if t <= 3000 {
+                assert!(rc.target_bps() <= COLD_START_BPS);
+            }
+        }
+    }
+
+    #[test]
+    fn light_desktop_earns_the_standard_target_and_keeps_it_through_idle_and_scroll() {
+        let cfg = RateConfig::default().with_pixels(2752 * 2064);
+        let mut rc = RateController::new_session(cfg, None);
+        light_desktop(&mut rc, 1.8, 7.0, 60_000);
+        assert_eq!(rc.target_bps(), 20_000_000);
+
+        // The desktop idles at ~1 fps. OWRD rises even though the frame
+        // ACKs remain quick. During scrolling the hint drops to 3.3 Mbps.
+        for t in (10_050..=30_000).step_by(50) {
+            let now = Duration::from_millis(t);
+            let idle = t <= 25_000;
+            if t % 250 == 0 {
+                let load = if !idle {
+                    1_100_000
+                } else if t % 1000 == 0 {
+                    4000
+                } else {
+                    0
+                };
+                rc.on_socket_sample(load, false, PROBE_INTERVAL);
+            }
+            let delay = ((t - 10_000) / 50).min(340) as u16;
+            rc.on_event(&rctl(if idle { 8976 } else { 3305 }, delay), now);
+            if !idle || t % 1000 == 0 {
+                rc.on_ack_delay(if idle { 9.5 } else { 6.5 }, now);
+            }
+            if t % 1000 == 0 {
+                rc.on_rtt(if t == 27_000 { 12.9 } else { 1.6 });
+                rc.on_event(&rr(t as u32, 0), now);
+            }
+            let decision = rc.decision(now);
+            assert_eq!(decision.encoder_bps, 20_000_000, "t={t}");
+            assert!(f64::from(decision.bandwidth_bps.unwrap()) * PACER_SHARE > 20e6);
+        }
+    }
+
+    #[test]
+    fn light_probes_require_fast_delivery_and_respect_mode_and_cap() {
+        let cfg = RateConfig::default();
+        for (rtt, ack) in [(80.0, 7.0), (1.0, 35.0), (0.0, 7.0)] {
+            let mut rc = RateController::new_session(cfg, None);
+            light_desktop(&mut rc, rtt, ack, 3305);
+            assert_eq!(rc.target_bps(), 2_974_500);
+        }
+        let mut low = RateController::new_session_for_mode(RateConfig::low_bandwidth(), None, true);
+        light_desktop(&mut low, 1.6, 7.0, 3305);
+        assert_eq!(low.target_bps(), 2_974_500);
+        let mut capped = RateController::new_session(cfg.with_cap(Some(12_000_000)), None);
+        light_desktop(&mut capped, 1.6, 7.0, 3305);
+        assert_eq!(capped.target_bps(), 12_000_000);
+    }
+
+    #[test]
+    fn light_probe_expires_without_both_fresh_reports_and_timely_acks() {
+        for (rtt, ack) in [
+            (None, Some(7.0)),
+            (Some(1.6), None),
+            (Some(80.0), Some(7.0)),
+            (Some(1.6), Some(65.0)),
+        ] {
+            let mut rc = RateController::new_session(RateConfig::default(), None);
+            light_desktop(&mut rc, 1.6, 7.0, 3305);
+            assert_eq!(rc.target_bps(), 20_000_000);
+            for t in (10_050..=15_000).step_by(50) {
+                let now = Duration::from_millis(t);
+                if t % 1000 == 0
+                    && let Some(rtt) = rtt
+                {
+                    rc.on_rtt(rtt);
+                    rc.on_event(&rr(t as u32, 0), now);
+                }
+                if let Some(ack) = ack {
+                    rc.on_ack_delay(ack, now);
+                }
+                rc.on_event(&rctl(3305, 0), now);
+            }
+            let decision = rc.decision(Duration::from_secs(15));
+            assert_eq!(decision.encoder_bps, 2_974_500);
+            assert_eq!(decision.bandwidth_bps, Some(3_305_000));
+        }
+    }
+
+    #[test]
+    fn light_probe_yields_to_loss_queueing_and_failed_sends() {
+        let ms = Duration::from_millis;
+        let qualified = || {
+            let mut rc = RateController::new_session(RateConfig::default(), None);
+            light_desktop(&mut rc, 1.6, 7.0, 3305);
+            assert_eq!(rc.target_bps(), 20_000_000);
+            rc
+        };
+        let mut loss = qualified();
+        loss.on_rtt(1.6);
+        loss.on_event(&rr(11_000, 128), ms(10_050));
+        assert!(!loss.decision(ms(10_050)).allow_burst);
+        assert!(loss.target_bps() < 20_000_000);
+
+        let mut queue = qualified();
+        queue.on_socket_sample(19_000_000, false, PROBE_INTERVAL);
+        queue.on_event(&rctl(3305, 100), ms(10_050));
+        assert!(queue.target_bps() < 20_000_000);
+
+        let mut socket = qualified();
+        socket.on_socket_sample(0, true, PROBE_INTERVAL);
+        for (cause, mut rc) in [("loss", loss), ("queue", queue), ("socket", socket)] {
+            for t in (10_100..=11_500).step_by(50) {
+                rc.on_event(&rctl(3305, 0), ms(t));
+            }
+            assert!(rc.target_bps() <= 2_974_500, "{cause}");
+            assert!(
+                rc.decision(ms(11_500)).bandwidth_bps.unwrap() <= 3_305_000,
+                "{cause}"
+            );
+        }
+    }
+
+    #[test]
+    fn clean_motion_can_grow_past_the_light_desktop_budget() {
+        let mut rc = RateController::new_session(RateConfig::default(), None);
+        light_desktop(&mut rc, 1.6, 7.0, 60_000);
+        for t in (10_050..=14_000).step_by(50) {
+            let now = Duration::from_millis(t);
+            if t % 250 == 0 {
+                rc.on_socket_sample(13_000_000, false, PROBE_INTERVAL);
+            }
+            if t % 1000 == 0 {
+                rc.on_rtt(1.6);
+                rc.on_event(&rr(t as u32, 0), now);
+            }
+            rc.on_ack_delay(7.0, now);
+            rc.on_event(&rctl(60_000, 0), now);
+        }
+        assert!(rc.target_bps() > 24_000_000);
     }
 
     #[test]

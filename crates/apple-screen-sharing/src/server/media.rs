@@ -1454,6 +1454,7 @@ fn media_loop<B: FrameBuffer>(
                 firs = stats.firs,
                 sli = stats.sli,
                 target_mbps = format_args!("{:.1}", rc.target_bps() as f64 / 1e6),
+                light_probe_eligible = rc.can_probe_light_traffic(log_now.saturating_duration_since(start)),
                 bwe_mbps = ?stats.feedback.as_ref().map(|f| f.bwe_bps as f64 / 1e6),
                 owrd_ms = ?stats.feedback.as_ref().map(|f| (f.owrd * 1000.0).round()),
                 rx_packets = ?stats.feedback.as_ref().map(|f| f.rx_packets),
