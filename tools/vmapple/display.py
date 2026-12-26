@@ -80,7 +80,7 @@ def read_bridge(stream, peer):
                     raise EOFError("Incomplete bridge message")
                 size -= len(chunk)
             continue
-        if size != 20 or flags not in (1, 3, 5, 7) or fd is None:
+        if size != 20 or flags not in (1, 3, 5, 7, 9) or fd is None:
             raise ValueError("Invalid SHM header")
         info = bytearray(20)
         fill(stream, info)

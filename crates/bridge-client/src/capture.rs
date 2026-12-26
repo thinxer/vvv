@@ -100,6 +100,10 @@ impl SeatRemote for BridgeSeatRemote {
         let _ = self.sender.seat_leave(client_viewer_id);
     }
 
+    fn hdr(&self, client_viewer_id: u64, enabled: bool) {
+        let _ = self.sender.seat_hdr(client_viewer_id, enabled);
+    }
+
     fn layout(&self, client_viewer_id: u64, layout: DisplayLayout) {
         let wire = SeatLayoutWire {
             backing: layout.backing,
@@ -352,11 +356,13 @@ impl GuestCapture {
                 self.commit(scanout_id, buffer, timestamp_ns);
             }
             BridgeEvent::DisplayConfig {
+                edr_capable,
                 width,
                 height,
                 dpi,
                 refresh_hz,
             } => {
+                self.seat.set_edr_capable(edr_capable);
                 self.screen.set_configured_size(width, height);
                 self.screen.display_dpi.store(dpi, Ordering::Release);
                 self.screen.set_refresh_hz(refresh_hz);

@@ -24,6 +24,8 @@ pub enum Format {
     Nv12 = 5,
     /// Y followed by interleaved UV. Limited range BT.601 for AVC.
     Nv12Avc = 7,
+    /// Packed 10-bit Display P3 PQ, as described in [crate::hdr].
+    P3Pq10 = 9,
 }
 
 impl Format {
@@ -33,6 +35,7 @@ impl Format {
             3 => Self::Yuv444,
             5 => Self::Nv12,
             7 => Self::Nv12Avc,
+            9 => Self::P3Pq10,
             _ => return None,
         })
     }
@@ -43,7 +46,7 @@ impl Format {
         }
         let pixels = w as usize * h as usize;
         match self {
-            Self::Bgra => Some(pixels * 4),
+            Self::Bgra | Self::P3Pq10 => Some(pixels * 4),
             _ if !w.is_multiple_of(4) || !h.is_multiple_of(2) => None,
             Self::Yuv444 => Some(pixels * 3),
             _ => Some(pixels * 3 / 2),
@@ -67,10 +70,15 @@ impl Format {
         dst
     }
 
-    /// Sample directly at the output resolution when scaling a preview.
+    /// Sample at the output resolution, tone-mapping PQ for SDR readers.
     pub fn bgr(self, src: &[u8], w: usize, n: usize, i: usize) -> [u8; 3] {
         if self == Self::Bgra {
             return src[i * 4..i * 4 + 3].try_into().unwrap();
+        }
+        if self == Self::P3Pq10 {
+            return crate::hdr::bgr(u32::from_le_bytes(
+                src[4 * i..4 * i + 4].try_into().unwrap(),
+            ));
         }
         let y = i32::from(src[i]);
         let (u, v) = if self == Self::Yuv444 {

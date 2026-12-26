@@ -492,6 +492,7 @@ impl<B: FrameBuffer> HpBackend for HpServer<B> {
         );
 
         Ok(Some(MediaAnswer {
+            hdr: hdr.is_some(),
             display: Some(display),
             flags: 1,
             audio: a.bytes,

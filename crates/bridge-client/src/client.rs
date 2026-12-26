@@ -67,6 +67,7 @@ pub enum BridgeEvent {
         lease: OwnedFd,
     },
     DisplayConfig {
+        edr_capable: bool,
         width: u32,
         height: u32,
         dpi: u32,
@@ -173,6 +174,10 @@ impl InputSender {
         self.send_best_effort(protocol::encode_seat_join(client_viewer_id, protocol))
     }
 
+    pub(crate) fn seat_hdr(&self, client_viewer_id: u64, hdr: bool) -> io::Result<()> {
+        self.send_best_effort(protocol::encode_seat_hdr(client_viewer_id, hdr))
+    }
+
     pub fn seat_leave(&self, client_viewer_id: u64) -> io::Result<()> {
         self.send_best_effort(protocol::encode_seat_leave(client_viewer_id))
     }
@@ -239,6 +244,7 @@ impl InputSender {
 pub struct BridgeClient {
     stream: UnixStream,
     video: Option<(InputSender, Arc<Preference>, Format)>,
+    edr_capable: bool,
 }
 
 impl BridgeClient {
@@ -251,6 +257,7 @@ impl BridgeClient {
         Ok(Self {
             stream,
             video: None,
+            edr_capable: false,
         })
     }
 
@@ -282,10 +289,16 @@ impl BridgeClient {
             return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
         };
         let mut event = decode_event(tag, flags, payload, fd)?;
+        if let BridgeEvent::DisplayConfig { edr_capable, .. } = &event {
+            self.edr_capable = *edr_capable;
+        }
         if let BridgeEvent::LeasedFrame { preference, .. } = &mut event
             && let Some((sender, wanted, sent)) = &mut self.video
         {
-            let next = wanted.get();
+            let next = match wanted.get() {
+                Format::P3Pq10 if !self.edr_capable => Format::Bgra,
+                format => format,
+            };
             if next != *sent {
                 sender.send_best_effort(protocol::request_format(next))?;
                 *sent = next;
@@ -425,6 +438,7 @@ fn decode_event(
                 return Err(invalid("bad DisplayConfig payload size"));
             }
             Ok(BridgeEvent::DisplayConfig {
+                edr_capable: flags & protocol::DISPLAY_FLAG_EDR != 0,
                 width: decode_u32(&payload[0..4]),
                 height: decode_u32(&payload[4..8]),
                 dpi: decode_u32(&payload[8..12]),
@@ -603,6 +617,7 @@ mod tests {
         assert!(matches!(
             decode_event(TAG_DISPLAY_CONFIG, 0, v16, None).unwrap(),
             BridgeEvent::DisplayConfig {
+                edr_capable: false,
                 width: 1920,
                 height: 1080,
                 dpi: 144,

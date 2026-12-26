@@ -35,6 +35,12 @@ pub const TAG_SHM_FRAME: u8 = 8;
 pub const TAG_DISPLAY_CONFIG: u8 = 9;
 /// Producer can switch the native format in response to TAG_SCANOUT_FORMAT.
 pub const DISPLAY_FLAG_VIDEO: u8 = 2;
+/// The display can switch between SDR and EDR while connected.
+pub const DISPLAY_FLAG_EDR: u8 = 4;
+// Producer link only. With neither bit set the lease changes independently
+// of the display profile, including while a new viewer is negotiating.
+const SCANOUT_FLAG_SDR: u8 = 0x40;
+const SCANOUT_FLAG_EDR: u8 = 0x80;
 pub const TAG_AUDIO_PCM: u8 = 10;
 pub const TAG_SEAT_STATE: u8 = 11;
 pub const SEAT_FLAG_PROMOTING: u8 = 1;
@@ -55,6 +61,7 @@ pub const TAG_VIEWER_CLIPBOARD_DATA: u8 = 25;
 pub const TAG_SUBSCRIBE: u8 = 26;
 pub const TAG_SCANOUT_FORMAT: u8 = 27;
 pub const TAG_NEXT_FRAME: u8 = 28;
+pub const TAG_SEAT_HDR: u8 = 29;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
@@ -287,7 +294,27 @@ pub fn encode_video_offer(width: u32, height: u32, dpi: u32, refresh_hz: u32) ->
 }
 
 pub fn request_format(format: crate::shm::Format) -> OutMsg {
-    OutMsg::new(TAG_SCANOUT_FORMAT, format as u8, 0, None)
+    request_scanout(format, None)
+}
+
+pub fn request_scanout(format: crate::shm::Format, edr: Option<bool>) -> OutMsg {
+    let range = match edr {
+        Some(true) => SCANOUT_FLAG_EDR,
+        Some(false) => SCANOUT_FLAG_SDR,
+        None => 0,
+    };
+    OutMsg::new(TAG_SCANOUT_FORMAT, format as u8 | range, 0, None)
+}
+
+pub fn decode_scanout_request(flags: u8) -> Option<(crate::shm::Format, Option<bool>)> {
+    const RANGE: u8 = SCANOUT_FLAG_SDR | SCANOUT_FLAG_EDR;
+    let edr = match flags & RANGE {
+        SCANOUT_FLAG_EDR => Some(true),
+        SCANOUT_FLAG_SDR => Some(false),
+        0 => None,
+        _ => return None,
+    };
+    Some((crate::shm::Format::decode(flags & !RANGE)?, edr))
 }
 
 pub fn leased_frame(display: u32, width: u32, height: u32, ns: u64, fd: OwnedFd) -> OutMsg {
@@ -381,6 +408,12 @@ pub fn encode_resize(width: u32, height: u32, dpi: u32, refresh_hz: u32) -> OutM
 
 pub fn encode_seat_join(client_viewer_id: u64, protocol: SeatProtocol) -> OutMsg {
     let mut msg = OutMsg::new(TAG_SEAT_JOIN, protocol as u8, 8, None);
+    msg.bytes.extend_from_slice(&client_viewer_id.to_le_bytes());
+    msg
+}
+
+pub fn encode_seat_hdr(client_viewer_id: u64, hdr: bool) -> OutMsg {
+    let mut msg = OutMsg::new(TAG_SEAT_HDR, u8::from(hdr), 8, None);
     msg.bytes.extend_from_slice(&client_viewer_id.to_le_bytes());
     msg
 }
@@ -535,6 +568,10 @@ pub enum StreamerCommand {
         client_viewer_id: u64,
         protocol: SeatProtocol,
     },
+    SeatHdr {
+        client_viewer_id: u64,
+        hdr: bool,
+    },
     SeatLeave {
         client_viewer_id: u64,
     },
@@ -680,6 +717,18 @@ pub fn decode_streamer_command(buf: &[u8]) -> DecodeFrame<StreamerCommand> {
                     protocol,
                 },
                 consumed: total,
+            }
+        }
+        TAG_SEAT_HDR if flags <= 1 && len == 8 => {
+            if buf.len() < HEADER_LEN + len {
+                return DecodeFrame::Incomplete;
+            }
+            DecodeFrame::Complete {
+                value: StreamerCommand::SeatHdr {
+                    client_viewer_id: decode_u64(&buf[HEADER_LEN..HEADER_LEN + len]),
+                    hdr: flags == 1,
+                },
+                consumed: HEADER_LEN + len,
             }
         }
         TAG_SEAT_LEAVE => {
@@ -1226,6 +1275,27 @@ mod tests {
 
         assert!(read_frame(rx.as_fd())?.is_none());
         Ok(())
+    }
+
+    #[test]
+    fn scanout_range_is_optional_and_only_sent_to_the_producer() {
+        use crate::shm::Format;
+        for format in [Format::Bgra, Format::P3Pq10, Format::Yuv444] {
+            for edr in [None, Some(true), Some(false)] {
+                let msg = request_scanout(format, edr);
+                assert_eq!(decode_scanout_request(msg.bytes[1]), Some((format, edr)));
+                if edr.is_some() {
+                    assert!(matches!(
+                        decode_streamer_command(&msg.bytes),
+                        DecodeFrame::Invalid(_)
+                    ));
+                }
+            }
+        }
+        assert_eq!(
+            decode_scanout_request(SCANOUT_FLAG_SDR | SCANOUT_FLAG_EDR | Format::Bgra as u8),
+            None
+        );
     }
 
     #[test]

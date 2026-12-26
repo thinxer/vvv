@@ -1,8 +1,9 @@
-//! Convert the guest's half-float display surface into a host-visible SDR
+//! Convert the guest's half-float display surface into a host-visible
 //! frame on the runtime's queue. BGRA uses the CPU path's display lookup.
 //! Video planes are computed directly from the display-encoded samples.
 //! Nothing here is tracked as a guest Metal resource.
 use super::{Gpu, rt};
+use crate::color::Display;
 use crate::memory::{self, PAGE, View};
 use crate::report::Charge;
 use anyhow::{Context, Result, ensure};
@@ -23,13 +24,13 @@ pub struct Target {
 }
 
 pub enum Pixels {
-    Host(Vec<u8>, Charge),
+    Host(Vec<u8>, Charge, Format),
     Device(Target),
 }
 impl Pixels {
     pub fn format(&self) -> Format {
         match self {
-            Self::Host(..) => Format::Bgra,
+            Self::Host(_, _, f) => *f,
             Self::Device(t) => t.format,
         }
     }
@@ -37,14 +38,14 @@ impl Pixels {
 
 impl Default for Pixels {
     fn default() -> Self {
-        Self::Host(Vec::new(), Charge::default())
+        Self::Host(Vec::new(), Charge::default(), Format::Bgra)
     }
 }
 impl Deref for Pixels {
     type Target = [u8];
     fn deref(&self) -> &[u8] {
         match self {
-            Self::Host(v, _) => v,
+            Self::Host(v, ..) => v,
             Self::Device(t) => {
                 let ptr = t.buffer.contents().unwrap();
                 // SAFETY: the imported memory is coherent, initialized and
@@ -56,6 +57,7 @@ impl Deref for Pixels {
 }
 
 pub struct Scanout {
+    color: Display,
     device: rt::Device,
     table: rt::Buffer,
     layout: vk::PipelineLayout,
@@ -146,16 +148,21 @@ pub(super) fn host(device: &rt::Device, size: usize) -> Result<(rt::Buffer, File
 }
 
 impl Scanout {
-    pub fn new(gpu: &Gpu, display_lut: &[u8]) -> Result<Self> {
-        let device = &gpu.device;
-        ensure!(display_lut.len() == 65536, "incomplete color table");
-        let (table, _) = host(device, 4 * display_lut.len())?;
-        let ptr = table.contents().unwrap().cast::<u32>().as_ptr();
-        // SAFETY: private coherent memory, the table has not been submitted yet.
-        for (i, &v) in display_lut.iter().enumerate() {
+    pub fn set_color(&mut self, color: Display) {
+        self.color = color;
+        let ptr = self.table.contents().unwrap().cast::<u32>().as_ptr();
+        // SAFETY: convert waits for its fence before returning. Both tables
+        // have one entry per possible half-float bit pattern.
+        for (i, &v) in color.codes().iter().enumerate() {
             unsafe { ptr.add(i).write(v.into()) };
         }
+    }
+
+    pub fn new(gpu: &Gpu, color: Display) -> Result<Self> {
+        let device = &gpu.device;
+        let (table, _) = host(device, 4 * color.codes().len())?;
         let mut this = Self {
+            color,
             device: device.clone(),
             table,
             layout: vk::PipelineLayout::null(),
@@ -165,13 +172,14 @@ impl Scanout {
             command: vk::CommandBuffer::null(),
             fence: vk::Fence::null(),
         };
+        this.set_color(color);
         let raw = device.raw();
         let vk = raw.device;
 
         let ranges = [vk::PushConstantRange {
             stage_flags: vk::ShaderStageFlags::COMPUTE,
             offset: 0,
-            size: 32,
+            size: 36,
         }];
         // SAFETY: the shader uses the runtime's enabled buffer device
         // addresses. No descriptors. All Vulkan create infos borrow live data.
@@ -243,6 +251,7 @@ impl Scanout {
                     .is_some_and(|end| end <= src.0.length()),
             "invalid scanout layout"
         );
+        let format = self.color.format(format);
         let size = format
             .len(width, height)
             .context("invalid video plane layout")?;
@@ -263,7 +272,7 @@ impl Scanout {
             }
         };
         output.format = format;
-        let mut args = [0; 32];
+        let mut args = [0; 36];
         args[..8].copy_from_slice(
             &src.0
                 .gpu_address()
@@ -272,7 +281,7 @@ impl Scanout {
                 .to_ne_bytes(),
         );
         args[8..16].copy_from_slice(&output.buffer.gpu_address().to_ne_bytes());
-        let (pipeline, groups) = if format == Format::Bgra {
+        let (pipeline, groups) = if matches!(format, Format::Bgra | Format::P3Pq10) {
             args[16..24].copy_from_slice(&self.table.gpu_address().to_ne_bytes());
             (self.pipeline, height)
         } else {
@@ -281,7 +290,14 @@ impl Scanout {
             (self.video, height.div_ceil(8))
         };
         args[24..28].copy_from_slice(&((stride / 8) as u32).to_ne_bytes());
-        args[28..].copy_from_slice(&width.to_ne_bytes());
+        args[28..32].copy_from_slice(&width.to_ne_bytes());
+        // 0 = SDR, 1 = EDR to SDR, 2 = EDR to packed PQ.
+        let mode: u32 = match (self.color, format) {
+            (Display::Srgb, _) => 0,
+            (Display::Edr, Format::P3Pq10) => 2,
+            (Display::Edr, _) => 1,
+        };
+        args[32..].copy_from_slice(&mode.to_ne_bytes());
         let vk = self.device.raw().device;
         let cmd = self.command;
         // SAFETY: queue access is serialized with runtime submissions. All

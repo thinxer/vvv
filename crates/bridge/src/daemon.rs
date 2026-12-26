@@ -1194,6 +1194,60 @@ mod tests {
     }
 
     #[test]
+    fn guest_hdr_tracks_the_controlling_viewer_not_the_lease_format() {
+        let mut core = BridgeCore::<u32>::new();
+        let apple = core.connect_viewer();
+        let rdp = core.connect_viewer();
+        let join = |id| protocol::encode_seat_join(id, SeatProtocol::Apple).bytes;
+        let hdr = |id, enabled| protocol::encode_seat_hdr(id, enabled).bytes;
+        let take = |id| protocol::encode_seat_take_control(id).bytes;
+        core.feed_streamer_bytes(apple, &join(1), 0);
+        core.feed_streamer_bytes(apple, &join(2), 1);
+        core.feed_streamer_bytes(apple, &hdr(2, true), 2);
+        core.feed_streamer_bytes(
+            apple,
+            &protocol::request_format(vvv_bridge_proto::shm::Format::P3Pq10).bytes,
+            3,
+        );
+        core.edr_capable = true;
+        assert_eq!(core.primary_hdr(), None);
+        core.feed_streamer_bytes(apple, &take(2), 4);
+        assert_eq!(core.primary_hdr(), Some(true));
+        assert_eq!(core.scanout_format(), vvv_bridge_proto::shm::Format::Bgra);
+        core.feed_streamer_bytes(apple, &hdr(2, false), 5);
+        assert_eq!(core.primary_hdr(), Some(false));
+        core.feed_streamer_bytes(apple, &hdr(2, true), 6);
+        core.edr_capable = false;
+        assert_eq!(core.primary_hdr(), None);
+        core.edr_capable = true;
+        assert_eq!(core.primary_hdr(), Some(true));
+        core.feed_streamer_bytes(
+            rdp,
+            &protocol::encode_seat_join(2, SeatProtocol::Rdp).bytes,
+            7,
+        );
+        core.feed_streamer_bytes(rdp, &hdr(2, true), 8);
+        core.feed_streamer_bytes(rdp, &take(2), 9);
+        assert_eq!(core.primary_hdr(), Some(false));
+        core.disconnect_streamer(rdp, 10);
+        assert_eq!(core.primary_hdr(), Some(true));
+        core.feed_streamer_bytes(apple, &protocol::encode_seat_leave(2).bytes, 11);
+        assert_eq!(core.primary_hdr(), None);
+        core.feed_streamer_bytes(apple, &join(2), 12);
+        core.feed_streamer_bytes(apple, &take(2), 13);
+        assert_eq!(core.primary_hdr(), None);
+        core.feed_streamer_bytes(apple, &hdr(2, true), 14);
+        core.disconnect_streamer(apple, 15);
+        assert_eq!(core.primary_hdr(), None);
+
+        let next = core.connect_viewer();
+        core.feed_streamer_bytes(next, &join(1), 16);
+        assert_eq!(core.primary_hdr(), None);
+        core.feed_streamer_bytes(next, &hdr(1, false), 17);
+        assert_eq!(core.primary_hdr(), Some(false));
+    }
+
+    #[test]
     fn refresh_follows_primary_until_last_viewer_leaves() {
         let mut core = BridgeCore::<u32>::new();
         let apple = core.connect_viewer();

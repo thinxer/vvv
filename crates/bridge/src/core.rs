@@ -138,6 +138,7 @@ pub(crate) struct StreamerCore<F> {
     dirty: BTreeSet<u32>,
     requested: bool,
     format: vvv_bridge_proto::shm::Format,
+    viewer_hdr: BTreeMap<u64, bool>,
     pending_audio: VecDeque<(u32, u16, Vec<u8>)>,
     pending_cursor: Option<LiveCursor>,
     pending_pointer: Option<(i32, i32)>,
@@ -159,6 +160,7 @@ impl<F> Default for StreamerCore<F> {
             dirty: BTreeSet::new(),
             requested: false,
             format: Default::default(),
+            viewer_hdr: BTreeMap::new(),
             pending_audio: VecDeque::new(),
             pending_cursor: None,
             pending_pointer: None,
@@ -247,6 +249,7 @@ pub(crate) struct BridgeCore<F> {
     last_removal: Option<u32>,
     live_cursor: Option<LiveCursor>,
     display_config: (u32, u32, u32, u32),
+    pub(crate) edr_capable: bool,
     seat_members: Vec<SeatMemberWire>,
     pub(crate) seat_promoting: Option<(u32, u32, u64)>,
     primary_pointer: Option<(i32, i32)>,
@@ -271,6 +274,7 @@ impl<F: Clone> BridgeCore<F> {
             last_removal: None,
             live_cursor: None,
             display_config: (1280, 720, 96, 60),
+            edr_capable: false,
             seat_members: Vec::new(),
             seat_promoting: None,
             primary_pointer: None,
@@ -324,6 +328,21 @@ impl<F: Clone> BridgeCore<F> {
                 .preferred
                 .map_or(60, |layout| u32::from(layout.refresh_hz))
         })
+    }
+
+    /// No controller or a pending Apple negotiation leaves the display alone.
+    pub(crate) fn primary_hdr(&self) -> Option<bool> {
+        if !self.edr_capable {
+            return None;
+        }
+        let primary = self.seat_members.first()?;
+        match primary.protocol {
+            SeatProtocol::Rdp => Some(false),
+            SeatProtocol::Apple => self.streamers[&primary.conn_id]
+                .viewer_hdr
+                .get(&primary.client_viewer_id)
+                .copied(),
+        }
     }
 
     fn primary_member(&self) -> Option<(u64, u64)> {
@@ -431,14 +450,10 @@ impl<F: Clone> BridgeCore<F> {
     }
 
     fn subscribe(&mut self, conn_id: u64, role: Subscription) {
+        let config = self.display_message();
         let conn = self.streamers.get_mut(&conn_id).unwrap();
         conn.role = Some(role);
-        let (w, h, dpi, refresh_hz) = self.display_config;
-        conn.out_queue.push_back(
-            protocol::encode_display_config(w, h, dpi, refresh_hz)
-                .cast_no_fd()
-                .into(),
-        );
+        conn.out_queue.push_back(config.cast_no_fd().into());
         if conn.viewer() && !self.seat_members.is_empty() {
             conn.out_queue.push_back(
                 protocol::encode_seat_state(
@@ -549,6 +564,15 @@ impl<F: Clone> BridgeCore<F> {
         }
     }
 
+    fn display_message(&self) -> OutMsg {
+        let (w, h, dpi, refresh_hz) = self.display_config;
+        let mut config = protocol::encode_display_config(w, h, dpi, refresh_hz);
+        if self.edr_capable {
+            config.bytes[1] |= protocol::DISPLAY_FLAG_EDR;
+        }
+        config
+    }
+
     pub(crate) fn set_display_config(
         &mut self,
         width: u32,
@@ -557,9 +581,7 @@ impl<F: Clone> BridgeCore<F> {
         refresh_hz: u32,
     ) -> Vec<VirtioWrite> {
         self.display_config = (width, height, dpi, refresh_hz);
-        self.enqueue_control_all(
-            protocol::encode_display_config(width, height, dpi, refresh_hz).cast_no_fd(),
-        )
+        self.enqueue_control_all(self.display_message().cast_no_fd())
     }
 
     pub(crate) fn import_dmabuf(&mut self, id: u64, dmabuf: &Dmabuf, fd: F) -> Vec<VirtioWrite> {
@@ -864,6 +886,11 @@ impl<F: Clone> BridgeCore<F> {
             return Vec::new();
         };
         self.seat_members.remove(idx);
+        self.streamers
+            .get_mut(&conn_id)
+            .unwrap()
+            .viewer_hdr
+            .remove(&client_viewer_id);
         let mut writes = Vec::new();
         if idx == 0 {
             if let Some(conn) = self.streamers.get_mut(&conn_id) {
@@ -1568,6 +1595,22 @@ impl<F: Clone> BridgeCore<F> {
                         } => {
                             out.writes
                                 .extend(self.seat_join(conn_id, client_viewer_id, protocol));
+                        }
+                        StreamerCommand::SeatHdr {
+                            client_viewer_id,
+                            hdr,
+                        } => {
+                            if self.seat_members.iter().any(|m| {
+                                m.conn_id == conn_id
+                                    && m.client_viewer_id == client_viewer_id
+                                    && m.protocol == SeatProtocol::Apple
+                            }) {
+                                self.streamers
+                                    .get_mut(&conn_id)
+                                    .unwrap()
+                                    .viewer_hdr
+                                    .insert(client_viewer_id, hdr);
+                            }
                         }
                         StreamerCommand::SeatLeave { client_viewer_id } => {
                             out.writes

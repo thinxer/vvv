@@ -134,16 +134,21 @@ use super::{
     ram::Ram,
     surface::Surface,
 };
-use crate::gpu::scanout::{Pixels, Scanout};
+use crate::{
+    color::Display,
+    gpu::scanout::{Pixels, Scanout},
+};
 use std::{
     fs::File,
     io::Write,
     os::fd::AsFd,
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock},
+    sync::Arc,
 };
+use vvv_bridge_proto::shm::Format;
 
 pub struct Screen {
+    pub(super) color: Display,
     front: Arc<Output>,
     pub(super) asleep: bool,
     sequence: u64,
@@ -154,6 +159,23 @@ pub struct Screen {
 }
 
 impl Screen {
+    pub fn requested_color(&self) -> Display {
+        if self.front.edr_requested() {
+            Display::Edr
+        } else {
+            Display::Srgb
+        }
+    }
+
+    pub fn set_color(&mut self, color: Display) {
+        if self.color != color {
+            if let Some(scanout) = &mut self.scanout {
+                scanout.set_color(color);
+            }
+            self.color = color;
+        }
+    }
+
     pub fn requested(&self) -> Option<(u16, u16, u16)> {
         self.front.requested()
     }
@@ -163,7 +185,9 @@ impl Screen {
         mmio: Arc<vvv_pvg_proto::MmioShm>,
         gpu: &crate::gpu::Gpu,
     ) -> Result<Self> {
+        let color = Display::Srgb;
         Ok(Self {
+            color,
             front: Output::new(dir, bridge, mmio)?,
             asleep: false,
             sequence: 0,
@@ -171,7 +195,7 @@ impl Screen {
             scanout: if std::env::var_os("VVV_C1_CPU_SCANOUT").is_some() {
                 None
             } else {
-                Some(Scanout::new(gpu, display_lut())?)
+                Some(Scanout::new(gpu, color)?)
             },
             stats: File::create(dir.join("frames.log"))?,
             scan_times: std::env::var_os("VVV_C1_SCAN_TIMES")
@@ -199,6 +223,7 @@ impl Screen {
         );
         let start = self.scan_times.as_ref().map(|_| std::time::Instant::now());
         let spare = std::mem::take(&mut self.spare);
+        let requested = self.front.format(width as u32, height as u32);
         let pixels = if bpp == 8
             && s.offset.is_multiple_of(8)
             && s.stride.is_multiple_of(8)
@@ -213,25 +238,26 @@ impl Screen {
                 s.offset,
                 s.stride,
                 (width as u32, height as u32),
-                self.front.format(width as u32, height as u32),
+                requested,
                 spare,
             )?
         } else {
             let (mut pixels, mut charge) = match spare {
-                Pixels::Host(v, charge) => (v, charge),
+                Pixels::Host(v, charge, _) => (v, charge),
                 _ => Default::default(),
             };
             pixels.resize(width * height * 4, 0);
             charge.resize(pixels.capacity());
-            convert(
+            let format = convert(
                 s.scanout(ram)?,
                 s.offset as usize,
                 s.stride as usize,
                 width,
                 s.format,
+                (self.color, requested),
                 &mut pixels,
             )?;
-            Pixels::Host(pixels, charge)
+            Pixels::Host(pixels, charge, format)
         };
         let elapsed = start.map(|t| t.elapsed().as_nanos());
         self.sequence += 1;
@@ -272,8 +298,9 @@ fn convert(
     stride: usize,
     width: usize,
     format: u32,
+    (color, requested): (Display, Format),
     pixels: &mut [u8],
-) -> Result<()> {
+) -> Result<Format> {
     let bpp = if format == 0x52476841 { 8 } else { 4 };
     ensure!(
         width > 0 && width <= 4096 && !pixels.is_empty() && pixels.len().is_multiple_of(4 * width),
@@ -291,7 +318,12 @@ fn convert(
                 .is_some_and(|n| n <= view.len()),
         "short mapped rows"
     );
-    let lut = display_lut();
+    let lut = color.codes();
+    let output = if bpp == 8 && color.format(requested) == Format::P3Pq10 {
+        Format::P3Pq10
+    } else {
+        Format::Bgra
+    };
     let workers = (width * height).div_ceil(512 * 1024).clamp(1, 8);
     let rows = height.div_ceil(workers);
     // Capture a read-only address without making Rust references to memory
@@ -310,10 +342,17 @@ fn convert(
                             let bytes = unsafe {
                                 std::ptr::read_volatile(src.add(x * 8).cast::<[u8; 8]>())
                             };
-                            let c = |n: usize| {
-                                lut[u16::from_le_bytes([bytes[n], bytes[n + 1]]) as usize]
+                            let rgb = [0, 2, 4]
+                                .map(|n| u16::from_le_bytes([bytes[n], bytes[n + 1]]) as usize);
+                            *pixel = if output == Format::P3Pq10 {
+                                let [r, g, b] = rgb.map(|i| u32::from(lut[i]));
+                                (r | g << 10 | b << 20).to_le_bytes()
+                            } else if color == Display::Edr {
+                                crate::color::half_to_bgra(rgb)
+                            } else {
+                                let [r, g, b] = rgb.map(|i| lut[i] as u8);
+                                [b, g, r, 255]
                             };
-                            *pixel = [c(4), c(2), c(0), 255];
                         }
                     } else {
                         // SAFETY: source rows are checked and the output Vec
@@ -334,41 +373,15 @@ fn convert(
             }
         }
     });
-    Ok(())
+    Ok(output)
 }
 
-// WindowServer's RGhA scanout contains display-encoded components.
-// Half float specifies their representation, not a linear transfer function.
-// Quantize SDR directly, just as for an equivalent BGRA8 scanout.
-fn display_lut() -> &'static [u8] {
-    static TABLE: OnceLock<Vec<u8>> = OnceLock::new();
-    TABLE.get_or_init(|| {
-        (0..=u16::MAX)
-            .map(|bits| {
-                if bits >= 0x8000 {
-                    return 0;
-                }
-                if bits >= 0x3c00 {
-                    return 255;
-                }
-                let e = i32::from(bits >> 10);
-                let m = f32::from(bits & 1023);
-                let x = if e == 0 {
-                    m * 2f32.powi(-24)
-                } else {
-                    (1. + m / 1024.) * 2f32.powi(e - 15)
-                };
-                (x * 255.).round() as u8
-            })
-            .collect()
-    })
-}
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn half_float_scanout_preserves_display_gray_levels() {
-        let table = display_lut();
+        let table = Display::Srgb.codes();
         assert_eq!(table[0], 0);
         assert_eq!(table[0x3800], 128);
         for n in 0..=255u8 {
@@ -379,11 +392,132 @@ mod tests {
             } else {
                 ((value.to_bits() - (112 << 23) + (1 << 12)) >> 13) as usize
             };
-            assert_eq!(table[bits], n);
+            assert_eq!(table[bits], u16::from(n));
         }
         assert_eq!(table[0x3c00], 255);
         assert_eq!(table[0x4000], 255);
+        assert_eq!(table[0x7fff], 255);
         assert_eq!(table[0xbc00], 0);
+    }
+
+    #[test]
+    fn edr_profile_and_half_float_patches() -> Result<()> {
+        use crate::memory::{self, PAGE, View};
+        use std::os::unix::fs::FileExt;
+        assert_eq!(Display::Srgb.mode_flags(), 0);
+        assert_eq!(Display::Srgb.luminance(), [0.; 3]);
+        assert_eq!(Display::Srgb.format(Format::P3Pq10), Format::Bgra);
+        assert_eq!(Display::Edr.mode_flags(), 3);
+        assert_eq!(Display::Edr.luminance(), [0.005, 1000., 203.]);
+        let file = memory::ram(PAGE)?;
+        // White, 2x and 5x, as measured with an extended linear P3 layer.
+        let mut line = Vec::new();
+        for v in [0x3c00u16, 0x3d6a, 0x4004] {
+            for c in [v, v, v, 0] {
+                line.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        file.write_all_at(&line, 1)?;
+        let view = View::map(&file, &[0])?;
+        let mut pixels = [0; 12];
+        let mode = (Display::Edr, Format::P3Pq10);
+        assert_eq!(
+            convert(&view, 1, 24, 3, 0x52476841, mode, &mut pixels)?,
+            Format::P3Pq10
+        );
+        assert_eq!(
+            pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .copied()
+                .map(u32::from_le_bytes)
+                .collect::<Vec<_>>(),
+            [594, 669, 769].map(|x| x * 0x100401)
+        );
+        assert_eq!(
+            convert(
+                &view,
+                1,
+                24,
+                3,
+                0x52476841,
+                (Display::Edr, Format::Bgra),
+                &mut pixels
+            )?,
+            Format::Bgra
+        );
+        assert!(pixels[0] < pixels[4] && pixels[4] < pixels[8]);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires Vulkan host pointer import"]
+    fn edr_gpu_matches_cpu_and_preserves_highlights() -> Result<()> {
+        use crate::memory::{self, PAGE, View};
+        use std::os::unix::fs::FileExt;
+        let _device = crate::gpu::TEST_DEVICE.lock().unwrap();
+        let gpu = crate::gpu::Gpu::new()?;
+        let mut scanout = Scanout::new(&gpu, Display::Edr)?;
+        let file = memory::ram(PAGE)?;
+        let source = scanout.source(View::map(&file, &[0])?)?;
+        let view = View::map(&file, &[0])?;
+        let mut line = Vec::new();
+        for rgb in [[0x3c00u16; 3], [0x3d6a; 3], [0x4004; 3], [0x3c00, 0, 0]] {
+            for c in rgb.into_iter().chain([0]) {
+                line.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        file.write_all_at(&line, 8)?;
+        file.write_all_at(&line, 48)?;
+        let mut pixels = Pixels::default();
+        for format in [
+            Format::P3Pq10,
+            Format::Bgra,
+            Format::Yuv444,
+            Format::Nv12,
+            Format::Nv12Avc,
+            Format::P3Pq10,
+        ] {
+            pixels = scanout.convert(&source, 8, 40, (4, 2), format, pixels)?;
+            assert_eq!(pixels.format(), format);
+            let mut cpu = [0; 32];
+            let cpu_format = convert(
+                &view,
+                8,
+                40,
+                4,
+                0x52476841,
+                (Display::Edr, format),
+                &mut cpu,
+            )?;
+            if format == Format::P3Pq10 {
+                assert_eq!(cpu_format, format);
+                assert_eq!(&*pixels, cpu);
+                assert_eq!(&pixels[12..16], 594u32.to_le_bytes());
+            } else if format == Format::Bgra {
+                assert!(pixels.iter().zip(cpu).all(|(a, b)| a.abs_diff(b) <= 1));
+            } else {
+                for i in 0..3 {
+                    let expected = if format == Format::Nv12Avc {
+                        (16. + f32::from(cpu[i * 4]) * 219. / 255.).round() as u8
+                    } else {
+                        cpu[i * 4]
+                    };
+                    assert!(pixels[i].abs_diff(expected) <= 1);
+                }
+            }
+        }
+        // Reuse the same GPU resources, including the LUT, across both switches.
+        scanout.set_color(Display::Srgb);
+        pixels = scanout.convert(&source, 8, 40, (4, 2), Format::P3Pq10, pixels)?;
+        assert_eq!(pixels.format(), Format::Bgra);
+        assert_eq!(&pixels[..12], &[255; 12]);
+        scanout.set_color(Display::Edr);
+        pixels = scanout.convert(&source, 8, 40, (4, 2), Format::P3Pq10, pixels)?;
+        assert_eq!(pixels.format(), Format::P3Pq10);
+        assert_eq!(&pixels[..4], &(594u32 * 0x100401).to_le_bytes());
+        Ok(())
     }
 
     #[test]
@@ -396,15 +530,50 @@ mod tests {
         file.write_all_at(&[1, 2, 3, 4], (2 * PAGE - 4) as u64)?;
         file.write_all_at(&[99, 99, 99, 99, 5, 6, 7, 8], 0)?;
         let mut pixels = [0; 8];
-        convert(&view, offset, 8, 1, 0x42475241, &mut pixels)?;
+        convert(
+            &view,
+            offset,
+            8,
+            1,
+            0x42475241,
+            (Display::Srgb, Format::Bgra),
+            &mut pixels,
+        )?;
         assert_eq!(pixels, [1, 2, 3, 4, 5, 6, 7, 8]);
-        convert(&view, offset, 8, 1, 0x52474241, &mut pixels)?;
+        convert(
+            &view,
+            offset,
+            8,
+            1,
+            0x52474241,
+            (Display::Srgb, Format::Bgra),
+            &mut pixels,
+        )?;
         assert_eq!(pixels, [3, 2, 1, 4, 7, 6, 5, 8]);
         file.write_all_at(&[0, 0x3c, 0, 0x38], (2 * PAGE - 4) as u64)?;
         file.write_all_at(&[0, 0, 0, 0], 0)?;
-        convert(&view, offset, 8, 1, 0x52476841, &mut pixels[..4])?;
+        convert(
+            &view,
+            offset,
+            8,
+            1,
+            0x52476841,
+            (Display::Srgb, Format::Bgra),
+            &mut pixels[..4],
+        )?;
         assert_eq!(&pixels[..4], &[0, 128, 255, 255]);
-        assert!(convert(&view, 2 * PAGE - 4, 8, 1, 0x52476841, &mut pixels[..4]).is_err());
+        assert!(
+            convert(
+                &view,
+                2 * PAGE - 4,
+                8,
+                1,
+                0x52476841,
+                (Display::Srgb, Format::Bgra),
+                &mut pixels[..4]
+            )
+            .is_err()
+        );
         Ok(())
     }
 
@@ -415,7 +584,7 @@ mod tests {
         use std::os::unix::fs::FileExt;
         let _device = crate::gpu::TEST_DEVICE.lock().unwrap();
         let gpu = crate::gpu::Gpu::new()?;
-        let mut scanout = Scanout::new(&gpu, display_lut())?;
+        let mut scanout = Scanout::new(&gpu, Display::Srgb)?;
         let (w, h) = (257usize, 256usize);
         let stride = (w + 3) * 8;
         let count = (stride * h + 16).div_ceil(PAGE);
@@ -437,7 +606,15 @@ mod tests {
                 file.write_all_at(bytes, (page * PAGE) as u64)?;
             }
             let mut expected = vec![0u8; w * h * 4];
-            convert(&view, 16, stride, w, 0x52476841, &mut expected)?;
+            convert(
+                &view,
+                16,
+                stride,
+                w,
+                0x52476841,
+                (Display::Srgb, Format::Bgra),
+                &mut expected,
+            )?;
             output = scanout.convert(
                 &source,
                 16,

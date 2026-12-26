@@ -56,6 +56,7 @@ struct Latest {
 pub(super) struct Output {
     latest: Mutex<Latest>,
     leased: Mutex<Vec<Arc<Frame>>>,
+    edr: AtomicBool,
     video: std::sync::atomic::AtomicU8,
     bitmap_reader: AtomicBool,
     ready: Condvar,
@@ -63,6 +64,20 @@ pub(super) struct Output {
 }
 
 impl Output {
+    pub fn edr_requested(&self) -> bool {
+        self.edr.load(Ordering::Acquire)
+    }
+
+    fn request_video(&self, format: shm::Format, edr: Option<bool>) {
+        self.video.store(format as u8, Ordering::Release);
+        if let Some(enabled) = edr
+            && self.edr.swap(enabled, Ordering::AcqRel) != enabled
+            && let Some(mmio) = &self.mmio
+        {
+            mmio.notify_host_event();
+        }
+    }
+
     pub fn format(&self, w: u32, h: u32) -> shm::Format {
         if self.bitmap_reader.load(Ordering::Acquire) {
             return shm::Format::Bgra;
@@ -99,7 +114,7 @@ impl Output {
                 loop {
                     if let Ok(stream) = UnixStream::connect(&path) {
                         let _ = output.send(stream, Some(hz));
-                        output.video.store(0, Ordering::Release);
+                        output.request_video(shm::Format::Bgra, None);
                     }
                     thread::sleep(Duration::from_millis(250));
                 }
@@ -203,13 +218,15 @@ impl Output {
                 if bridge.is_some() {
                     let mut data = [0; wire::HEADER_LEN + 16];
                     while input.read_exact(&mut data[..wire::HEADER_LEN]).is_ok() {
-                        if data[0] == wire::TAG_SCANOUT_FORMAT
-                            && let wire::DecodeFrame::Complete {
-                                value: wire::StreamerCommand::ScanoutFormat(format),
-                                ..
-                            } = wire::decode_streamer_command(&data[..wire::HEADER_LEN])
-                        {
-                            self.video.store(format as u8, Ordering::Release);
+                        if data[0] == wire::TAG_SCANOUT_FORMAT {
+                            let header = data.first_chunk::<{ wire::HEADER_LEN }>().unwrap();
+                            let Ok((_, flags, 0)) = wire::decode_header(header) else {
+                                break;
+                            };
+                            let Some((format, edr)) = wire::decode_scanout_request(flags) else {
+                                break;
+                            };
+                            self.request_video(format, edr);
                             continue;
                         }
                         if data[0] != wire::TAG_RESIZE
@@ -383,7 +400,8 @@ impl Output {
             if let (Some(hz), Some((w, h))) = (hz, size)
                 && mode != (w, h, hz)
             {
-                let config = wire::encode_video_offer(w, h, 192, hz.into());
+                let mut config = wire::encode_video_offer(w, h, 192, hz.into());
+                config.bytes[1] |= wire::DISPLAY_FLAG_EDR;
                 stream.write_all(&config.bytes)?;
                 mode = (w, h, hz);
             }
@@ -468,6 +486,23 @@ mod tests {
     use std::os::fd::AsFd;
 
     #[test]
+    fn display_starts_in_sdr_and_changes_only_on_explicit_range_requests() {
+        let output = Output::default();
+        assert!(!output.edr_requested());
+        output.request_video(shm::Format::P3Pq10, None);
+        assert!(!output.edr_requested());
+        output.request_video(shm::Format::Bgra, Some(true));
+        assert!(output.edr_requested());
+        assert_eq!(output.format(4, 2), shm::Format::Bgra);
+        output.request_video(shm::Format::P3Pq10, None);
+        assert!(output.edr_requested());
+        output.request_video(shm::Format::Bgra, None);
+        assert!(output.edr_requested());
+        output.request_video(shm::Format::Bgra, Some(false));
+        assert!(!output.edr_requested());
+    }
+
+    #[test]
     fn pacing_bounds_the_wait_and_never_delays_a_late_frame() {
         for (elapsed, wait) in [(0, 12), (2, 12), (8, 7), (15, 0), (100, 0)] {
             assert_eq!(
@@ -492,7 +527,11 @@ mod tests {
                         sequence,
                         ns: sequence * 10,
                         loans: Default::default(),
-                        pixels: Pixels::Host(vec![0; 4 * width as usize], Default::default()),
+                        pixels: Pixels::Host(
+                            vec![0; 4 * width as usize],
+                            Default::default(),
+                            shm::Format::Bgra,
+                        ),
                     });
                 });
                 let state = output.pace_lease(state, &mut held, Duration::from_secs(2), &closed);
@@ -525,7 +564,7 @@ mod tests {
         };
         let _device = crate::gpu::TEST_DEVICE.lock().unwrap();
         let gpu = Gpu::new()?;
-        let mut scanout = Scanout::new(&gpu, &[0; 65536])?;
+        let mut scanout = Scanout::new(&gpu, crate::color::Display::Srgb)?;
         let input = memory::ram(PAGE)?;
         let source = scanout.source(View::map(&input, &[0])?)?;
         let out = Output::default();
@@ -590,7 +629,7 @@ mod tests {
                 sequence: n,
                 ns: n,
                 loans: Default::default(),
-                pixels: Pixels::Host(vec![n as u8; 4], Default::default()),
+                pixels: Pixels::Host(vec![n as u8; 4], Default::default(), shm::Format::Bgra),
             })
         };
         assert!(send(1).is_empty());
@@ -612,7 +651,7 @@ mod tests {
             sequence: 1,
             ns: 10,
             loans: Default::default(),
-            pixels: Pixels::Host(vec![0; 4], Default::default()),
+            pixels: Pixels::Host(vec![0; 4], Default::default(), shm::Format::Bgra),
         });
         output.present(Frame {
             width: 1,
@@ -620,7 +659,7 @@ mod tests {
             sequence: 2,
             ns: 20,
             loans: Default::default(),
-            pixels: Pixels::Host(vec![4, 3, 2, 1], Default::default()),
+            pixels: Pixels::Host(vec![4, 3, 2, 1], Default::default(), shm::Format::Bgra),
         });
         output
     }
@@ -666,7 +705,11 @@ mod tests {
                     height: 1,
                     sequence,
                     ns: sequence,
-                    pixels: Pixels::Host(vec![sequence as u8; 4], Default::default()),
+                    pixels: Pixels::Host(
+                        vec![sequence as u8; 4],
+                        Default::default(),
+                        shm::Format::Bgra,
+                    ),
                     loans: Default::default(),
                 });
                 if sequence == 1 {
@@ -707,7 +750,7 @@ mod tests {
         use std::os::unix::fs::MetadataExt;
         let _guard = crate::gpu::TEST_DEVICE.lock().unwrap();
         let gpu = Gpu::new()?;
-        let mut scanout = Scanout::new(&gpu, &[0; 65536])?;
+        let mut scanout = Scanout::new(&gpu, crate::color::Display::Edr)?;
         let input = memory::ram(PAGE)?;
         let source = scanout.source(View::map(&input, &[0])?)?;
         let output = Output::default();
@@ -717,9 +760,15 @@ mod tests {
             scope.spawn(|| output.send(server, Some(60)).unwrap());
             let mut client = client;
             let mut spare = Pixels::default();
-            for (i, format) in [Format::Nv12, Format::Nv12Avc, Format::Yuv444, Format::Bgra]
-                .into_iter()
-                .enumerate()
+            for (i, format) in [
+                Format::Nv12,
+                Format::Nv12Avc,
+                Format::Yuv444,
+                Format::P3Pq10,
+                Format::Bgra,
+            ]
+            .into_iter()
+            .enumerate()
             {
                 client.write_all(&wire::request_format(format).bytes)?;
                 let deadline = Instant::now() + Duration::from_secs(2);
@@ -742,10 +791,9 @@ mod tests {
                     loans: Default::default(),
                 });
                 if i == 0 {
-                    assert_eq!(
-                        wire::read_frame(client.as_fd())?.unwrap().0,
-                        wire::TAG_DISPLAY_CONFIG
-                    );
+                    let (tag, flags, ..) = wire::read_frame(client.as_fd())?.unwrap();
+                    assert_eq!(tag, wire::TAG_DISPLAY_CONFIG);
+                    assert_eq!(flags, wire::DISPLAY_FLAG_VIDEO | wire::DISPLAY_FLAG_EDR);
                 }
                 let (tag, flags, data, fd) = wire::read_frame(client.as_fd())?.unwrap();
                 assert_eq!((tag, flags), (wire::TAG_SHM_FRAME, format as u8));
@@ -789,7 +837,7 @@ mod tests {
                         height: 1,
                         sequence: 3,
                         ns: 30,
-                        pixels: Pixels::Host(vec![3; 4], Default::default()),
+                        pixels: Pixels::Host(vec![3; 4], Default::default(), shm::Format::Bgra),
                         loans: Default::default(),
                     });
                     assert_eq!(read().0, wire::TAG_DISPLAY_CONFIG);

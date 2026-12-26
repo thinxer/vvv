@@ -29,6 +29,7 @@ const MAX_EVENTS_PER_POLL: usize = 64;
 enum ScanoutEvent {
     DisplayConfig {
         video: bool,
+        edr_capable: bool,
         width: u32,
         height: u32,
         dpi: u32,
@@ -84,10 +85,13 @@ fn decode_scanout_event(
     let invalid = |msg: &str| io::Error::new(io::ErrorKind::InvalidData, msg);
     match tag {
         TAG_DISPLAY_CONFIG
-            if payload.len() == 16 && flags & !wire::DISPLAY_FLAG_VIDEO == 0 && fd.is_none() =>
+            if payload.len() == 16
+                && flags & !(wire::DISPLAY_FLAG_VIDEO | wire::DISPLAY_FLAG_EDR) == 0
+                && fd.is_none() =>
         {
             Ok(ScanoutEvent::DisplayConfig {
                 video: flags & wire::DISPLAY_FLAG_VIDEO != 0,
+                edr_capable: flags & wire::DISPLAY_FLAG_EDR != 0,
                 width: decode_u32(&payload[0..4]),
                 height: decode_u32(&payload[4..8]),
                 dpi: decode_u32(&payload[8..12]),
@@ -228,7 +232,7 @@ struct ProducerConn {
     pending_out: Option<OutMsg>,
     queued_resize: Option<OutMsg>,
     video: bool,
-    format: Format,
+    scanout: (Format, Option<bool>),
     buffers: BTreeSet<u64>,
     scanouts: BTreeSet<u32>,
 }
@@ -329,6 +333,7 @@ impl ScanoutServer {
 
     fn detach_producer(&mut self, st: &mut BridgeState) {
         self.producer_mode = None;
+        st.core.edr_capable = false;
         if let Some(old) = self.conn.take() {
             for scanout_id in old.scanouts {
                 st.scanout_removed(scanout_id);
@@ -363,7 +368,7 @@ impl ScanoutServer {
                 pending_out,
                 queued_resize: None,
                 video: false,
-                format: Format::Bgra,
+                scanout: (Format::Bgra, None),
                 buffers: BTreeSet::new(),
                 scanouts: BTreeSet::new(),
             };
@@ -380,10 +385,11 @@ impl ScanoutServer {
             return Ok(());
         };
         if conn.video && conn.pending_out.is_none() {
-            let wanted = st.core.scanout_format();
-            if conn.format != wanted {
-                conn.pending_out = Some(wire::request_format(wanted));
-                conn.format = wanted;
+            let format = st.core.scanout_format();
+            let edr = st.core.primary_hdr();
+            if conn.scanout != (format, edr) {
+                conn.pending_out = Some(wire::request_scanout(format, edr));
+                conn.scanout = (format, edr);
             }
         }
         if let Err(err) = Self::flush_pending_out(conn) {
@@ -412,12 +418,14 @@ impl ScanoutServer {
             match event {
                 ScanoutEvent::DisplayConfig {
                     video,
+                    edr_capable,
                     width,
                     height,
                     dpi,
                     refresh_hz,
                 } => {
                     conn.video = video;
+                    st.core.edr_capable = video && edr_capable;
                     self.producer_mode = Some((width, height, dpi, refresh_hz));
                     st.set_display_config(width, height, dpi, refresh_hz);
                 }

@@ -361,8 +361,8 @@ log reports the received format when it changes.
 The initial lease can be `Bgra` while the request propagates. A scaled
 view, viewer badge, bitmap reader, or a second reader requesting different
 planes selects BGRA. The remaining video client can resume its preferred
-layout after the other reader disconnects. HDR and AVC444 use their existing
-conversion paths. Set `VVV_C1_BGRA=1` on a streamer to force BGRA leases.
+layout after the other reader disconnects. AVC444 uses bitmap conversion.
+Set `VVV_C1_BGRA=1` on a streamer to force BGRA leases.
 Grid and Observe previews accept every native layout without changing
 the format requested by other viewers.
 
@@ -379,6 +379,29 @@ The first command measures visible window motion through BGRA leases.
 The second alternates BGRA and native input for HEVC and checks the
 received format on every scored frame. Add `--chroma 420` to test NV12.
 Encoded FPS excludes network delivery and client playback.
+
+### HDR on macOS
+
+Rebuild the C1 worker, bridge, launcher and streamers together. Start the
+guest normally and select HDR in an Apple High Performance viewer.
+Both direct connections and the VNC mux negotiate HDR automatically.
+The guest starts in sRGB. When the controlling viewer negotiates HDR, C1
+advertises Display P3 with 1,000-nit peak brightness and 203-nit SDR white.
+Switching to SDR or handing control to an SDR viewer restores sRGB.
+The guest keeps the last profile when the viewer disconnects and while
+a new viewer negotiates. Observers and previews cannot change it.
+
+The streamer checks NVENC for 10-bit HEVC support and compatible input
+formats. It prefers 10-bit 4:4:4 and can use 10-bit 4:2:0 even when SDR
+uses 4:4:4. If the HDR query fails or neither format is available, the
+streamer offers only SDR. SDR sessions use 8-bit HEVC. HDR sessions use
+10-bit HEVC even for SDR content, with the same adaptive bitrate limits.
+
+With a full-size HDR viewer, the capture log should show `format=P3Pq10`.
+Both HEVC 4:4:4 and 4:2:0 preserve highlights. During an HDR session,
+scaling, viewer badges, conflicting viewer requests and forced BGRA use a
+tone-mapped SDR image. With an SDR controller the guest renders native
+SDR. See the [macOS 27.3 measurements and test](../pvg/README.md#extended-dynamic-range-on-macos-273).
 
 ### Local display capture & benchmark
 

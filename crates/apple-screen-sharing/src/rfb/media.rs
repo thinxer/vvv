@@ -41,6 +41,8 @@ pub struct MediaStreamConfig {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct MediaAnswer {
+    /// Whether negotiation selected the HDR encoder. Local metadata only.
+    pub hdr: bool,
     /// Geometry used to build this answer; not part of the media wire payload.
     pub display: Option<super::AppliedDisplay>,
     pub flags: u32,
@@ -298,6 +300,7 @@ mod tests {
     #[test]
     fn answer_layout_matches_screensharingd() {
         let msg = answer_update(&MediaAnswer {
+            hdr: true,
             display: None,
             flags: 1,
             audio: vec![0xa; 3],

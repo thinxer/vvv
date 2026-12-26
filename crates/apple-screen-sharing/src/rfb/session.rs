@@ -426,6 +426,7 @@ struct Session {
     source: Box<dyn FrameSource>,
     /// HP media is streaming, so RFB framebuffer updates are paused.
     media_active: bool,
+    range_negotiated: bool,
     cfg: Arc<Config>,
     peer: SocketAddr,
     local: SocketAddr,
@@ -506,6 +507,7 @@ impl Session {
             stats: RfbStats::new(now),
             source,
             media_active: false,
+            range_negotiated: false,
             cfg,
             peer,
             local,
@@ -1146,6 +1148,11 @@ impl Session {
             && self
                 .hp_offered_at
                 .is_some_and(|t| now.saturating_duration_since(t) < HP_BOOTSTRAP_COARSE_WINDOW);
+        // A standard RFB viewer selects SDR on its first real frame. A
+        // bootstrap frame while negotiating HP must not reset a retained HDR mode.
+        if !self.range_negotiated && !coarse_mvs {
+            self.set_media_mode(None);
+        }
         let full_upgrade;
         let rects = if !coarse_mvs && self.coarse_baseline {
             self.coarse_baseline = false;
@@ -1412,6 +1419,14 @@ impl Session {
         }
     }
 
+    fn set_media_mode(&mut self, answer: Option<&media::MediaAnswer>) {
+        self.media_active = answer.is_some();
+        self.range_negotiated = true;
+        if let Some(display) = &self.cfg.display {
+            blocking(|| display.set_hdr(self.id, answer.is_some_and(|a| a.hdr)));
+        }
+    }
+
     fn media_stream_config(&mut self, raw: &[u8], now: Instant) -> Result<()> {
         self.hp_offer_deadline = None;
         self.deferred_frame = false;
@@ -1440,7 +1455,7 @@ impl Session {
                     )
                 }) {
                     Ok(Some(answer)) => {
-                        self.media_active = true;
+                        self.set_media_mode(Some(&answer));
                         self.hp_restarting = false;
                         if let Some(display) = answer.display
                             && (display.pixels != self.fb_size
@@ -1458,7 +1473,7 @@ impl Session {
                     Err(e) => {
                         warn!("HP backend failed: {e:#}");
                         let resume = self.media_active;
-                        self.media_active = false;
+                        self.set_media_mode(None);
                         self.hp_restarting = false;
                         self.hp_offered_at = None;
                         self.outbound.send(&media::error_update(2, 0));
@@ -1727,7 +1742,7 @@ impl Session {
         }
         warn!("HP media stopped; falling back to Standard mode");
         blocking(|| hp.stop(self.id));
-        self.media_active = false;
+        self.set_media_mode(None);
         self.hp_offered_at = None;
         self.outbound.send(&media::error_update(3, 0));
         self.pending = Some((0, 0, self.fb_size.0, self.fb_size.1));
@@ -1857,6 +1872,9 @@ mod tests {
 
     struct FakeDisplay(Arc<Log>);
     impl DisplayControl for FakeDisplay {
+        fn set_hdr(&self, _: SessionId, enabled: bool) {
+            self.0.push(format!("hdr {enabled}"));
+        }
         fn session_started(&self, session: SessionId) -> Result<()> {
             self.0.push(format!("start {session}"));
             Ok(())
@@ -2272,6 +2290,7 @@ mod tests {
             }
             self.1.store(true, std::sync::atomic::Ordering::Relaxed);
             Ok(Some(MediaAnswer {
+                hdr: true,
                 display: None,
                 flags: 0,
                 audio: Vec::new(),
@@ -2760,6 +2779,7 @@ mod tests {
         let log = Arc::new(Log::default());
         let hp = Arc::new(ActiveHp::new(log.clone()));
         let mut cfg = test_config();
+        cfg.display = Some(Arc::new(FakeDisplay(log.clone())));
         cfg.hp = Some(hp.clone());
         let (mut client, server) = start(cfg).await.unwrap();
         let mut msgs = vec![2, 0, 0, 1];
@@ -2774,6 +2794,7 @@ mod tests {
         let err = media::error_update(3, 0);
         read_until(&mut client, "fallback", |got| has_seq(got, &err)).await;
         wait_until("hp stop", || log.has("hp stop")).await;
+        assert!(log.has("hdr true") && log.has("hdr false"));
         drop(client);
         let _ = server.await.unwrap();
     }

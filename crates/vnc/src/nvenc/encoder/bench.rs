@@ -2,7 +2,13 @@
 //! Read through Capture and Screen so slow encodes skip stale frames as in VNC.
 use super::*;
 use apple_screen_sharing::{capture::monotonic_now, encode::Rect};
-use std::{path::Path, sync::Arc};
+use cuda_scanout::buffer::DmabufBuffer;
+use std::{
+    io::Write,
+    path::Path,
+    process::{Command, Stdio},
+    sync::Arc,
+};
 use vvv_bridge_client::{Capture, Screen};
 
 #[test]
@@ -87,16 +93,68 @@ fn live_scanout_hevc() -> Result<()> {
     Ok(())
 }
 
+// Each picture represents a strip. Default frame-rate conversion can
+// discard strips when the demuxer estimates a lower playback rate.
+fn decode_tiles(
+    buffer: Arc<DmabufBuffer>,
+    config: EncoderConfig,
+    filters: &[&str],
+) -> Result<Vec<u8>> {
+    let (width, height) = (buffer.width, buffer.height);
+    let layout = TileLayout::new(width, height);
+    let mut encoder = NvencEncoder::with_layout(layout, &config)?;
+    let (tx, rx) = mpsc::channel();
+    encoder.set_stream_output(tx);
+    encoder.submit(&Frame {
+        seq: 1,
+        buffer: Arc::new(ScanoutBuffer(buffer)),
+        damage: vec![Rect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        }],
+        presented: None,
+        requested_at: Instant::now(),
+        ready_at: Instant::now(),
+    })?;
+    let frame = rx.recv_timeout(Duration::from_secs(3))??;
+    assert_eq!(frame.tiles.len(), layout.tile_count);
+    let mut child = Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "hevc",
+            "-i",
+            "pipe:0",
+            "-fps_mode",
+            "passthrough",
+        ])
+        .args(filters)
+        .args(["-f", "rawvideo", "pipe:1"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    // Drain decoded output while writing, even for large 4K access units.
+    let mut pipe = child.stdin.take().unwrap();
+    let writer = std::thread::spawn(move || -> std::io::Result<()> {
+        for tile in frame.tiles {
+            pipe.write_all(&tile.data)?;
+        }
+        Ok(())
+    });
+    let output = child.wait_with_output()?;
+    writer.join().unwrap()?;
+    ensure!(output.status.success(), "HEVC decode failed");
+    Ok(output.stdout)
+}
+
 #[test]
 #[ignore = "requires NVENC and ffmpeg"]
 fn decode_native_tiles_with_padded_tail() -> Result<()> {
-    use cuda_scanout::buffer::DmabufBuffer;
     use rustix::fs::{MemfdFlags, memfd_create};
-    use std::{
-        fs::File,
-        io::Write,
-        process::{Command, Stdio},
-    };
+    use std::fs::File;
     use vvv_bridge_proto::shm::{self, Format, Mapping};
     const WIDTH: usize = 256;
     const HEIGHT: usize = 500;
@@ -132,66 +190,95 @@ fn decode_native_tiles_with_padded_tail() -> Result<()> {
             Mapping::with_format(shm::lend(&owner)?, layout.width, layout.height, format)?
         };
         let buffer = DmabufBuffer::from_lease(layout.width, layout.height, lease, format, None)?;
-        let mut encoder = NvencEncoder::with_layout(
-            layout,
-            &EncoderConfig {
+        let out = decode_tiles(
+            Arc::new(buffer),
+            EncoderConfig {
                 chroma,
                 ..Default::default()
             },
+            &[],
         )?;
-        let (tx, rx) = mpsc::channel();
-        encoder.set_stream_output(tx);
-        encoder.submit(&Frame {
-            seq: 1,
-            buffer: Arc::new(ScanoutBuffer(Arc::new(buffer))),
-            damage: vec![Rect {
-                x: 0,
-                y: 0,
-                width: layout.width,
-                height: layout.height,
-            }],
-            presented: None,
-            requested_at: Instant::now(),
-            ready_at: Instant::now(),
-        })?;
-        let frame = rx.recv_timeout(Duration::from_secs(3))??;
-        assert_eq!(frame.tiles.len(), 4);
-        // Each picture represents a strip. Default frame-rate conversion can
-        // discard strips when the demuxer estimates a lower playback rate.
-        let mut child = Command::new("ffmpeg")
-            .args([
-                "-v",
-                "error",
-                "-f",
-                "hevc",
-                "-i",
-                "pipe:0",
-                "-fps_mode",
-                "passthrough",
-                "-f",
-                "rawvideo",
-                "pipe:1",
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()?;
-        let mut pipe = child.stdin.take().unwrap();
-        for tile in frame.tiles {
-            pipe.write_all(&tile.data)?;
-        }
-        drop(pipe);
-        let out = child.wait_with_output()?;
-        assert!(out.status.success());
+        assert_eq!(layout.tile_count, 4);
         let n = layout.tile_height as usize * WIDTH;
         let c = if format == Format::Nv12 { n / 4 } else { n };
-        assert_eq!(out.stdout.len(), 4 * (n + 2 * c));
-        for (tile, color) in out.stdout.chunks_exact(n + 2 * c).zip(colors) {
+        assert_eq!(out.len(), 4 * (n + 2 * c));
+        for (tile, color) in out.chunks_exact(n + 2 * c).zip(colors) {
             for (i, want) in [n - 1, n + c - 1, n + 2 * c - 1].into_iter().zip(color) {
                 assert!(
                     tile[i].abs_diff(want) <= 4,
                     "{format:?} channel {} expected {want}",
                     tile[i]
                 );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Start this reader first, then run tools/vmapple/pvg/check-edr.js in the guest.
+#[test]
+#[ignore = "requires a running macOS EDR guest, NVENC and ffmpeg"]
+fn live_edr_hevc() -> Result<()> {
+    use vvv_bridge_proto::shm::Format;
+
+    let Some(socket) = std::env::var_os("VVV_BENCH_SCANOUT") else {
+        return Ok(());
+    };
+    let screen = Arc::new(Screen::default());
+    let seat = Arc::new(vvv_bridge_client::ViewerSeat::default());
+    let viewer = seat.join("Apple", || {}, |_| {});
+    viewer.set_hdr(true);
+    let capture = Capture::connect_once(
+        Path::new(&socket),
+        true,
+        screen.clone(),
+        Default::default(),
+        seat,
+        60,
+    )?;
+    let mut seq = 0;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let frame = loop {
+        ensure!(
+            !capture.finished() && Instant::now() < deadline,
+            "missing native EDR patches"
+        );
+        let Some(frame) = screen.next_frame(seq, Duration::from_millis(100)) else {
+            continue;
+        };
+        seq = frame.seq;
+        let buffer = &frame.buffer;
+        let Some(bytes) = buffer.video_planes(Format::P3Pq10) else {
+            continue;
+        };
+        let (w, h) = (buffer.width as usize, buffer.height as usize);
+        let sample = |i: usize| {
+            let pos = (h / 2 * w + w * (2 * i + 1) / 32) * 4;
+            u32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap())
+        };
+        if [7, 10, 13].map(sample) == [594, 669, 769].map(|v| v * 0x100401) {
+            eprintln!("EDR lease white / 2x / 5x = 594 / 669 / 769");
+            break frame;
+        }
+    };
+    let (width, height) = (frame.buffer.width, frame.buffer.height);
+    let layout = TileLayout::new(width, height);
+    for chroma in [Chroma::Yuv444, Chroma::Yuv420] {
+        let (_, hdr) = EncoderConfig::probe(chroma)?;
+        let config = hdr.ok_or_else(|| anyhow::anyhow!("10-bit HEVC unavailable"))?;
+        ensure!(config.chroma == chroma, "10-bit {chroma:?} unavailable");
+        let output = decode_tiles(frame.buffer.clone(), config, &["-vf", "crop=iw:2:0:ih/2"])?;
+        let row = width as usize * 2;
+        let size = row * if chroma == Chroma::Yuv444 { 6 } else { 3 };
+        assert_eq!(output.len(), size * layout.tile_count);
+        for tile in output.chunks_exact(size) {
+            let levels = [7, 10, 13].map(|i| {
+                let off = (width as usize * (2 * i + 1) / 32) * 2;
+                u16::from_le_bytes(tile[off..off + 2].try_into().unwrap())
+            });
+            eprintln!("{chroma:?} decoded 10-bit luma = {levels:?}");
+            for (code, expected) in levels.into_iter().zip([573, 637, 723]) {
+                assert!(code.abs_diff(expected) <= 6);
             }
         }
     }

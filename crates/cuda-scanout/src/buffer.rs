@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT
 use crate::{GpuSource, dmabuf::ImportedDmabuf, overlay::Stamp};
 use anyhow::{Result, ensure};
-use std::sync::{Arc, Mutex};
+use std::{
+    borrow::Cow,
+    sync::{Arc, Mutex},
+};
 pub use vvv_bridge_proto::shm::Format;
 use vvv_bridge_proto::shm::{Mapping, Preference};
 
@@ -110,7 +113,7 @@ impl DmabufBuffer {
         }
     }
 
-    /// Only unmodified, full-size SDR frames can bypass bitmap composition.
+    /// Only unmodified, full-size frames can bypass bitmap composition.
     /// The first frame and any frames in transition may still be BGRA.
     pub fn video_planes(&self, wanted: Format) -> Option<&[u8]> {
         let Storage::Leased {
@@ -132,13 +135,39 @@ impl DmabufBuffer {
         (*format == next && next != Format::Bgra).then(|| pixels.as_ref().as_ref())
     }
 
-    pub fn p3_pq10(&self) -> Result<Vec<u32>> {
-        self.with_read(|guard| {
-            guard
-                .bytes()
-                .chunks_exact(4)
-                .map(crate::hdr::from_bgrx)
-                .collect()
+    /// Borrow a native HDR frame for the lifetime of its read-only lease.
+    /// During a format transition keep sending the SDR image in PQ.
+    pub fn p3_pq10(&self) -> Result<Cow<'_, [u32]>> {
+        if let Some(bytes) = self.video_planes(Format::P3Pq10) {
+            #[cfg(target_endian = "little")]
+            {
+                // SAFETY: all u32 patterns are valid. The mapping starts at a
+                // page boundary and the checked layout is four bytes per pixel.
+                let (head, words, tail) = unsafe { bytes.align_to::<u32>() };
+                ensure!(head.is_empty() && tail.is_empty(), "unaligned PQ frame");
+                return Ok(Cow::Borrowed(words));
+            }
+            #[cfg(target_endian = "big")]
+            return Ok(Cow::Owned(
+                bytes
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(u32::from_le_bytes)
+                    .collect(),
+            ));
+        }
+        self.read_bitmap(Format::P3Pq10, |guard| {
+            Cow::Owned(
+                guard
+                    .bytes()
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|px| crate::hdr::from_bgrx(px))
+                    .collect(),
+            )
         })
     }
 
@@ -227,6 +256,10 @@ impl DmabufBuffer {
     }
 
     pub fn with_read<T>(&self, read: impl FnOnce(&ReadGuard<'_>) -> T) -> Result<T> {
+        self.read_bitmap(Format::Bgra, read)
+    }
+
+    fn read_bitmap<T>(&self, wanted: Format, read: impl FnOnce(&ReadGuard<'_>) -> T) -> Result<T> {
         let len = self.width as usize * self.height as usize * 4;
         let owned;
         let pixels = match &self.storage {
@@ -236,10 +269,16 @@ impl DmabufBuffer {
                 preference,
             } => {
                 if *format == Format::Bgra && self.badge.is_none() {
+                    // Video encoders read the initial BGRA frame while their
+                    // request is in flight. Keep the requested format.
                     pixels.as_ref().as_ref()
                 } else {
                     if let Some(pref) = preference {
-                        pref.set(Format::Bgra);
+                        pref.set(if self.badge.is_some() {
+                            Format::Bgra
+                        } else {
+                            wanted
+                        });
                     }
                     let mut copy =
                         format.to_bgra(pixels.as_ref().as_ref(), self.width, self.height);
@@ -287,5 +326,49 @@ impl DmabufBuffer {
             data: pixels,
             stride: self.width as usize * 4,
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vvv_bridge_proto::shm::LeasePool;
+
+    #[test]
+    fn pq_lease_bypasses_sdr_and_requests_survive_transitions() -> Result<()> {
+        let mut pool = LeasePool::default();
+        let preference = Arc::new(Preference::default());
+        let peak = 769u32 * 0x100401;
+        let mut frame = |format, bytes: &[u8]| -> Result<DmabufBuffer> {
+            let fd = pool.publish(bytes)?.unwrap();
+            // SAFETY: the pool retains its backing until this lease closes.
+            let pixels = unsafe { Mapping::with_format(fd, 1, 1, format)? };
+            DmabufBuffer::from_lease(1, 1, pixels, format, Some(preference.clone()))
+        };
+        let sdr = frame(Format::Bgra, &[255; 4])?;
+        assert_eq!(sdr.p3_pq10()?.as_ref(), &[594 * 0x100401]);
+        assert_eq!(preference.get(), Format::P3Pq10);
+        let hdr = frame(Format::P3Pq10, &peak.to_le_bytes())?;
+        assert_eq!(hdr.p3_pq10()?.as_ref(), &[peak]);
+        assert_eq!(preference.get(), Format::P3Pq10);
+        hdr.with_read(|reader| assert!(reader.bytes()[0] > 250))?;
+        assert_eq!(preference.get(), Format::Bgra);
+        Ok(())
+    }
+
+    #[test]
+    fn reading_initial_bitmap_keeps_sdr_video_request() -> Result<()> {
+        let mut pool = LeasePool::default();
+        let preference = Arc::new(Preference::default());
+        let fd = pool.publish(&[0; 32])?.unwrap();
+        // SAFETY: the pool retains its backing until this lease closes.
+        let pixels = unsafe { Mapping::with_format(fd, 4, 2, Format::Bgra)? };
+        let frame = DmabufBuffer::from_lease(4, 2, pixels, Format::Bgra, Some(preference.clone()))?;
+        for wanted in [Format::Yuv444, Format::Nv12, Format::Nv12Avc] {
+            assert!(frame.video_planes(wanted).is_none());
+            frame.with_read(|_| ())?;
+            assert_eq!(preference.get(), wanted);
+        }
+        Ok(())
     }
 }

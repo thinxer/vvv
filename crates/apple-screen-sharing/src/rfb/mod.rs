@@ -78,6 +78,8 @@ pub trait DisplayControl: Send + Sync {
         session: SessionId,
         request: &crate::display::apple::DisplayRequest,
     ) -> Result<Option<AppliedDisplay>>;
+    /// Follows the negotiated encoder, including fallback to standard RFB.
+    fn set_hdr(&self, _session: SessionId, _enabled: bool) {}
     /// Releases this session's display changes, even if session startup failed.
     fn restore(&self, session: SessionId) -> Result<()>;
 }

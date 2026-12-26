@@ -192,7 +192,7 @@ Apple High Performance sessions start at up to 8 Mbps in standard mode and 6 Mbp
 
 Apple HP uses GPU-pipelined HEVC with the NVENC `P4` preset, single-pass `LOW_LATENCY` tuning and spatial adaptive quantization. The encoder adjusts its buffer size with frame rate and tile count. It prefers 4:4:4 and falls back to 4:2:0 when necessary. Use `--apple-420` to force 4:2:0.
 
-Apple HP automatically uses 10-bit HDR when the viewer requests it and NVENC supports a compatible 10-bit HEVC input. Otherwise it uses 8-bit SDR.
+Apple HP automatically uses 10-bit HDR when the viewer requests it and NVENC supports a compatible 10-bit HEVC input. Otherwise it uses 8-bit SDR. [macOS guests](crates/vmapple/README.md#hdr-on-macos) start in SDR, follow the controlling viewer’s negotiated mode and keep the last profile across disconnects.
 
 On RDP, `vvv-rdp` defaults directly to NVENC AVC420 for capable EGFX clients (experimental two-picture AVC444/AVC444v2 via `--rdp-444`), with up to 2 EGFX frames pipelined in flight and adaptive bitrate control on EGFX acknowledgements.
 

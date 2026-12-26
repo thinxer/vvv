@@ -1,16 +1,19 @@
 // glslangValidator -V --target-env vulkan1.2 -Os scanout.comp -o scanout.spv
 #version 460
 #extension GL_EXT_buffer_reference : require
+#extension GL_GOOGLE_include_directive : require
+#include "edr.glsl"
 layout(local_size_x=128) in;
 layout(buffer_reference, std430, buffer_reference_align=8) readonly buffer Source { uvec2 pixels[]; };
 layout(buffer_reference, std430, buffer_reference_align=4) writeonly buffer Target { uint pixels[]; };
-layout(buffer_reference, std430, buffer_reference_align=4) readonly buffer Table { uint srgb[]; };
+layout(buffer_reference, std430, buffer_reference_align=4) readonly buffer Table { uint codes[]; };
 layout(push_constant) uniform Args {
     Source src;
     Target dst;
     Table lut;
     uint pitch;
     uint width;
+    uint edr;
 } args;
 
 void main() {
@@ -18,8 +21,16 @@ void main() {
     uint y = gl_GlobalInvocationID.y;
     if (x >= args.width) return;
     uvec2 rg_ba = args.src.pixels[y * args.pitch + x];
-    uint r = args.lut.srgb[rg_ba.x & 65535];
-    uint g = args.lut.srgb[rg_ba.x >> 16];
-    uint b = args.lut.srgb[rg_ba.y & 65535];
-    args.dst.pixels[y * args.width + x] = 0xff000000 | (r << 16) | (g << 8) | b;
+    if (args.edr == 1) {
+        vec3 encoded = vec3(unpackHalf2x16(rg_ba.x), unpackHalf2x16(rg_ba.y).x);
+        vec3 srgb = edr_to_srgb(edr_linear(encoded));
+        args.dst.pixels[y * args.width + x] = packUnorm4x8(vec4(srgb.bgr, 1.0));
+        return;
+    }
+    uint r = args.lut.codes[rg_ba.x & 65535];
+    uint g = args.lut.codes[rg_ba.x >> 16];
+    uint b = args.lut.codes[rg_ba.y & 65535];
+    args.dst.pixels[y * args.width + x] = args.edr == 2
+        ? r | (g << 10) | (b << 20)
+        : 0xff000000 | (r << 16) | (g << 8) | b;
 }

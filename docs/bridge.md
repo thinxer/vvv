@@ -17,7 +17,12 @@ with the first byte using `SCM_RIGHTS`.
 | GPU | Import the buffer once, then send `Present` with its ID and an optional release descriptor | Keep the import until destroy and any release descriptor through the last read |
 | CPU or native video | `ShmFrame` with a read-only memfd and exactly 20 bytes for display ID, width, height and timestamp in ns | The last close of the shared file description releases the slot |
 
-The frame flags identify BGRA, NV12, NV12 for AVC or planar YUV444.
+The frame flags identify BGRA, NV12, NV12 for AVC, planar YUV444 or
+`P3Pq10` (9). Each `P3Pq10` pixel occupies one little-endian 32-bit word
+with red in bits 0–9, green in 10–19 and blue in 20–29. The top two bits
+are zero. The channels use Display P3 primaries, D65 and full-range PQ.
+Bitmap readers tone-map these pixels to SDR on replay.
+
 The bridge validates the descriptor, forwards the same storage to
 readers, and retains one current frame per display for replay. It never
 maps, copies or converts scanout pixels. Cursor images and audio have
@@ -50,6 +55,18 @@ The first command on `streamer.sock` must be `Subscribe`.
 - A **preview** receives display configuration and buffer lifecycle
   events. It can only request frames. It has no seat, audio, cursor,
   clipboard, input or format preference.
+
+C1 advertises live range switching with `DISPLAY_FLAG_EDR` in the
+display configuration. On capable connections an Apple viewer sends
+`SeatHdr` (tag 29) with its viewer ID and negotiated HDR bit. The bridge
+remembers each viewer's preference. Its format requests to C1 carry
+`SCANOUT_FLAG_EDR` (bit 7) or `SCANOUT_FLAG_SDR` (bit 6) for the primary
+viewer's negotiated mode. With no primary or while negotiation is pending,
+both bits are clear and C1 keeps its current profile. A new boot starts in SDR.
+
+The low bits select the shared lease format independently. A mixed
+group of viewers can still require BGRA without changing the guest
+display profile.
 
 Each preview has at most one outstanding request. The bridge tracks
 changed display IDs per connection, so a queued update always uses the

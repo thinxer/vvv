@@ -2,23 +2,12 @@
 //! SDR desktop reference white is 203 cd/m² (ITU-R BT.2408).
 use std::sync::LazyLock;
 
-fn pq(nits: f64) -> f64 {
-    let p = (nits / 10000.).powf(2610. / 16384.);
-    ((3424. / 4096. + 2413. / 128. * p) / (1. + 2392. / 128. * p)).powf(2523. / 32.)
-}
+use vvv_bridge_proto::hdr::{SDR_NITS, linear, pq10};
 
-static LINEAR: LazyLock<[f64; 256]> = LazyLock::new(|| {
-    std::array::from_fn(|i| {
-        let c = i as f64 / 255.;
-        if c <= 0.04045 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    })
-});
+static LINEAR: LazyLock<[f64; 256]> =
+    LazyLock::new(|| std::array::from_fn(|i| linear(i as f64 / 255.)));
 static PQ: LazyLock<[u32; 4096]> =
-    LazyLock::new(|| std::array::from_fn(|i| (pq(203. * i as f64 / 4095.) * 1023.).round() as u32));
+    LazyLock::new(|| std::array::from_fn(|i| pq10(SDR_NITS * i as f64 / 4095.)));
 
 pub fn from_bgrx(px: &[u8]) -> u32 {
     let (r, g, b) = (

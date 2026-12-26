@@ -525,7 +525,7 @@ removed in v2.
 
 The viewer requests a plane layout after subscribing. C1 reads
 WindowServer's display-encoded RGBA16Float surface on the GPU while it
-still owns the display fence. It clamps to SDR, applies the color matrix
+still owns the display fence. In the default SDR mode it clamps to SDR, applies the color matrix
 and rounds once to 8-bit video. This avoids a full-frame BGRA intermediate,
 a half-float staging copy and the streamer's CPU color conversion. Only the
 resulting YUV planes cross the bridge. The encoder still copies these
@@ -541,7 +541,7 @@ separate inputs before collecting their output.
 The first frames can arrive as BGRA while the request propagates. Video
 requires width divisible by four and even height. The bridge selects BGRA
 for conflicting viewer requests. CPU scanout, local screenshots,
-bitmap composition, scaled previews, HDR and RDP AVC444 retain their existing
+bitmap composition, scaled previews and RDP AVC444 retain their existing
 paths. A bitmap reader joining an idle desktop may get a reconstruction of
 the last YUV frame, including any loss from chroma subsampling. Use
 `VVV_C1_BGRA=1` on the streamer to keep leased BGRA throughout.
@@ -595,6 +595,57 @@ release probe and saves per-round JSON and per-frame logs in the session.
 ```sh
 tools/vmapple/pvg/bench-video "$session" --guest-shell "$session/dev-ssh/run" --rounds 4
 tools/vmapple/pvg/bench-video "$session" --guest-shell "$session/dev-ssh/run" --chroma 420 --rounds 2
+```
+
+### Extended dynamic range on macOS 27.3
+
+C1 advertises [live HDR switching](../vmapple/README.md#hdr-on-macos)
+and initially presents an sRGB screen. The [bridge](../../docs/bridge.md#subscriptions)
+reports the controlling viewer's negotiated range independently of its
+lease format. C1 publishes a new mode list even for a color-only change
+and rechecks pending changes on the guest's acknowledgement.
+For HDR, C1 writes Display P3 primaries and
+minimum, peak and SDR luminance (0.005, 1,000 and 203 cd/m²) to the
+display page. Each mode sets bits 0 and 1 of the flags byte for EDR
+and 10 bits per component. On build 26C62 this changed
+`SupportsPQEOTF` from No to Yes and both current and potential
+`NSScreen` headroom from 1 to 5.
+
+A Metal layer with extended linear Display P3 patches produced these
+values on a 3840 × 2160 desktop. WindowServer applies the extended sRGB
+transfer curve to the half floats. C1 reverses it before encoding PQ,
+with a ceiling of 1,000 cd/m².
+
+| Linear patch | RGBA16Float channel | Full-range PQ code | Decoded limited-range luma |
+| --- | --- | --- | --- |
+| SDR white | 1.0000 | 594 | 573 |
+| 2× white | 1.3535 | 669 | 637 |
+| 5× white | 2.0078 | 769 | 722 |
+
+Both HEVC chroma layouts preserved these levels in all four strips.
+The streamer borrows packed [`P3Pq10` pixels](../../docs/bridge.md#scanouts)
+directly from the lease. When an HDR controller shares the screen with
+an SDR reader, C1 compresses highlights above 75% of SDR white, converts
+P3 to sRGB and produces BGRA or 8-bit video. Native SDR bypasses that
+conversion. In a 4K loopback test a single viewer switched SDR → HDR →
+SDR → HDR using each chroma layout. macOS reported 1× → 5× → 1× → 5×
+headroom and kept 5× on disconnect. Full-range SDR white stayed at 255.
+The next controlling viewer can change the guest profile after
+negotiating its mode.
+
+To repeat the patch test, use a GPU with 10-bit HEVC 4:4:4 and 4:2:0
+support. Log in to a 4K guest and disconnect other viewers.
+Set `session` to its session directory. Run the reader
+in the worktree, then run the second command in another terminal within
+30 seconds. The guest shows a temporary full-screen Metal test pattern.
+The reader checks the lease and decodes the 4:4:4 and 4:2:0 streams with
+FFmpeg.
+
+```sh
+VVV_BENCH_SCANOUT="$session/streamer.sock" cargo test --release --locked \
+    -p vvv-vnc --lib live_edr_hevc -- --ignored --nocapture
+
+"$session/dev-ssh/run" 'caffeinate -du osascript -l JavaScript' < tools/vmapple/pvg/check-edr.js
 ```
 
 ### Renderer affinity on the GB10

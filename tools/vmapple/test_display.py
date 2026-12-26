@@ -198,6 +198,9 @@ class DesktopTest(unittest.TestCase):
             frame = struct.pack("<BBHIIIIQ", 8, 1, 2, 20, 0, 1, 1, 11)
             with open(f"/proc/self/fd/{owner.fileno()}", "rb") as loan:
                 fcntl.flock(loan, fcntl.LOCK_SH)
+                # An HDR replay can arrive before this reader's BGRA request.
+                replay = struct.pack("<BBHIIIIQ", 8, 9, 2, 20, 0, 1, 1, 10)
+                socket.send_fds(server, [replay], [loan.fileno()])
                 socket.send_fds(server, [frame], [loan.fileno()])
             reader = read_bridge(stream, client)
             w, h, seq, stamp, pixels = next(reader)

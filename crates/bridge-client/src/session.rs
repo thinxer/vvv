@@ -12,6 +12,7 @@ pub trait SeatRemote: Send + Sync {
     fn leave(&self, client_viewer_id: u64);
     fn layout(&self, client_viewer_id: u64, layout: DisplayLayout);
     fn take_control(&self, client_viewer_id: u64);
+    fn hdr(&self, _client_viewer_id: u64, _enabled: bool) {}
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,6 +31,7 @@ struct Member {
     release: Action,
     resize: Resize,
     preferred: Option<DisplayLayout>,
+    hdr: Option<bool>,
     held: u8,
     suppressed: u8,
 }
@@ -48,6 +50,7 @@ struct State {
     promotion: Option<u64>,
     remote_promoting: bool,
     remote: Option<Arc<dyn SeatRemote>>,
+    edr_capable: bool,
     // Authoritative cross-process ordering when `remote` is active; otherwise derived from `members`.
     entries: Vec<ViewEntry>,
     has_remote_snapshot: bool,
@@ -215,6 +218,7 @@ impl ViewerSeat {
         let replay: Vec<(u64, &'static str, Option<DisplayLayout>)> = {
             let mut state = self.state.lock().unwrap();
             state.remote = Some(remote.clone());
+            state.edr_capable = false;
             if !state.has_remote_snapshot {
                 state.has_remote_snapshot = true;
                 state.entries = state
@@ -237,6 +241,23 @@ impl ViewerSeat {
             remote.join(id, protocol);
             if let Some(layout) = preferred {
                 remote.layout(id, layout);
+            }
+        }
+    }
+
+    // A mux viewer may negotiate HDR before selecting a guest. Replay its
+    // preference only after this bridge advertises a switchable display.
+    pub(crate) fn set_edr_capable(&self, capable: bool) {
+        let mut state = self.state.lock().unwrap();
+        if state.edr_capable == capable {
+            return;
+        }
+        state.edr_capable = capable;
+        if capable && let Some(remote) = &state.remote {
+            for member in &state.members {
+                if let Some(hdr) = member.hdr {
+                    remote.hdr(member.id, hdr);
+                }
             }
         }
     }
@@ -360,6 +381,7 @@ impl ViewerSeat {
                 release: Arc::new(release),
                 resize: Arc::new(resize),
                 preferred: None,
+                hdr: None,
                 held: 0,
                 suppressed: 0,
             });
@@ -510,6 +532,23 @@ impl Viewer {
         Some(self.seat.actions.run(ticket, send))
     }
 
+    /// Remember the negotiated stream range even while observing another viewer.
+    pub fn set_hdr(&self, enabled: bool) {
+        let mut state = self.seat.state.lock().unwrap();
+        let Some(member) = state.members.iter_mut().find(|m| m.id == self.id) else {
+            return;
+        };
+        if member.hdr == Some(enabled) {
+            return;
+        }
+        member.hdr = Some(enabled);
+        if state.edr_capable
+            && let Some(remote) = &state.remote
+        {
+            remote.hdr(self.id, enabled);
+        }
+    }
+
     pub fn layout(&self, layout: DisplayLayout) -> bool {
         let (w, h) = layout.backing;
         if !vvv_desktop::is_valid_display_size(w.into(), h.into())
@@ -589,6 +628,55 @@ impl Drop for Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mux_replays_hdr_only_to_capable_guests() {
+        #[derive(Default)]
+        struct Remote(Mutex<Vec<(u64, bool)>>);
+        impl SeatRemote for Remote {
+            fn join(&self, _: u64, _: &'static str) {}
+            fn leave(&self, _: u64) {}
+            fn layout(&self, _: u64, _: DisplayLayout) {}
+            fn take_control(&self, _: u64) {}
+            fn hdr(&self, id: u64, enabled: bool) {
+                self.0.lock().unwrap().push((id, enabled));
+            }
+        }
+
+        let seat = Arc::new(ViewerSeat::default());
+        let viewer = seat.join("Apple", || {}, |_| {});
+        viewer.set_hdr(true);
+        let sdr = Arc::new(Remote::default());
+        seat.attach_remote(sdr.clone());
+        seat.set_edr_capable(false);
+        assert!(sdr.0.lock().unwrap().is_empty());
+        seat.detach_remote();
+        let hdr = Arc::new(Remote::default());
+        seat.attach_remote(hdr.clone());
+        seat.set_edr_capable(true);
+        seat.set_edr_capable(true);
+        viewer.set_hdr(true);
+        viewer.set_hdr(false);
+        assert_eq!(*hdr.0.lock().unwrap(), [(1, true), (1, false)]);
+        viewer.set_hdr(true);
+        seat.detach_remote();
+        seat.attach_remote(sdr.clone());
+        viewer.set_hdr(false);
+        assert!(sdr.0.lock().unwrap().is_empty());
+        seat.detach_remote();
+        seat.attach_remote(hdr.clone());
+        seat.set_edr_capable(true);
+        assert_eq!(
+            *hdr.0.lock().unwrap(),
+            [(1, true), (1, false), (1, true), (1, false)]
+        );
+
+        let next = seat.join("Apple", || {}, |_| {});
+        assert_eq!(hdr.0.lock().unwrap().len(), 4);
+        next.set_hdr(false);
+        assert_eq!(hdr.0.lock().unwrap().last(), Some(&(2, false)));
+    }
+
     #[test]
     fn handoff_releases_state_but_orders_guest_input_after_release() {
         use std::sync::mpsc;

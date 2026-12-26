@@ -2,6 +2,7 @@
 mod abi;
 mod blit;
 mod check;
+mod color;
 mod daemon;
 mod fixture;
 mod gpu;

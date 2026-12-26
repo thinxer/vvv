@@ -797,12 +797,6 @@ impl Device {
         r.put(a + 0x20, 3)?;
         r.put(a + 0x24, 320f32.to_bits())?;
         r.put(a + 0x28, 220f32.to_bits())?;
-        for (i, x) in [0.64f32, 0.33, 0.30, 0.60, 0.15, 0.06, 0.3127, 0.3290]
-            .into_iter()
-            .enumerate()
-        {
-            r.put(a + 0x2c + 4 * i as u64, x.to_bits())?;
-        }
         // Zero lets macOS infer the Retina scale from the physical display.
         r.write(a + 0x50, &[0])?;
         for i in 0..3 {
@@ -830,13 +824,33 @@ impl Device {
         let (w, h, rate) = self.screen.requested().unwrap_or((3840, 2160, self.hz));
         let size = u32::from(w) | (u32::from(h) << 16);
         let hz = u32::from(rate.max(self.hz)) << 16;
-        if !connect && r.word(a + 0x210)? == size && r.word(a + 0x214)? == hz {
+        let color = self.screen.requested_color();
+        if !connect
+            && color == self.screen.color
+            && r.word(a + 0x210)? == size
+            && r.word(a + 0x214)? == hz
+        {
             return Ok(());
+        }
+        if connect || color != self.screen.color {
+            self.screen.set_color(color);
+            for (i, x) in color.primaries().into_iter().enumerate() {
+                r.put(a + 0x2c + 4 * i as u64, x.to_bits())?;
+            }
+            for (i, x) in color.luminance().into_iter().enumerate() {
+                r.put(a + 0x70 + 4 * i as u64, x.to_bits())?;
+            }
+            eprintln!("PVG display profile {color:?}");
         }
         eprintln!("PVG requested {w}x{h} @ {} Hz", hz >> 16);
         r.write(a + 0x208, &1u16.to_le_bytes())?;
         r.put(a + 0x210, size)?;
         r.put(a + 0x214, hz)?;
+        // The flags byte follows the size and refresh rate in each mode.
+        let mut flags = [0];
+        r.read(a + 0x218, &mut flags)?;
+        flags[0] = (flags[0] & !3) | self.screen.color.mode_flags();
+        r.write(a + 0x218, &flags)?;
         r.put(a + 0x200, r.word(a + 0x200)?.wrapping_add(1))?;
         r.write(a + 0xfa9, &[1])?;
         r.put(a + 0xfc0, 1)?;

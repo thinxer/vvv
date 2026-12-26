@@ -424,6 +424,12 @@ impl AppleDisplayControl {
 }
 
 impl DisplayControl for AppleDisplayControl {
+    fn set_hdr(&self, id: SessionId, enabled: bool) {
+        if let Some(viewer) = self.state.viewer(id) {
+            viewer.set_hdr(enabled);
+        }
+    }
+
     fn configure(&self, id: SessionId, req: &DisplayRequest) -> Result<Option<AppliedDisplay>> {
         let target = (self.targets)(id);
         let display = target.display;
