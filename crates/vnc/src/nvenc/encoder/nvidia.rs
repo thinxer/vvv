@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Single, synchronous HEVC picture sequence. CUDA and NVENC are loaded only on use.
 use anyhow::{Context, Result, ensure};
+use cuda_scanout::hdr::PqSurface;
+use std::time::{Duration, Instant};
 use vvv_nvenc_driver::{
     BitstreamBuffer, EncodeInput, HevcLtrParams, InputBuffer, MappedResource, PictureParams,
     RegisteredResource, Session, guid, sys::*,
@@ -87,10 +89,45 @@ struct Slot {
     pending: bool,
 }
 
+// PQ strips are encoded synchronously, so one registered input suffices
+// for the entire sequence. Unregister before freeing its device memory.
+struct PqInput {
+    registered: RegisteredResource,
+    surface: PqSurface,
+}
+
+impl PqInput {
+    fn new(
+        driver: &Session,
+        width: u32,
+        height: u32,
+        format: NV_ENC_BUFFER_FORMAT,
+    ) -> Result<Self> {
+        let surface = PqSurface::new(width, height, format == NV_ENC_BUFFER_FORMAT_YUV444_10BIT)?;
+        let registered = driver.register_cuda_surface(
+            surface.device_ptr(),
+            width,
+            height,
+            surface.pitch(),
+            format,
+        )?;
+        Ok(Self {
+            registered,
+            surface,
+        })
+    }
+
+    fn prepare(&mut self, driver: &Session, rgb: &[u32], rows: u32) -> Result<MappedResource> {
+        self.surface.convert(rgb, rows)?;
+        driver.map_input_resource(&self.registered)
+    }
+}
+
 pub(super) struct Nvidia {
     format: NV_ENC_BUFFER_FORMAT,
     inputs: [Option<InputBuffer>; apple_screen_sharing::encode::TILE_COUNT],
     slots: [Slot; apple_screen_sharing::encode::TILE_COUNT],
+    pq_input: Option<PqInput>,
     tile_count: u32,
     ltr_enabled: bool,
     ltr_pts: [Option<u64>; 2],
@@ -224,13 +261,30 @@ impl Nvidia {
         let slots: [Slot; apple_screen_sharing::encode::TILE_COUNT] = slots
             .try_into()
             .unwrap_or_else(|_| unreachable!("exact TILE_COUNT slots"));
+        let hdr = cfg.color.transfer == super::Transfer::Pq;
+        let format = match (hdr, full_chroma) {
+            (true, true) => NV_ENC_BUFFER_FORMAT_YUV444_10BIT,
+            (true, false) => NV_ENC_BUFFER_FORMAT_YUV420_10BIT,
+            (false, true) => NV_ENC_BUFFER_FORMAT_YUV444,
+            (false, false) => NV_ENC_BUFFER_FORMAT_NV12,
+        };
+        let pq_input = if hdr {
+            match PqInput::new(&driver, layout.width, layout.tile_height, format) {
+                Ok(input) => {
+                    tracing::info!(format, "Apple HEVC using CUDA HDR conversion");
+                    Some(input)
+                }
+                Err(e) => {
+                    tracing::warn!("CUDA HDR input unavailable, using CPU conversion: {e:#}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
         Ok(Self {
-            format: match (cfg.color.transfer == super::Transfer::Pq, full_chroma) {
-                (true, true) => NV_ENC_BUFFER_FORMAT_YUV444_10BIT,
-                (true, false) => NV_ENC_BUFFER_FORMAT_YUV420_10BIT,
-                (false, true) => NV_ENC_BUFFER_FORMAT_YUV444,
-                (false, false) => NV_ENC_BUFFER_FORMAT_NV12,
-            },
+            format,
+            pq_input,
             driver,
             inputs: std::array::from_fn(|_| None),
             slots,
@@ -386,16 +440,59 @@ impl Nvidia {
     pub(super) fn encode_pq(
         &mut self,
         rgb: &[u32],
-        rows: usize,
+        rows: u32,
         pic: &super::TilePic,
-    ) -> Result<Vec<u8>> {
+    ) -> Result<(Vec<u8>, Duration)> {
+        let start = Instant::now();
+        let w = self.params.encodeWidth as usize;
+        ensure!(
+            rows >= 2
+                && rows <= self.params.encodeHeight
+                && rows.is_multiple_of(2)
+                && rgb.len() >= w * rows as usize,
+            "invalid PQ tile"
+        );
+        ensure!(!self.slots[0].pending, "NVENC PQ input still in use");
+        let rgb = &rgb[..w * rows as usize];
+        // Fall back only before submission. A submitted picture must be
+        // drained exactly once, including when the bitstream read fails.
+        let mapped = match &mut self.pq_input {
+            Some(input) => match input.prepare(&self.driver, rgb, rows) {
+                Ok(mapped) => Some((mapped, input.surface.pitch())),
+                Err(e) => {
+                    tracing::warn!("CUDA HDR input failed, switching to CPU conversion: {e:#}");
+                    self.pq_input = None;
+                    None
+                }
+            },
+            None => None,
+        };
+        let (input, pitch) = if let Some((ref mapped, pitch)) = mapped {
+            (EncodeInput::Mapped(mapped), pitch)
+        } else {
+            self.convert_pq_cpu(rgb, rows as usize)?;
+            (EncodeInput::Cpu(self.inputs[0].as_ref().unwrap()), 0)
+        };
+        let converted = start.elapsed();
+        Self::encode_slot(
+            &self.driver,
+            &self.params,
+            self.format,
+            &mut self.pts,
+            &mut self.ltr_pts,
+            &mut self.slots[0],
+            input,
+            pitch,
+            pic,
+        )?;
+        self.slots[0].mapped = mapped.map(|(resource, _)| resource);
+        Ok((self.finish(0)?, converted))
+    }
+
+    fn convert_pq_cpu(&mut self, rgb: &[u32], rows: usize) -> Result<()> {
         let w = self.params.encodeWidth as usize;
         let h = self.params.encodeHeight as usize;
         let full = self.format == NV_ENC_BUFFER_FORMAT_YUV444_10BIT;
-        ensure!(
-            rows >= 2 && rows <= h && rows % 2 == 0 && rgb.len() >= w * rows,
-            "invalid PQ tile"
-        );
         let input = self.ensure_cpu_input(0)?;
         input.with_locked(|lock| {
             let pitch = lock.pitch();
@@ -439,20 +536,7 @@ impl Nvidia {
                 }
             }
             Ok(())
-        })?;
-        let input = self.inputs[0].as_ref().unwrap();
-        Self::encode_slot(
-            &self.driver,
-            &self.params,
-            self.format,
-            &mut self.pts,
-            &mut self.ltr_pts,
-            &mut self.slots[0],
-            EncodeInput::Cpu(input),
-            0,
-            pic,
-        )?;
-        self.finish(0)
+        })
     }
 
     pub(super) fn submit_tile(
@@ -461,7 +545,8 @@ impl Nvidia {
         pic: &super::TilePic,
         y: u32,
         full_range: bool,
-    ) -> Result<()> {
+    ) -> Result<Duration> {
+        let start = Instant::now();
         let slot = &mut self.slots[pic.tile];
         ensure!(
             !slot.pending && slot.mapped.is_none(),
@@ -513,6 +598,7 @@ impl Nvidia {
         buffer
             .with_gpu_source(|src, badge| surface.convert(src, y, color, badge))
             .context("Apple HEVC GPU frame missing CUDA source")??;
+        let converted = start.elapsed();
         let pitch = surface.pitch();
         let mapped = self
             .driver
@@ -529,7 +615,7 @@ impl Nvidia {
             pic,
         )?;
         slot.mapped = Some(mapped);
-        Ok(())
+        Ok(converted)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -647,6 +733,77 @@ mod tests {
         assert_eq!(super::select_preset(1920, 1080, 120).2, "P4");
         assert_eq!(super::select_preset(3840, 2160, 60).2, "P4");
         assert_eq!(super::select_preset(3840, 2160, 120).2, "P1");
+    }
+
+    #[test]
+    #[ignore = "requires an NVIDIA GPU with 10-bit HEVC support"]
+    fn pq_cuda_matches_cpu_and_falls_back_before_submission() -> anyhow::Result<()> {
+        use crate::nvenc::{Chroma, ColorTags, Primaries, Transfer};
+        // Unaligned byte pitch, four strips and a padded final strip.
+        let layout = TileLayout::new(258, 500);
+        let mut seed = 9413u32;
+        let pixels: Vec<_> = (0..layout.width * layout.height)
+            .map(|_| {
+                seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                seed
+            })
+            .collect();
+        for chroma in [Chroma::Yuv444, Chroma::Yuv420] {
+            let cfg = EncoderConfig {
+                chroma,
+                color: ColorTags {
+                    primaries: Primaries::DisplayP3,
+                    transfer: Transfer::Pq,
+                    full_range: false,
+                },
+                ..Default::default()
+            };
+            let mut cpu = Nvidia::open(layout, &cfg)?;
+            cpu.pq_input = None;
+            let mut gpu = Nvidia::open(layout, &cfg)?;
+            assert!(gpu.pq_input.is_some());
+            for frame in 0..3 {
+                if frame == 1 {
+                    cpu.rate(8_000_000)?;
+                    gpu.rate(8_000_000)?;
+                }
+                if frame == 2 {
+                    // An incompatible input forces a preparation error. The same
+                    // picture must still encode exactly once, via the fallback.
+                    gpu.pq_input = Some(super::PqInput::new(
+                        &gpu.driver,
+                        layout.width + 2,
+                        layout.tile_height,
+                        gpu.format,
+                    )?);
+                }
+                for tile in 0..layout.tile_count {
+                    let pic = TilePic {
+                        tile,
+                        kind: match (frame, tile) {
+                            (0, 0) => PicKind::Idr,
+                            (0, _) => PicKind::Intra,
+                            _ => PicKind::Inter,
+                        },
+                        ltr_mark_slot: None,
+                        ltr_use_slot: None,
+                    };
+                    let rgb = &pixels[(layout.width * layout.tile_y(tile)) as usize..];
+                    let rows = layout.tile_rows(tile);
+                    let (expected, _) = cpu.encode_pq(rgb, rows, &pic)?;
+                    let (data, converted) = gpu.encode_pq(rgb, rows, &pic)?;
+                    assert!(!converted.is_zero());
+                    assert!(
+                        !data.is_empty() && data == expected,
+                        "{chroma:?} frame {frame} tile {tile}"
+                    );
+                    assert_eq!(gpu.pq_input.is_some(), frame < 2);
+                    assert_eq!(gpu.inputs[0].is_some(), frame == 2);
+                    assert_eq!(gpu.pts, cpu.pts);
+                }
+            }
+        }
+        Ok(())
     }
 
     #[test]

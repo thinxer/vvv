@@ -1475,6 +1475,7 @@ fn media_loop<B: FrameBuffer>(
                 dropped = stats.dropped,
                 diff_p50_ms = ?pct(&mut st.diff_ms, 0.5),
                 convert_p50_ms = ?pct(&mut st.convert_ms, 0.5),
+                convert_p95_ms = ?pct(&mut st.convert_ms, 0.95),
                 encode_p50_ms = ?pct(&mut st.encode_ms, 0.5),
                 encode_p95_ms = ?pct(&mut st.encode_ms, 0.95),
                 send_p50_ms = ?pct(&mut st.send_ms, 0.5),

@@ -615,7 +615,9 @@ impl Session {
         self.register_cuda_surface(device_ptr, width, height, pitch, NV_ENC_BUFFER_FORMAT_YUV444)
     }
 
-    fn register_cuda_surface(
+    /// Register a pitched CUDA input in the session's NVENC buffer format.
+    /// Keep the allocation alive until the returned registration is dropped.
+    pub fn register_cuda_surface(
         &self,
         device_ptr: u64,
         width: u32,

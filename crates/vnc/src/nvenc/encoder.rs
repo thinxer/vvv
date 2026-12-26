@@ -300,12 +300,11 @@ impl NvencEncoder {
             })?;
         }
         meta.timings.convert = start.elapsed();
-        let start = Instant::now();
         // Queue only this frame. NVENC sees one HEVC sequence in planner order,
         // and each strip owns its input and output until its bitstream is read.
         if gpu {
             for pic in pics {
-                self.handle.submit_tile(
+                meta.timings.convert += self.handle.submit_tile(
                     &frame.buffer,
                     pic,
                     self.layout.tile_y(pic.tile),
@@ -333,11 +332,11 @@ impl NvencEncoder {
                 self.handle.finish(pic.tile)?
             } else if let Some(rgb) = &pq {
                 let offset = self.layout.tile_y(pic.tile) as usize * width;
-                self.handle.encode_pq(
-                    &rgb[offset..],
-                    self.layout.tile_rows(pic.tile) as usize,
-                    pic,
-                )?
+                let (data, converted) =
+                    self.handle
+                        .encode_pq(&rgb[offset..], self.layout.tile_rows(pic.tile), pic)?;
+                meta.timings.convert += converted;
+                data
             } else {
                 let offset = self.layout.tile_y(pic.tile) as usize * width;
                 self.handle.encode(
@@ -356,7 +355,8 @@ impl NvencEncoder {
                 data,
             });
         }
-        meta.timings.encode = start.elapsed();
+        // Tile input conversion and submission can alternate within a frame.
+        meta.timings.encode = start.elapsed() - meta.timings.convert;
         if let Some(tx) = &self.output {
             tx.send(Ok(meta))
                 .map_err(|_| anyhow::anyhow!("HP sender stopped"))?;
