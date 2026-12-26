@@ -190,7 +190,9 @@ One Apple viewer (`vvv-vnc`) and multiple RDP viewers (`vvv-rdp`) can share a gu
 
 Apple High Performance sessions start at up to 8 Mbps in standard mode and 6 Mbps in low-bandwidth mode. The default ceilings are 60 and 20 Mbps respectively. The sender uses receiver feedback to adjust bitrate and can reduce encoding cadence to 30, 20 or 15 fps when frames take too long to send. The virtual display keeps its negotiated refresh rate. See [video pacing](crates/apple-screen-sharing/README.md#video-pacing) for how the encoder and UDP pacer share the link.
 
-Apple HP uses GPU-pipelined HEVC with the NVENC `P4` preset, single-pass `LOW_LATENCY` tuning and spatial adaptive quantization. The encoder adjusts its buffer size with frame rate and tile count. It defaults to 4:4:4 and falls back to 4:2:0 on GPUs without HEVC 4:4:4 support. Use `--apple-420` to force 4:2:0 or `--apple-hdr` to allow viewer-selected 10-bit HDR.
+Apple HP uses GPU-pipelined HEVC with the NVENC `P4` preset, single-pass `LOW_LATENCY` tuning and spatial adaptive quantization. The encoder adjusts its buffer size with frame rate and tile count. It prefers 4:4:4 and falls back to 4:2:0 when necessary. Use `--apple-420` to force 4:2:0.
+
+Apple HP automatically uses 10-bit HDR when the viewer requests it and NVENC supports a compatible 10-bit HEVC input. Otherwise it uses 8-bit SDR.
 
 On RDP, `vvv-rdp` defaults directly to NVENC AVC420 for capable EGFX clients (experimental two-picture AVC444/AVC444v2 via `--rdp-444`), with up to 2 EGFX frames pipelined in flight and adaptive bitrate control on EGFX acknowledgements.
 

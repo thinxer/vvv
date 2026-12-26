@@ -221,9 +221,6 @@ struct UpArgs {
     /// Force HEVC 4:2:0 on `vvv-vnc` instead of 4:4:4.
     #[arg(long)]
     apple_420: bool,
-    /// Offer 10-bit P3/PQ HDR modes on `vvv-vnc`.
-    #[arg(long)]
-    apple_hdr: bool,
     /// Explicit `vvv-rdp` TCP listen address (default `127.0.0.1:3389`).
     #[arg(long)]
     rdp_listen: Option<SocketAddr>,
@@ -507,9 +504,6 @@ fn build_session_spec(session_dir: &Path, args: &UpArgs) -> Result<SessionSpec> 
     }
     if args.apple_420 {
         spec.vnc.apple_420 = true;
-    }
-    if args.apple_hdr {
-        spec.vnc.apple_hdr = true;
     }
     if let Some(addr) = args.rdp_listen {
         spec.rdp.listen = addr;

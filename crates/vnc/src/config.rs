@@ -26,9 +26,6 @@ pub struct VncConfig {
     /// Force HEVC 4:2:0 for Apple HP viewers instead of the default 4:4:4.
     #[arg(long)]
     pub apple_420: bool,
-    /// Offer 10-bit P3/PQ video to Apple viewers requesting an HDR display mode.
-    #[arg(long)]
-    pub apple_hdr: bool,
     /// SRP verifier file created with `vvv set-password` or `vvv-vnc set-password`.
     #[arg(long, conflicts_with = "dev_login")]
     pub srp_file: Option<PathBuf>,
@@ -49,7 +46,6 @@ impl VncConfig {
             shm: false,
             max_fps: vvv_desktop::MAX_REFRESH_HZ,
             apple_420: false,
-            apple_hdr: false,
             srp_file: None,
             dev_login: false,
             listen: DEFAULT_VNC_LISTEN,

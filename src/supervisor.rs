@@ -285,9 +285,6 @@ fn spawn_streamer_process(
             if spec.vnc.apple_420 {
                 std_cmd.arg("--apple-420");
             }
-            if spec.vnc.apple_hdr {
-                std_cmd.arg("--apple-hdr");
-            }
         }
         StreamerName::Rdp => {
             std_cmd.arg("--listen").arg(spec.rdp.listen.to_string());

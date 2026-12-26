@@ -97,7 +97,6 @@ fn configure(
         } else {
             nvenc::Chroma::Yuv444
         },
-        args.apple_hdr,
         args.mux,
     )?;
     let cursors = targets.clone();

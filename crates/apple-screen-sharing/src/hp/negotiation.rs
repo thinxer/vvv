@@ -600,14 +600,15 @@ mod tests {
             local: None,
             stream_size: (1920, 1080),
         };
-        for (offered, expected) in [
-            (Some(1), Some(1)),
-            (Some(3), Some(1)),
-            (Some(2), None),
-            (None, None),
+        for (offered, available, expected) in [
+            (Some(1), false, None),
+            (Some(1), true, Some(1)),
+            (Some(3), true, Some(1)),
+            (Some(2), true, None),
+            (None, true, None),
         ] {
             offer.blob.screen.as_mut().unwrap().hdr_modes_supported = offered;
-            let answer = answer_with_hdr(&offer, &params, true).unwrap();
+            let answer = answer_with_hdr(&offer, &params, available).unwrap();
             let blob = MediaBlob::parse(&sample_blob(&answer.bytes)).unwrap();
             assert_eq!(blob.screen.unwrap().hdr_modes_supported, expected);
         }

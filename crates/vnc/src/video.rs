@@ -1,5 +1,5 @@
 //! Framebuffer adapter connecting `DmabufBuffer` screens to standard RFB and NVENC High Performance video.
-use crate::nvenc::{Chroma, ColorTags, EncoderConfig, Primaries, Transfer};
+use crate::nvenc::{Chroma, EncoderConfig};
 use apple_screen_sharing::{
     audio::{AudioSource, AudioStream},
     capture::FrameBuffer,
@@ -43,21 +43,14 @@ impl AudioSource for DesktopAudioSource {
 }
 
 /// Attach standard framebuffer reads, High Performance video, and an optional live [`AudioHub`].
-#[allow(clippy::too_many_arguments)]
 pub fn configure_video_modes(
     cfg: &mut Config,
     screens: ExternalScreenFactory<ScanoutBuffer>,
     listen: SocketAddr,
     media_port: u16,
     chroma: Chroma,
-    hdr: bool,
     multiplexed: bool,
 ) -> anyhow::Result<()> {
-    let mut encoder = EncoderConfig {
-        chroma,
-        ..Default::default()
-    };
-
     let standard = screens.clone();
     cfg.session_frame_source = Some(Arc::new(move |session| {
         let screen = standard(session);
@@ -71,21 +64,14 @@ pub fn configure_video_modes(
             pixels: Default::default(),
         }))
     }));
-    if let Err(e) = encoder.check_and_resolve() {
-        if !multiplexed {
-            return Err(e);
+    let (encoder, hdr_encoder) = match EncoderConfig::probe(chroma) {
+        Ok(modes) => modes,
+        Err(e) if multiplexed => {
+            tracing::warn!("Apple High Performance unavailable, serving standard RFB only: {e:#}");
+            return Ok(());
         }
-        tracing::warn!("Apple High Performance unavailable, serving standard RFB only: {e:#}");
-        return Ok(());
-    }
-    let hdr_encoder = hdr.then(|| EncoderConfig {
-        color: ColorTags {
-            primaries: Primaries::DisplayP3,
-            transfer: Transfer::Pq,
-            full_range: false,
-        },
-        ..encoder.clone()
-    });
+        Err(e) => return Err(e),
+    };
     let mut hp =
         HpServer::new_per_session(screens, listen, media_port, Arc::new(encoder), None, true);
     if let Some(cfg) = hdr_encoder {

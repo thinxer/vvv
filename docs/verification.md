@@ -52,7 +52,7 @@ tools/smoke/run .local/sessions/smoke/logs/session.log
 ./target/debug/vvv rm -f smoke
 ```
 
-For SDR 4:4:4 (default), run the probe with `VVV_SMOKE_APPLE_FORMAT=yuv444p` (or launch `vvv up` with `--apple-420` and leave `VVV_SMOKE_APPLE_FORMAT` unset for 4:2:0). For the HDR variant, pass `--apple-hdr` to `vvv up` and run the probe with `VVV_SMOKE_APPLE_FORMAT=yuv444p10le`.
+For SDR 4:4:4 (default), run the probe with `VVV_SMOKE_APPLE_FORMAT=yuv444p` (or launch `vvv up` with `--apple-420` and leave `VVV_SMOKE_APPLE_FORMAT` unset for 4:2:0). On hardware with 10-bit HEVC support, request HDR with `VVV_SMOKE_APPLE_FORMAT=yuv444p10le` for 4:4:4 or `VVV_SMOKE_APPLE_FORMAT=yuv420p10le` for 4:2:0. Use `--apple-420` to force the latter on GPUs that support both.
 
 ## Arch GNOME video encoding
 

@@ -494,6 +494,27 @@ impl Session {
         Ok(self.get_encode_caps(guid::CODEC_HEVC, NV_ENC_CAPS_SUPPORT_YUV444_ENCODE)? != 0)
     }
 
+    /// Query the input buffer formats NVENC accepts for this codec.
+    pub fn input_formats(&self, codec: GUID) -> Result<Vec<NV_ENC_BUFFER_FORMAT>> {
+        let mut count = 0;
+        nvenc_call!(self.inner, nvEncGetInputFormatCount, codec, &mut count);
+        let mut formats = vec![NV_ENC_BUFFER_FORMAT_UNDEFINED; count as usize];
+        if count != 0 {
+            let mut written = 0;
+            nvenc_call!(
+                self.inner,
+                nvEncGetInputFormats,
+                codec,
+                formats.as_mut_ptr(),
+                count,
+                &mut written
+            );
+            ensure!(written <= count, "invalid NVENC input format count");
+            formats.truncate(written as usize);
+        }
+        Ok(formats)
+    }
+
     /// Query the default preset configuration for a codec/preset/tuning tuple.
     pub fn preset_config(
         &self,

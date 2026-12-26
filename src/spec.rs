@@ -170,7 +170,6 @@ pub struct VncSpec {
     pub media_port: u16,
     pub dev_login: bool,
     pub apple_420: bool,
-    pub apple_hdr: bool,
 }
 
 impl Default for VncSpec {
@@ -181,7 +180,6 @@ impl Default for VncSpec {
             media_port: DEFAULT_VNC_MEDIA_PORT,
             dev_login: false,
             apple_420: false,
-            apple_hdr: false,
         }
     }
 }
@@ -435,7 +433,6 @@ impl SessionSpec {
         let _ = writeln!(out, "vnc.media_port = {}", self.vnc.media_port);
         let _ = writeln!(out, "vnc.dev_login = {}", self.vnc.dev_login);
         let _ = writeln!(out, "vnc.apple_420 = {}", self.vnc.apple_420);
-        let _ = writeln!(out, "vnc.apple_hdr = {}", self.vnc.apple_hdr);
         let _ = writeln!(out, "rdp.enabled = {}", self.rdp.enabled);
         write_kv(&mut out, "rdp.listen", &self.rdp.listen.to_string());
         let _ = writeln!(out, "rdp.rdp_444 = {}", self.rdp.rdp_444);
@@ -535,7 +532,10 @@ impl SessionSpec {
                 "vnc.media_port" => spec.vnc.media_port = val.parse()?,
                 "vnc.dev_login" => spec.vnc.dev_login = val.parse()?,
                 "vnc.apple_420" => spec.vnc.apple_420 = val.parse()?,
-                "vnc.apple_hdr" => spec.vnc.apple_hdr = val.parse()?,
+                // Older launchers saved this for every session. HDR is now negotiated.
+                "vnc.apple_hdr" => {
+                    val.parse::<bool>()?;
+                }
                 "rdp.enabled" => spec.rdp.enabled = val.parse()?,
                 "rdp.listen" => spec.rdp.listen = val.parse().context("invalid rdp.listen")?,
                 "rdp.rdp_444" => spec.rdp.rdp_444 = val.parse()?,
@@ -637,6 +637,17 @@ mod tests {
     }
 
     #[test]
+    fn legacy_apple_hdr_settings_are_dropped_on_save() {
+        for enabled in [false, true] {
+            let old = format!("name = demo\nvnc.apple_hdr = {enabled}\nvnc.apple_420 = true");
+            let spec = SessionSpec::parse(&old).unwrap();
+            assert!(spec.vnc.apple_420);
+            assert!(!spec.serialize().contains("vnc.apple_hdr"));
+            assert_eq!(SessionSpec::parse(&spec.serialize()).unwrap(), spec);
+        }
+    }
+
+    #[test]
     fn vmapple_session_roundtrips_and_validates() {
         let mut spec = SessionSpec::for_vmapple("macos", "/guests/macos".into());
         assert!(spec.net.enabled && spec.audio);
@@ -681,7 +692,7 @@ mod tests {
         spec.net.host_loopback = true;
         spec.net.tcp_ports = Some("127.0.0.1/2222:22".into());
         spec.vnc.dev_login = true;
-        spec.vnc.apple_hdr = true;
+        spec.vnc.apple_420 = true;
         spec.rdp.rdp_444 = true;
 
         let encoded = spec.serialize();
