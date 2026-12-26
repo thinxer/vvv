@@ -20,7 +20,7 @@ use std::{
 use vhost_rtc::VhostRtcServer;
 use vhost_snd::VhostSndServer;
 use vvv_bridge_proto::{
-    Dmabuf,
+    Dmabuf, VirtioInputEvent,
     input::KEY_POWER,
     protocol::{self, InputDevice},
 };
@@ -64,6 +64,7 @@ pub(crate) struct BridgeState {
     pub(crate) core: BridgeCore<SharedFd>,
     mouse_stream: Option<VirtioStream>,
     mouse_rel_stream: Option<VirtioStream>,
+    scroll_stream: Option<VirtioStream>,
     gamepad_stream: Option<VirtioStream>,
     touch_stream: Option<VirtioStream>,
     keyboard_stream: Option<VirtioStream>,
@@ -77,6 +78,7 @@ impl BridgeState {
             core: BridgeCore::new(),
             mouse_stream: None,
             mouse_rel_stream: None,
+            scroll_stream: None,
             gamepad_stream: None,
             touch_stream: None,
             keyboard_stream: None,
@@ -92,6 +94,21 @@ impl BridgeState {
 
     fn apply_writes(&mut self, writes: Vec<VirtioWrite>) {
         for w in writes {
+            let mut bytes = w.bytes.as_slice();
+            if w.device == InputDevice::Tablet
+                && let Some(report) =
+                    bytes.strip_prefix(&VirtioInputEvent::SCROLL_GESTURE.to_le_bytes())
+            {
+                // A guest can opt into a dedicated precision wheel. Deliver
+                // the whole report once, including both axes and SYN_REPORT.
+                if let Some(scroll) = &mut self.scroll_stream {
+                    if scroll.write_packet(report) {
+                        continue;
+                    }
+                    self.scroll_stream = None;
+                }
+                bytes = report;
+            }
             let slot = match w.device {
                 InputDevice::Keyboard => &mut self.keyboard_stream,
                 InputDevice::Tablet => &mut self.mouse_stream,
@@ -99,7 +116,7 @@ impl BridgeState {
                 InputDevice::Gamepad => &mut self.gamepad_stream,
                 InputDevice::Touch => &mut self.touch_stream,
             };
-            write_virtio(slot, &w.bytes);
+            write_virtio(slot, bytes);
         }
     }
 
@@ -107,6 +124,7 @@ impl BridgeState {
         for slot in [
             &mut self.mouse_stream,
             &mut self.mouse_rel_stream,
+            &mut self.scroll_stream,
             &mut self.gamepad_stream,
             &mut self.touch_stream,
             &mut self.keyboard_stream,
@@ -511,6 +529,7 @@ pub fn run_with_options(
 
     let mouse_path = dir.join("mouse.sock");
     let mouse_rel_path = dir.join("mouse-rel.sock");
+    let scroll_path = dir.join("scroll.sock");
     let gamepad_path = dir.join("gamepad.sock");
     let touch_path = dir.join("touch.sock");
     let keyboard_path = dir.join("keyboard.sock");
@@ -522,6 +541,7 @@ pub fn run_with_options(
         snd_path,
         mouse_path.clone(),
         mouse_rel_path.clone(),
+        scroll_path.clone(),
         gamepad_path.clone(),
         touch_path.clone(),
         keyboard_path.clone(),
@@ -547,6 +567,7 @@ pub fn run_with_options(
 
     let mouse_listener = bind_unix(&mouse_path)?;
     let mouse_rel_listener = bind_unix(&mouse_rel_path)?;
+    let scroll_listener = bind_unix(&scroll_path)?;
     let gamepad_listener = bind_unix(&gamepad_path)?;
     let touch_listener = bind_unix(&touch_path)?;
     let keyboard_listener = bind_unix(&keyboard_path)?;
@@ -593,6 +614,7 @@ pub fn run_with_options(
             fds.push(PollFd::new(audio_channel.wake_fd(), PollFlags::IN));
             fds.push(PollFd::new(&mouse_listener, PollFlags::IN));
             fds.push(PollFd::new(&mouse_rel_listener, PollFlags::IN));
+            fds.push(PollFd::new(&scroll_listener, PollFlags::IN));
             fds.push(PollFd::new(&gamepad_listener, PollFlags::IN));
             fds.push(PollFd::new(&touch_listener, PollFlags::IN));
             fds.push(PollFd::new(&keyboard_listener, PollFlags::IN));
@@ -601,6 +623,7 @@ pub fn run_with_options(
             for slot in [
                 &st.mouse_stream,
                 &st.mouse_rel_stream,
+                &st.scroll_stream,
                 &st.gamepad_stream,
                 &st.touch_stream,
                 &st.keyboard_stream,
@@ -662,6 +685,7 @@ pub fn run_with_options(
             let mut st = state.borrow_mut();
             accept_latest(&mouse_listener, &mut st.mouse_stream)?;
             accept_latest(&mouse_rel_listener, &mut st.mouse_rel_stream)?;
+            accept_latest(&scroll_listener, &mut st.scroll_stream)?;
             accept_latest(&gamepad_listener, &mut st.gamepad_stream)?;
             accept_latest(&touch_listener, &mut st.touch_stream)?;
             accept_latest(&keyboard_listener, &mut st.keyboard_stream)?;
@@ -768,7 +792,7 @@ mod tests {
     use std::io::Write;
     use std::os::fd::FromRawFd;
     use vvv_bridge_proto::protocol::read_frame;
-    use vvv_bridge_proto::{SeatLayoutWire, SeatProtocol, VirtioInputEvent, input::encode_report};
+    use vvv_bridge_proto::{SeatLayoutWire, SeatProtocol, input::encode_report};
 
     fn temp_fd(contents: &[u8]) -> io::Result<OwnedFd> {
         let raw =
@@ -1598,6 +1622,60 @@ mod tests {
         for chunk in received.chunks_exact(packet.len()) {
             assert_eq!(chunk, packet.as_slice());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn continuous_scroll_uses_one_sink_and_falls_back_to_the_tablet() -> io::Result<()> {
+        let mut st = BridgeState::new();
+        let (tx, _rx) = UnixStream::pair()?;
+        let viewer = st.connect_viewer(tx)?;
+        let (tablet, mut tablet_rx) = UnixStream::pair()?;
+        let (scroll, mut scroll_rx) = UnixStream::pair()?;
+        tablet_rx.set_nonblocking(true)?;
+        scroll_rx.set_nonblocking(true)?;
+        st.mouse_stream = Some(VirtioStream::new(tablet));
+
+        // Identical distance from a 15-point finger movement and a wheel click.
+        let fine = VirtioInputEvent::rel(11, 120);
+        let coarse = VirtioInputEvent::rel(8, 1);
+        let wheel = encode_report(&[fine, coarse]);
+        let gesture = encode_report(&[VirtioInputEvent::SCROLL_GESTURE, fine, coarse]);
+        let mut buf = [0; 64];
+        st.forward_input(viewer, InputDevice::Tablet, &gesture);
+        let n = tablet_rx.read(&mut buf)?;
+        assert_eq!(&buf[..n], wheel.as_slice());
+
+        st.scroll_stream = Some(VirtioStream::new(scroll));
+        st.forward_input(viewer, InputDevice::Tablet, &gesture);
+        let n = scroll_rx.read(&mut buf)?;
+        assert_eq!(&buf[..n], wheel.as_slice());
+        assert_eq!(
+            tablet_rx.read(&mut buf).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        // The dedicated wheel must leave ordinary pointer reports intact.
+        let press = encode_report(&[
+            VirtioInputEvent::abs(0, 200),
+            VirtioInputEvent::abs(1, 400),
+            VirtioInputEvent::key(0x110, true),
+        ]);
+        let release = encode_report(&[VirtioInputEvent::key(0x110, false)]);
+        for report in [&wheel, &press, &release] {
+            st.forward_input(viewer, InputDevice::Tablet, report);
+            let n = tablet_rx.read(&mut buf)?;
+            assert_eq!(&buf[..n], report.as_slice());
+        }
+        assert_eq!(
+            scroll_rx.read(&mut buf).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+
+        drop(scroll_rx);
+        st.forward_input(viewer, InputDevice::Tablet, &gesture);
+        let n = tablet_rx.read(&mut buf)?;
+        assert_eq!(&buf[..n], wheel.as_slice());
+        assert!(st.scroll_stream.is_none());
         Ok(())
     }
 

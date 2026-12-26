@@ -7,6 +7,8 @@ pub const EV_ABS: u16 = 3;
 
 pub const SYN_REPORT: u16 = 0;
 pub const REL_X: u16 = 0;
+pub const REL_WHEEL_HI_RES: u16 = 11;
+pub const REL_HWHEEL_HI_RES: u16 = 12;
 
 pub const ABS_X: u16 = 0;
 pub const ABS_Y: u16 = 1;
@@ -33,6 +35,12 @@ pub struct VirtioInputEvent {
 
 impl VirtioInputEvent {
     pub const WIRE_SIZE: usize = 8;
+
+    /// EV_MSC / MSC_GESTURE prefix for a continuous scroll report on the tablet.
+    /// A 15-point sample and a physical wheel click can have identical REL events.
+    /// The bridge strips this hint before routing. Older bridges pass it through
+    /// to the tablet, which does not advertise EV_MSC.
+    pub const SCROLL_GESTURE: Self = Self::new(4, 2, 1);
 
     pub const SYN: Self = Self {
         kind: EV_SYN,

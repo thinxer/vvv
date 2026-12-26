@@ -1,11 +1,13 @@
-//! Minimal single-slot PCI xHCI 1.0 USB HID controller for a boot keyboard or touchscreen (`PciDevice` behind crosvm `PciRoot`).
+//! Minimal single-slot PCI xHCI 1.0 USB HID controller for a boot keyboard, precision wheel or touchscreen (`PciDevice` behind crosvm `PciRoot`).
 //!
 //! Darwin 27.2's `AppleUserHIDDrivers.dext` (`"HID Keyboard Driver"`) requires the passive IOKit
 //! match key `"HIDDefaultBehavior"`, which `AppleVirtIOInputKeyboard` omits on `IOHIDInterface`
 //! while `"USBHostFamily Override Generic Keyboard"` injects on USB boot keyboards
 //! (`bInterfaceClass = 3, bInterfaceSubClass = 1, bInterfaceProtocol = 1`). Pointer devices
 //! (`AppleVirtIOInputTrackpad` and `AppleVirtIOInputMouse`) do not require `"HIDDefaultBehavior"`
-//! and use crosvm's native `virtio-input` devices directly.
+//! and use crosvm's native `virtio-input` devices for motion, buttons and detents.
+//! A separate high-resolution wheel carries continuous scrolling.
+mod scroll;
 mod touch;
 
 use crate::kvm;
@@ -54,6 +56,7 @@ const KEYBOARD_REPORT: &[u8] = &[
 pub enum Function {
     Keyboard,
     Touchscreen,
+    Scroll,
 }
 
 impl Function {
@@ -61,6 +64,7 @@ impl Function {
         match self {
             Self::Keyboard => "usb-kbd",
             Self::Touchscreen => "usb-touch",
+            Self::Scroll => "usb-scroll",
         }
     }
 }
@@ -68,6 +72,7 @@ impl Function {
 enum Input {
     Keyboard { held: Vec<u8> },
     Touchscreen(touch::Touchscreen),
+    Scroll(scroll::Scroll),
 }
 
 struct Hid {
@@ -87,6 +92,11 @@ impl Hid {
                 Input::Keyboard { held: vec![] },
                 KEYBOARD_REPORT.to_vec(),
                 vec![0; 8],
+            ),
+            Function::Scroll => (
+                Input::Scroll(scroll::Scroll::default()),
+                scroll::DESCRIPTOR.to_vec(),
+                vec![0; scroll::REPORT_SIZE],
             ),
             Function::Touchscreen => {
                 let mut report = vec![0; touch::REPORT_SIZE];
@@ -112,7 +122,11 @@ impl Hid {
     fn control(&mut self, setup: [u8; 8]) -> Option<Vec<u8>> {
         let value = u16::from_le_bytes([setup[2], setup[3]]);
         let keyboard = self.function == Function::Keyboard;
-        let (product, boot, interval) = if keyboard { (1, 1, 8) } else { (2, 0, 1) };
+        let (product, boot, interval, name) = match self.function {
+            Function::Keyboard => (1, 1, 8, "crosvm-vmapple USB Keyboard"),
+            Function::Touchscreen => (2, 0, 1, "crosvm-vmapple USB Touchscreen"),
+            Function::Scroll => (3, 0, 1, "crosvm-vmapple USB Scroll"),
+        };
         let [lo, hi] = (self.descriptor.len() as u16).to_le_bytes();
         #[rustfmt::skip]
         let config = [
@@ -131,10 +145,8 @@ impl Hid {
                 0x301 | 0x302 => {
                     let text = if value == 0x301 {
                         "crosvm-vmapple"
-                    } else if keyboard {
-                        "crosvm-vmapple USB Keyboard"
                     } else {
-                        "crosvm-vmapple USB Touchscreen"
+                        name
                     };
                     let mut descriptor = vec![2 + text.len() as u8 * 2, 3];
                     for c in text.encode_utf16() {
@@ -159,8 +171,12 @@ impl Hid {
                 self.protocol = setup[2];
                 &[]
             }
-            (0xa1, 1) if keyboard || value == 0x101 => &self.last,
-            (0xa1, 1) if value == 0x302 => &touch::MAX_CONTACTS,
+            (0xa1, 1) if keyboard => &self.last,
+            (0xa1, 1) if self.function == Function::Scroll && value == 0x100 => &self.last,
+            (0xa1, 1) if self.function == Function::Touchscreen && value == 0x101 => &self.last,
+            (0xa1, 1) if self.function == Function::Touchscreen && value == 0x302 => {
+                &touch::MAX_CONTACTS
+            }
             (0xa1, 2) => std::slice::from_ref(&self.idle),
             (0xa1, 3) if keyboard => std::slice::from_ref(&self.protocol),
             _ => return None,
@@ -171,16 +187,23 @@ impl Hid {
     fn event(&mut self, event: [u8; 8]) {
         let event = VirtioInputEvent::from_le_bytes(event);
         let mut send = |report: &[u8]| {
-            if report != self.last {
-                self.last.copy_from_slice(report);
-                if self.reports.len() >= 256 {
-                    self.reports.clear();
+            // Relative motion is additive. Repeated equal reports must reach
+            // the guest, and GET_REPORT should always return neutral motion.
+            if self.function != Function::Scroll {
+                if report == self.last {
+                    return;
                 }
-                self.reports.push_back(report.to_vec());
+                self.last.copy_from_slice(report);
             }
+            if self.reports.len() >= 256 {
+                self.reports.clear();
+            }
+            self.reports.push_back(report.to_vec());
         };
         let sync = event.kind == EV_SYN && event.code == SYN_REPORT;
         match &mut self.input {
+            Input::Scroll(scroll) if sync => scroll.sync(send),
+            Input::Scroll(scroll) => scroll.event(event),
             Input::Touchscreen(touch) if sync => touch.sync(send),
             Input::Touchscreen(touch) => touch.event(event),
             Input::Keyboard { held } if event.kind == EV_KEY => {
@@ -986,6 +1009,48 @@ mod tests {
             max[1] as usize
         );
         assert!(panel.control([0xa1, 3, 0, 0, 0, 0, 1, 0]).is_none());
+    }
+
+    #[test]
+    fn scroll_delivers_repeated_relative_reports_without_double_counting_detents() {
+        let mut hid = Hid::new(Function::Scroll);
+        let config = hid.control([0x80, 6, 0, 2, 0, 0, 34, 0]).unwrap();
+        assert_eq!(&config[14..17], &[3, 0, 0]);
+        assert_eq!(config[31] as usize, scroll::REPORT_SIZE);
+        assert_eq!(
+            hid.control([0x81, 6, 0, 0x22, 0, 0, 255, 0]).unwrap(),
+            scroll::DESCRIPTOR
+        );
+        assert!(hid.control([0xa1, 1, 2, 3, 0, 0, 2, 0]).is_none());
+
+        for _ in 0..2 {
+            hid.event(VirtioInputEvent::rel(11, 8).to_le_bytes());
+            hid.event(VirtioInputEvent::rel(8, 1).to_le_bytes());
+            hid.event(VirtioInputEvent::rel(12, -256).to_le_bytes());
+            hid.event(VirtioInputEvent::rel(6, -2).to_le_bytes());
+            hid.event(VirtioInputEvent::SYN.to_le_bytes());
+        }
+        hid.event(VirtioInputEvent::SYN.to_le_bytes());
+        assert_eq!(hid.reports.len(), 2);
+        for report in hid.reports.iter() {
+            assert_eq!(report, &[0, 0, 248, 255, 0, 1]);
+        }
+        assert_eq!(
+            hid.control([0xa1, 1, 0, 1, 0, 0, 6, 0]).unwrap(),
+            [0; scroll::REPORT_SIZE]
+        );
+    }
+
+    #[test]
+    fn scroll_clamps_extremes_and_resets_each_frame() {
+        let mut hid = Hid::new(Function::Scroll);
+        hid.event(VirtioInputEvent::rel(11, i32::MIN).to_le_bytes());
+        hid.event(VirtioInputEvent::rel(11, -1).to_le_bytes());
+        hid.event(VirtioInputEvent::SYN.to_le_bytes());
+        hid.event(VirtioInputEvent::rel(12, i32::MAX).to_le_bytes());
+        hid.event(VirtioInputEvent::SYN.to_le_bytes());
+        assert_eq!(hid.reports[0], [0, 0, 0, 0x32, 0, 0]);
+        assert_eq!(hid.reports[1], [0, 0, 0, 0, 0, 0xce]);
     }
 
     #[test]

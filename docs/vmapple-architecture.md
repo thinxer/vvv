@@ -14,7 +14,7 @@ storage and graphics devices.
 | Vulkan renderer | `venus-renderer` in `vvv-gpu` (`scanout.sock`) | C1 and `metal2vulkan` in `vvv-pvg` (bridge v2 leases on `scanout.sock`) |
 | Network device | `vhost-user-net` (`vvv-net`) | `vhost-user-net` (`vvv-net`) via crosvm `VhostUserFrontend` |
 | Playback | `vhost-user-snd` in `vvv-bridge` | `vhost-user-snd` in `vvv-bridge` via crosvm `VhostUserFrontend` |
-| Input | crosvm `virtio-input` (`keyboard.sock`, `mouse.sock`, `mouse-rel.sock`, `touch.sock`) | crosvm `virtio-input` (`mouse.sock`, `mouse-rel.sock`, with Darwin button swap) + USB boot keyboard (`keyboard.sock`) and optional USB touchscreen (`touch.sock`) |
+| Input | crosvm `virtio-input` (`keyboard.sock`, `mouse.sock`, `mouse-rel.sock`, `touch.sock`) | crosvm `virtio-input` (`mouse.sock`, `mouse-rel.sock`, with Darwin button swap) + USB boot keyboard (`keyboard.sock`), precision wheel (`scroll.sock`) and optional USB touchscreen (`touch.sock`) |
 | Clipboard / console | `crosvm device console` (`console-vu.sock` -> `vdagent.sock`) | `crosvm device console` (`console-vu.sock` -> `vdagent.sock`) |
 | Wall clock | Optional `vhost-user-rtc` | Emulated Apple AVP RTC |
 | Monotonic counter on Arm KVM | Arm generic timer | [Arm generic timer and Mach timebase](vmapple-timebase.md) |
@@ -125,7 +125,9 @@ is a separate local diagnostic interface.
   The bridge also feeds crosvm's `virtio::input` tablet (`INPUT_PROP_DIRECT`, `mouse.sock`) and
   relative mouse (`mouse-rel.sock`) devices, with `ApplePointerStream` in
   [pci_bus.rs](../crates/vmapple/src/pci_bus.rs) adapting Darwin's secondary/middle
-  button numbering. Audio (`snd.sock`), networking (`net.sock`) and
+  button numbering. A separate [USB precision wheel](../crates/vmapple/src/usb_hid/scroll.rs)
+  receives [continuous scroll reports](bridge.md#precision-scrolling) from
+  `scroll.sock`. Audio (`snd.sock`), networking (`net.sock`) and
   the clipboard console port (`console-vu.sock`) run over `VhostUserFrontend`.
 * **Storage.** Ambrosia reads the disks through [BDIF](../crates/vmapple/src/bdif.rs).
   XNU uses [AppleVirtioBlk](../crates/vmapple/src/apple_blk.rs), a thin

@@ -48,6 +48,30 @@ If all slots are leased, the producer retries the latest image and skips
 intermediate updates. A slow reader can delay new frames until a slot
 is released. Disconnecting releases unread descriptors too.
 
+## Precision scrolling
+
+A streamer marks a continuous scroll by prefixing a tablet input report
+with [`SCROLL_GESTURE`](../crates/bridge-proto/src/input.rs) (`EV_MSC`,
+`MSC_GESTURE`, value 1). The rest is a normal high-resolution wheel report
+with one or both axes, any accumulated whole steps and a trailing `SYN_REPORT`.
+A 15-point scroll and a physical click can both be 120 units. The prefix
+lets the bridge distinguish them without guessing from speed.
+
+After seat arbitration, the bridge strips the prefix and sends the report
+once. A guest with a connected `scroll.sock` receives it there. Otherwise
+the tablet on `mouse.sock` receives it, including on Linux. Older bridges
+forward the prefix to the tablet, which does not advertise `EV_MSC`.
+Discrete clicks, pointer movement and buttons keep their normal routes.
+
+Screen Sharing uses eight wheel units per point and forwards movement
+during client momentum. The guest receives wheel deltas without the
+original finger and momentum phases.
+
+Linux exposes these reports as high-resolution wheel motion. In the Arch KDE
+test image, libinput combined the first two one-point samples after idle and
+preserved the total distance. Apps that consume only whole clicks can still
+scroll in steps.
+
 ## Subscriptions
 
 The first command on `streamer.sock` must be `Subscribe`.

@@ -144,7 +144,10 @@ impl PointerEngine {
             return vec![];
         }
         let mut out = Vec::new();
-        let continuous = ev.flags & FLAG_CONTINUOUS != 0;
+        // A phased trackpad sample can carry rounded line deltas too. Prefer
+        // points for the whole gesture, including the client's momentum tail.
+        let continuous =
+            ev.flags & FLAG_CONTINUOUS != 0 || ev.scroll_phase != 0 || ev.momentum_phase != 0;
         let axes = [
             (Axis::Vertical, ev.lines_y, ev.point_y),
             (Axis::Horizontal, ev.lines_x, ev.point_x),
@@ -323,6 +326,28 @@ mod tests {
             }]
         );
         assert!(p.scroll(&scroll(2, 0, 30, 0, 2)).is_empty());
+    }
+
+    #[test]
+    fn phased_scroll_prefers_points_even_without_the_continuous_flag() {
+        let mut p = PointerEngine::new(
+            PointerConfig {
+                momentum: true,
+                ..Default::default()
+            },
+            800,
+            600,
+        );
+        for (phase, momentum) in [(1, 0), (2, 0), (0, 2)] {
+            assert_eq!(
+                p.scroll(&scroll(0, -1, -2, phase, momentum)),
+                [P::Axis {
+                    axis: Axis::Vertical,
+                    value: 2.0
+                }]
+            );
+        }
+        assert!(p.scroll(&scroll(0, 1, 0, 4, 0)).is_empty());
     }
 
     #[test]

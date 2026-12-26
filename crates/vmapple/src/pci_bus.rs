@@ -521,6 +521,10 @@ impl PciTopologyBuilder {
         if touchscreen {
             self.add_usb_hid(input_dir, "touch.sock", Function::Touchscreen)?;
         }
+        // Older bridges only expose the virtio pointer sockets.
+        if input_dir.join("scroll.sock").try_exists()? {
+            self.add_usb_hid(input_dir, "scroll.sock", Function::Scroll)?;
+        }
         Ok(())
     }
 

@@ -157,8 +157,29 @@ send fewer frames depending on content and bandwidth.
 
 `crosvm-vmapple` corrects `AppleVirtIOInput`'s swapped secondary and middle
 button mapping on both the absolute tablet (`mouse.sock`) and the relative
-mouse (`mouse-rel.sock`), preserving standard mouse and wheel events from
-`vvv-bridge` without guest-specific bridge code.
+mouse (`mouse-rel.sock`). These devices handle motion, buttons and wheel clicks.
+
+For trackpad scrolling, rebuild the streamer, bridge and VMM and start a
+new session or restart the guest and bridge together. No guest helper is
+required. The virtio tablet presents only an 8-bit vertical wheel on Darwin
+27.2 and 27.3. A [USB wheel](src/usb_hid/scroll.rs) on `scroll.sock`
+provides high-resolution vertical and horizontal motion. Without that socket
+the guest keeps the original tablet path.
+
+To check this after a guest update, look for `crosvm-vmapple USB Scroll`
+in `hidutil list`. In a foreground AppKit window verify that repeated
+one-point movements in both directions arrive with
+`hasPreciseScrollingDeltas` set. A normal vertical wheel click should
+remain discrete. Screen Sharing forwards the client's momentum deltas.
+The wheel does not convey native touch phases, and macOS can still apply
+its own acceleration and coalesce events.
+
+On Darwin 27.2 the 6400-counts-per-inch descriptor delivered 15 one-point
+samples in each vertical direction and eight horizontally in a warmed-up
+AppKit test window. A synthetic 482-point drag and momentum sequence of
+53 samples yielded 448 points at 60 Hz and 509 at 120 Hz. These measurements
+cover input delivery at the default guest settings. Display and network
+timing can also affect perceived smoothness.
 
 ### Experimental multitouch
 

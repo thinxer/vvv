@@ -9,6 +9,7 @@ use std::sync::Arc;
 use vvv_bridge_client::{
     ABS_X, ABS_Y, InputSender, Screen, TouchContact, TouchDevice, VirtioInput, VirtioInputEvent,
 };
+use vvv_desktop::wheel::Wheel;
 
 #[derive(Default)]
 struct ShiftBridge {
@@ -73,12 +74,22 @@ impl ShiftBridge {
     }
 }
 
+// 15 points per detent, with 120 high-resolution units per detent.
+const UNITS_PER_POINT: f64 = 8.0;
+
+fn append_wheel(events: &mut Vec<VirtioInputEvent>, wheel: &mut Wheel, [x, y]: [i32; 2]) {
+    wheel.report(x, y, |kind, code, value| {
+        events.push(VirtioInputEvent::new(kind, code, value));
+    });
+}
+
 fn send_pointer_actions(
     tablet: &VirtioInput,
-    wheel: &mut vvv_desktop::wheel::Wheel,
+    wheel: &mut Wheel,
     actions: Vec<PtrAction>,
 ) -> Result<()> {
     let mut events = Vec::new();
+    let mut scroll = [0; 2];
     for action in actions {
         match action {
             PtrAction::Motion {
@@ -96,21 +107,33 @@ fn send_pointer_actions(
             PtrAction::Button { code, pressed } => {
                 events.push(VirtioInputEvent::key(code as u16, pressed));
             }
-            PtrAction::AxisDiscrete { axis, value, .. } | PtrAction::Axis { axis, value } => {
-                let units = (value * 8.0).round();
-                let mut emit = |kind, code, val| {
-                    events.push(VirtioInputEvent::new(kind, code, val));
+            PtrAction::AxisDiscrete { axis, steps, .. } => {
+                // Physical detents must not cancel a trackpad remainder.
+                let units = match axis {
+                    Axis::Vertical => [0, -steps * 120],
+                    Axis::Horizontal => [steps * 120, 0],
                 };
-                match axis {
-                    Axis::Vertical => wheel.report(0, -units as i32, &mut emit),
-                    Axis::Horizontal => wheel.report(units as i32, 0, &mut emit),
-                }
+                append_wheel(&mut events, &mut Wheel::default(), units);
             }
+            PtrAction::Axis { axis, value } => match axis {
+                Axis::Vertical => scroll[1] = (-value * UNITS_PER_POINT).round() as i32,
+                Axis::Horizontal => scroll[0] = (value * UNITS_PER_POINT).round() as i32,
+            },
         }
     }
-    if events.is_empty() {
+    if !events.is_empty() {
+        tablet.report_events(&events)?;
+    }
+    send_scroll(tablet, wheel, scroll)
+}
+
+fn send_scroll(tablet: &VirtioInput, wheel: &mut Wheel, units: [i32; 2]) -> Result<()> {
+    if units == [0, 0] {
         return Ok(());
     }
+    let mut events = Vec::with_capacity(5);
+    events.push(VirtioInputEvent::SCROLL_GESTURE);
+    append_wheel(&mut events, wheel, units);
     tablet.report_events(&events)
 }
 
@@ -119,9 +142,40 @@ const MAGNIFY_STEP: f64 = 0.08;
 #[derive(Default)]
 struct GestureState {
     zoom_steps: i8,
+    scroll_remainder: [f64; 2],
 }
 
 impl GestureState {
+    fn scroll(&mut self, dx: f32, dy: f32, natural: bool, phase: u32) -> [i32; 2] {
+        if phase == 1 || phase == 8 {
+            self.scroll_remainder = [0.0; 2];
+        }
+        if phase == 8 {
+            return [0; 2];
+        }
+        // Subtype 8 sends fractional points. Carry the rounding error on
+        // each axis so splitting motion into more samples preserves travel.
+        let scale = if natural {
+            UNITS_PER_POINT
+        } else {
+            -UNITS_PER_POINT
+        };
+        let mut convert = |axis: usize, delta: f32| {
+            if !delta.is_finite() || delta == 0.0 {
+                return 0;
+            }
+            let total = f64::from(delta) * scale + self.scroll_remainder[axis];
+            let units = total.round_ties_even();
+            self.scroll_remainder[axis] = total - units;
+            units as i32
+        };
+        let units = [convert(0, dx), convert(1, dy)];
+        if phase == 4 {
+            self.scroll_remainder = [0.0; 2];
+        }
+        units
+    }
+
     fn magnify(&mut self, amount: f64, phase: u64) -> i16 {
         if phase == 1 {
             self.zoom_steps = 0;
@@ -156,7 +210,7 @@ pub struct GuestInput {
     pointer_extent: (u32, u32),
     held_buttons: u8,
     suppressed_buttons: u8,
-    wheel: vvv_desktop::wheel::Wheel,
+    wheel: Wheel,
     tablet: Arc<VirtioInput>,
     touch: Arc<TouchDevice>,
     gesture: GestureState,
@@ -196,23 +250,12 @@ impl GuestInput {
         }
     }
 
-    fn emit_wheel(&mut self, dx: i32, dy: i32) -> Result<()> {
-        if dx == 0 && dy == 0 {
-            return Ok(());
-        }
-        let mut events = Vec::new();
-        self.wheel.report(dx, dy, |kind, code, val| {
-            events.push(VirtioInputEvent::new(kind, code, val));
-        });
-        if events.is_empty() {
-            return Ok(());
-        }
-        self.tablet.report_events(&events)
-    }
-
     fn emit_zoom_step(&mut self, zoom_in: bool) -> Result<()> {
         self.keys.key(KEY_LEFTCTRL, true)?;
-        let res = self.emit_wheel(0, if zoom_in { 120 } else { -120 });
+        let mut events = Vec::new();
+        let units = [0, if zoom_in { 120 } else { -120 }];
+        append_wheel(&mut events, &mut Wheel::default(), units);
+        let res = self.tablet.report_events(&events);
         let up = self.keys.key(KEY_LEFTCTRL, false);
         res.and(up)
     }
@@ -265,12 +308,14 @@ impl InputSink for GuestInput {
     fn gesture(&mut self, ev: &Gesture) -> Result<()> {
         match *ev {
             Gesture::GestureScroll {
-                dx, dy, natural, ..
+                dx,
+                dy,
+                natural,
+                phase,
+                ..
             } => {
-                let sign = if natural { 1.0 } else { -1.0 };
-                let x_units = (dx * 8.0 * sign).round() as i32;
-                let y_units = (dy * 8.0 * sign).round() as i32;
-                self.emit_wheel(x_units, y_units)
+                let units = self.gesture.scroll(dx, dy, natural, phase);
+                send_scroll(&self.tablet, &mut self.wheel, units)
             }
             Gesture::Magnify {
                 magnification,
@@ -337,6 +382,27 @@ mod tests {
     use std::os::fd::AsFd;
     use std::os::unix::net::UnixStream;
     use vvv_bridge_client::InputDevice;
+
+    #[test]
+    fn fractional_scroll_preserves_travel_and_resets_between_gestures() {
+        let mut gesture = GestureState::default();
+        let mut total = [0; 2];
+        for i in 0..32 {
+            let [x, y] = gesture.scroll(0.03125, -0.09375, true, if i == 0 { 1 } else { 2 });
+            total[0] += x;
+            total[1] += y;
+        }
+        assert_eq!(total, [8, -24]);
+        assert_eq!(gesture.scroll(1.0, -3.0, false, 4), [-8, 24]);
+        for boundary in [1, 4, 8] {
+            assert_eq!(gesture.scroll(0.0625, 0.0, true, 1), [0, 0]);
+            assert_eq!(gesture.scroll(0.0, 0.0, true, boundary), [0, 0]);
+            assert_eq!(gesture.scroll(0.03125, f32::NAN, true, 2), [0, 0]);
+            assert_eq!(gesture.scroll(0.03125, 1.0, true, 2), [0, 8]);
+            assert_eq!(gesture.scroll(-0.0625, 0.0, true, 2), [0, 0]);
+            assert_eq!(gesture.scroll(1.0, 1.0, true, 8), [0, 0]);
+        }
+    }
 
     #[test]
     fn guest_zoom_is_independent_of_pinch_sample_rate() {
@@ -436,30 +502,68 @@ mod tests {
     }
 
     #[test]
-    fn one_point_trackpad_motion_reaches_the_tablet_without_a_detent() -> Result<()> {
+    fn trackpad_and_momentum_keep_one_point_motion_and_leave_detents_discrete() -> Result<()> {
+        use vvv_bridge_proto::{
+            input::{REL_HWHEEL_HI_RES, REL_WHEEL_HI_RES, encode_report},
+            protocol::{TAG_INPUT, read_frame},
+        };
         let (tx, rx) = UnixStream::pair()?;
         rx.set_read_timeout(Some(std::time::Duration::from_secs(1)))?;
         let sender = InputSender::new();
         sender.attach(tx);
-        let tablet = VirtioInput::new(sender, InputDevice::Tablet);
-        let mut pointer = PointerEngine::new(Default::default(), 800, 600);
-        let actions = pointer.scroll(&ScrollEvent {
-            flags: 2,
-            point_x: 1,
-            point_y: 1,
+        let device = |kind| Arc::new(VirtioInput::new(sender.clone(), kind));
+        let mut guest = GuestInput::new(
+            Arc::new(Screen::default()),
+            sender.clone(),
+            device(InputDevice::Keyboard),
+            device(InputDevice::Tablet),
+            Arc::new(TouchDevice::new(sender)),
+            800,
+            600,
+        );
+        let read_tablet = || -> Result<Vec<u8>> {
+            let (tag, flags, report, fd) = read_frame(rx.as_fd())?.unwrap();
+            assert_eq!(tag, TAG_INPUT);
+            assert_eq!(flags, InputDevice::Tablet as u8);
+            assert!(fd.is_none());
+            Ok(report)
+        };
+
+        // The client can clear the continuous flag after finger lift.
+        for (flags, momentum_phase) in [(2, 0), (0, 1), (0, 2)] {
+            guest.scroll(&ScrollEvent {
+                flags,
+                momentum_phase,
+                point_x: 1,
+                point_y: 1,
+                ..Default::default()
+            })?;
+            assert_eq!(
+                read_tablet()?,
+                encode_report(&[
+                    VirtioInputEvent::SCROLL_GESTURE,
+                    VirtioInputEvent::rel(REL_HWHEEL_HI_RES, -8),
+                    VirtioInputEvent::rel(REL_WHEEL_HI_RES, 8),
+                ])
+            );
+        }
+
+        // A phase-only end must not emit a step or consume the next wheel click.
+        guest.scroll(&ScrollEvent {
+            momentum_phase: 3,
             ..Default::default()
-        });
-        send_pointer_actions(&tablet, &mut Default::default(), actions)?;
-        let (tag, flags, report, fd) =
-            vvv_bridge_proto::protocol::read_frame(rx.as_fd())?.unwrap();
-        assert_eq!(tag, vvv_bridge_proto::protocol::TAG_INPUT);
-        assert_eq!(flags, InputDevice::Tablet as u8);
-        assert!(fd.is_none());
-        assert_eq!(report.len(), 24);
-        assert_eq!(&report[..8], &[2, 0, 11, 0, 8, 0, 0, 0]);
-        assert_eq!(&report[8..16], &[2, 0, 12, 0, 248, 255, 255, 255]);
-        assert_eq!(&report[16..], &[0; 8]);
+        })?;
+        guest.scroll(&ScrollEvent {
+            lines_y: -1,
+            ..Default::default()
+        })?;
+        assert_eq!(
+            read_tablet()?,
+            encode_report(&[
+                VirtioInputEvent::rel(REL_WHEEL_HI_RES, -120),
+                VirtioInputEvent::rel(8, -1),
+            ])
+        );
         Ok(())
     }
-
 }
