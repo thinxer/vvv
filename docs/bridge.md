@@ -100,6 +100,13 @@ bridge and VNC streamer (including the VNC mux if connecting through it).
 Adding or removing the device requires a guest restart. The guest needs
 two-finger scrolling enabled. A guest agent is unnecessary.
 
+The Linux bridge converts wheel motion into finger motion on both axes.
+With natural scrolling enabled on the client and the guest touchpad,
+dragging down or right moves the content down or right. Turning off
+natural scrolling on the guest touchpad reverses both directions.
+The mouse wheel has its own setting. In GNOME, check **Settings →
+Mouse & Touchpad → Touchpad → Natural Scrolling**.
+
 The bridge translates phased VNC scrolling into two contacts moving
 together. It ends a drag on lift, cancellation, loss of control, disconnect,
 or 500 ms of inactivity. The first momentum sample also ends a drag

@@ -293,6 +293,13 @@ impl Trackpad {
         if dx == 0 && dy == 0 && phase == ScrollPhase::Begin {
             self.hold(now, &mut out);
         } else if dx != 0 || dy != 0 {
+            // Wheel deltas describe viewport motion. Fingers move with the
+            // content, in the opposite direction. VMApple already inverts
+            // the contact center when it encodes the USB sensor report.
+            let [dx, dy] = match self.device {
+                Device::Virtio => [dx, dy].map(i32::saturating_neg),
+                Device::Usb { .. } => [dx, dy],
+            };
             let first = matches!(self.state, State::Idle | State::Coasting);
             if first || matches!(self.state, State::Holding { .. }) {
                 // VNC already recognized a scroll. libinput needs ~3.2 mm
@@ -371,7 +378,7 @@ mod tests {
     }
 
     #[test]
-    fn contacts_move_together_and_keep_subpoint_motion() {
+    fn virtio_contacts_follow_natural_scroll_motion_and_keep_subpoint_travel() {
         let now = Instant::now();
         let mut pad = Trackpad::default();
         let delta = encode_report(&[
@@ -393,14 +400,14 @@ mod tests {
                     Event::abs(ABS_MT_SLOT, slot as i32),
                     Event::abs(
                         ABS_MT_POSITION_X,
-                        HOME[0] + 1 + (2 * slot as i32 - 1) * HALF_SPREAD
+                        HOME[0] - 1 + (2 * slot as i32 - 1) * HALF_SPREAD
                     ),
-                    Event::abs(ABS_MT_POSITION_Y, HOME[1] + 2),
+                    Event::abs(ABS_MT_POSITION_Y, HOME[1] - 2),
                 ]
             );
         }
         let end = events(&pad.report(now, ScrollPhase::End, &delta));
-        assert!(end.contains(&Event::abs(ABS_MT_POSITION_Y, HOME[1] + 3)));
+        assert!(end.contains(&Event::abs(ABS_MT_POSITION_Y, HOME[1] - 3)));
         assert_eq!(
             end.iter()
                 .filter(|&&e| e == Event::abs(ABS_MT_TRACKING_ID, -1))
@@ -408,6 +415,25 @@ mod tests {
             2
         );
         assert!(pad.report(now, ScrollPhase::Momentum, &delta).is_empty());
+    }
+
+    #[test]
+    fn virtio_drag_from_rest_moves_both_fingers_right_and_down() {
+        let now = Instant::now();
+        let mut pad = Trackpad::default();
+        pad.report(now, ScrollPhase::Begin, &[]);
+        // Positive Apple X and Y produce a left/up wheel report.
+        let delta = encode_report(&[
+            Event::rel(REL_HWHEEL_HI_RES, -8),
+            Event::rel(REL_WHEEL_HI_RES, 8),
+        ]);
+        let motion = events(&pad.report(now, ScrollPhase::Begin, &delta));
+        let (frames, _) = motion.as_chunks::<3>();
+        for (slot, [_, x, y]) in frames[..2].iter().enumerate() {
+            let start_x = HOME[0] + (2 * slot as i32 - 1) * HALF_SPREAD;
+            assert!(x.value > start_x);
+            assert!(y.value > HOME[1]);
+        }
     }
 
     #[test]

@@ -178,7 +178,7 @@ impl GestureState {
         if phase == 8 {
             return [0; 2];
         }
-        // Subtype 8 sends fractional points. Carry the rounding error on
+        // Subtype 8 sends fractional motion. Carry the rounding error on
         // each axis so splitting motion into more samples preserves travel.
         let scale = if natural {
             UNITS_PER_POINT
@@ -194,7 +194,9 @@ impl GestureState {
             self.scroll_remainder[axis] = total - units;
             units as i32
         };
-        let units = [convert(0, dx), convert(1, dy)];
+        // As with point scrolls, CG positive X means left while evdev
+        // positive horizontal wheel motion means right.
+        let units = [convert(0, -dx), convert(1, dy)];
         if phase == 4 {
             self.scroll_remainder = [0.0; 2];
         }
@@ -515,8 +517,8 @@ mod tests {
             total[0] += x;
             total[1] += y;
         }
-        assert_eq!(total, [8, -24]);
-        assert_eq!(gesture.scroll(1.0, -3.0, false, 4), [-8, 24]);
+        assert_eq!(total, [-8, -24]);
+        assert_eq!(gesture.scroll(1.0, -3.0, false, 4), [8, 24]);
         for boundary in [1, 4, 8] {
             assert_eq!(gesture.scroll(0.0625, 0.0, true, 1), [0, 0]);
             assert_eq!(gesture.scroll(0.0, 0.0, true, boundary), [0, 0]);
