@@ -155,30 +155,30 @@ send fewer frames depending on content and bandwidth.
 
 ### Keyboard and pointer input
 
-VMApple keeps absolute motion and clicks on the virtio tablet
-(`mouse.sock`). Its adapter corrects the secondary and middle button
-mapping for Darwin. A single [Apple virtual HID device](src/virtual_hid.rs)
-provides the other three services using the built-in macOS
-AppleVirtualPlatformHIDBridge.
+One [Apple virtual HID device](src/virtual_hid.rs) provides four input
+services. The optional USB touchscreen remains separate. The guest's built-in
+`AppleVirtualPlatformHIDBridge` delivers events to macOS.
 
 | HID service | Input | Behavior |
 | --- | --- | --- |
 | VVV Keyboard | `keyboard.sock` | Individual key presses and releases, including modifiers. macOS handles repeat. |
+| VVV Absolute Pointer | `mouse.sock` | Display-relative position, five buttons and dragging. |
 | VVV Mouse | `mouse-rel.sock` | Relative motion, five buttons and horizontal and vertical wheel detents. |
 | Virtual Trackpad | `virtual-trackpad.sock` and marked wheel reports from `mouse-rel.sock` | Phased scrolling, momentum, pinch, rotation and unphased precision scrolling. |
 
-The VMM attaches these devices with `--input-dir`. The supervisor supplies
+The VMM attaches the device with `--input-dir`. The supervisor supplies
 the directory and starts the bridge with `--vmapple`. Rebuild the supervisor,
 bridge, VMM and VNC streamer (including the mux) together and restart the guest
-to migrate from USB. Only the optional touchscreen uses USB and a login agent.
+when migrating from USB input. Only the optional touchscreen needs a login agent.
 
-Check `hidutil list` for all three services. Verify that a wheel click and
-a 15-point continuous sample arrive with different values of
-`hasPreciseScrollingDeltas` in AppKit. Test both axes, held modifiers and
-dragging. The absolute tablet remains available if the guest HID service
-doesn't open. Keyboard and relative mouse input also depend on that service,
-so check boot and recovery requirements before relying on this configuration.
-Tests cover the macOS 27.3 desktop.
+Check `hidutil list` for four services on `AppleVirtualPlatformHIDBridge`.
+Try dragging with both pointers, all five buttons and held modifiers. Verify
+that a wheel click and a 15-point continuous sample produce different values
+of `hasPreciseScrollingDeltas` in AppKit.
+
+Both pointers, keyboard and trackpad depend on the guest opening this
+private interface. Tests cover the macOS 27.3 desktop.
+Firmware, FileVault and Recovery input remain unverified.
 
 ### Virtual trackpad
 

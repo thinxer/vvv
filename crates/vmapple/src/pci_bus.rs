@@ -1,24 +1,24 @@
-//! Crosvm `PciRoot`, `PciConfigMmio`, `VirtioPciDevice`, `VhostUserFrontend`, and `virtio::input`
+//! Crosvm `PciRoot`, `PciConfigMmio`, `VirtioPciDevice`, `VhostUserFrontend`, and virtual HID
 //! assembly for the VMApple PCIe complex (`ECAM @ 0x4000_0000`, `MMIO @ 0x5000_0000..0x1_0000_0000`).
 use crate::{
     apple_blk::AppleVirtioBlk, apple_pci::AppleVirtioPci, bdif::Drive, irqchip::GicV2mIrqChip,
     usb_hid::UsbHidPci,
 };
 use anyhow::{Context, Result, bail};
-use base::{AsRawDescriptor, Event, RawDescriptor, SendTube, Tube};
+use base::{RawDescriptor, SendTube, Tube};
 use devices::{
     Bus, BusDevice, IrqChip, IrqEventSource, IrqLevelEvent, PciAddress, PciBus, PciConfigMmio,
     PciDevice, PciInterruptPin, PciRoot,
     virtio::{
-        DeviceType, Interrupt, Queue, QueueConfig, VhostUserFrontend, VirtioDevice,
-        VirtioPciDevice, base_features, input,
+        DeviceType, Interrupt, Queue, VhostUserFrontend, VirtioDevice, VirtioPciDevice,
+        base_features,
     },
 };
 use hypervisor::{ProtectionType, kvm::KvmVm};
 use resources::{AddressRange, SystemAllocator, SystemAllocatorConfig};
 use std::{
     collections::BTreeMap,
-    io::{self, ErrorKind, Read, Write},
+    io::ErrorKind,
     os::unix::net::UnixStream,
     path::Path,
     sync::Arc,
@@ -33,49 +33,6 @@ pub const PCIE_ECAM_SIZE: u64 = 0x1000_0000;
 const PCIE_MMIO_START: u64 = 0x5000_0000;
 const PCIE_MMIO_END: u64 = 0xffff_ffff;
 const LEGACY_INTX_SPI_BASE: u32 = 64;
-
-const APPLE_TABLET_JSON: &str = r#"{
-  "name": "crosvm-vmapple Tablet",
-  "serial_name": "vmapple-tablet-0",
-  "properties": {
-    "INPUT_PROP_DIRECT": 1
-  },
-  "events": [
-    {
-      "event_type": "EV_KEY",
-      "event_type_code": 1,
-      "supported_events": {
-        "BTN_LEFT": 272,
-        "BTN_RIGHT": 273,
-        "BTN_MIDDLE": 274,
-        "BTN_SIDE": 275,
-        "BTN_EXTRA": 276
-      }
-    },
-    {
-      "event_type": "EV_ABS",
-      "event_type_code": 3,
-      "supported_events": {
-        "ABS_X": 0,
-        "ABS_Y": 1
-      }
-    }
-  ],
-  "axis_info": [
-    {
-      "axis": "ABS_X",
-      "axis_code": 0,
-      "min": 0,
-      "max": 32767
-    },
-    {
-      "axis": "ABS_Y",
-      "axis_code": 1,
-      "min": 0,
-      "max": 32767
-    }
-  ]
-}"#;
 
 /// Link-down `virtio-net` placeholder used when no `vhost-user` network backend is attached.
 /// macOS WindowServer stalls on a black screen during offline boots if no Ethernet PCI device exists.
@@ -136,198 +93,6 @@ impl VirtioDevice for OfflineVirtioNet {
 
     fn reset(&mut self) -> Result<()> {
         Ok(())
-    }
-}
-
-/// Thin Darwin `AppleVirtIOInput` compatibility adapter over `crosvm::devices::virtio::input::Input`:
-/// 1. Supplies an unnotified placeholder `statusq` (queue 1) when macOS activates only `eventq`
-///    (queue 0), satisfying crosvm `Input::activate`'s 2-queue check.
-/// 2. Extends crosvm's 16-byte `virtio_input_absinfo` (`min, max, fuzz, flat`) to the Virtio 1.1
-///    20-byte layout (`+ res: le32`) required by `AppleVirtIOInputTrackpad`, and hides `(0x11, 0)`
-///    summary bits to match Apple's probe expectations.
-/// 3. Advertises the absolute tablet's virtio input ID (`select=0x03`).
-struct AppleTablet<D> {
-    inner: D,
-    select: u8,
-    subsel: u8,
-}
-
-impl<D> AppleTablet<D> {
-    fn new(inner: D) -> Self {
-        Self {
-            inner,
-            select: 0,
-            subsel: 0,
-        }
-    }
-}
-
-impl<D: VirtioDevice> VirtioDevice for AppleTablet<D> {
-    fn keep_rds(&self) -> Vec<RawDescriptor> {
-        self.inner.keep_rds()
-    }
-
-    fn device_type(&self) -> DeviceType {
-        self.inner.device_type()
-    }
-
-    fn queue_max_sizes(&self) -> &[u16] {
-        // With 64 entries, macOS 27.3 sometimes starts the used ring just
-        // 16 bytes into the available ring. A 4 KiB eventq descriptor table
-        // (256 × 16 bytes) keeps the rings separate. Leave statusq at 64.
-        &[256, 64]
-    }
-
-    fn features(&self) -> u64 {
-        self.inner.features()
-    }
-
-    fn write_config(&mut self, offset: u64, data: &[u8]) {
-        for (i, &byte) in data.iter().enumerate() {
-            match offset.saturating_add(i as u64) {
-                0 => self.select = byte,
-                1 => self.subsel = byte,
-                _ => break,
-            }
-        }
-        self.inner.write_config(offset, data);
-    }
-
-    fn read_config(&self, offset: u64, data: &mut [u8]) {
-        let mut cfg = [0u8; 136];
-        self.inner.read_config(0, &mut cfg);
-        match (self.select, self.subsel) {
-            (0x03, _) => {
-                cfg[2] = 8;
-                cfg[8..].fill(0);
-                for (i, id) in [6u16, 0x1af4, 2, 1].into_iter().enumerate() {
-                    cfg[8 + 2 * i..10 + 2 * i].copy_from_slice(&id.to_le_bytes());
-                }
-            }
-            (0x11, 0) => {
-                cfg[2] = 0;
-                cfg[8..].fill(0);
-            }
-            (0x12, _) if cfg[2] == 16 => {
-                // crosvm's `virtio_input_absinfo` omits `res: le32`; Virtio 1.1 and
-                // `AppleVirtIOInputTrackpad` require `size == 20`.
-                cfg[2] = 20;
-                cfg[24..28].fill(0);
-            }
-            _ => {}
-        }
-        let start = (offset as usize).min(cfg.len());
-        let end = start.saturating_add(data.len()).min(cfg.len());
-        let count = end - start;
-        data[..count].copy_from_slice(&cfg[start..end]);
-        data[count..].fill(0);
-    }
-
-    fn activate(
-        &mut self,
-        mem: GuestMemory,
-        interrupt: Interrupt,
-        mut queues: BTreeMap<usize, Queue>,
-    ) -> Result<()> {
-        if queues.contains_key(&0) && !queues.contains_key(&1) {
-            let mut placeholder = QueueConfig::new(self.queue_max_sizes()[1], 0);
-            placeholder.set_ready(true);
-            let status_q = placeholder
-                .activate(
-                    &mem,
-                    Event::new().context("create placeholder statusq event")?,
-                    interrupt.clone(),
-                )
-                .context("activate placeholder statusq")?;
-            queues.insert(1, status_q);
-        }
-        self.inner.activate(mem, interrupt, queues)
-    }
-
-    fn reset(&mut self) -> Result<()> {
-        self.select = 0;
-        self.subsel = 0;
-        self.inner.reset()
-    }
-}
-
-/// Translates `vvv-bridge` pointer button conventions (`BTN_RIGHT 0x111 <-> BTN_MIDDLE 0x112`)
-/// to Darwin `AppleVirtIOInput`'s button mapping while preserving 8-byte `virtio_input_event`
-/// framing across partial socket reads.
-struct ApplePointerStream {
-    inner: UnixStream,
-    partial: [u8; 8],
-    partial_len: usize,
-}
-
-impl ApplePointerStream {
-    fn new(inner: UnixStream) -> Self {
-        Self {
-            inner,
-            partial: [0; 8],
-            partial_len: 0,
-        }
-    }
-}
-
-fn swap_apple_pointer_buttons(events: &mut [u8]) {
-    for ev in events.as_chunks_mut::<8>().0 {
-        if ev[0] == 1 && ev[1] == 0 && ev[3] == 1 && (ev[2] == 0x11 || ev[2] == 0x12) {
-            ev[2] ^= 0x03;
-        }
-    }
-}
-
-impl AsRawDescriptor for ApplePointerStream {
-    fn as_raw_descriptor(&self) -> RawDescriptor {
-        self.inner.as_raw_descriptor()
-    }
-}
-
-impl Read for ApplePointerStream {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if buf.len() < 8 {
-            return Err(io::Error::new(
-                ErrorKind::InvalidInput,
-                "virtio_input_event buffer smaller than 8 bytes",
-            ));
-        }
-        buf[..self.partial_len].copy_from_slice(&self.partial[..self.partial_len]);
-        let mut total = self.partial_len;
-        self.partial_len = 0;
-        loop {
-            match self.inner.read(&mut buf[total..]) {
-                Ok(0) => return Ok(0),
-                Ok(n) => {
-                    total += n;
-                    let aligned = total & !7;
-                    let rem = total - aligned;
-                    if rem != 0 {
-                        self.partial[..rem].copy_from_slice(&buf[aligned..total]);
-                        self.partial_len = rem;
-                    }
-                    if aligned > 0 {
-                        swap_apple_pointer_buttons(&mut buf[..aligned]);
-                        return Ok(aligned);
-                    }
-                }
-                Err(e) => {
-                    self.partial[..total].copy_from_slice(&buf[..total]);
-                    self.partial_len = total;
-                    return Err(e);
-                }
-            }
-        }
-    }
-}
-
-impl Write for ApplePointerStream {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.inner.write(buf)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.inner.flush()
     }
 }
 
@@ -459,24 +224,6 @@ impl PciTopologyBuilder {
     }
 
     pub fn add_inputs(&mut self, input_dir: &Path, touchscreen: bool) -> Result<()> {
-        let features = 1u64 << 32; // VIRTIO_F_VERSION_1
-
-        let mut tablet_cfg = tempfile::NamedTempFile::new().context("create tablet config")?;
-        Write::write_all(&mut tablet_cfg, APPLE_TABLET_JSON.as_bytes())?;
-        let tablet_sock =
-            UnixStream::connect(input_dir.join("mouse.sock")).context("connect mouse.sock")?;
-        let tablet = AppleTablet::new(
-            input::new_custom(
-                0,
-                ApplePointerStream::new(tablet_sock),
-                tablet_cfg.path().to_path_buf(),
-                features,
-            )
-            .context("create virtio tablet")?,
-        );
-        let tablet_pci = self.wrap_virtio_pci(Box::new(tablet))?;
-        self.devices.push(Box::new(tablet_pci));
-
         if touchscreen {
             let socket =
                 UnixStream::connect(input_dir.join("touch.sock")).context("connect touch.sock")?;
@@ -578,115 +325,5 @@ impl PciTopologyBuilder {
             .context("insert PCIe ECAM into mmio_bus")?;
 
         Ok((self.irq_tubes, self.memory_tubes, self.device_tubes))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn test_tablet() -> Result<(UnixStream, impl VirtioDevice)> {
-        let mut tablet_file = tempfile::NamedTempFile::new()?;
-        tablet_file.write_all(APPLE_TABLET_JSON.as_bytes())?;
-        let (host, guest) = UnixStream::pair()?;
-        let input = input::new_custom(
-            0,
-            ApplePointerStream::new(guest),
-            tablet_file.path().to_path_buf(),
-            1u64 << 32,
-        )?;
-        Ok((host, AppleTablet::new(input)))
-    }
-
-    #[test]
-    fn apple_tablet_adapts_darwin_config() -> Result<()> {
-        let (_host, mut tablet) = test_tablet()?;
-        let mut cfg = [0u8; 136];
-        tablet.write_config(0, &[0x11, 0]);
-        tablet.read_config(0, &mut cfg);
-        assert_eq!(cfg[2], 0);
-
-        tablet.write_config(0, &[0x12, 0]);
-        tablet.read_config(0, &mut cfg);
-        assert_eq!(cfg[2], 20);
-        assert_eq!(&cfg[12..16], &32767u32.to_le_bytes());
-        Ok(())
-    }
-
-    #[test]
-    fn apple_tablet_delivers_button_through_last_event_descriptor() -> Result<()> {
-        use virtio_sys::virtio_ring::{VRING_DESC_F_WRITE, vring_desc};
-
-        let (mut host, mut tablet) = test_tablet()?;
-        let sizes = tablet.queue_max_sizes();
-        let desc_size = size_of::<vring_desc>();
-        assert_eq!(usize::from(sizes[0]) * desc_size, 4096);
-        assert_eq!(sizes[1], 64);
-
-        let base = crate::kvm::RAM;
-        let avail = base + 0x1000;
-        let used = base + 0x2000;
-        let buffer = base + 0x3000;
-        let mem = GuestMemory::new(&[(GuestAddress(base), 0x4000)])?;
-
-        // Post the last descriptor of the advertised eventq and omit statusq as Darwin does.
-        let last = sizes[0] - 1;
-        let desc = base + u64::from(last) * desc_size as u64;
-        mem.write_obj_at_addr(buffer, GuestAddress(desc))?;
-        mem.write_obj_at_addr(8u32, GuestAddress(desc + 8))?;
-        mem.write_obj_at_addr(VRING_DESC_F_WRITE as u16, GuestAddress(desc + 12))?;
-        mem.write_obj_at_addr(last, GuestAddress(avail + 4))?;
-        mem.write_obj_at_addr(1u16, GuestAddress(avail + 2))?;
-
-        let irq = IrqLevelEvent::new()?;
-        let interrupt = Interrupt::new(irq.try_clone()?, None, 0xffff);
-        let mut q0_cfg = QueueConfig::new(sizes[0], 0);
-        q0_cfg.set_desc_table(GuestAddress(base));
-        q0_cfg.set_avail_ring(GuestAddress(avail));
-        q0_cfg.set_used_ring(GuestAddress(used));
-        q0_cfg.set_ready(true);
-        let q0 = q0_cfg.activate(&mem, Event::new()?, interrupt.clone())?;
-        tablet.activate(mem.clone(), interrupt, BTreeMap::from([(0, q0)]))?;
-        let down = vvv_bridge_proto::VirtioInputEvent::key(0x110, true).to_le_bytes();
-        host.write_all(&down)?;
-        assert_eq!(
-            irq.get_trigger().wait_timeout(Duration::from_secs(2))?,
-            base::EventWaitResult::Signaled
-        );
-        tablet.reset()?;
-        assert_eq!(mem.read_obj_from_addr::<u16>(GuestAddress(used + 2))?, 1);
-        assert_eq!(
-            mem.read_obj_from_addr::<[u8; 8]>(GuestAddress(buffer))?,
-            down
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn apple_pointer_stream_swaps_secondary_and_middle_buttons_across_split_reads() {
-        let (mut tx, rx) = UnixStream::pair().unwrap();
-        let mut stream = ApplePointerStream::new(rx);
-        let mk_key = |code: u16| -> [u8; 8] {
-            let mut b = [0u8; 8];
-            b[0..2].copy_from_slice(&1u16.to_le_bytes());
-            b[2..4].copy_from_slice(&code.to_le_bytes());
-            b[4..8].copy_from_slice(&1i32.to_le_bytes());
-            b
-        };
-        let right = mk_key(0x111);
-        let middle = mk_key(0x112);
-        let left = mk_key(0x110);
-
-        tx.write_all(&right[..3]).unwrap();
-        tx.write_all(&right[3..]).unwrap();
-        let mut out = [0u8; 24];
-        assert_eq!(stream.read(&mut out).unwrap(), 8);
-        assert_eq!(&out[..8], &middle);
-
-        tx.write_all(&middle).unwrap();
-        tx.write_all(&left).unwrap();
-        assert_eq!(stream.read(&mut out).unwrap(), 16);
-        assert_eq!(&out[..8], &right);
-        assert_eq!(&out[8..16], &left);
     }
 }

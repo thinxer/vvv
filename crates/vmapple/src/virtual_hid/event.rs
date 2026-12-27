@@ -4,7 +4,8 @@ use super::keys;
 use std::collections::VecDeque;
 use vvv_bridge_proto::{
     input::{
-        EV_KEY, EV_REL, EV_SYN, REL_HWHEEL_HI_RES, REL_WHEEL_HI_RES, SYN_REPORT, VirtioInputEvent,
+        ABS_X, ABS_Y, EV_ABS, EV_KEY, EV_REL, EV_SYN, REL_HWHEEL_HI_RES, REL_WHEEL_HI_RES,
+        SYN_REPORT, VirtioInputEvent,
     },
     mac_gesture::MacGesture,
 };
@@ -12,6 +13,7 @@ use vvv_bridge_proto::{
 const TRACKPAD: u8 = 0;
 const KEYBOARD: u8 = 1;
 const MOUSE: u8 = 2;
+const POINTER: u8 = 3;
 const FIXED: i32 = 1 << 16;
 const UNITS_PER_POINT: i32 = 8;
 
@@ -62,6 +64,13 @@ pub(super) fn services() -> VecDeque<Vec<u8>> {
             2,
             "<key>Product</key><string>VVV Mouse</string>
 <key>HIDScrollResolution</key><integer>589824</integer>",
+        ),
+        attach(
+            POINTER,
+            0x1af4,
+            0x503,
+            2,
+            "<key>Product</key><string>VVV Absolute Pointer</string>",
         ),
     ])
 }
@@ -150,6 +159,65 @@ fn transform(kind: u32, phase: u8, value: f64) -> Vec<u8> {
     msg
 }
 
+fn pointer(service: u8, options: u32, [x, y]: [i32; 2], buttons: i32, sent: i32) -> Vec<u8> {
+    let changed = buttons ^ sent;
+    let mut msg = dispatch(service, options, 1 + changed.count_ones());
+    record(&mut msg, 17, options, 0, &[x, y, 0, buttons]);
+    // Each changed button has one child carrying the new mask, pressure,
+    // one-based button number and state.
+    for i in 0..5 {
+        if changed & (1 << i) != 0 {
+            let down = (buttons >> i) & 1;
+            record(&mut msg, 2, 1, 1, &[buttons, down * FIXED, 0x101 + i, down]);
+        }
+    }
+    msg
+}
+
+#[derive(Default)]
+pub(super) struct AbsolutePointer {
+    position: [i32; 2],
+    moved: bool,
+    buttons: i32,
+    sent: i32,
+}
+
+impl AbsolutePointer {
+    pub(super) fn push(&mut self, e: VirtioInputEvent, out: &mut VecDeque<Vec<u8>>) {
+        match (e.kind, e.code) {
+            (EV_ABS, ABS_X | ABS_Y) => {
+                // The bridge maps the full display to 0..=32767. IOHID
+                // absolute motion uses normalized 16.16 coordinates.
+                const MAX: i32 = 32767;
+                self.position[e.code as usize] = (e.value.clamp(0, MAX) * FIXED + MAX / 2) / MAX;
+                self.moved = true;
+            }
+            (EV_KEY, 0x110..=0x114) => {
+                let mask = 1 << (e.code - 0x110);
+                if (self.buttons ^ self.sent) & mask != 0 {
+                    // A navigation click can press and release in one frame.
+                    self.sync(out);
+                }
+                if e.value != 0 {
+                    self.buttons |= mask
+                } else {
+                    self.buttons &= !mask
+                }
+            }
+            (EV_SYN, SYN_REPORT) => self.sync(out),
+            _ => {}
+        }
+    }
+
+    fn sync(&mut self, out: &mut VecDeque<Vec<u8>>) {
+        if self.moved || self.sent != self.buttons {
+            out.push_back(pointer(POINTER, 1, self.position, self.buttons, self.sent));
+            self.sent = self.buttons;
+            self.moved = false;
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Mouse {
     buttons: i32,
@@ -189,37 +257,15 @@ impl Mouse {
 
     fn sync(&mut self, out: &mut VecDeque<Vec<u8>>) {
         let [x, y] = std::mem::take(&mut self.motion);
-        let changed = self.sent ^ self.buttons;
-        if x != 0 || y != 0 || changed != 0 {
-            let mut msg = dispatch(MOUSE, 0, 1 + changed.count_ones());
-            record(
-                &mut msg,
-                17,
+        if x != 0 || y != 0 || self.sent != self.buttons {
+            out.push_back(pointer(
+                MOUSE,
                 0,
-                0,
-                &[
-                    x.saturating_mul(FIXED),
-                    y.saturating_mul(FIXED),
-                    0,
-                    self.buttons,
-                ],
-            );
-            // A relative pointer report contains one child per changed
-            // button. Each carries the new mask, pressure, number and state.
-            for i in 0..5 {
-                if changed & (1 << i) != 0 {
-                    let down = (self.buttons >> i) & 1;
-                    record(
-                        &mut msg,
-                        2,
-                        1,
-                        1,
-                        &[self.buttons, down * FIXED, 0x101 + i, down],
-                    );
-                }
-            }
+                [x.saturating_mul(FIXED), y.saturating_mul(FIXED)],
+                self.buttons,
+                self.sent,
+            ));
             self.sent = self.buttons;
-            out.push_back(msg);
         }
         // Each SYN describes one scroll at two resolutions. Select the
         // service by the continuous marker, even for exactly 120 units.
@@ -311,11 +357,12 @@ mod tests {
     #[test]
     fn services_have_distinct_indices_usages_and_scroll_resolutions() {
         let packets = services();
-        assert_eq!(packets.len(), 3);
+        assert_eq!(packets.len(), 4);
         for (i, usage, property) in [
             (0, 2, "26214400"),
             (1, 6, "HIDDefaultBehavior"),
             (2, 2, "589824"),
+            (3, 2, "VVV Absolute Pointer"),
         ] {
             let msg = &packets[i];
             assert_eq!(msg[..2], [i as u8, 1]);
@@ -326,6 +373,47 @@ mod tests {
             assert!(xml.contains(property));
             assert!(xml.ends_with("</array></dict>"));
         }
+    }
+
+    #[test]
+    fn absolute_pointer_keeps_position_and_button_order_during_drag() {
+        let mut pointer = AbsolutePointer::default();
+        let mut out = VecDeque::new();
+        for e in [
+            VirtioInputEvent::abs(ABS_X, -1),
+            VirtioInputEvent::abs(ABS_Y, 32768),
+            VirtioInputEvent::key(0x111, true),
+            VirtioInputEvent::SYN,
+            VirtioInputEvent::abs(ABS_X, 16384),
+            VirtioInputEvent::SYN,
+            VirtioInputEvent::key(0x111, false),
+            VirtioInputEvent::SYN,
+            VirtioInputEvent::SYN,
+        ] {
+            pointer.push(e, &mut out);
+        }
+        assert_eq!(out.len(), 3);
+        for (msg, (x, buttons)) in out.iter().zip([(0, 2), (32769, 2), (32769, 0)]) {
+            assert_eq!(msg[..2], [3, 2]);
+            assert_eq!((word(msg, 18), word(msg, 38)), (1, 1));
+            assert_eq!((word(msg, 46), word(msg, 50)), (x, FIXED));
+            assert_eq!(word(msg, 58), buttons);
+        }
+        assert_eq!(word(&out[0], 86), 0x102);
+        assert_eq!(word(&out[1], 26), 1);
+        assert_eq!(word(&out[2], 90), 0);
+    }
+
+    #[test]
+    fn absolute_navigation_click_can_start_and_end_in_one_frame() {
+        let mut pointer = AbsolutePointer::default();
+        let mut out = VecDeque::new();
+        pointer.push(VirtioInputEvent::key(0x114, true), &mut out);
+        pointer.push(VirtioInputEvent::key(0x114, false), &mut out);
+        pointer.push(VirtioInputEvent::SYN, &mut out);
+        assert_eq!(out.len(), 2);
+        assert_eq!(word(&out[0], 58), 16);
+        assert_eq!(word(&out[1], 58), 0);
     }
 
     #[test]

@@ -14,7 +14,7 @@ storage and graphics devices.
 | Vulkan renderer | `venus-renderer` in `vvv-gpu` (`scanout.sock`) | C1 and `metal2vulkan` in `vvv-pvg` (bridge v2 leases on `scanout.sock`) |
 | Network device | `vhost-user-net` (`vvv-net`) | `vhost-user-net` (`vvv-net`) via crosvm `VhostUserFrontend` |
 | Playback | `vhost-user-snd` in `vvv-bridge` | `vhost-user-snd` in `vvv-bridge` via crosvm `VhostUserFrontend` |
-| Input | Virtio keyboard, absolute tablet, relative mouse with both wheel resolutions, touchscreen and optional trackpad and gamepad | Virtio absolute tablet, shared Apple virtual HID keyboard, mouse and trackpad, optional USB touchscreen |
+| Input | Virtio keyboard, absolute tablet, relative mouse with both wheel resolutions, touchscreen and optional trackpad and gamepad | One Apple virtual HID device with keyboard, absolute pointer, relative mouse and trackpad, optional USB touchscreen |
 | Clipboard / console | `crosvm device console` (`console-vu.sock` -> `vdagent.sock`) | `crosvm device console` (`console-vu.sock` -> `vdagent.sock`) |
 | Wall clock | Optional `vhost-user-rtc` | Emulated Apple AVP RTC |
 | Monotonic counter on Arm KVM | Arm generic timer | [Arm generic timer and Mach timebase](vmapple-timebase.md) |
@@ -115,12 +115,12 @@ is a separate local diagnostic interface.
   `vhost-user` devices on crosvm's sharded `Bus` and [PciRoot](../crates/vmapple/src/pci_bus.rs).
 * **Input, audio, network and clipboard.** The supervisor runs `vvv-bridge` with
   `--vmapple`. A [shared HID device](../crates/vmapple/src/virtual_hid.rs)
-  (`106b:1a04`) hosts the keyboard (`keyboard.sock`), relative mouse
-  (`mouse-rel.sock`) and [virtual trackpad](vmapple-virtual-trackpad.md)
-  (`virtual-trackpad.sock`). It dispatches wheel detents through the mouse
-  and [continuous scrolling](bridge.md#precision-scrolling) through the
-  trackpad. The guest's AppleVirtualPlatformHIDBridge service handles
-  input after opening the device. With `--touchscreen`, a separate
+  (`106b:1a04`) hosts the keyboard (`keyboard.sock`), absolute pointer
+  (`mouse.sock`), relative mouse (`mouse-rel.sock`) and
+  [virtual trackpad](vmapple-virtual-trackpad.md) (`virtual-trackpad.sock`).
+  It dispatches wheel detents through the mouse and
+  [continuous scrolling](bridge.md#precision-scrolling) through the trackpad.
+  With `--touchscreen`, a separate
   [USB controller](../crates/vmapple/src/usb_hid.rs)
   converts protocol B frames from `touch.sock` into [USB digitizer reports](../crates/vmapple/src/usb_hid/touch.rs).
   The VMM also sets the touchscreen flag in the PVG startup message.
@@ -128,8 +128,6 @@ is a separate local diagnostic interface.
   [per-user agent](../crates/vmapple/README.md#experimental-multitouch)
   associates the digitizer with the panel and checks the result through
   AppKit. Touch is unavailable before login.
-  The absolute tablet uses crosvm's virtio input device on `mouse.sock`
-  with [button remapping](../crates/vmapple/src/pci_bus.rs) for Darwin.
   Audio (`snd.sock`), networking (`net.sock`) and
   the clipboard console port (`console-vu.sock`) run over `VhostUserFrontend`.
 * **Storage.** Ambrosia reads the disks through [BDIF](../crates/vmapple/src/bdif.rs).

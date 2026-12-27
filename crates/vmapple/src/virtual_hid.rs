@@ -1,4 +1,4 @@
-//! One AppleVirtualPlatformHIDBridge PCI function with three HID services.
+//! One AppleVirtualPlatformHIDBridge PCI function with four HID services.
 mod event;
 mod keys;
 
@@ -24,6 +24,7 @@ enum Token {
     Gestures,
     Keyboard,
     Mouse,
+    Pointer,
     Kill,
 }
 
@@ -75,26 +76,31 @@ impl<const N: usize> Source<N> {
     }
 }
 
+type Evdev = Source<{ VirtioInputEvent::WIRE_SIZE }>;
+
 struct Inputs {
     gestures: Source<{ MacGesture::SIZE }>,
-    keyboard: Source<{ VirtioInputEvent::WIRE_SIZE }>,
-    mouse: Source<{ VirtioInputEvent::WIRE_SIZE }>,
+    keyboard: Evdev,
+    mouse: Evdev,
+    pointer: Evdev,
 }
 
 impl Inputs {
     fn connect(dir: &Path) -> Result<Self> {
         Ok(Self {
+            pointer: Source::connect(dir, "mouse.sock")?,
             keyboard: Source::connect(dir, "keyboard.sock")?,
             mouse: Source::connect(dir, "mouse-rel.sock")?,
             gestures: Source::connect(dir, mac_gesture::SOCKET_NAME)?,
         })
     }
 
-    fn sockets(&self) -> [(&UnixStream, Token); 3] {
+    fn sockets(&self) -> [(&UnixStream, Token); 4] {
         [
             (&self.gestures.stream, Token::Gestures),
             (&self.keyboard.stream, Token::Keyboard),
             (&self.mouse.stream, Token::Mouse),
+            (&self.pointer.stream, Token::Pointer),
         ]
     }
 }
@@ -108,6 +114,7 @@ fn run(mut rx: Queue, mut cmd: Queue, dir: PathBuf, kill: &base::Event) -> Resul
     let mut sources: Option<Inputs> = None;
     let mut reading = false;
     let mut mouse = event::Mouse::default();
+    let mut pointer = event::AbsolutePointer::default();
     let mut pending = event::services();
     loop {
         while let Some(msg) = pending.front()
@@ -170,6 +177,11 @@ fn run(mut rx: Queue, mut cmd: Queue, dir: PathBuf, kill: &base::Event) -> Resul
                 (Token::Mouse, Some(inputs)) => {
                     if let Some(bytes) = inputs.mouse.read()? {
                         mouse.push(VirtioInputEvent::from_le_bytes(bytes), &mut pending);
+                    }
+                }
+                (Token::Pointer, Some(inputs)) => {
+                    if let Some(bytes) = inputs.pointer.read()? {
+                        pointer.push(VirtioInputEvent::from_le_bytes(bytes), &mut pending);
                     }
                 }
                 (_, None) => anyhow::bail!("input before HID service open"),
@@ -236,15 +248,19 @@ mod tests {
         let k = bind("keyboard.sock")?;
         let m = bind("mouse-rel.sock")?;
         let t = bind(mac_gesture::SOCKET_NAME)?;
+        let p = bind("mouse.sock")?;
         let mut inputs = Inputs::connect(dir.path())?;
         let (mut keys, _) = k.accept()?;
         let (mut mouse, _) = m.accept()?;
         let (mut pad, _) = t.accept()?;
+        let (mut pointer, _) = p.accept()?;
         keys.write_all(&[1; 3])?;
         pad.write_all(&[3; 9])?;
+        pointer.write_all(&[4; 8])?;
         mouse.write_all(&[2; 16])?;
         assert_eq!(inputs.keyboard.read()?, None);
         assert_eq!(inputs.gestures.read()?, None);
+        assert_eq!(inputs.pointer.read()?, Some([4; 8]));
         assert_eq!(inputs.mouse.read()?, Some([2; 8]));
         assert_eq!(inputs.mouse.read()?, Some([2; 8]));
         assert_eq!(inputs.keyboard.read()?, None);

@@ -40,32 +40,17 @@ confirm that the separate Swift memory change succeeded.
   include a GB10 texture allocation fallback and GPU progress checks.
   Test repeated mode changes, mixed native video and BGRA readers, and
   a width such as 2732 pixels to exercise stride padding.
-* **Absolute pointer.** [`AppleTablet`](../crates/vmapple/src/pci_bus.rs)
-  advertises 256 event queue entries so the descriptor table occupies 4 KiB.
-  With 64 entries, macOS 27.3 (26C62) sometimes placed the used ring just
-  16 bytes into the available ring. Completions overwrote available slots
-  and the guest stopped recycling its first eight buffers. Absolute motion
-  and clicks stalled while the separate USB touchscreen kept working.
-  To verify across boots, move the pointer repeatedly and check that
-  `ReportAvailableCalls` keeps increasing in
-  `ioreg -r -l -w0 -c AppleVirtIOInputTrackpad`. Check press and release
-  in a foreground window.
-
-  The adapter also supplies a placeholder `statusq` when macOS activates
-  only `eventq` and pads crosvm's 16-byte `virtio_input_absinfo` to the
-  20-byte Virtio 1.1 layout. `ApplePointerStream` swaps secondary and
-  middle buttons for Darwin's `AppleVirtIOInput` driver.
 * **[Shared virtual HID device](vmapple-virtual-trackpad.md).**
   On macOS 27.3, `AppleVirtIOInputKeyboard` published an interface without
   `HIDDefaultBehavior` and no keyboard event service attached. The standard
   VirtIO mouse repeated motion on later reports and lost fine scrolling,
   horizontal clicks and side buttons. A multitouch VirtIO device moved the
   pointer instead of delivering trackpad gestures.
-  VMApple uses the guest's AppleVirtualPlatformHIDBridge for all three
-  services. Each queue has 256 entries so its descriptor table fills a
-  4 KiB page, as on the absolute tablet. The interface is private. Verify
-  all three services in `hidutil list` after guest updates. An unavailable
-  bridge leaves the absolute tablet and optional USB touchscreen independent.
+  VMApple uses the guest's AppleVirtualPlatformHIDBridge for the keyboard,
+  both pointers and trackpad. Keep both queues at
+  256 entries so each descriptor table fills a 4 KiB page. A 16-entry
+  trial failed to start the service. After guest updates check all four
+  services in `hidutil list`. Only the USB touchscreen is independent.
 * **[Experimental multitouch](../crates/vmapple/README.md#experimental-multitouch).**
   The non-removable USB port makes macOS 27.3 treat the digitizer as built in.
   The [per-user LaunchAgent](../tools/vmapple/org.vvv.touch.plist) checks

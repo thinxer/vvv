@@ -59,7 +59,7 @@ A 15-point scroll and a physical click can both be 120 units. The prefix
 lets the bridge distinguish them without guessing from speed.
 
 After seat arbitration the bridge routes ordinary wheel input to the relative
-mouse on `mouse-rel.sock`. The tablet on `mouse.sock` handles absolute
+mouse on `mouse-rel.sock`. The pointer on `mouse.sock` handles absolute
 coordinates and buttons. When a VNC pointer report includes both pointer
 and wheel events, each device receives its part with its own `SYN_REPORT`.
 Older streamers can keep using the same tablet messages.
@@ -115,10 +115,10 @@ missed input on reconnect. Unsupported gestures, including Smart Zoom and
 swipe, produce no guest key or button events. The mux handles its own
 navigation before forwarding input.
 
-The same PCI function handles the keyboard and relative mouse. The VMM
-connects their sockets and the gesture socket after the guest opens the HID
-service. Those inputs depend on the service. The absolute tablet and optional
-USB touchscreen have independent transports.
+The same PCI function handles the keyboard, absolute pointer and relative
+mouse. The VMM connects their sockets and the gesture socket after the guest
+opens the HID service. Each socket retains its own framing. The optional
+USB touchscreen has an independent transport.
 
 ### Experimental Linux trackpad
 

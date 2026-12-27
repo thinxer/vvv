@@ -18,7 +18,7 @@ independently identifies the PCI function and its HID roles.
 
 | Device observed on 26C62 | Role |
 | --- | --- |
-| AppleVirtIOInputTrackpad | Our existing absolute tablet. Its descriptor exposes mouse buttons and absolute X/Y. |
+| AppleVirtIOInputTrackpad | The former virtio tablet exposed mouse buttons and absolute X/Y. |
 | AppleVirtualPlatformHIDBridge | Apple's dedicated VirtIO PCI device, vendor `106b`, device `1a04`. The guest creates an AppleVirtualPlatformHIDInterface and starts its own /usr/libexec/AppleVirtualPlatformHIDBridge. The system service delivers serialized HID events. |
 
 The guest's AppleVirtualPlatform.kext personalities, the VM service's
@@ -90,17 +90,27 @@ waits for a complete receive buffer before consuming the next sample.
 ## Guest integration
 
 The [standard input devices](../crates/vmapple/README.md#keyboard-and-pointer-input)
-include one Apple virtual HID bridge. The VMM announces three services on
-its event queue. Service 0 carries trackpad events, service 1 carries
-keyboard events, and service 2 carries relative mouse and discrete wheel
-events. The absolute tablet and optional USB touchscreen stay separate.
+share one Apple virtual HID bridge. The VMM announces the following
+services on the event queue.
+
+| Index | Service | Event |
+| --- | --- | --- |
+| 0 | Virtual Trackpad | Scroll, momentum, magnify, rotate |
+| 1 | VVV Keyboard | Key press and release |
+| 2 | VVV Mouse | Relative pointer, buttons, wheel detents |
+| 3 | VVV Absolute Pointer | Absolute pointer and buttons |
+
+The two pointer services share a button encoding. The absolute pointer sets
+the absolute flag on both the queue element and the pointer record. It maps
+each axis from 0…32767 to normalized 16.16 coordinates and retains the last
+position for button changes. Secondary and middle buttons use evdev order.
 
 One trial with 16-entry queues enumerated the PCI device but failed to
 start the HID service. With 256 entries per queue, the descriptor tables
 occupied full pages and two cold boots of the release build passed the
 AppKit checks. We did not capture ring addresses on the failed boot.
 
-The [VMM](../crates/vmapple/src/virtual_hid.rs) connects the three input
+The [VMM](../crates/vmapple/src/virtual_hid.rs) connects the input
 sockets after the first guest property command. It acknowledges subsequent
 commands without applying property changes. When guest buffers run out,
 it keeps complete pending records and stops reading the sockets. Each
@@ -119,6 +129,9 @@ The latter uses the same two scroll records as phased input, with phase
 zero and eight evdev high-resolution units per point. A 15-point sample
 and a single click remained distinguishable in AppKit. See the
 [encoder](../crates/vmapple/src/virtual_hid/event.rs) for the record layouts.
+
+Absolute pointer error stayed under 0.04 logical points per axis at four
+interior targets per mode at 3840×2160, 2752×2048 and 1984×1344.
 
 In the eight scroll-only replays at captured timing, vertical finger
 travel totaled 239 points in absolute values. AppKit reported 188.

@@ -74,7 +74,7 @@ struct Args {
     /// Optional Unix socket for sending keystrokes to the guest serial console
     #[arg(long)]
     serial_input: Option<PathBuf>,
-    /// Directory containing vvv-bridge virtio-input sockets
+    /// Directory containing vvv-bridge input sockets
     #[arg(long)]
     input_dir: Option<PathBuf>,
     /// Attach an experimental USB multitouch screen to the bridge's touch.sock
