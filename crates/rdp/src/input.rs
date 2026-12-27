@@ -184,8 +184,8 @@ impl Input {
                 }
             }
             RdpEvent::Wheel120 { x, y } => {
-                // RDP has no finger phases. Sub-detent values need the
-                // high-resolution tablet even after relative pointer motion.
+                // RDP has no finger phases. Keep using the tablet wire format
+                // for precision scrolls so older bridges can recognize them.
                 let precise = x % 120 != 0 || y % 120 != 0;
                 let mut events = Vec::with_capacity(5);
                 if precise {

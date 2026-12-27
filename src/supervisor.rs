@@ -632,8 +632,9 @@ fn spawn_crosvm_process(ctx: &GuestSpawnCtx<'_>, has_net: bool) -> Result<Child>
         ))
         .arg("--input")
         .arg(format!(
-            "mouse[path={}]",
-            ctx.session_dir.join("mouse-rel.sock").display()
+            "custom[path={},config-path={}]",
+            ctx.session_dir.join("mouse-rel.sock").display(),
+            ctx.prepared.mouse_cfg.display()
         ))
         .arg("--input")
         .arg(format!(
@@ -917,6 +918,9 @@ async fn run_supervisor_inner(
     // 2. `vvv-bridge --persistent` with event-driven `--ready-fd`
     let mut bridge_std = std::process::Command::new(&bridge_bin);
     bridge_std.arg(session_dir).arg("--persistent");
+    if apple {
+        bridge_std.arg("--vmapple");
+    }
     bridge_std
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

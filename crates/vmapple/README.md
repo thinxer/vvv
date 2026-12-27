@@ -155,24 +155,28 @@ send fewer frames depending on content and bandwidth.
 
 ### Pointer input
 
-`crosvm-vmapple` corrects `AppleVirtIOInput`'s swapped secondary and middle
-button mapping on both the absolute tablet (`mouse.sock`) and the relative
-mouse (`mouse-rel.sock`). These devices handle motion, buttons and wheel clicks.
+The virtio tablet (`mouse.sock`) handles absolute motion and buttons.
+`crosvm-vmapple` corrects the secondary and middle button mapping used
+by `AppleVirtIOInput`. One [USB mouse](src/usb_hid/mouse.rs) on
+`mouse-rel.sock` handles relative motion, five buttons and both wheel axes.
 
-For trackpad scrolling, rebuild the streamer, bridge and VMM and start a
-new session or restart the guest and bridge together. No guest helper is
-required. The virtio tablet presents only an 8-bit vertical wheel on Darwin
-27.2 and 27.3. A [USB wheel](src/usb_hid/scroll.rs) on `scroll.sock`
-provides high-resolution vertical and horizontal motion. Without that socket
-the guest keeps the original tablet path.
+The USB mouse exposes two HID interfaces. The first carries relative motion,
+buttons and wheel clicks. The second carries high-resolution wheel and pan
+reports. On macOS 27.3, separate report IDs on a single interface caused
+AppKit to classify clicks as precise. Separate interfaces preserve both
+scroll resolutions while sharing one USB device and controller.
 
-To check this after a guest update, look for `crosvm-vmapple USB Scroll`
-in `hidutil list`. In a foreground AppKit window verify that repeated
-one-point movements in both directions arrive with
-`hasPreciseScrollingDeltas` set. A normal vertical wheel click should
-remain discrete. Screen Sharing forwards the client's momentum deltas.
-The wheel does not convey native touch phases, and macOS can still apply
-its own acceleration and coalesce events.
+Rebuild the supervisor, bridge and VMM together and restart the guest.
+For standalone runs, start `vvv-bridge SESSION_DIR --vmapple`. The
+supervisor passes this flag automatically. No guest helper is required.
+
+To verify, look for two `crosvm-vmapple USB Mouse` HID event services
+with the same location ID in `hidutil list`. In a foreground AppKit
+window, check vertical and horizontal wheel clicks with
+`hasPreciseScrollingDeltas` false. Continuous scrolling on either axis
+should set the flag. A 15-point continuous sample and a single click have
+the same numerical wheel distance, so test both. The wheel does not
+convey native touch phases. macOS can accelerate and coalesce events.
 
 On Darwin 27.2 the 6400-counts-per-inch descriptor delivered 15 one-point
 samples in each vertical direction and eight horizontally in a warmed-up

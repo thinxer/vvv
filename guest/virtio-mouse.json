@@ -1,0 +1,30 @@
+{
+  "name": "Crosvm Virtio Mouse",
+  "serial_name": "virtio-mouse",
+  "properties": {},
+  "events": [
+    {
+      "event_type": "EV_KEY",
+      "event_type_code": 1,
+      "supported_events": {
+        "BTN_LEFT": 272,
+        "BTN_RIGHT": 273,
+        "BTN_MIDDLE": 274,
+        "BTN_SIDE": 275,
+        "BTN_EXTRA": 276
+      }
+    },
+    {
+      "event_type": "EV_REL",
+      "event_type_code": 2,
+      "supported_events": {
+        "REL_X": 0,
+        "REL_Y": 1,
+        "REL_HWHEEL": 6,
+        "REL_WHEEL": 8,
+        "REL_WHEEL_HI_RES": 11,
+        "REL_HWHEEL_HI_RES": 12
+      }
+    }
+  ]
+}

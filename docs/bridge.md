@@ -57,21 +57,27 @@ with one or both axes, any accumulated whole steps and a trailing `SYN_REPORT`.
 A 15-point scroll and a physical click can both be 120 units. The prefix
 lets the bridge distinguish them without guessing from speed.
 
-After seat arbitration, the bridge strips the prefix and sends the report
-once. A guest with a connected `scroll.sock` receives it there. Otherwise
-the tablet on `mouse.sock` receives it, including on Linux. Older bridges
-forward the prefix to the tablet, which does not advertise `EV_MSC`.
-Discrete clicks, pointer movement and buttons keep their normal routes.
+After seat arbitration the bridge routes all wheel input to the relative
+mouse on `mouse-rel.sock`. The tablet on `mouse.sock` handles absolute
+coordinates and buttons. When a VNC pointer report includes both pointer
+and wheel events, each device receives its part with its own `SYN_REPORT`.
+Older streamers can keep using the same tablet messages.
 
 Screen Sharing uses eight wheel units per point and forwards movement
 during client momentum. The guest receives wheel deltas without the
 original finger and momentum phases.
 
-RDP wheel messages have no finger phases. When either axis includes a
-fraction of a detent (120 units per detent), the streamer marks the
-report and sends it through the tablet even after relative mouse motion.
-Whole detents stay on the active pointer device and leave the fractional
-remainder intact.
+The Linux bridge strips markers before delivering the report to the
+[virtio mouse](../guest/virtio-mouse.json). For VMApple the supervisor
+passes `--vmapple` to the bridge. This preserves the continuous marker
+for the [USB mouse](../crates/vmapple/src/usb_hid/mouse.rs).
+Rebuild the supervisor, bridge and VMApple VMM together, then restart the
+session to pick up the new device layout.
+
+RDP has no finger phases. The streamer marks the report as continuous
+when either axis includes a fraction of a detent (120 units per detent).
+Whole detents leave the fractional remainder intact. The guest mouse
+receives both kinds regardless of the last pointer movement mode.
 
 Linux exposes these reports as high-resolution wheel motion. In the Arch KDE
 test image, libinput combined the first two one-point samples after idle and

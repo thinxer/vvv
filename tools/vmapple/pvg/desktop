@@ -82,7 +82,7 @@ def run(work, bridge, worker, vm):
                 time.sleep(0.05)
 
     try:
-        launch("bridge.log", [bridge, ".", "--persistent"], "streamer.sock")
+        launch("bridge.log", [bridge, ".", "--persistent", "--vmapple"], "streamer.sock")
         launch("worker.log", [worker, ".", "--persistent"], "pvg.sock")
         launch("vm.log", vm)
         if "--serial-input" in vm:

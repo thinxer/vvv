@@ -19,6 +19,7 @@ use std::{
 const FICLONE: libc::c_ulong = 0x4004_9409;
 const VIRTIO_KEYBOARD_JSON: &str = include_str!("../guest/virtio-keyboard.json");
 const VIRTIO_TABLET_JSON: &str = include_str!("../guest/virtio-tablet.json");
+const VIRTIO_MOUSE_JSON: &str = include_str!("../guest/virtio-mouse.json");
 const VIRTIO_GAMEPAD_JSON: &str = include_str!("../guest/virtio-gamepad.json");
 
 pub fn validate_session_name(name: &str) -> Result<()> {
@@ -197,6 +198,7 @@ pub struct PreparedBoot {
     pub cmdline: String,
     pub keyboard_cfg: PathBuf,
     pub tablet_cfg: PathBuf,
+    pub mouse_cfg: PathBuf,
     pub gamepad_cfg: PathBuf,
     pub cpu_affinity: Option<Vec<usize>>,
 }
@@ -211,9 +213,11 @@ pub fn prepare_session(
     ensure_private_dir(&runtime_dir)?;
     let keyboard_cfg = runtime_dir.join("virtio-keyboard.json");
     let tablet_cfg = runtime_dir.join("virtio-tablet.json");
+    let mouse_cfg = runtime_dir.join("virtio-mouse.json");
     let gamepad_cfg = runtime_dir.join("virtio-gamepad.json");
     fs::write(&keyboard_cfg, VIRTIO_KEYBOARD_JSON)?;
     fs::write(&tablet_cfg, VIRTIO_TABLET_JSON)?;
+    fs::write(&mouse_cfg, VIRTIO_MOUSE_JSON)?;
     fs::write(&gamepad_cfg, VIRTIO_GAMEPAD_JSON)?;
 
     let (kernel, disk, initrd, mut extra_disks) = if let Some(guest_dir) = &spec.vmapple {
@@ -272,6 +276,7 @@ pub fn prepare_session(
         cmdline,
         keyboard_cfg,
         tablet_cfg,
+        mouse_cfg,
         gamepad_cfg,
         cpu_affinity: guest_cpu_affinity(spec),
     })

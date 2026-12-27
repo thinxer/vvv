@@ -1,13 +1,11 @@
-//! Minimal single-slot PCI xHCI 1.0 USB HID controller for a boot keyboard, precision wheel or touchscreen (`PciDevice` behind crosvm `PciRoot`).
+//! Minimal single-slot PCI xHCI 1.0 USB HID controller for a boot keyboard, mouse or touchscreen (`PciDevice` behind crosvm `PciRoot`).
 //!
 //! Darwin 27.2's `AppleUserHIDDrivers.dext` (`"HID Keyboard Driver"`) requires the passive IOKit
 //! match key `"HIDDefaultBehavior"`, which `AppleVirtIOInputKeyboard` omits on `IOHIDInterface`
 //! while `"USBHostFamily Override Generic Keyboard"` injects on USB boot keyboards
-//! (`bInterfaceClass = 3, bInterfaceSubClass = 1, bInterfaceProtocol = 1`). Pointer devices
-//! (`AppleVirtIOInputTrackpad` and `AppleVirtIOInputMouse`) do not require `"HIDDefaultBehavior"`
-//! and use crosvm's native `virtio-input` devices for motion, buttons and detents.
-//! A separate high-resolution wheel carries continuous scrolling.
-mod scroll;
+//! (`bInterfaceClass = 3, bInterfaceSubClass = 1, bInterfaceProtocol = 1`).
+//! The USB mouse uses independent interrupt endpoints for clicks and continuous scrolling.
+mod mouse;
 mod touch;
 
 use crate::kvm;
@@ -56,7 +54,7 @@ const KEYBOARD_REPORT: &[u8] = &[
 pub enum Function {
     Keyboard,
     Touchscreen,
-    Scroll,
+    Mouse,
 }
 
 impl Function {
@@ -64,7 +62,7 @@ impl Function {
         match self {
             Self::Keyboard => "usb-kbd",
             Self::Touchscreen => "usb-touch",
-            Self::Scroll => "usb-scroll",
+            Self::Mouse => "usb-mouse",
         }
     }
 }
@@ -72,17 +70,25 @@ impl Function {
 enum Input {
     Keyboard { held: Vec<u8> },
     Touchscreen(touch::Touchscreen),
-    Scroll(scroll::Scroll),
+    Mouse(mouse::Mouse),
 }
 
 struct Hid {
     function: Function,
     descriptor: Vec<u8>,
     reports: VecDeque<Vec<u8>>,
+    precision_reports: VecDeque<Vec<u8>>,
     last: Vec<u8>,
     input: Input,
-    idle: u8,
+    idle: [u8; 2],
     protocol: u8,
+}
+
+fn enqueue(reports: &mut VecDeque<Vec<u8>>, report: &[u8]) {
+    if reports.len() >= 256 {
+        reports.clear();
+    }
+    reports.push_back(report.to_vec());
 }
 
 impl Hid {
@@ -93,10 +99,10 @@ impl Hid {
                 KEYBOARD_REPORT.to_vec(),
                 vec![0; 8],
             ),
-            Function::Scroll => (
-                Input::Scroll(scroll::Scroll::default()),
-                scroll::DESCRIPTOR.to_vec(),
-                vec![0; scroll::REPORT_SIZE],
+            Function::Mouse => (
+                Input::Mouse(mouse::Mouse::default()),
+                mouse::DESCRIPTOR.to_vec(),
+                vec![0; mouse::REPORT_SIZE],
             ),
             Function::Touchscreen => {
                 let mut report = vec![0; touch::REPORT_SIZE];
@@ -113,8 +119,9 @@ impl Hid {
             descriptor,
             last,
             reports: VecDeque::new(),
+            precision_reports: VecDeque::new(),
             input,
-            idle: 0,
+            idle: [0; 2],
             protocol: 0,
         }
     }
@@ -122,25 +129,57 @@ impl Hid {
     fn control(&mut self, setup: [u8; 8]) -> Option<Vec<u8>> {
         let value = u16::from_le_bytes([setup[2], setup[3]]);
         let keyboard = self.function == Function::Keyboard;
-        let (product, boot, interval, name) = match self.function {
-            Function::Keyboard => (1, 1, 8, "crosvm-vmapple USB Keyboard"),
-            Function::Touchscreen => (2, 0, 1, "crosvm-vmapple USB Touchscreen"),
-            Function::Scroll => (3, 0, 1, "crosvm-vmapple USB Scroll"),
+        let (product, boot, protocol, interval, name) = match self.function {
+            Function::Keyboard => (1, 1, 1, 8, "crosvm-vmapple USB Keyboard"),
+            Function::Touchscreen => (2, 0, 0, 1, "crosvm-vmapple USB Touchscreen"),
+            Function::Mouse => (3, 0, 0, 1, "crosvm-vmapple USB Mouse"),
         };
-        let [lo, hi] = (self.descriptor.len() as u16).to_le_bytes();
-        #[rustfmt::skip]
-        let config = [
-            9, 2, 34, 0, 1, 1, 0, 0x80, 25,
-            9, 4, 0, 0, 1, 3, boot, boot, 0,
-            9, 0x21, 0x11, 1, 0, 1, 0x22, lo, hi,
-            7, 5, 0x81, 3, self.last.len() as u8, 0, interval,
-        ];
+        let composite = self.function == Function::Mouse;
+        let interface = if setup[0] & 0x1f == 1 {
+            usize::from(u16::from_le_bytes([setup[4], setup[5]]))
+        } else {
+            0
+        };
+        if interface > usize::from(composite) {
+            return None;
+        }
+        let descriptor = if interface == 1 {
+            mouse::PRECISION_DESCRIPTOR
+        } else {
+            &self.descriptor
+        };
+        let hid_descriptor = |length: usize| {
+            let [lo, hi] = (length as u16).to_le_bytes();
+            [9, 0x21, 0x11, 1, 0, 1, 0x22, lo, hi]
+        };
+        if let Input::Mouse(mouse) = &self.input
+            && (setup[0], setup[1], value) == (0xa1, 1, 0x100)
+        {
+            return Some(if interface == 0 {
+                mouse.idle_report().to_vec()
+            } else {
+                vec![0; mouse::PRECISION_SIZE]
+            });
+        }
         let bytes: &[u8] = match (setup[0], setup[1]) {
             (0x80 | 0x81, 6) => match value {
                 0x100 => &[
                     18, 1, 0, 2, 0, 0, 0, 8, 0xf4, 0x1a, product, 0x10, 1, 0, 1, 2, 0, 1,
                 ],
-                0x200 => &config,
+                0x200 => {
+                    let count = 1 + u8::from(composite);
+                    let mut config = vec![9, 2, 9 + 25 * count, 0, count, 1, 0, 0x80, 25];
+                    let mut add = |index: u8, length: usize, size: usize| {
+                        config.extend([9, 4, index, 0, 1, 3, boot, protocol, 0]);
+                        config.extend(hid_descriptor(length));
+                        config.extend([7, 5, 0x81 + index, 3, size as u8, 0, interval]);
+                    };
+                    add(0, self.descriptor.len(), self.last.len());
+                    if composite {
+                        add(1, mouse::PRECISION_DESCRIPTOR.len(), mouse::PRECISION_SIZE);
+                    }
+                    return Some(config);
+                }
                 0x300 => &[4, 3, 9, 4],
                 0x301 | 0x302 => {
                     let text = if value == 0x301 {
@@ -154,8 +193,8 @@ impl Hid {
                     }
                     return Some(descriptor);
                 }
-                0x2100 => &config[18..27],
-                0x2200 => &self.descriptor,
+                0x2100 => return Some(hid_descriptor(descriptor.len()).to_vec()),
+                0x2200 => descriptor,
                 _ => return None,
             },
             (0x80..=0x82, 0) => &[0, 0],
@@ -164,7 +203,7 @@ impl Hid {
             (0x00..=0x02, 1 | 3 | 5 | 9 | 11) => &[],
             (0x21, 9) if keyboard => &[],
             (0x21, 10) => {
-                self.idle = setup[3];
+                self.idle[interface] = setup[3];
                 &[]
             }
             (0x21, 11) if keyboard => {
@@ -172,12 +211,11 @@ impl Hid {
                 &[]
             }
             (0xa1, 1) if keyboard => &self.last,
-            (0xa1, 1) if self.function == Function::Scroll && value == 0x100 => &self.last,
             (0xa1, 1) if self.function == Function::Touchscreen && value == 0x101 => &self.last,
             (0xa1, 1) if self.function == Function::Touchscreen && value == 0x302 => {
                 &touch::MAX_CONTACTS
             }
-            (0xa1, 2) => std::slice::from_ref(&self.idle),
+            (0xa1, 2) => std::slice::from_ref(&self.idle[interface]),
             (0xa1, 3) if keyboard => std::slice::from_ref(&self.protocol),
             _ => return None,
         };
@@ -187,23 +225,21 @@ impl Hid {
     fn event(&mut self, event: [u8; 8]) {
         let event = VirtioInputEvent::from_le_bytes(event);
         let mut send = |report: &[u8]| {
-            // Relative motion is additive. Repeated equal reports must reach
-            // the guest, and GET_REPORT should always return neutral motion.
-            if self.function != Function::Scroll {
+            // Repeated relative movement must count on every frame.
+            if self.function != Function::Mouse {
                 if report == self.last {
                     return;
                 }
                 self.last.copy_from_slice(report);
             }
-            if self.reports.len() >= 256 {
-                self.reports.clear();
-            }
-            self.reports.push_back(report.to_vec());
+            enqueue(&mut self.reports, report);
         };
         let sync = event.kind == EV_SYN && event.code == SYN_REPORT;
         match &mut self.input {
-            Input::Scroll(scroll) if sync => scroll.sync(send),
-            Input::Scroll(scroll) => scroll.event(event),
+            Input::Mouse(mouse) if sync => {
+                mouse.sync(send, |report| enqueue(&mut self.precision_reports, report))
+            }
+            Input::Mouse(mouse) => mouse.event(event),
             Input::Touchscreen(touch) if sync => touch.sync(send),
             Input::Touchscreen(touch) => touch.event(event),
             Input::Keyboard { held } if event.kind == EV_KEY => {
@@ -346,7 +382,8 @@ struct XhciState {
     irqs: [Option<IrqRouteSlot>; 4],
     command: Ring,
     slot_enabled: bool,
-    pipes: [Ring; 4],
+    // xHCI device context indices 1, 3 and 5 are EP0, EP1 IN and EP2 IN.
+    pipes: [Ring; 6],
     context: u64,
     producer: [u32; 4],
     cycle: [bool; 4],
@@ -601,8 +638,9 @@ impl XhciState {
             IMAN | 0x1040 | 0x1060 | 0x1080 => self.put(at, (prev & !v & 1) | (v & 2)),
             0x1038 | 0x1058 | 0x1078 | 0x1098 => self.put(at, (v & !8) | (prev & !v & 8)),
             0x2000 => self.commands(mem)?,
-            0x2004 if v & 255 == 1 => self.transfer(mem, 1)?,
-            0x2004 if v & 255 == 3 => self.transfer(mem, 3)?,
+            0x2004 if self.endpoints().contains(&((v & 255) as usize)) => {
+                self.transfer(mem, (v & 255) as usize)?
+            }
             MSI..=0x303f => {
                 let idx = (at - MSI) / 16;
                 self.sync_msix_route(idx)?;
@@ -610,6 +648,14 @@ impl XhciState {
             _ => {}
         }
         self.irq()
+    }
+
+    fn endpoints(&self) -> &'static [usize] {
+        if self.hid.function == Function::Mouse {
+            &[1, 3, 5]
+        } else {
+            &[1, 3]
+        }
     }
 
     fn commands(&mut self, mem: &GuestMemory) -> Result<()> {
@@ -638,6 +684,7 @@ impl XhciState {
                     self.context = 0;
                     self.pipes = Default::default();
                     self.hid.reports.clear();
+                    self.hid.precision_reports.clear();
                 }
                 17 if self.context != 0 => {
                     // Reset Device leaves the slot and control endpoint live.
@@ -647,22 +694,34 @@ impl XhciState {
                     set32(&mut slot, 0, route | 1 << 27); // only EP0
                     set32(&mut slot, 12, 1 << 27); // Default state, address 0
                     write(mem, self.context, &slot)?;
-                    write(mem, self.context + 3 * 32, &[0; 32])?;
-                    self.pipes[3] = Ring::default();
+                    for &ep in &self.endpoints()[1..] {
+                        write(mem, self.context + ep as u64 * 32, &[0; 32])?;
+                        self.pipes[ep] = Ring::default();
+                    }
                     self.hid.reports.clear();
-                    self.hid.idle = 0;
+                    self.hid.precision_reports.clear();
+                    self.hid.idle = [0; 2];
                     self.hid.protocol = 0;
                 }
                 17 => completion = 11, // Slot Not Enabled
                 11..=13 => {
-                    let input = read::<160>(mem, t.arg & !15)?;
+                    let input_addr = t.arg & !15;
+                    let input = read::<64>(mem, input_addr)?;
                     let add = dword(&input, 4);
                     if kind == 11 {
                         let dcbaa = self.get64(DCBAA) & !63;
                         let slots = read::<16>(mem, dcbaa)?;
                         self.context = qword(&slots, 8) & !63;
                     }
-                    check(mem, self.context, 128)?;
+                    check(
+                        mem,
+                        self.context,
+                        if self.hid.function == Function::Mouse {
+                            192
+                        } else {
+                            128
+                        },
+                    )?;
                     if add & 1 != 0 {
                         let mut slot = read::<32>(mem, self.context)?;
                         slot[..12].copy_from_slice(&input[32..44]);
@@ -678,24 +737,24 @@ impl XhciState {
                         }
                         write(mem, self.context, &slot)?;
                     }
-                    for i in [1, 3] {
+                    for &i in self.endpoints() {
                         if add & (1 << i) == 0 {
                             continue;
                         }
                         let offset = self.context + (i * 32) as u64;
-                        let src = &input[32 + i * 32..64 + i * 32];
+                        let src = read::<32>(mem, input_addr + (32 + i * 32) as u64)?;
                         let mut pipe = read::<32>(mem, offset)?;
                         if kind == 13 {
                             pipe[6..8].copy_from_slice(&src[6..8]);
                         } else {
-                            pipe.copy_from_slice(src);
+                            pipe = src;
                             pipe[0] = (pipe[0] & !7) | 1;
                             self.pipes[i] = Ring(qword(&pipe, 8));
                         }
                         write(mem, offset, &pipe)?;
                     }
                 }
-                14..=16 if matches!(ep, 1 | 3) && self.context != 0 => {
+                14..=16 if self.endpoints().contains(&ep) && self.context != 0 => {
                     let at = self.context + 32 * ep as u64;
                     write(mem, at, &[3])?;
                     if kind == 16 {
@@ -748,8 +807,13 @@ impl XhciState {
                     }
                 }
                 4 if ep == 1 => {}
-                1 if ep == 3 => {
-                    let Some(report) = self.hid.reports.pop_front() else {
+                1 if matches!(ep, 3 | 5) => {
+                    let reports = if ep == 5 {
+                        &mut self.hid.precision_reports
+                    } else {
+                        &mut self.hid.reports
+                    };
+                    let Some(report) = reports.pop_front() else {
                         break;
                     };
                     let n = (report.len() as u32).min(len);
@@ -787,8 +851,15 @@ impl XhciState {
 
     fn push_evdev(&mut self, mem: &GuestMemory, event: [u8; 8]) -> Result<()> {
         self.hid.event(event);
-        if !self.hid.reports.is_empty() && self.get(CMD) & 1 != 0 {
-            self.transfer(mem, 3)?;
+        if self.get(CMD) & 1 != 0
+            && (!self.hid.reports.is_empty() || !self.hid.precision_reports.is_empty())
+        {
+            if !self.hid.reports.is_empty() {
+                self.transfer(mem, 3)?;
+            }
+            if !self.hid.precision_reports.is_empty() {
+                self.transfer(mem, 5)?;
+            }
             self.irq()?;
         }
         Ok(())
@@ -1012,45 +1083,121 @@ mod tests {
     }
 
     #[test]
-    fn scroll_delivers_repeated_relative_reports_without_double_counting_detents() {
-        let mut hid = Hid::new(Function::Scroll);
-        let config = hid.control([0x80, 6, 0, 2, 0, 0, 34, 0]).unwrap();
-        assert_eq!(&config[14..17], &[3, 0, 0]);
-        assert_eq!(config[31] as usize, scroll::REPORT_SIZE);
-        assert_eq!(
-            hid.control([0x81, 6, 0, 0x22, 0, 0, 255, 0]).unwrap(),
-            scroll::DESCRIPTOR
-        );
-        assert!(hid.control([0xa1, 1, 2, 3, 0, 0, 2, 0]).is_none());
-
-        for _ in 0..2 {
-            hid.event(VirtioInputEvent::rel(11, 8).to_le_bytes());
-            hid.event(VirtioInputEvent::rel(8, 1).to_le_bytes());
-            hid.event(VirtioInputEvent::rel(12, -256).to_le_bytes());
-            hid.event(VirtioInputEvent::rel(6, -2).to_le_bytes());
-            hid.event(VirtioInputEvent::SYN.to_le_bytes());
+    fn mouse_exposes_separate_resolutions_on_one_usb_device() {
+        let mut hid = Hid::new(Function::Mouse);
+        let config = hid.control([0x80, 6, 0, 2, 0, 0, 255, 0]).unwrap();
+        assert_eq!(config.len(), 59);
+        assert_eq!(&config[2..5], &[59, 0, 2]);
+        for (index, descriptor, size) in [
+            (0, mouse::DESCRIPTOR, mouse::REPORT_SIZE),
+            (1, mouse::PRECISION_DESCRIPTOR, mouse::PRECISION_SIZE),
+        ] {
+            let at = 9 + usize::from(index) * 25;
+            assert_eq!(&config[at..at + 9], &[9, 4, index, 0, 1, 3, 0, 0, 0]);
+            assert_eq!(
+                &config[at + 18..at + 25],
+                &[7, 5, 0x81 + index, 3, size as u8, 0, 1]
+            );
+            assert_eq!(
+                hid.control([0x81, 6, 0, 0x21, index, 0, 9, 0]).unwrap(),
+                config[at + 9..at + 18]
+            );
+            assert_eq!(
+                hid.control([0x81, 6, 0, 0x22, index, 0, 255, 0]).unwrap(),
+                descriptor
+            );
+            assert_eq!(
+                hid.control([0xa1, 1, 0, 1, index, 0, 8, 0]).unwrap(),
+                vec![0; size]
+            );
         }
-        hid.event(VirtioInputEvent::SYN.to_le_bytes());
-        assert_eq!(hid.reports.len(), 2);
-        for report in hid.reports.iter() {
-            assert_eq!(report, &[0, 0, 248, 255, 0, 1]);
-        }
-        assert_eq!(
-            hid.control([0xa1, 1, 0, 1, 0, 0, 6, 0]).unwrap(),
-            [0; scroll::REPORT_SIZE]
-        );
+        assert!(hid.control([0x81, 6, 0, 0x22, 2, 0, 255, 0]).is_none());
     }
 
     #[test]
-    fn scroll_clamps_extremes_and_resets_each_frame() {
-        let mut hid = Hid::new(Function::Scroll);
-        hid.event(VirtioInputEvent::rel(11, i32::MIN).to_le_bytes());
-        hid.event(VirtioInputEvent::rel(11, -1).to_le_bytes());
+    fn mouse_keeps_buttons_held_and_sends_only_one_resolution_per_report() {
+        let mut hid = Hid::new(Function::Mouse);
+        let mut event = |ev: VirtioInputEvent| hid.event(ev.to_le_bytes());
+        event(VirtioInputEvent::key(0x111, true));
+        event(VirtioInputEvent::key(0x114, true));
+        event(VirtioInputEvent::rel(0, 512));
+        event(VirtioInputEvent::rel(1, -3));
+        event(VirtioInputEvent::SYN);
+        for continuous in [false, true, true, false] {
+            if continuous {
+                event(VirtioInputEvent::SCROLL_GESTURE);
+            }
+            event(VirtioInputEvent::rel(11, 120));
+            event(VirtioInputEvent::rel(8, 1));
+            event(VirtioInputEvent::rel(12, -240));
+            event(VirtioInputEvent::rel(6, -2));
+            event(VirtioInputEvent::SYN);
+        }
+        event(VirtioInputEvent::SYN);
+        assert_eq!(hid.reports.len(), 3);
+        assert_eq!(hid.reports[0], [18, 0, 2, 253, 255, 0, 0]);
+        assert_eq!(hid.reports[1], [18, 0, 0, 0, 0, 255, 2]);
+        assert_eq!(hid.reports[2], hid.reports[1]);
+        assert_eq!(hid.precision_reports.len(), 2);
+        for report in &hid.precision_reports {
+            assert_eq!(report, &[0, 0, 136, 255, 240, 0]);
+        }
+        assert_eq!(
+            hid.control([0xa1, 1, 0, 1, 0, 0, 7, 0]).unwrap(),
+            [18, 0, 0, 0, 0, 0, 0]
+        );
+        for code in [0x111, 0x114] {
+            hid.event(VirtioInputEvent::key(code, false).to_le_bytes());
+        }
         hid.event(VirtioInputEvent::SYN.to_le_bytes());
-        hid.event(VirtioInputEvent::rel(12, i32::MAX).to_le_bytes());
-        hid.event(VirtioInputEvent::SYN.to_le_bytes());
-        assert_eq!(hid.reports[0], [0, 0, 0, 0x32, 0, 0]);
-        assert_eq!(hid.reports[1], [0, 0, 0, 0, 0, 0xce]);
+        assert_eq!(hid.reports[3], [0; mouse::REPORT_SIZE]);
+    }
+
+    #[test]
+    fn precision_endpoint_clamps_extremes_and_resets_each_frame() {
+        let mut hid = Hid::new(Function::Mouse);
+        for (code, value) in [(11, i32::MIN), (12, i32::MAX)] {
+            hid.event(VirtioInputEvent::SCROLL_GESTURE.to_le_bytes());
+            hid.event(VirtioInputEvent::rel(code, value).to_le_bytes());
+            hid.event(VirtioInputEvent::SYN.to_le_bytes());
+        }
+        assert!(hid.reports.is_empty());
+        assert_eq!(hid.precision_reports[0], [0, 0, 0, 0x32, 0, 0]);
+        assert_eq!(hid.precision_reports[1], [0, 0, 0, 0, 0, 0xce]);
+    }
+
+    #[test]
+    fn mouse_endpoints_can_be_polled_in_either_order() -> Result<()> {
+        let base = kvm::RAM;
+        let mem = GuestMemory::new(&[(Gpa(base), 0x10000)])?;
+        let (_host, device) = Tube::pair()?;
+        let mut xhci = XhciState::new(device, Function::Mouse);
+        xhci.context = base;
+        xhci.put(CMD, 1);
+        for event in [
+            VirtioInputEvent::rel(8, 1),
+            VirtioInputEvent::SYN,
+            VirtioInputEvent::SCROLL_GESTURE,
+            VirtioInputEvent::rel(11, 8),
+            VirtioInputEvent::SYN,
+        ] {
+            xhci.push_evdev(&mem, event.to_le_bytes())?;
+        }
+        for (ep, expected) in [
+            (5, &[0, 0, 248, 255, 0, 0][..]),
+            (3, &[0, 0, 0, 0, 0, 255, 0][..]),
+        ] {
+            let ring = base + 0x1000 * ep as u64;
+            let dest = ring + 0x100;
+            xhci.pipes[ep] = Ring(ring | 1);
+            mem.write_obj_at_addr(dest, Gpa(ring))?;
+            mem.write_obj_at_addr(expected.len() as u32, Gpa(ring + 8))?;
+            mem.write_obj_at_addr(1u32 << 10 | IOC | 1, Gpa(ring + 12))?;
+            xhci.mmio_write(&mem, 0x2004, &(ep as u32).to_le_bytes())?;
+            assert_eq!(&read::<8>(&mem, dest)?[..expected.len()], expected);
+        }
+        assert!(xhci.hid.reports.is_empty() && xhci.hid.precision_reports.is_empty());
+        Ok(())
     }
 
     #[test]

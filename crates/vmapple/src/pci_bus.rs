@@ -56,14 +56,6 @@ const APPLE_TABLET_JSON: &str = r#"{
       }
     },
     {
-      "event_type": "EV_REL",
-      "event_type_code": 2,
-      "supported_events": {
-        "REL_HWHEEL": 6,
-        "REL_WHEEL": 8
-      }
-    },
-    {
       "event_type": "EV_ABS",
       "event_type_code": 3,
       "supported_events": {
@@ -150,39 +142,30 @@ impl VirtioDevice for OfflineVirtioNet {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum AppleInputKind {
-    Tablet = 2,
-    Mouse = 3,
-}
-
 /// Thin Darwin `AppleVirtIOInput` compatibility adapter over `crosvm::devices::virtio::input::Input`:
 /// 1. Supplies an unnotified placeholder `statusq` (queue 1) when macOS activates only `eventq`
 ///    (queue 0), satisfying crosvm `Input::activate`'s 2-queue check.
 /// 2. Extends crosvm's 16-byte `virtio_input_absinfo` (`min, max, fuzz, flat`) to the Virtio 1.1
 ///    20-byte layout (`+ res: le32`) required by `AppleVirtIOInputTrackpad`, and hides `(0x11, 0)`
 ///    summary bits to match Apple's probe expectations.
-/// 3. Ensures horizontal wheel (`REL_HWHEEL`), 5 pointer buttons, and virtio PCI `ID_DEVIDS`
-///    (`select=0x03`) are advertised.
-struct AppleInput<D> {
+/// 3. Advertises the absolute tablet's virtio input ID (`select=0x03`).
+struct AppleTablet<D> {
     inner: D,
-    kind: AppleInputKind,
     select: u8,
     subsel: u8,
 }
 
-impl<D> AppleInput<D> {
-    fn new(inner: D, kind: AppleInputKind) -> Self {
+impl<D> AppleTablet<D> {
+    fn new(inner: D) -> Self {
         Self {
             inner,
-            kind,
             select: 0,
             subsel: 0,
         }
     }
 }
 
-impl<D: VirtioDevice> VirtioDevice for AppleInput<D> {
+impl<D: VirtioDevice> VirtioDevice for AppleTablet<D> {
     fn keep_rds(&self) -> Vec<RawDescriptor> {
         self.inner.keep_rds()
     }
@@ -217,22 +200,13 @@ impl<D: VirtioDevice> VirtioDevice for AppleInput<D> {
             (0x03, _) => {
                 cfg[2] = 8;
                 cfg[8..].fill(0);
-                for (i, id) in [6u16, 0x1af4, self.kind as u16, 1].into_iter().enumerate() {
+                for (i, id) in [6u16, 0x1af4, 2, 1].into_iter().enumerate() {
                     cfg[8 + 2 * i..10 + 2 * i].copy_from_slice(&id.to_le_bytes());
                 }
             }
-            (0x11, 0) if self.kind == AppleInputKind::Tablet => {
+            (0x11, 0) => {
                 cfg[2] = 0;
                 cfg[8..].fill(0);
-            }
-            (0x11, 1) if self.kind == AppleInputKind::Mouse => {
-                cfg[8 + 0x110 / 8] |= 0x1f;
-                cfg[2] = cfg[2].max(35);
-            }
-            (0x11, 2) if self.kind == AppleInputKind::Mouse => {
-                cfg[8] |= 0x43; // REL_X (0), REL_Y (1), REL_HWHEEL (6)
-                cfg[9] |= 0x01; // REL_WHEEL (8)
-                cfg[2] = cfg[2].max(2);
             }
             (0x12, _) if cfg[2] == 16 => {
                 // crosvm's `virtio_input_absinfo` omits `res: le32`; Virtio 1.1 and
@@ -495,7 +469,7 @@ impl PciTopologyBuilder {
         Write::write_all(&mut tablet_cfg, APPLE_TABLET_JSON.as_bytes())?;
         let tablet_sock =
             UnixStream::connect(input_dir.join("mouse.sock")).context("connect mouse.sock")?;
-        let tablet = AppleInput::new(
+        let tablet = AppleTablet::new(
             input::new_custom(
                 0,
                 ApplePointerStream::new(tablet_sock),
@@ -503,27 +477,13 @@ impl PciTopologyBuilder {
                 features,
             )
             .context("create virtio tablet")?,
-            AppleInputKind::Tablet,
         );
         let tablet_pci = self.wrap_virtio_pci(Box::new(tablet))?;
         self.devices.push(Box::new(tablet_pci));
 
-        let rel_sock = UnixStream::connect(input_dir.join("mouse-rel.sock"))
-            .context("connect mouse-rel.sock")?;
-        let rel = AppleInput::new(
-            input::new_mouse(0, ApplePointerStream::new(rel_sock), features)
-                .context("create virtio mouse")?,
-            AppleInputKind::Mouse,
-        );
-        let rel_pci = self.wrap_virtio_pci(Box::new(rel))?;
-        self.devices.push(Box::new(rel_pci));
-
+        self.add_usb_hid(input_dir, "mouse-rel.sock", Function::Mouse)?;
         if touchscreen {
             self.add_usb_hid(input_dir, "touch.sock", Function::Touchscreen)?;
-        }
-        // Older bridges only expose the virtio pointer sockets.
-        if input_dir.join("scroll.sock").try_exists()? {
-            self.add_usb_hid(input_dir, "scroll.sock", Function::Scroll)?;
         }
         Ok(())
     }
@@ -638,9 +598,8 @@ mod tests {
         let mut tablet_file = tempfile::NamedTempFile::new().unwrap();
         std::io::Write::write_all(&mut tablet_file, APPLE_TABLET_JSON.as_bytes()).unwrap();
         let (_host_tab, guest_tab) = UnixStream::pair().unwrap();
-        let mut tablet = AppleInput::new(
+        let mut tablet = AppleTablet::new(
             input::new_custom(0, guest_tab, tablet_file.path().to_path_buf(), 1u64 << 32).unwrap(),
-            AppleInputKind::Tablet,
         );
         tablet.write_config(0, &[0x11, 0]);
         tablet.read_config(0, &mut cfg);
@@ -662,16 +621,6 @@ mod tests {
             .activate(mem, interrupt, BTreeMap::from([(0, q0)]))
             .unwrap();
         tablet.reset().unwrap();
-
-        let (_host_rel, guest_rel) = UnixStream::pair().unwrap();
-        let mut rel = AppleInput::new(
-            input::new_mouse(0, guest_rel, 1u64 << 32).unwrap(),
-            AppleInputKind::Mouse,
-        );
-        rel.write_config(0, &[0x11, 2]);
-        rel.read_config(0, &mut cfg);
-        assert_eq!(cfg[8] & 0x43, 0x43);
-        assert_eq!(cfg[9] & 0x01, 0x01);
     }
 
     #[test]

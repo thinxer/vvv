@@ -27,8 +27,7 @@ extern "C" fn handle_power_button(_sig: libc::c_int) {
     POWER_BUTTON.store(true, Ordering::Release);
 }
 
-const USAGE: &str =
-    "usage: vvv-bridge SESSION_DIR [--persistent] [--idle-refresh-hz HZ] [--ready-fd FD]";
+const USAGE: &str = "usage: vvv-bridge SESSION_DIR [--persistent] [--vmapple] [--idle-refresh-hz HZ] [--ready-fd FD]";
 
 fn main() -> Result<(), Box<dyn Error>> {
     if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--venus-worker")) {
@@ -55,12 +54,15 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     let mut session_dir: Option<PathBuf> = None;
     let mut persistent = false;
+    let mut vmapple = false;
     let mut idle_refresh_hz: Option<u32> = None;
     let mut ready_fd: Option<OwnedFd> = None;
     let mut args = env::args_os().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--persistent" {
             persistent = true;
+        } else if arg == "--vmapple" {
+            vmapple = true;
         } else if arg == "--idle-refresh-hz" {
             let val_str = args.next().ok_or(USAGE)?;
             let hz: u32 = val_str.to_str().ok_or(USAGE)?.parse().map_err(|_| USAGE)?;
@@ -91,6 +93,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     daemon::run_with_options(
         &session_dir,
         persistent,
+        vmapple,
         idle_refresh_hz,
         ready_fd,
         &STOP,

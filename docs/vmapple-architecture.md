@@ -14,7 +14,7 @@ storage and graphics devices.
 | Vulkan renderer | `venus-renderer` in `vvv-gpu` (`scanout.sock`) | C1 and `metal2vulkan` in `vvv-pvg` (bridge v2 leases on `scanout.sock`) |
 | Network device | `vhost-user-net` (`vvv-net`) | `vhost-user-net` (`vvv-net`) via crosvm `VhostUserFrontend` |
 | Playback | `vhost-user-snd` in `vvv-bridge` | `vhost-user-snd` in `vvv-bridge` via crosvm `VhostUserFrontend` |
-| Input | crosvm `virtio-input` (`keyboard.sock`, `mouse.sock`, `mouse-rel.sock`, `touch.sock`) | crosvm `virtio-input` (`mouse.sock`, `mouse-rel.sock`, with Darwin button swap) + USB boot keyboard (`keyboard.sock`), precision wheel (`scroll.sock`) and optional USB touchscreen (`touch.sock`) |
+| Input | Virtio keyboard, absolute tablet, relative mouse with both wheel resolutions, touchscreen and optional gamepad | Virtio absolute tablet, USB boot keyboard, USB mouse with both wheel resolutions, optional USB touchscreen |
 | Clipboard / console | `crosvm device console` (`console-vu.sock` -> `vdagent.sock`) | `crosvm device console` (`console-vu.sock` -> `vdagent.sock`) |
 | Wall clock | Optional `vhost-user-rtc` | Emulated Apple AVP RTC |
 | Monotonic counter on Arm KVM | Arm generic timer | [Arm generic timer and Mach timebase](vmapple-timebase.md) |
@@ -113,21 +113,21 @@ is a separate local diagnostic interface.
   INTIDs `160..287`) into KVM VGICv3 SPI routes (`KVM_IRQ_ROUTING_IRQCHIP`),
   enabling kernel `KVM_IRQFD` and `KVM_IOEVENTFD` across all PCI virtio and
   `vhost-user` devices on crosvm's sharded `Bus` and [PciRoot](../crates/vmapple/src/pci_bus.rs).
-* **Input, audio, network and clipboard.** `vvv-bridge` runs unmodified and
-  feeds a [UsbHidPci](../crates/vmapple/src/usb_hid.rs) controller for the
-  boot keyboard (`keyboard.sock`). With `--touchscreen`, a second controller
+* **Input, audio, network and clipboard.** The supervisor runs `vvv-bridge` with
+  `--vmapple`. The bridge feeds a [UsbHidPci](../crates/vmapple/src/usb_hid.rs) controller for the
+  boot keyboard (`keyboard.sock`). With `--touchscreen`, another controller
   converts protocol B frames from `touch.sock` into [USB digitizer reports](../crates/vmapple/src/usb_hid/touch.rs).
   The VMM also sets the touchscreen flag in the PVG startup message.
   The worker supplies a fixed display UUID. After graphical login, a
   [per-user agent](../crates/vmapple/README.md#experimental-multitouch)
   associates the digitizer with the panel and checks the result through
   AppKit. Touch is unavailable before login.
-  The bridge also feeds crosvm's `virtio::input` tablet (`INPUT_PROP_DIRECT`, `mouse.sock`) and
-  relative mouse (`mouse-rel.sock`) devices, with `ApplePointerStream` in
-  [pci_bus.rs](../crates/vmapple/src/pci_bus.rs) adapting Darwin's secondary/middle
-  button numbering. A separate [USB precision wheel](../crates/vmapple/src/usb_hid/scroll.rs)
-  receives [continuous scroll reports](bridge.md#precision-scrolling) from
-  `scroll.sock`. Audio (`snd.sock`), networking (`net.sock`) and
+  The absolute tablet uses crosvm's virtio input device on `mouse.sock`
+  with [button remapping](../crates/vmapple/src/pci_bus.rs) for Darwin.
+  The [USB mouse](../crates/vmapple/src/usb_hid/mouse.rs) on `mouse-rel.sock`
+  uses one interface for relative motion, buttons and wheel clicks, and
+  one for [continuous scrolling](bridge.md#precision-scrolling).
+  Audio (`snd.sock`), networking (`net.sock`) and
   the clipboard console port (`console-vu.sock`) run over `VhostUserFrontend`.
 * **Storage.** Ambrosia reads the disks through [BDIF](../crates/vmapple/src/bdif.rs).
   XNU uses [AppleVirtioBlk](../crates/vmapple/src/apple_blk.rs), a thin
