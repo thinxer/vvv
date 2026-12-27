@@ -175,7 +175,10 @@ impl<D: VirtioDevice> VirtioDevice for AppleTablet<D> {
     }
 
     fn queue_max_sizes(&self) -> &[u16] {
-        self.inner.queue_max_sizes()
+        // With 64 entries, macOS 27.3 sometimes starts the used ring just
+        // 16 bytes into the available ring. A 4 KiB eventq descriptor table
+        // (256 × 16 bytes) keeps the rings separate. Leave statusq at 64.
+        &[256, 64]
     }
 
     fn features(&self) -> u64 {
@@ -230,7 +233,7 @@ impl<D: VirtioDevice> VirtioDevice for AppleTablet<D> {
         mut queues: BTreeMap<usize, Queue>,
     ) -> Result<()> {
         if queues.contains_key(&0) && !queues.contains_key(&1) {
-            let mut placeholder = QueueConfig::new(64, 0);
+            let mut placeholder = QueueConfig::new(self.queue_max_sizes()[1], 0);
             placeholder.set_ready(true);
             let status_q = placeholder
                 .activate(
@@ -600,15 +603,23 @@ impl PciTopologyBuilder {
 mod tests {
     use super::*;
 
+    fn test_tablet() -> Result<(UnixStream, impl VirtioDevice)> {
+        let mut tablet_file = tempfile::NamedTempFile::new()?;
+        tablet_file.write_all(APPLE_TABLET_JSON.as_bytes())?;
+        let (host, guest) = UnixStream::pair()?;
+        let input = input::new_custom(
+            0,
+            ApplePointerStream::new(guest),
+            tablet_file.path().to_path_buf(),
+            1u64 << 32,
+        )?;
+        Ok((host, AppleTablet::new(input)))
+    }
+
     #[test]
-    fn apple_input_adapts_single_queue_activation_and_darwin_config() {
+    fn apple_tablet_adapts_darwin_config() -> Result<()> {
+        let (_host, mut tablet) = test_tablet()?;
         let mut cfg = [0u8; 136];
-        let mut tablet_file = tempfile::NamedTempFile::new().unwrap();
-        std::io::Write::write_all(&mut tablet_file, APPLE_TABLET_JSON.as_bytes()).unwrap();
-        let (_host_tab, guest_tab) = UnixStream::pair().unwrap();
-        let mut tablet = AppleTablet::new(
-            input::new_custom(0, guest_tab, tablet_file.path().to_path_buf(), 1u64 << 32).unwrap(),
-        );
         tablet.write_config(0, &[0x11, 0]);
         tablet.read_config(0, &mut cfg);
         assert_eq!(cfg[2], 0);
@@ -617,18 +628,56 @@ mod tests {
         tablet.read_config(0, &mut cfg);
         assert_eq!(cfg[2], 20);
         assert_eq!(&cfg[12..16], &32767u32.to_le_bytes());
+        Ok(())
+    }
 
-        let mem = GuestMemory::new(&[(GuestAddress(0x1_0000_0000), 0x10_000)]).unwrap();
-        let interrupt = Interrupt::new(IrqLevelEvent::new().unwrap(), None, 0xffff);
-        let mut q0_cfg = QueueConfig::new(64, 0);
+    #[test]
+    fn apple_tablet_delivers_button_through_last_event_descriptor() -> Result<()> {
+        use virtio_sys::virtio_ring::{VRING_DESC_F_WRITE, vring_desc};
+
+        let (mut host, mut tablet) = test_tablet()?;
+        let sizes = tablet.queue_max_sizes();
+        let desc_size = size_of::<vring_desc>();
+        assert_eq!(usize::from(sizes[0]) * desc_size, 4096);
+        assert_eq!(sizes[1], 64);
+
+        let base = crate::kvm::RAM;
+        let avail = base + 0x1000;
+        let used = base + 0x2000;
+        let buffer = base + 0x3000;
+        let mem = GuestMemory::new(&[(GuestAddress(base), 0x4000)])?;
+
+        // Post the last descriptor of the advertised eventq and omit statusq as Darwin does.
+        let last = sizes[0] - 1;
+        let desc = base + u64::from(last) * desc_size as u64;
+        mem.write_obj_at_addr(buffer, GuestAddress(desc))?;
+        mem.write_obj_at_addr(8u32, GuestAddress(desc + 8))?;
+        mem.write_obj_at_addr(VRING_DESC_F_WRITE as u16, GuestAddress(desc + 12))?;
+        mem.write_obj_at_addr(last, GuestAddress(avail + 4))?;
+        mem.write_obj_at_addr(1u16, GuestAddress(avail + 2))?;
+
+        let irq = IrqLevelEvent::new()?;
+        let interrupt = Interrupt::new(irq.try_clone()?, None, 0xffff);
+        let mut q0_cfg = QueueConfig::new(sizes[0], 0);
+        q0_cfg.set_desc_table(GuestAddress(base));
+        q0_cfg.set_avail_ring(GuestAddress(avail));
+        q0_cfg.set_used_ring(GuestAddress(used));
         q0_cfg.set_ready(true);
-        let q0 = q0_cfg
-            .activate(&mem, Event::new().unwrap(), interrupt.clone())
-            .unwrap();
-        tablet
-            .activate(mem, interrupt, BTreeMap::from([(0, q0)]))
-            .unwrap();
-        tablet.reset().unwrap();
+        let q0 = q0_cfg.activate(&mem, Event::new()?, interrupt.clone())?;
+        tablet.activate(mem.clone(), interrupt, BTreeMap::from([(0, q0)]))?;
+        let down = vvv_bridge_proto::VirtioInputEvent::key(0x110, true).to_le_bytes();
+        host.write_all(&down)?;
+        assert_eq!(
+            irq.get_trigger().wait_timeout(Duration::from_secs(2))?,
+            base::EventWaitResult::Signaled
+        );
+        tablet.reset()?;
+        assert_eq!(mem.read_obj_from_addr::<u16>(GuestAddress(used + 2))?, 1);
+        assert_eq!(
+            mem.read_obj_from_addr::<[u8; 8]>(GuestAddress(buffer))?,
+            down
+        );
+        Ok(())
     }
 
     #[test]

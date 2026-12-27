@@ -40,16 +40,26 @@ confirm that the separate Swift memory change succeeded.
   include a GB10 texture allocation fallback and GPU progress checks.
   Test repeated mode changes, mixed native video and BGRA readers, and
   a width such as 2732 pixels to exercise stride padding.
-* **Input.** `ApplePointerStream` in [`pci_bus.rs`](../crates/vmapple/src/pci_bus.rs)
-  swaps secondary and middle buttons for Darwin's `AppleVirtIOInput` driver. Pointer
-  streams feed crosvm's `virtio-input` devices (`AppleVirtIOInputTrackpad`
-  and `AppleVirtIOInputMouse`) through [`AppleInput`](../crates/vmapple/src/pci_bus.rs),
-  which supplies a placeholder `statusq` when macOS activates only `eventq`
-  and pads crosvm's 16-byte `virtio_input_absinfo` to the 20-byte Virtio 1.1
-  layout. Keyboard streams feed [`UsbHidPci`](../crates/vmapple/src/usb_hid.rs)
-  (`PciDevice` on crosvm's `PciRoot` with `MsixConfig` `irqfd`s) because
-  Darwin 27.2's `AppleVirtIOInputKeyboard` omits `"HIDDefaultBehavior"`,
-  preventing `AppleUserHIDDrivers.dext` from binding an event service.
+* **Absolute pointer.** [`AppleTablet`](../crates/vmapple/src/pci_bus.rs)
+  advertises 256 event queue entries so the descriptor table occupies 4 KiB.
+  With 64 entries, macOS 27.3 (26C62) sometimes placed the used ring just
+  16 bytes into the available ring. Completions overwrote available slots
+  and the guest stopped recycling its first eight buffers. Absolute motion
+  and clicks stalled while the separate USB touchscreen kept working.
+  To verify across boots, move the pointer repeatedly and check that
+  `ReportAvailableCalls` keeps increasing in
+  `ioreg -r -l -w0 -c AppleVirtIOInputTrackpad`. Check press and release
+  in a foreground window.
+
+  The adapter also supplies a placeholder `statusq` when macOS activates
+  only `eventq` and pads crosvm's 16-byte `virtio_input_absinfo` to the
+  20-byte Virtio 1.1 layout. `ApplePointerStream` swaps secondary and
+  middle buttons for Darwin's `AppleVirtIOInput` driver.
+* **USB input.** The [USB mouse](../crates/vmapple/src/usb_hid/mouse.rs)
+  handles relative motion, buttons and wheel events. The keyboard uses
+  [`UsbHidPci`](../crates/vmapple/src/usb_hid.rs) because Darwin 27.2's
+  `AppleVirtIOInputKeyboard` omits `"HIDDefaultBehavior"`, preventing
+  `AppleUserHIDDrivers.dext` from binding an event service.
 * **[Experimental USB trackpad](../crates/vmapple/README.md#experimental-usb-trackpad).**
   On 27.3, Darwin's `AppleVirtIOInputTrackpad` exposed crosvm's multitouch
   device as a mouse. Moving two contacts moved the pointer. A generic USB
