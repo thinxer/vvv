@@ -63,7 +63,14 @@ coordinates and buttons. When a VNC pointer report includes both pointer
 and wheel events, each device receives its part with its own `SYN_REPORT`.
 Older streamers can keep using the same tablet messages.
 
-Screen Sharing uses eight wheel units per point. For phased gestures the
+Apple Screen Sharing sends both a raw pan (EventMessage2 subtype 8) and
+a point scroll (subtype 11) for one swipe. The VNC streamer forwards the
+first begin immediately. When both streams arrive, a virtual trackpad
+uses raw finger travel so the guest can apply its own acceleration. The
+picker and wheel fallback use the point stream. Either stream also works
+on its own. Sending both begins to a trackpad can cancel the entire swipe.
+
+VNC uses eight wheel units per point. For phased gestures the
 streamer adds a second `MSC_GESTURE` after `SCROLL_GESTURE`, encoding
 [`ScrollPhase`](../crates/bridge-proto/src/input.rs). A lift or cancellation
 can carry zero movement. With a connected trackpad the bridge sends those
@@ -115,10 +122,13 @@ momentum deltas so the guest application can provide its own inertia. Physical
 wheel clicks, unphased motion, RDP, cursor buttons and direct touch
 keep their original paths. Older VNC streamers send unphased motion.
 
-A zero-motion begin (including `MayBegin`) or the end of a momentum
-stream after a drag puts two fingers down at rest. This lets applications
-that handle hold gestures stop a fling. Marionette sends the same momentum
-end for a retouch and for natural decay, so either can stop guest inertia.
+A zero-motion begin (including `MayBegin`) puts two fingers down at rest
+so applications can stop a fling. After a raw pan lifts, VNC ignores
+the accompanying point stream's momentum on a connected trackpad. Apple
+can report a new contact directly. For a point-only client like the tested
+Marionette build, the end of momentum after a drag also puts two fingers
+down. Marionette sends the same momentum end for a retouch and for
+natural decay, so either can stop guest inertia.
 The bridge keeps the contacts down for at least 260 ms to avoid a two-finger
 tap. A new swipe during that interval reuses the contacts.
 

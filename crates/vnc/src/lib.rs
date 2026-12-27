@@ -2,6 +2,7 @@
 mod clipboard;
 mod config;
 mod cursor;
+mod gestures;
 mod input;
 mod nvenc;
 pub mod password;

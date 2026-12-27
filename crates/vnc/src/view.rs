@@ -1,3 +1,4 @@
+use crate::gestures::ViewerGestures;
 use crate::video::ScanoutBuffer;
 use anyhow::{Context, Result, ensure};
 use apple_screen_sharing::{
@@ -9,7 +10,7 @@ use apple_screen_sharing::{
     server::ExternalScreen,
 };
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, Weak, atomic::Ordering};
 use std::time::{Duration, Instant};
 #[cfg(test)]
 use vvv_bridge_client::ViewerSeat;
@@ -122,7 +123,7 @@ pub(super) fn configure_apple_seat(
         let target = targets(session);
         let device = |kind| Arc::new(VirtioInput::new(target.bridge.clone(), kind));
         let input = crate::input::GuestInput::new(
-            target.screen,
+            target.screen.clone(),
             target.bridge.clone(),
             device(InputDevice::Keyboard),
             device(InputDevice::Tablet),
@@ -172,6 +173,8 @@ pub(super) fn configure_apple_seat(
             controls.clone().map(|c| (username.to_owned(), c)),
         );
         Ok(Box::new(AppleInput {
+            gestures: ViewerGestures::default(),
+            screen: target.screen,
             viewer,
             controls,
             sink,
@@ -181,6 +184,8 @@ pub(super) fn configure_apple_seat(
 }
 
 struct AppleInput {
+    gestures: ViewerGestures,
+    screen: Arc<Screen>,
     controls: Option<Arc<vvv_mux::Controls>>,
     viewer: Arc<Viewer>,
     sink: Arc<Mutex<Box<dyn InputSink>>>,
@@ -226,14 +231,15 @@ fn trackpad_gesture(event: &Gesture) -> Option<TrackpadEvent> {
             y,
             ..
         } => {
-            // Convert horizontal wheel motion into the picture's displacement.
-            let sign = if natural { -1.0 } else { 1.0 };
+            // With natural scrolling the raw pan and point deltas have
+            // the same signs. The picker uses picture displacement.
+            let sign = if natural { 1.0 } else { -1.0 };
             Some((
                 (x, y),
                 trackpad_phase(phase.into()),
                 TrackpadMotion::Scroll {
                     dx: f64::from(dx) * sign,
-                    dy: f64::from(dy),
+                    dy: f64::from(dy) * sign,
                 },
             ))
         }
@@ -347,7 +353,8 @@ impl InputSink for AppleInput {
     }
 
     fn scroll(&mut self, event: &ScrollEvent) -> Result<()> {
-        if self.mux_trackpad(trackpad_scroll(event)) {
+        let trackpad = self.screen.trackpad.load(Ordering::Acquire);
+        if !self.gestures.scroll(event, trackpad) || self.mux_trackpad(trackpad_scroll(event)) {
             return Ok(());
         }
         self.viewer
@@ -356,11 +363,15 @@ impl InputSink for AppleInput {
     }
 
     fn gesture(&mut self, ev: &Gesture) -> Result<()> {
-        if self.mux_trackpad(trackpad_gesture(ev)) {
+        let trackpad = self.screen.trackpad.load(Ordering::Acquire);
+        let Some(event) = self.gestures.gesture(*ev, trackpad) else {
+            return Ok(());
+        };
+        if self.mux_trackpad(trackpad_gesture(&event)) {
             return Ok(());
         }
         self.viewer
-            .input(|| self.sink.lock().unwrap().gesture(ev))
+            .input(|| self.sink.lock().unwrap().gesture(&event))
             .unwrap_or(Ok(()))
     }
 
@@ -403,6 +414,7 @@ impl InputSink for AppleInput {
     }
 
     fn release_all(&mut self) -> Result<()> {
+        self.gestures = ViewerGestures::default();
         if let Some(m) = &self.controls {
             m.reset()
         }
@@ -657,10 +669,10 @@ mod tests {
             trackpad_scroll(&scroll),
             Some(((12, 34), TrackpadPhase::Update, motion))
         );
-        for (natural, dx) in [(true, 40.0), (false, -40.0)] {
+        for (natural, dx, dy) in [(true, -40.0, 3.0), (false, 40.0, -3.0)] {
             let pan = Gesture::GestureScroll {
                 dx,
-                dy: 3.0,
+                dy,
                 dz: 0.0,
                 natural,
                 phase: 2,
@@ -895,12 +907,16 @@ mod tests {
         ));
 
         let mut input1 = AppleInput {
+            gestures: ViewerGestures::default(),
+            screen: Arc::default(),
             controls: None,
             viewer: v1.clone(),
             sink: sink1,
             extent: (1000, 1000),
         };
         let mut input2 = AppleInput {
+            gestures: ViewerGestures::default(),
+            screen: Arc::default(),
             controls: None,
             viewer: v2.clone(),
             sink: sink2,
