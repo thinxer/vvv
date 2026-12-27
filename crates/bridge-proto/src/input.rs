@@ -107,8 +107,8 @@ impl VirtioInputEvent {
 
     /// EV_MSC / MSC_GESTURE prefix for a continuous scroll report on the tablet.
     /// A 15-point sample and a physical wheel click can have identical REL events.
-    /// The bridge strips the hint for virtio. The USB mouse consumes it
-    /// when selecting the precision interface.
+    /// Linux consumes the wheel events directly. VMApple uses the hint to
+    /// select the virtual trackpad for unphased precision scrolling.
     pub const SCROLL_GESTURE: Self = Self::new(4, 2, 1);
 
     pub const SYN: Self = Self {

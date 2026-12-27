@@ -55,18 +55,17 @@ confirm that the separate Swift memory change succeeded.
   only `eventq` and pads crosvm's 16-byte `virtio_input_absinfo` to the
   20-byte Virtio 1.1 layout. `ApplePointerStream` swaps secondary and
   middle buttons for Darwin's `AppleVirtIOInput` driver.
-* **USB input.** The [USB mouse](../crates/vmapple/src/usb_hid/mouse.rs)
-  handles relative motion, buttons and wheel events. The keyboard uses
-  [`UsbHidPci`](../crates/vmapple/src/usb_hid.rs) because Darwin 27.2's
-  `AppleVirtIOInputKeyboard` omits `"HIDDefaultBehavior"`, preventing
-  `AppleUserHIDDrivers.dext` from binding an event service.
-* **[Virtual trackpad](vmapple-virtual-trackpad.md).**
-  On 27.3, Darwin's `AppleVirtIOInputTrackpad` exposed crosvm's multitouch
-  device as a mouse. Moving two contacts moved the pointer. VMApple uses
-  the guest's AppleVirtualPlatformHIDBridge to receive phased gestures.
-  This interface is private. Check device discovery, short flicks and pinch
-  after macOS updates. Missing gesture support leaves ordinary mouse input
-  available.
+* **[Shared virtual HID device](vmapple-virtual-trackpad.md).**
+  On macOS 27.3, `AppleVirtIOInputKeyboard` published an interface without
+  `HIDDefaultBehavior` and no keyboard event service attached. The standard
+  VirtIO mouse repeated motion on later reports and lost fine scrolling,
+  horizontal clicks and side buttons. A multitouch VirtIO device moved the
+  pointer instead of delivering trackpad gestures.
+  VMApple uses the guest's AppleVirtualPlatformHIDBridge for all three
+  services. Each queue has 256 entries so its descriptor table fills a
+  4 KiB page, as on the absolute tablet. The interface is private. Verify
+  all three services in `hidutil list` after guest updates. An unavailable
+  bridge leaves the absolute tablet and optional USB touchscreen independent.
 * **[Experimental multitouch](../crates/vmapple/README.md#experimental-multitouch).**
   The non-removable USB port makes macOS 27.3 treat the digitizer as built in.
   The [per-user LaunchAgent](../tools/vmapple/org.vvv.touch.plist) checks

@@ -78,13 +78,14 @@ The Linux bridge sends these gestures to the trackpad if connected.
 Otherwise it strips the markers and sends the client's scroll and
 momentum deltas to the [virtio mouse](../guest/virtio-mouse.json).
 For VMApple the supervisor passes `--vmapple` to the bridge. This preserves
-the continuous marker on unphased wheel input for the
-[USB mouse](../crates/vmapple/src/usb_hid/mouse.rs).
+the continuous marker on unphased wheel input. The [shared HID device](../crates/vmapple/src/virtual_hid.rs)
+sends these precise deltas to the trackpad and discrete clicks to the mouse.
+The distinction survives even when a sample equals a full detent.
 
 RDP has no finger phases. The streamer marks the report as continuous
 when either axis includes a fraction of a detent (120 units per detent).
-Whole detents leave the fractional remainder intact. The guest mouse
-receives both kinds regardless of the last pointer movement mode.
+Whole detents leave the fractional remainder intact. Both report types
+use `mouse-rel.sock` regardless of the last pointer movement mode.
 
 Linux exposes these reports as high-resolution wheel motion. In the Arch KDE
 test image, libinput combined the first two one-point samples after idle and
@@ -112,8 +113,12 @@ The bridge drops gesture packets while the guest HID service is absent
 and discards phased tablet reports from older streamers. It never replays
 missed input on reconnect. Unsupported gestures, including Smart Zoom and
 swipe, produce no guest key or button events. The mux handles its own
-navigation before forwarding input. Unphased wheel input, pointer buttons,
-direct touch and RDP keep their existing routes.
+navigation before forwarding input.
+
+The same PCI function handles the keyboard and relative mouse. The VMM
+connects their sockets and the gesture socket after the guest opens the HID
+service. Those inputs depend on the service. The absolute tablet and optional
+USB touchscreen have independent transports.
 
 ### Experimental Linux trackpad
 

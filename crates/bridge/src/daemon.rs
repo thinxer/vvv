@@ -113,8 +113,8 @@ impl BridgeState {
                 if report == VirtioInputEvent::SYN.to_le_bytes() {
                     continue;
                 }
-                // USB needs the continuous marker to distinguish 15 points
-                // from a single detent. Virtio only needs the wheel events.
+                // VMApple needs the continuous marker to distinguish 15 points
+                // from a single detent. Linux only needs the wheel events.
                 let wheel = if self.core.vmapple { bytes } else { report };
                 write_virtio(&mut self.mouse_stream, wheel);
                 continue;

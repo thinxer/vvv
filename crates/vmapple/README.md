@@ -153,52 +153,39 @@ default) for local measurements. Closing it restores the remote or
 unattended rate. These are guest display rates. The network encoder may
 send fewer frames depending on content and bandwidth.
 
-### Pointer input
+### Keyboard and pointer input
 
-The virtio tablet (`mouse.sock`) handles absolute motion and buttons.
-`crosvm-vmapple` corrects the secondary and middle button mapping used
-by `AppleVirtIOInput`. One [USB mouse](src/usb_hid/mouse.rs) on
-`mouse-rel.sock` handles relative motion, five buttons and both wheel axes.
+VMApple keeps absolute motion and clicks on the virtio tablet
+(`mouse.sock`). Its adapter corrects the secondary and middle button
+mapping for Darwin. A single [Apple virtual HID device](src/virtual_hid.rs)
+provides the other three services using the built-in macOS
+AppleVirtualPlatformHIDBridge.
 
-The USB mouse exposes two HID interfaces. The first carries relative motion,
-buttons and wheel clicks. The second carries high-resolution wheel and pan
-reports. On macOS 27.3, separate report IDs on a single interface caused
-AppKit to classify clicks as precise. Separate interfaces preserve both
-scroll resolutions while sharing one USB device and controller.
+| HID service | Input | Behavior |
+| --- | --- | --- |
+| VVV Keyboard | `keyboard.sock` | Individual key presses and releases, including modifiers. macOS handles repeat. |
+| VVV Mouse | `mouse-rel.sock` | Relative motion, five buttons and horizontal and vertical wheel detents. |
+| Virtual Trackpad | `virtual-trackpad.sock` and marked wheel reports from `mouse-rel.sock` | Phased scrolling, momentum, pinch, rotation and unphased precision scrolling. |
 
-Rebuild the supervisor, bridge and VMM together and restart the guest.
-For standalone runs, start `vvv-bridge SESSION_DIR --vmapple`. The
-supervisor passes this flag automatically. No guest helper is required.
+The VMM attaches these devices with `--input-dir`. The supervisor supplies
+the directory and starts the bridge with `--vmapple`. Rebuild the supervisor,
+bridge, VMM and VNC streamer (including the mux) together and restart the guest
+to migrate from USB. Only the optional touchscreen uses USB and a login agent.
 
-To verify, look for two `crosvm-vmapple USB Mouse` HID event services
-with the same location ID in `hidutil list`. In a foreground AppKit
-window, check vertical and horizontal wheel clicks with
-`hasPreciseScrollingDeltas` false. Continuous scrolling on either axis
-should set the flag. A 15-point continuous sample and a single click have
-the same numerical wheel distance, so test both. The wheel does not
-convey native touch phases. macOS can accelerate and coalesce events.
-
-On Darwin 27.2 the 6400-counts-per-inch descriptor delivered 15 one-point
-samples in each vertical direction and eight horizontally in a warmed-up
-AppKit test window. A synthetic 482-point drag and momentum sequence of
-53 samples yielded 448 points at 60 Hz and 509 at 120 Hz. These measurements
-cover input delivery at the default guest settings. Display and network
-timing can also affect perceived smoothness.
+Check `hidutil list` for all three services. Verify that a wheel click and
+a 15-point continuous sample arrive with different values of
+`hasPreciseScrollingDeltas` in AppKit. Test both axes, held modifiers and
+dragging. The absolute tablet remains available if the guest HID service
+doesn't open. Keyboard and relative mouse input also depend on that service,
+so check boot and recovery requirements before relying on this configuration.
+Tests cover the macOS 27.3 desktop.
 
 ### Virtual trackpad
 
-The standard VMApple input devices include a [virtual trackpad](src/virtual_trackpad.rs).
-The VMM attaches it whenever `--input-dir` is present. The supervisor starts
-the bridge with `--vmapple` and supplies that directory. There is no device
-selection flag. Rebuild the supervisor, bridge, VMM and VNC streamer
-(including the mux) together and restart the guest to migrate from USB.
-
 Apple Screen Sharing supplies phased point scrolling, momentum, incremental
-pinch and rotation. The guest uses its built-in AppleVirtualPlatformHIDBridge.
-Check `hidutil list` for **Virtual Trackpad**. If the service is missing or
-disconnected, the bridge drops trackpad gestures. Wheel clicks, unphased
-precision wheel input and pointer buttons still work independently.
-The optional touchscreen has its own USB device and login agent.
+pinch and rotation. Unsupported gestures and samples received before the HID
+service opens are discarded. The mouse service keeps wheel clicks distinct
+from continuous scrolling even when both have the same distance.
 
 See [device notes and measurements](../../docs/vmapple-virtual-trackpad.md)
 for the tested guest build, drag distance and client momentum behavior.

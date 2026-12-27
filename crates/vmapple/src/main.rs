@@ -12,7 +12,7 @@ mod rtc;
 mod swift_clock;
 mod uart;
 mod usb_hid;
-mod virtual_trackpad;
+mod virtual_hid;
 
 use anyhow::{Context, Result, bail, ensure};
 use base::Tube;

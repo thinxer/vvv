@@ -920,7 +920,7 @@ impl<F: Clone> BridgeCore<F> {
         };
         if let Some((Some(phase), _)) = write.scroll() {
             // Older streamers can mark phased motion in a tablet report.
-            // It must never reach the USB mouse on the direct Mac route.
+            // It must never reach the mouse on the direct Mac route.
             if self.vmapple {
                 return None;
             }
