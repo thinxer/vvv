@@ -99,11 +99,20 @@ services on the event queue.
 | 1 | VVV Keyboard | Key press and release |
 | 2 | VVV Mouse | Relative pointer, buttons, wheel detents |
 | 3 | VVV Absolute Pointer | Absolute pointer and buttons |
+| 4 | VVV Touchscreen (optional) | Direct multitouch digitizer |
 
 The two pointer services share a button encoding. The absolute pointer sets
 the absolute flag on both the queue element and the pointer record. It maps
 each axis from 0…32767 to normalized 16.16 coordinates and retains the last
 position for button changes. Secondary and middle buttons use evdev order.
+
+The [touchscreen](../crates/vmapple/src/virtual_hid/touch.rs) attaches with
+usage page 13, usage 4 and the panel's `displayUUID`. Each protocol B frame
+with contact changes produces a hand record and finger children. Slot numbers
+map to one-based identities. A reused slot first sends a lift at its last
+position. With all 11 contacts the complete message uses 1278 bytes of the
+guest's 2048-byte buffer. The guest initially posts four buffers. The VMM
+keeps the fifth attach message queued until a buffer returns.
 
 One trial with 16-entry queues enumerated the PCI device but failed to
 start the HID service. With 256 entries per queue, the descriptor tables
@@ -130,8 +139,13 @@ zero and eight evdev high-resolution units per point. A 15-point sample
 and a single click remained distinguishable in AppKit. See the
 [encoder](../crates/vmapple/src/virtual_hid/event.rs) for the record layouts.
 
-Absolute pointer error stayed under 0.04 logical points per axis at four
-interior targets per mode at 3840×2160, 2752×2048 and 1984×1344.
+With touch enabled, macOS 27.3 reported matching panel and digitizer UUIDs
+and AppKit reported touch capability 1. Touch taps opened the Apple menu at
+3840×2160, 2752×2048, 1984×1344 and again at 3840×2160. Absolute pointer
+error stayed under 0.04 logical points per axis at four interior targets per mode.
+Safari registered button taps, one-finger scrolling and a two-finger spread
+from 1× to 3×. With touch disabled, AppKit reported capability 0 and the
+other four services still worked.
 
 In the eight scroll-only replays at captured timing, vertical finger
 travel totaled 239 points in absolute values. AppKit reported 188.

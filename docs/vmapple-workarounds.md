@@ -47,39 +47,23 @@ confirm that the separate Swift memory change succeeded.
   horizontal clicks and side buttons. A multitouch VirtIO device moved the
   pointer instead of delivering trackpad gestures.
   VMApple uses the guest's AppleVirtualPlatformHIDBridge for the keyboard,
-  both pointers and trackpad. Keep both queues at
+  both pointers, trackpad and optional touchscreen. Keep both queues at
   256 entries so each descriptor table fills a 4 KiB page. A 16-entry
   trial failed to start the service. After guest updates check all four
-  services in `hidutil list`. Only the USB touchscreen is independent.
+  or five services in `hidutil list`. If the bridge fails, all input stops.
 * **[Experimental multitouch](../crates/vmapple/README.md#experimental-multitouch).**
-  The non-removable USB port makes macOS 27.3 treat the digitizer as built in.
-  The [per-user LaunchAgent](../tools/vmapple/org.vvv.touch.plist) checks
-  `NSScreen.mainScreen.touchCapabilities` after graphical login. If touch
-  stays off it re-enumerates the touchscreen and sets `displayUUID` on the
-  new HID event service using the PVG panel's `IOMFBUUID`. This follows the
-  [HOUSI approach](https://github.com/chenye168/housi-native-touch).
-  If WindowServer registers the service before the write, it logs
-  `targetIDAtScreenLocation: null displayUUID` on touch even when the UUIDs
-  now match. The agent checks AppKit again after each binding attempt
-  and retries up to twice. Recheck taps and pinch zoom after guest updates.
+  WindowServer needs the digitizer's `displayUUID` when it first discovers
+  the service. Setting the property later on the former USB touchscreen
+  sometimes left touch disabled even when the UUIDs matched. The VMM
+  includes the UUID and built-in display properties in the HID attach
+  message. This removes the login helper and the USB re-enumeration race.
 
   Without a fixed UUID, macOS 27.3 changed `IOMFBUUID` on all four
   tested resizes, leaving the HID service bound to the old panel. The
-  [C1 worker](../crates/pvg/src/live.rs) supplies a fixed UUID when
-  the VMM sets the touchscreen flag. Earlier tests used the same UUID.
-  The HID service still needed the helper once each boot. At the default
-  120 Hz panel setting, taps opened the Apple menu after all seven steps
-  from 3840×2160 through 1920×1080, 2560×1440, 1984×1344, 864×1024,
-  3840×2160, 1920×1080 and 2752×2048. At a 60 Hz panel setting, macOS
-  sometimes kept a 3840×2160 backing frame for smaller 16:9 requests.
-  Check the actual `PVG mode` or frame dimensions alongside `touchCapabilities`.
-
-  On macOS 27.3 (26C62), a removable USB port with no `displayUUID` failed
-  with both vvv's descriptor and the four-finger descriptor from
-  [DroidVM's Sidecar experiment](https://github.com/Droid-VM/macOS-DroidVM/blob/b28ae8069b0543865560e662ff79ef89448a9774/overlay/kext/DroidVMInput/DroidVMInput.cpp#L87-L94).
-  WindowServer logged `ignoring digitizer event for display <main> from unsupported service`.
-  DroidVM's guest driver reports its transport as `Virtual`. Both of our
-  tests used Apple's USB driver.
+  [C1 worker](../crates/pvg/src/live.rs) supplies the same fixed UUID when
+  the VMM sets the touchscreen flag. Check actual `PVG mode` dimensions,
+  AppKit's `NSScreen.mainScreen.touchCapabilities`, taps and pinch zoom
+  before and after resizing.
 * **Optional guest integration.** The [clipboard agent](../tools/vmapple/install-clipboard)
   installs a persistent per-login helper for UTF-8 text. Installation uses
   the test guest's root serial shell. Audio supports 48 kHz stereo playback only.

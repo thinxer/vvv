@@ -1,12 +1,13 @@
-//! One AppleVirtualPlatformHIDBridge PCI function with four HID services.
+//! One AppleVirtualPlatformHIDBridge PCI function for all guest input.
 mod event;
 mod keys;
+mod touch;
 
 use anyhow::{Context, Result};
 use base::{EventToken, RawDescriptor, WaitContext, WorkerThread};
 use devices::virtio::{DeviceType, Interrupt, Queue, VirtioDevice};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     io::{ErrorKind, Read, Write},
     os::unix::net::UnixStream,
     path::{Path, PathBuf},
@@ -25,17 +26,23 @@ enum Token {
     Keyboard,
     Mouse,
     Pointer,
+    Touch,
     Kill,
 }
 
 pub struct Device {
     dir: PathBuf,
+    touchscreen: bool,
     worker: Option<WorkerThread<()>>,
 }
 
 impl Device {
-    pub fn new(dir: PathBuf) -> Self {
-        Self { dir, worker: None }
+    pub fn new(dir: PathBuf, touchscreen: bool) -> Self {
+        Self {
+            dir,
+            touchscreen,
+            worker: None,
+        }
     }
 }
 
@@ -83,29 +90,58 @@ struct Inputs {
     keyboard: Evdev,
     mouse: Evdev,
     pointer: Evdev,
+    touch: Option<Evdev>,
 }
 
 impl Inputs {
-    fn connect(dir: &Path) -> Result<Self> {
+    fn connect(dir: &Path, touchscreen: bool) -> Result<Self> {
         Ok(Self {
             pointer: Source::connect(dir, "mouse.sock")?,
+            touch: touchscreen
+                .then(|| Source::connect(dir, "touch.sock"))
+                .transpose()?,
             keyboard: Source::connect(dir, "keyboard.sock")?,
             mouse: Source::connect(dir, "mouse-rel.sock")?,
             gestures: Source::connect(dir, mac_gesture::SOCKET_NAME)?,
         })
     }
 
-    fn sockets(&self) -> [(&UnixStream, Token); 4] {
+    fn sockets(&self) -> impl Iterator<Item = (&UnixStream, Token)> {
         [
             (&self.gestures.stream, Token::Gestures),
             (&self.keyboard.stream, Token::Keyboard),
             (&self.mouse.stream, Token::Mouse),
             (&self.pointer.stream, Token::Pointer),
         ]
+        .into_iter()
+        .chain(self.touch.as_ref().map(|v| (&v.stream, Token::Touch)))
     }
 }
 
-fn run(mut rx: Queue, mut cmd: Queue, dir: PathBuf, kill: &base::Event) -> Result<()> {
+// On macOS 27.3 the guest initially posts four 2048-byte buffers. Leave
+// any remaining attaches (including the touchscreen) queued until it
+// returns a buffer, and never split an HID message between descriptors.
+fn flush(rx: &mut Queue, pending: &mut VecDeque<Vec<u8>>) -> Result<()> {
+    while let Some(msg) = pending.front()
+        && let Some(mut d) = rx.pop()
+    {
+        if d.writer.available_bytes() >= msg.len() {
+            d.writer.write_all(msg)?;
+            pending.pop_front();
+        }
+        rx.add_used(d);
+        rx.trigger_interrupt();
+    }
+    Ok(())
+}
+
+fn run(
+    mut rx: Queue,
+    mut cmd: Queue,
+    dir: PathBuf,
+    touchscreen: bool,
+    kill: &base::Event,
+) -> Result<()> {
     let wait = WaitContext::build_with(&[
         (rx.event(), Token::Rx),
         (cmd.event(), Token::Cmd),
@@ -115,19 +151,10 @@ fn run(mut rx: Queue, mut cmd: Queue, dir: PathBuf, kill: &base::Event) -> Resul
     let mut reading = false;
     let mut mouse = event::Mouse::default();
     let mut pointer = event::AbsolutePointer::default();
-    let mut pending = event::services();
+    let mut touch = touch::Touchscreen::default();
+    let mut pending = event::services(touchscreen);
     loop {
-        while let Some(msg) = pending.front()
-            && let Some(mut d) = rx.pop()
-        {
-            // Return a short guest buffer unused. HID records cannot be split.
-            if d.writer.available_bytes() >= msg.len() {
-                d.writer.write_all(msg)?;
-                pending.pop_front();
-            }
-            rx.add_used(d);
-            rx.trigger_interrupt();
-        }
+        flush(&mut rx, &mut pending)?;
         // Limit buffering to the attach messages or a single poll batch.
         // Leave further samples on their sockets until the guest catches up.
         if let Some(inputs) = &sources
@@ -156,7 +183,7 @@ fn run(mut rx: Queue, mut cmd: Queue, dir: PathBuf, kill: &base::Event) -> Resul
                         cmd.add_used(d);
                         cmd.trigger_interrupt();
                         if inputs.is_none() {
-                            *inputs = Some(Inputs::connect(&dir)?);
+                            *inputs = Some(Inputs::connect(&dir, touchscreen)?);
                             eprintln!("virtual HID: guest service ready");
                         }
                     }
@@ -184,6 +211,13 @@ fn run(mut rx: Queue, mut cmd: Queue, dir: PathBuf, kill: &base::Event) -> Resul
                         pointer.push(VirtioInputEvent::from_le_bytes(bytes), &mut pending);
                     }
                 }
+                (Token::Touch, Some(inputs)) => {
+                    if let Some(src) = &mut inputs.touch
+                        && let Some(bytes) = src.read()?
+                    {
+                        touch.push(VirtioInputEvent::from_le_bytes(bytes), &mut pending);
+                    }
+                }
                 (_, None) => anyhow::bail!("input before HID service open"),
             }
         }
@@ -201,7 +235,7 @@ impl VirtioDevice for Device {
         DeviceType::Input
     }
     fn queue_max_sizes(&self) -> &[u16] {
-        // As for AppleTablet, give each descriptor table a full 4 KiB
+        // Give each descriptor table a full 4 KiB
         // page so Darwin can place the available and used rings separately.
         &[256, 256]
     }
@@ -217,8 +251,9 @@ impl VirtioDevice for Device {
         let rx = qs.remove(&0).context("event queue")?;
         let cmd = qs.remove(&1).context("command queue")?;
         let dir = self.dir.clone();
+        let touchscreen = self.touchscreen;
         self.worker = Some(WorkerThread::start(self.debug_label(), move |kill| {
-            if let Err(e) = run(rx, cmd, dir, &kill) {
+            if let Err(e) = run(rx, cmd, dir, touchscreen, &kill) {
                 eprintln!("virtual HID: {e:#}");
             }
         }));
@@ -235,10 +270,62 @@ impl VirtioDevice for Device {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn touchscreen_attaches_when_the_guest_recycles_its_first_buffer() -> Result<()> {
+        use base::Event;
+        use devices::{IrqLevelEvent, virtio::QueueConfig};
+        use virtio_sys::virtio_ring::{VRING_DESC_F_WRITE, vring_desc};
+        use vm_memory::GuestAddress;
+
+        let device = Device::new(PathBuf::new(), true);
+        let sizes = device.queue_max_sizes();
+        let base = crate::kvm::RAM;
+        let avail = base + 0x1000;
+        let used = base + 0x2000;
+        let data = base + 0x3000;
+        let mem = GuestMemory::new(&[(GuestAddress(base), 0x5000)])?;
+        for i in 0..4u64 {
+            let desc = base + i * size_of::<vring_desc>() as u64;
+            mem.write_obj_at_addr(data + i * 2048, GuestAddress(desc))?;
+            mem.write_obj_at_addr(2048u32, GuestAddress(desc + 8))?;
+            mem.write_obj_at_addr(VRING_DESC_F_WRITE as u16, GuestAddress(desc + 12))?;
+            mem.write_obj_at_addr(i as u16, GuestAddress(avail + 4 + i * 2))?;
+        }
+        mem.write_obj_at_addr(4u16, GuestAddress(avail + 2))?;
+        let mut cfg = QueueConfig::new(sizes[0], 0);
+        cfg.set_desc_table(GuestAddress(base));
+        cfg.set_avail_ring(GuestAddress(avail));
+        cfg.set_used_ring(GuestAddress(used));
+        cfg.set_ready(true);
+        let interrupt = Interrupt::new(IrqLevelEvent::new()?, None, 0xffff);
+        let mut rx = cfg.activate(&mem, Event::new()?, interrupt)?;
+        let mut pending = event::services(true);
+        flush(&mut rx, &mut pending)?;
+        assert_eq!(pending.len(), 1);
+        assert_eq!(mem.read_obj_from_addr::<u16>(GuestAddress(used + 2))?, 4);
+        assert_eq!(
+            mem.read_obj_from_addr::<[u8; 2]>(GuestAddress(data))?,
+            [0, 1]
+        );
+        mem.write_obj_at_addr(0u16, GuestAddress(avail + 4 + 4 * 2))?;
+        mem.write_obj_at_addr(5u16, GuestAddress(avail + 2))?;
+        flush(&mut rx, &mut pending)?;
+        assert!(pending.is_empty());
+        assert_eq!(mem.read_obj_from_addr::<u16>(GuestAddress(used + 2))?, 5);
+        assert_eq!(
+            mem.read_obj_from_addr::<[u8; 2]>(GuestAddress(data))?,
+            [4, 1]
+        );
+        Ok(())
+    }
+
     #[test]
     fn hid_descriptor_tables_fill_a_page() {
-        let dev = Device::new(PathBuf::new());
-        assert_eq!(dev.queue_max_sizes(), &[256, 256]);
+        for touchscreen in [false, true] {
+            let dev = Device::new(PathBuf::new(), touchscreen);
+            assert_eq!(dev.queue_max_sizes(), &[256, 256]);
+        }
     }
 
     #[test]
@@ -249,7 +336,9 @@ mod tests {
         let m = bind("mouse-rel.sock")?;
         let t = bind(mac_gesture::SOCKET_NAME)?;
         let p = bind("mouse.sock")?;
-        let mut inputs = Inputs::connect(dir.path())?;
+        let mut inputs = Inputs::connect(dir.path(), false)?;
+        assert!(inputs.touch.is_none());
+        assert_eq!(inputs.sockets().count(), 4);
         let (mut keys, _) = k.accept()?;
         let (mut mouse, _) = m.accept()?;
         let (mut pad, _) = t.accept()?;
@@ -270,6 +359,13 @@ mod tests {
         assert_eq!(inputs.keyboard.read()?, Some([1; 8]));
         drop(keys);
         assert!(inputs.keyboard.read().is_err());
+
+        let touch = bind("touch.sock")?;
+        let mut inputs = Inputs::connect(dir.path(), true)?;
+        assert_eq!(inputs.sockets().count(), 5);
+        let (mut contacts, _) = touch.accept()?;
+        contacts.write_all(&[5; 8])?;
+        assert_eq!(inputs.touch.as_mut().unwrap().read()?, Some([5; 8]));
         Ok(())
     }
 }

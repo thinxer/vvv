@@ -115,10 +115,10 @@ missed input on reconnect. Unsupported gestures, including Smart Zoom and
 swipe, produce no guest key or button events. The mux handles its own
 navigation before forwarding input.
 
-The same PCI function handles the keyboard, absolute pointer and relative
-mouse. The VMM connects their sockets and the gesture socket after the guest
-opens the HID service. Each socket retains its own framing. The optional
-USB touchscreen has an independent transport.
+The same PCI function handles the keyboard, absolute pointer, relative
+mouse and optional [touchscreen](../crates/vmapple/README.md#experimental-multitouch).
+The VMM connects the input sockets after the guest opens the HID service.
+All input depends on that service. Each socket retains its own framing.
 
 ### Experimental Linux trackpad
 

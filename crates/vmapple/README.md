@@ -156,7 +156,7 @@ send fewer frames depending on content and bandwidth.
 ### Keyboard and pointer input
 
 One [Apple virtual HID device](src/virtual_hid.rs) provides four input
-services. The optional USB touchscreen remains separate. The guest's built-in
+services and an optional touchscreen. The guest's built-in
 `AppleVirtualPlatformHIDBridge` delivers events to macOS.
 
 | HID service | Input | Behavior |
@@ -165,19 +165,20 @@ services. The optional USB touchscreen remains separate. The guest's built-in
 | VVV Absolute Pointer | `mouse.sock` | Display-relative position, five buttons and dragging. |
 | VVV Mouse | `mouse-rel.sock` | Relative motion, five buttons and horizontal and vertical wheel detents. |
 | Virtual Trackpad | `virtual-trackpad.sock` and marked wheel reports from `mouse-rel.sock` | Phased scrolling, momentum, pinch, rotation and unphased precision scrolling. |
+| VVV Touchscreen (optional) | `touch.sock` | Up to 11 direct contacts on the PVG display. |
 
 The VMM attaches the device with `--input-dir`. The supervisor supplies
 the directory and starts the bridge with `--vmapple`. Rebuild the supervisor,
 bridge, VMM and VNC streamer (including the mux) together and restart the guest
-when migrating from USB input. Only the optional touchscreen needs a login agent.
+when migrating from USB input. The input path requires no guest helper.
 
-Check `hidutil list` for four services on `AppleVirtualPlatformHIDBridge`.
+Check `hidutil list` for four or five services on `AppleVirtualPlatformHIDBridge`.
 Try dragging with both pointers, all five buttons and held modifiers. Verify
 that a wheel click and a 15-point continuous sample produce different values
 of `hasPreciseScrollingDeltas` in AppKit.
 
-Both pointers, keyboard and trackpad depend on the guest opening this
-private interface. Tests cover the macOS 27.3 desktop.
+All input depends on the guest opening this private interface. There is no
+independent tablet or USB input device. Tests cover the macOS 27.3 desktop.
 Firmware, FileVault and Recovery input remain unverified.
 
 ### Virtual trackpad
@@ -198,80 +199,33 @@ spread past 2× should continue zooming until the fingers stop moving.
 
 ### Experimental multitouch
 
-The optional USB touchscreen sends up to 11 contacts from `touch.sock`
-to a single PVG display. The keyboard and both pointer devices remain
-available. On macOS 27.3 (26C62) a tap opened menus and a two-finger
-spread over the Screen Sharing protocol zoomed an image in Preview.
+Enable touch when starting the guest. For standalone boots use
+`--input-dir DIR --touchscreen`. Omit `VVV_VMAPPLE_TOUCH` to disable it.
 
-With `--touchscreen`, the VMM asks `vvv-pvg` to give the single PVG
-panel a fixed UUID across mode changes and boots. A single per-user
-[LaunchAgent](../../tools/vmapple/org.vvv.touch.plist) enables touch
-after graphical login. It runs without root and exits when done. Use
-the keyboard or pointer at the login screen.
+```sh
+VVV_VMAPPLE_TOUCH=1 target/release/vvv up macos --vmapple .local/guests/macos
+```
 
-WindowServer reads `displayUUID` when the digitizer appears. If the
-property arrives too late, the UUIDs can match while touch stays off.
-The agent waits for the touchscreen and panel UUID, then checks AppKit
-in a fresh process. Two zero readings one second apart trigger a reset
-of just the USB touchscreen. The agent writes the panel UUID to the new
-HID service, verifies touch again and retries up to twice. A working
-touchscreen stays connected. With touch disabled, the agent exits
-after waiting up to ten seconds for the device.
+The [digitizer](src/virtual_hid/touch.rs) sends a hand with one finger
+record per active or lifted contact. The VMM supplies the PVG panel's
+stable UUID when it announces the touchscreen. WindowServer can associate
+the two on first discovery and keep that binding across resolution changes.
 
-1. Enable touch when starting the guest from the host. For standalone
-   boots use `--input-dir DIR --touchscreen`.
+Check the association in the guest with
 
-   ```sh
-   VVV_VMAPPLE_TOUCH=1 target/release/vvv up macos --vmapple .local/guests/macos
-   ```
+```sh
+ioreg -lw0 | grep -Eo '"(IOMFBUUID|displayUUID)" *= *"[^"]+"' | sort -u
+osascript -l JavaScript -e 'ObjC.import("AppKit"); $.NSScreen.mainScreen.touchCapabilities'
+```
 
-2. Sign in and copy [org.vvv.touch.plist](../../tools/vmapple/org.vvv.touch.plist)
-   into the guest. For an upgrade, first unload and remove the old jobs
-   that are present. Only the old system daemon requires administrator
-   access. Keep the new plist in a separate directory during this step.
+Expect matching UUIDs and a capability of `1` on macOS 27.3. Tap a button in
+Safari, scroll with one finger and spread two fingers to zoom. Repeat after
+resizing the display.
 
-   ```sh
-   launchctl bootout "gui/$(id -u)/org.vvv.touch-check"
-   rm ~/Library/LaunchAgents/org.vvv.touch-check.plist
-   sudo launchctl bootout system/org.vvv.touch
-   sudo rm /Library/LaunchDaemons/org.vvv.touch.plist
-   ```
-
-3. In macOS Terminal, install the new agent from its directory and
-   load it for the current session. No reboot is required.
-
-   ```sh
-   plutil -lint org.vvv.touch.plist
-   mkdir -p ~/Library/LaunchAgents
-   install -m 644 org.vvv.touch.plist ~/Library/LaunchAgents/
-   launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/org.vvv.touch.plist
-   ```
-
-   For a one-time check without installing anything, run the embedded
-   program directly from the reviewed plist instead.
-
-   ```sh
-   /bin/sh -eu -c "$(plutil -extract ProgramArguments.3 raw -o - org.vvv.touch.plist)"
-   ```
-
-4. Check the touchscreen and display UUIDs and read AppKit's touch
-   capabilities in the guest.
-
-   ```sh
-   ioreg -lw0 | grep -Eo '"(IOMFBUUID|displayUUID)" *= *"[^"]+"' | sort -u
-   osascript -l JavaScript -e 'ObjC.import("AppKit"); $.NSScreen.mainScreen.touchCapabilities'
-   ```
-
-   Expect matching UUIDs and a capability of `1` on macOS 27.3. Try a tap
-   on the Apple menu and a two-finger spread in Preview. After changing
-   the guest resolution, repeat these checks without rerunning the agent.
-
-Inspect the last exit code with `launchctl print "gui/$(id -u)/org.vvv.touch"`.
-To retry manually, run `launchctl kickstart "gui/$(id -u)/org.vvv.touch"`.
-
-To uninstall, run `launchctl bootout "gui/$(id -u)/org.vvv.touch"` and
-remove `~/Library/LaunchAgents/org.vvv.touch.plist`. Omit `VVV_VMAPPLE_TOUCH`
-on the next guest start to disable the virtual touchscreen.
+Guests upgraded from the USB touchscreen can retire the old login helper.
+After verifying the new service, unload it with
+`launchctl bootout "gui/$(id -u)/org.vvv.touch"` and remove
+`~/Library/LaunchAgents/org.vvv.touch.plist` if installed.
 
 ### Video in the guest
 

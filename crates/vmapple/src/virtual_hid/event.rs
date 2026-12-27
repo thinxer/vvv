@@ -14,35 +14,44 @@ const TRACKPAD: u8 = 0;
 const KEYBOARD: u8 = 1;
 const MOUSE: u8 = 2;
 const POINTER: u8 = 3;
+pub(super) const TOUCH: u8 = 4;
 const FIXED: i32 = 1 << 16;
 const UNITS_PER_POINT: i32 = 8;
 
-fn attach(index: u8, vendor: u16, product: u16, usage: u32, properties: &str) -> Vec<u8> {
+fn attach(
+    index: u8,
+    vendor: u16,
+    product: u16,
+    page: u32,
+    usage: u32,
+    properties: &str,
+) -> Vec<u8> {
     let mut out = vec![index, 1];
     out.extend(vendor.to_le_bytes());
     out.extend(product.to_le_bytes());
-    out.extend(1u32.to_le_bytes()); // Generic Desktop
+    out.extend(page.to_le_bytes());
     out.extend(usage.to_le_bytes());
     out.extend(b"<dict>");
     out.extend(properties.as_bytes());
     out.extend(b"<key>DeviceUsagePairs</key><array>");
-    for &id in if usage == 2 {
+    for &id in if (page, usage) == (1, 2) {
         &[2, 1][..]
     } else {
         std::slice::from_ref(&usage)
     } {
-        out.extend(format!("<dict><key>DeviceUsagePage</key><integer>1</integer><key>DeviceUsage</key><integer>{id}</integer></dict>").bytes());
+        out.extend(format!("<dict><key>DeviceUsagePage</key><integer>{page}</integer><key>DeviceUsage</key><integer>{id}</integer></dict>").bytes());
     }
     out.extend(b"</array></dict>\0");
     out
 }
 
-pub(super) fn services() -> VecDeque<Vec<u8>> {
-    VecDeque::from([
+pub(super) fn services(touchscreen: bool) -> VecDeque<Vec<u8>> {
+    let mut devices = VecDeque::from([
         attach(
             TRACKPAD,
             0x05ac,
             0x8106,
+            1,
             2,
             "<key>Manufacturer</key><string>Apple Inc.</string>
 <key>Product</key><string>Virtual Trackpad</string>
@@ -53,6 +62,7 @@ pub(super) fn services() -> VecDeque<Vec<u8>> {
             KEYBOARD,
             0x1af4,
             0x501,
+            1,
             6,
             "<key>Product</key><string>VVV Keyboard</string>
 <key>HIDDefaultBehavior</key><true/>",
@@ -61,6 +71,7 @@ pub(super) fn services() -> VecDeque<Vec<u8>> {
             MOUSE,
             0x1af4,
             0x502,
+            1,
             2,
             "<key>Product</key><string>VVV Mouse</string>
 <key>HIDScrollResolution</key><integer>589824</integer>",
@@ -69,16 +80,37 @@ pub(super) fn services() -> VecDeque<Vec<u8>> {
             POINTER,
             0x1af4,
             0x503,
+            1,
             2,
             "<key>Product</key><string>VVV Absolute Pointer</string>",
         ),
-    ])
+    ]);
+    if touchscreen {
+        // WindowServer reads displayUUID on first discovery. Bind the panel
+        // in the attach message using the same stable identifier as PVG.
+        let properties = format!(
+            "<key>Product</key><string>VVV Touchscreen</string>
+<key>displayUUID</key><string>{}</string>
+<key>Built-In</key><true/>
+<key>DisplayIntegrated</key><true/>
+<key>HIDDefaultBehavior</key><true/>
+<key>DigitizerCollection</key><true/>
+<key>HIDMaxContactCount</key><integer>{}</integer>",
+            vvv_pvg_proto::TOUCH_DISPLAY_UUID,
+            vvv_bridge_proto::input::MT_SLOTS
+        );
+        devices.push_back(attach(TOUCH, 0x1af4, 0x504, 13, 4, &properties));
+    }
+    devices
 }
 
 // IOHIDSystemQueueElement with timestamp and sender zero, options, no
-// attributes, then a count of all records including nested button events.
-fn dispatch(index: u8, options: u32, count: u32) -> Vec<u8> {
-    let mut out = Vec::with_capacity(30 + count as usize * 32);
+// attributes, then a count of all records including children.
+pub(super) fn dispatch(index: u8, options: u32, count: u32) -> Vec<u8> {
+    // Digitizer records include contact geometry and are larger than
+    // the 28- or 32-byte mouse, keyboard and gesture records.
+    let size = if index == TOUCH { 104 } else { 32 };
+    let mut out = Vec::with_capacity(30 + count as usize * size);
     out.extend([index, 2]);
     out.extend([0; 16]);
     out.extend(options.to_le_bytes());
@@ -87,7 +119,7 @@ fn dispatch(index: u8, options: u32, count: u32) -> Vec<u8> {
     out
 }
 
-fn record(out: &mut Vec<u8>, kind: u32, options: u32, depth: u32, values: &[i32]) {
+pub(super) fn record(out: &mut Vec<u8>, kind: u32, options: u32, depth: u32, values: &[i32]) {
     for n in [16 + values.len() as u32 * 4, kind, options, depth] {
         out.extend(n.to_le_bytes());
     }
@@ -356,7 +388,7 @@ mod tests {
 
     #[test]
     fn services_have_distinct_indices_usages_and_scroll_resolutions() {
-        let packets = services();
+        let packets = services(false);
         assert_eq!(packets.len(), 4);
         for (i, usage, property) in [
             (0, 2, "26214400"),
@@ -373,6 +405,24 @@ mod tests {
             assert!(xml.contains(property));
             assert!(xml.ends_with("</array></dict>"));
         }
+    }
+
+    #[test]
+    fn optional_digitizer_announces_the_pvg_display_on_attach() {
+        let mut packets = services(true);
+        let msg = packets.pop_back().unwrap();
+        assert_eq!(packets, services(false));
+        assert_eq!(msg[..2], [4, 1]);
+        assert_eq!((word(&msg, 6), word(&msg, 10)), (13, 4));
+        let xml = std::str::from_utf8(&msg[14..]).unwrap();
+        assert!(xml.contains(&format!(
+            "<key>displayUUID</key><string>{}</string>",
+            vvv_pvg_proto::TOUCH_DISPLAY_UUID
+        )));
+        assert!(xml.contains("<key>DeviceUsagePage</key><integer>13</integer>"));
+        assert!(xml.contains("<key>Built-In</key><true/>"));
+        assert!(xml.contains("<key>DisplayIntegrated</key><true/>"));
+        assert!(msg.len() <= 2048);
     }
 
     #[test]

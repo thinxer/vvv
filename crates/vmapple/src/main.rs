@@ -11,7 +11,6 @@ mod pvg_proxy;
 mod rtc;
 mod swift_clock;
 mod uart;
-mod usb_hid;
 mod virtual_hid;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -77,7 +76,7 @@ struct Args {
     /// Directory containing vvv-bridge input sockets
     #[arg(long)]
     input_dir: Option<PathBuf>,
-    /// Attach an experimental USB multitouch screen to the bridge's touch.sock
+    /// Attach a virtual HID multitouch screen to the bridge's touch.sock
     #[arg(
         long, env = "VVV_VMAPPLE_TOUCH",
         value_parser = clap::builder::BoolishValueParser::new()

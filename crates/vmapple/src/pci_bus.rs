@@ -2,7 +2,6 @@
 //! assembly for the VMApple PCIe complex (`ECAM @ 0x4000_0000`, `MMIO @ 0x5000_0000..0x1_0000_0000`).
 use crate::{
     apple_blk::AppleVirtioBlk, apple_pci::AppleVirtioPci, bdif::Drive, irqchip::GicV2mIrqChip,
-    usb_hid::UsbHidPci,
 };
 use anyhow::{Context, Result, bail};
 use base::{RawDescriptor, SendTube, Tube};
@@ -224,16 +223,7 @@ impl PciTopologyBuilder {
     }
 
     pub fn add_inputs(&mut self, input_dir: &Path, touchscreen: bool) -> Result<()> {
-        if touchscreen {
-            let socket =
-                UnixStream::connect(input_dir.join("touch.sock")).context("connect touch.sock")?;
-            let (host, device) = Tube::pair().context("create USB HID MSI tube")?;
-            let controller = UsbHidPci::new(self.mem.clone(), device, socket)?;
-            self.irq_tubes.push(host);
-            self.devices.push(Box::new(controller));
-        }
-
-        let hid = crate::virtual_hid::Device::new(input_dir.to_owned());
+        let hid = crate::virtual_hid::Device::new(input_dir.to_owned(), touchscreen);
         let pci = self.wrap_virtio_pci(Box::new(hid))?;
         self.devices.push(Box::new(AppleVirtioPci::hid(pci)));
         Ok(())
