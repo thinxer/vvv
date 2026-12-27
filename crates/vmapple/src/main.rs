@@ -82,6 +82,12 @@ struct Args {
         value_parser = clap::builder::BoolishValueParser::new()
     )]
     touchscreen: bool,
+    /// Attach an experimental indirect multitouch device on trackpad.sock
+    #[arg(
+        long, env = "VVV_VMAPPLE_TRACKPAD",
+        value_parser = clap::builder::BoolishValueParser::new()
+    )]
+    trackpad: bool,
     /// vhost-user-net socket provided by vvv-net
     #[arg(long)]
     vhost_user_net: Option<PathBuf>,
@@ -506,6 +512,10 @@ fn check_devices(args: &Args) -> Result<()> {
         !args.touchscreen || args.input_dir.is_some(),
         "--touchscreen requires --input-dir"
     );
+    ensure!(
+        !args.trackpad || args.input_dir.is_some(),
+        "--trackpad requires --input-dir"
+    );
     Ok(())
 }
 
@@ -649,7 +659,7 @@ fn main() -> Result<std::process::ExitCode> {
         pci_builder.add_vhost_user(DeviceType::Console, console_sock, Some(256))?;
     }
     if let Some(input_dir) = &args.input_dir {
-        pci_builder.add_inputs(input_dir, args.touchscreen)?;
+        pci_builder.add_inputs(input_dir, args.touchscreen, args.trackpad)?;
     }
 
     let (irq_tubes, memory_tubes, device_tubes) =
@@ -923,11 +933,12 @@ mod tests {
     }
 
     #[test]
-    fn touchscreen_is_opt_in_and_needs_the_bridge() {
+    fn touch_devices_are_opt_in_and_need_the_bridge() {
         use clap::{CommandFactory, FromArgMatches};
-        let parse = |extra: &[&str]| -> Result<bool> {
+        let parse = |extra: &[&str]| -> Result<(bool, bool)> {
             let matches = Args::command()
                 .mut_arg("touchscreen", |arg| arg.env(None::<&str>))
+                .mut_arg("trackpad", |arg| arg.env(None::<&str>))
                 .try_get_matches_from(
                     ["vmm", "--guest-dir", "."]
                         .into_iter()
@@ -935,12 +946,20 @@ mod tests {
                 )?;
             let args = Args::from_arg_matches(&matches)?;
             check_devices(&args)?;
-            Ok(args.touchscreen)
+            Ok((args.touchscreen, args.trackpad))
         };
-        assert!(!parse(&[]).unwrap());
-        assert!(!parse(&["--input-dir", "."]).unwrap());
+        assert_eq!(parse(&[]).unwrap(), (false, false));
+        assert_eq!(parse(&["--input-dir", "."]).unwrap(), (false, false));
         assert!(parse(&["--touchscreen"]).is_err());
-        assert!(parse(&["--input-dir", ".", "--touchscreen"]).unwrap());
+        assert!(parse(&["--trackpad"]).is_err());
+        assert_eq!(
+            parse(&["--input-dir", ".", "--touchscreen"]).unwrap(),
+            (true, false)
+        );
+        assert_eq!(
+            parse(&["--input-dir", ".", "--trackpad"]).unwrap(),
+            (false, true)
+        );
     }
 
     #[test]

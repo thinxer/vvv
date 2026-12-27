@@ -1,4 +1,4 @@
-//! Reconstruct two contacts for the virtio trackpad.
+//! Reconstruct two contacts for the virtio and USB trackpads.
 use std::time::{Duration, Instant};
 use vvv_bridge_proto::{
     VirtioInputEvent as Event,
@@ -48,9 +48,38 @@ pub(crate) struct Trackpad {
     state: State,
     offset: [i32; 2],
     next_id: i32,
+    device: Device,
+}
+
+#[derive(Default)]
+enum Device {
+    #[default]
+    Virtio,
+    Usb {
+        needs_wake: bool,
+    },
 }
 
 impl Trackpad {
+    pub(crate) fn usb() -> Self {
+        Self {
+            device: Device::Usb { needs_wake: true },
+            ..Self::default()
+        }
+    }
+
+    // Darwin starts its multitouch session on the first interrupt. An
+    // empty frame on the viewer's first input lets that happen before
+    // a swipe, without starting the session during guest boot.
+    pub(crate) fn wake(&mut self) -> Option<[u8; 8]> {
+        if let Device::Usb { needs_wake } = &mut self.device
+            && std::mem::take(needs_wake)
+        {
+            return Some(Event::SYN.to_le_bytes());
+        }
+        None
+    }
+
     fn contacts(&self, out: &mut Vec<u8>, begin: bool) {
         let [vx, vy] = match self.state {
             State::Transforming { vector, .. } => vector,
@@ -148,8 +177,22 @@ impl Trackpad {
         }
         // The pair rotates around a fixed center in pad coordinates. Apple
         // measures positive angles counterclockwise, while pad Y grows down.
-        let rest = 500.0;
-        let radius = (rest * f64::from(update.scale)).clamp(80.0, 1000.0);
+        let scale = f64::from(update.scale);
+        let (rest, radius) = match self.device {
+            Device::Virtio => (500.0, (500.0 * scale).clamp(80.0, 1000.0)),
+            Device::Usb { .. } => {
+                // Darwin turns changes of separation into successive zoom
+                // factors. Give each doubling the same travel. Below 0.5x
+                // continue along the tangent so the contacts stay apart
+                // down to 0.1x. A linear radius used to stall at 2x.
+                let travel = if scale < 0.5 {
+                    2.0 * scale - 1.0 - std::f64::consts::LN_2
+                } else {
+                    scale.ln()
+                };
+                (650.0, (650.0 + 375.0 * travel).clamp(80.0, 1200.0))
+            }
+        };
         let (sin, cos) = (-f64::from(update.rotation_degrees)).to_radians().sin_cos();
         let vector = [(radius * cos).round() as i32, (radius * sin).round() as i32];
         let first = !matches!(
@@ -253,9 +296,13 @@ impl Trackpad {
             let first = matches!(self.state, State::Idle | State::Coasting);
             if first || matches!(self.state, State::Holding { .. }) {
                 // VNC already recognized a scroll. libinput needs ~3.2 mm
-                // to distinguish a slow drag from a tap. Use the same
-                // distance when dragging from a stationary hold.
-                let distance = 160.0;
+                // to distinguish a slow drag from a tap. Darwin recognizes
+                // ~0.4 mm and a larger jump can distort the fling velocity.
+                // Use the same distance when dragging from a stationary hold.
+                let distance = match self.device {
+                    Device::Virtio => 160.0,
+                    Device::Usb { .. } => 10.0,
+                };
                 let length = f64::from(dx).hypot(f64::from(dy));
                 let lead = |v| (-f64::from(v) * distance / length).round() as i32 * UNITS;
                 if first {
@@ -298,6 +345,32 @@ mod tests {
     }
 
     #[test]
+    fn usb_uses_the_same_small_first_movement_with_and_without_a_hold() {
+        let now = Instant::now();
+        let delta = encode_report(&[Event::rel(REL_WHEEL_HI_RES, -8)]);
+        for held in [false, true] {
+            let mut pad = Trackpad::usb();
+            let first = if held {
+                encode_report(&[])
+            } else {
+                delta.clone()
+            };
+            let mut reports = pad.report(now, ScrollPhase::Begin, &first);
+            if held {
+                reports.extend(pad.report(now, ScrollPhase::Begin, &delta));
+            }
+            reports.extend(pad.report(now, ScrollPhase::End, &encode_report(&[])));
+            let ys: Vec<_> = iter_events(&reports)
+                .filter(|ev| ev.code == ABS_MT_POSITION_Y)
+                .map(|ev| ev.value)
+                .collect();
+            assert_eq!(ys.len(), 4);
+            assert_eq!(ys[2] - ys[0], 11);
+            assert_eq!(ys[3] - ys[1], 11);
+        }
+    }
+
+    #[test]
     fn contacts_move_together_and_keep_subpoint_motion() {
         let now = Instant::now();
         let mut pad = Trackpad::default();
@@ -335,6 +408,38 @@ mod tests {
             2
         );
         assert!(pad.report(now, ScrollPhase::Momentum, &delta).is_empty());
+    }
+
+    #[test]
+    fn usb_pinch_keeps_moving_past_double_size_and_through_a_reversal() {
+        let mut pad = Trackpad::usb();
+        let mut now = Instant::now();
+        let mut radius = |scale| {
+            now += Duration::from_millis(8);
+            let frame = pad.transform(
+                now,
+                TrackpadTransform {
+                    scale,
+                    rotation_degrees: 0.0,
+                },
+            );
+            let xs: Vec<_> = iter_events(&frame)
+                .filter(|ev| ev.code == ABS_MT_POSITION_X)
+                .map(|ev| ev.value)
+                .collect();
+            assert_eq!(xs.len(), 2);
+            assert_eq!(xs[0] + xs[1], 2 * HOME[0]);
+            xs[1] - HOME[0]
+        };
+        radius(1.01);
+        let sizes = [1.0, 2.0, 2.4, 2.64, 4.0].map(&mut radius);
+        assert!(sizes.windows(2).all(|p| p[0] < p[1]));
+        assert!(sizes[4] < HOME[1]); // also fits when rotated a quarter turn
+        assert!((sizes[4] - 2 * sizes[1] + sizes[0]).abs() <= 1);
+        assert_eq!(radius(2.64), sizes[3]);
+        let sizes = [1.0, 0.5, 0.33, 0.25, 0.1].map(radius);
+        assert!(sizes.windows(2).all(|p| p[0] > p[1]));
+        assert!(sizes[4] > 0);
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Minimal single-slot PCI xHCI 1.0 USB HID controller for a boot keyboard, mouse or touchscreen (`PciDevice` behind crosvm `PciRoot`).
+//! Minimal single-slot PCI xHCI 1.0 USB HID controller for a boot keyboard, mouse, touchscreen or trackpad (`PciDevice` behind crosvm `PciRoot`).
 //!
 //! Darwin 27.2's `AppleUserHIDDrivers.dext` (`"HID Keyboard Driver"`) requires the passive IOKit
 //! match key `"HIDDefaultBehavior"`, which `AppleVirtIOInputKeyboard` omits on `IOHIDInterface`
@@ -7,6 +7,7 @@
 //! The USB mouse uses independent interrupt endpoints for clicks and continuous scrolling.
 mod mouse;
 mod touch;
+mod trackpad;
 
 use crate::kvm;
 use anyhow::{Result, bail, ensure};
@@ -54,6 +55,7 @@ const KEYBOARD_REPORT: &[u8] = &[
 pub enum Function {
     Keyboard,
     Touchscreen,
+    Trackpad,
     Mouse,
 }
 
@@ -61,6 +63,7 @@ impl Function {
     fn label(self) -> &'static str {
         match self {
             Self::Keyboard => "usb-kbd",
+            Self::Trackpad => "usb-trackpad",
             Self::Touchscreen => "usb-touch",
             Self::Mouse => "usb-mouse",
         }
@@ -70,6 +73,7 @@ impl Function {
 enum Input {
     Keyboard { held: Vec<u8> },
     Touchscreen(touch::Touchscreen),
+    Trackpad(trackpad::Pad),
     Mouse(mouse::Mouse),
 }
 
@@ -104,6 +108,11 @@ impl Hid {
                 mouse::DESCRIPTOR.to_vec(),
                 vec![0; mouse::REPORT_SIZE],
             ),
+            Function::Trackpad => (
+                Input::Trackpad(trackpad::Pad::default()),
+                trackpad::descriptor(),
+                vec![0; trackpad::PACKET_SIZE],
+            ),
             Function::Touchscreen => {
                 let mut report = vec![0; touch::REPORT_SIZE];
                 report[0] = touch::INPUT_ID;
@@ -131,6 +140,7 @@ impl Hid {
         let keyboard = self.function == Function::Keyboard;
         let (product, boot, protocol, interval, name) = match self.function {
             Function::Keyboard => (1, 1, 1, 8, "crosvm-vmapple USB Keyboard"),
+            Function::Trackpad => (4, 1, 2, 1, "Magic Trackpad 2"),
             Function::Touchscreen => (2, 0, 0, 1, "crosvm-vmapple USB Touchscreen"),
             Function::Mouse => (3, 0, 0, 1, "crosvm-vmapple USB Mouse"),
         };
@@ -160,6 +170,24 @@ impl Hid {
             } else {
                 vec![0; mouse::PRECISION_SIZE]
             });
+        }
+        if self.function == Function::Trackpad {
+            match (setup[0], setup[1], value) {
+                // USB identity required by AppleMultitouchTrackpadHIDEventDriver.
+                (0x80, 6, 0x100) => {
+                    return Some(vec![
+                        18, 1, 0, 2, 0, 0, 0, 64, 0xac, 5, 0x65, 2, 0x10, 1, 1, 2, 0, 1,
+                    ]);
+                }
+                (0x21, 9, 0x301 | 0x302) | (0x21, 11, _) => return Some(Vec::new()),
+                (0xa1, 1, 0x300..=0x3ff) => {
+                    if value == 0x300 && self.reports.is_empty() {
+                        self.reports.push_back(trackpad::IDLE.to_vec());
+                    }
+                    return trackpad::feature(value as u8);
+                }
+                _ => {}
+            }
         }
         let bytes: &[u8] = match (setup[0], setup[1]) {
             (0x80 | 0x81, 6) => match value {
@@ -225,8 +253,9 @@ impl Hid {
     fn event(&mut self, event: [u8; 8]) {
         let event = VirtioInputEvent::from_le_bytes(event);
         let mut send = |report: &[u8]| {
-            // Repeated relative movement must count on every frame.
-            if self.function != Function::Mouse {
+            // Relative motion is additive and trackpad packets vary in size.
+            // Neither can use the fixed-size keyboard/touchscreen cache.
+            if !matches!(self.function, Function::Mouse | Function::Trackpad) {
                 if report == self.last {
                     return;
                 }
@@ -236,6 +265,8 @@ impl Hid {
         };
         let sync = event.kind == EV_SYN && event.code == SYN_REPORT;
         match &mut self.input {
+            Input::Trackpad(pad) if sync => pad.sync(send),
+            Input::Trackpad(pad) => pad.event(event),
             Input::Mouse(mouse) if sync => {
                 mouse.sync(send, |report| enqueue(&mut self.precision_reports, report))
             }
@@ -1080,6 +1111,64 @@ mod tests {
             max[1] as usize
         );
         assert!(panel.control([0xa1, 3, 0, 0, 0, 0, 1, 0]).is_none());
+    }
+
+    #[test]
+    fn trackpad_exposes_a_sensor_and_variable_length_contact_reports() {
+        let mut pad = Hid::new(Function::Trackpad);
+        let device = pad.control([0x80, 6, 0, 1, 0, 0, 18, 0]).unwrap();
+        assert_eq!(&device[8..12], &[0xac, 5, 0x65, 2]);
+        let config = pad.control([0x80, 6, 0, 2, 0, 0, 34, 0]).unwrap();
+        assert_eq!(config[31], 64);
+        assert_eq!(pad.control([0xa1, 1, 0, 3, 0, 0, 2, 0]).unwrap(), [0, 0]);
+        assert_eq!(pad.reports.pop_front().unwrap(), trackpad::IDLE);
+        assert!(pad.control([0x21, 9, 1, 3, 0, 0, 2, 0]).is_some());
+        let size = pad.control([0xa1, 1, 1, 3, 0, 0, 5, 0]).unwrap();
+        let data = pad.control([0xa1, 1, 0xdb, 3, 0, 0, 74, 0]).unwrap();
+        assert_eq!(size, [1, 0xdb, 0, 73, 0]);
+        assert_eq!(data.len(), usize::from(size[3]) + 1);
+        assert_eq!(&data[..2], &[0xdb, 1]);
+        assert!(pad.control([0x21, 9, 2, 3, 0, 0, 2, 0]).is_some());
+        assert!(pad.control([0xa1, 1, 0xee, 3, 0, 0, 2, 0]).is_none());
+
+        frame(
+            &mut pad,
+            &[
+                (SLOT, 0),
+                (TRACKING, 12),
+                (X, 1450),
+                (Y, 1240),
+                (SLOT, 1),
+                (TRACKING, 13),
+                (X, 2050),
+                (Y, 1240),
+            ],
+        );
+        let start = pad.reports.pop_front().unwrap();
+        assert_eq!(start.len(), 30);
+        assert_eq!(&start[..9], &[2, 0, 0, 0, 0, 0, 0, 3, 0x31]);
+        let pos = |frame: &[u8], slot: usize| {
+            let off = 12 + 9 * slot;
+            let bits = i32::from_le_bytes(frame[off..off + 4].try_into().unwrap());
+            (bits << 19 >> 19, bits << 6 >> 19, (bits as u32) >> 29)
+        };
+        assert_eq!(pos(&start, 0), (-300, -20, 4));
+        assert_eq!(pos(&start, 1), (300, -20, 4));
+        frame(&mut pad, &[(SLOT, 0), (Y, 1260), (SLOT, 1), (Y, 1260)]);
+        let motion = pad.reports.pop_front().unwrap();
+        assert_eq!(pos(&motion, 0), (-300, 20, 4));
+        assert_eq!(pos(&motion, 1), (300, 20, 4));
+        assert_eq!(motion[20], start[20]);
+        assert_eq!(motion[29], start[29]);
+        frame(
+            &mut pad,
+            &[(SLOT, 0), (TRACKING, -1), (SLOT, 1), (TRACKING, -1)],
+        );
+        let up = pad.reports.pop_front().unwrap();
+        assert_eq!(pos(&up, 0), (-300, 20, 7));
+        assert_eq!(pos(&up, 1), (300, 20, 7));
+        assert_eq!(pad.reports.pop_front().unwrap().len(), 12);
+        assert!(pad.reports.is_empty());
     }
 
     #[test]

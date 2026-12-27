@@ -458,7 +458,12 @@ impl PciTopologyBuilder {
         Ok(())
     }
 
-    pub fn add_inputs(&mut self, input_dir: &Path, touchscreen: bool) -> Result<()> {
+    pub fn add_inputs(
+        &mut self,
+        input_dir: &Path,
+        touchscreen: bool,
+        trackpad: bool,
+    ) -> Result<()> {
         let features = 1u64 << 32; // VIRTIO_F_VERSION_1
 
         // Each emulated controller has a single slot. Keep the boot keyboard
@@ -484,6 +489,9 @@ impl PciTopologyBuilder {
         self.add_usb_hid(input_dir, "mouse-rel.sock", Function::Mouse)?;
         if touchscreen {
             self.add_usb_hid(input_dir, "touch.sock", Function::Touchscreen)?;
+        }
+        if trackpad {
+            self.add_usb_hid(input_dir, "trackpad.sock", Function::Trackpad)?;
         }
         Ok(())
     }

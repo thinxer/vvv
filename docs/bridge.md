@@ -73,7 +73,8 @@ momentum deltas.
 The Linux bridge strips markers before delivering the report to the
 [virtio mouse](../guest/virtio-mouse.json). For VMApple the supervisor
 passes `--vmapple` to the bridge. This preserves the continuous marker
-for the [USB mouse](../crates/vmapple/src/usb_hid/mouse.rs).
+for the [USB mouse](../crates/vmapple/src/usb_hid/mouse.rs) and selects
+Darwin's trackpad calibration independently of device connection order.
 Rebuild the supervisor, bridge and VMApple VMM together, then restart the
 session to pick up the new device layout.
 
@@ -88,6 +89,10 @@ preserved the total distance. Apps that consume only whole clicks can still
 scroll in steps.
 
 ### Experimental Linux trackpad
+
+The [macOS USB prototype](../crates/vmapple/README.md#experimental-usb-trackpad)
+uses the same bridge contact stream with a separate device flag.
+Darwin needs a smaller initial finger movement than libinput.
 
 Set `VVV_LINUX_TRACKPAD=1` when starting a Linux guest to attach a separate
 crosvm `multi-touch-trackpad` on `trackpad.sock`. Use the matching supervisor,
@@ -117,7 +122,9 @@ counterclockwise degrees relative to gesture start). Marionette sends
 cumulative magnification and incremental rotation. VNC accumulates the
 rotation deltas, including consecutive identical increments. Zero scale ends
 the gesture. Pinch and rotation share the same two contacts, centered on the
-pad. The virtio device uses proportional finger spacing.
+pad. The virtio device uses proportional finger spacing. The USB device
+gives each doubling equal travel from 0.5× through 4× so large pinches
+continue moving.
 The bridge combines near-simultaneous updates and lifts on cancellation,
 lost input or disconnect. Without the flag, VNC keeps Ctrl+wheel for pinch
 and ignores rotation. Mux gestures that begin in the picker stay local.

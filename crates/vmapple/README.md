@@ -185,6 +185,34 @@ AppKit test window. A synthetic 482-point drag and momentum sequence of
 cover input delivery at the default guest settings. Display and network
 timing can also affect perceived smoothness.
 
+### Experimental USB trackpad
+
+Set `VVV_VMAPPLE_TRACKPAD=1` (or use `--trackpad --input-dir DIR` when
+launching the VMM directly). Rebuild the VMM, bridge and VNC streamer,
+including the mux if using it. Restart the guest with the matching bridge.
+The USB device emulates two fingers on an indirect trackpad. The guest
+uses its own multitouch driver and settings, including natural scrolling.
+It works independently of the direct touchscreen and its login agent.
+
+Phased VNC scroll, pinch and rotation use `trackpad.sock`. macOS generates
+momentum, so the bridge drops client momentum deltas. The USB mouse
+continues to handle wheel clicks and unphased scrolling. Omit the option
+to send all scrolling, including client momentum, through the mouse.
+
+On macOS 27.3 (26C62) verify `AppleMultitouchTrackpadHIDEventDriver` in
+`ioreg` and check a foreground AppKit window for nonzero `phase` during
+a drag, `momentumPhase` after a flick, and magnify and rotate events.
+The pointer should stay still. Verify precision wheel events separately
+with an unphased input. The reconstructed contacts have finite travel,
+and gesture recognition and acceleration affect the delivered distances.
+See [input details](../../docs/bridge.md#experimental-linux-trackpad).
+
+For an application check, open a writable copy of a non-square PNG in
+Preview. Keep the pointer over the image, turn the trackpad gesture about
+70° and save. Verify the pixel width and height swap, then turn the other
+way and check that the dimensions return to their original values. A slow
+spread past 2× should continue zooming until the fingers stop moving.
+
 ### Experimental multitouch
 
 The optional USB touchscreen sends up to 11 contacts from `touch.sock`

@@ -98,6 +98,11 @@ impl BridgeState {
     }
 
     fn apply_writes(&mut self, writes: Vec<VirtioWrite>) {
+        if !writes.is_empty()
+            && let Some(wake) = self.trackpad.wake()
+        {
+            write_virtio(&mut self.trackpad_stream, &wake);
+        }
         for w in writes {
             let bytes = w.bytes.as_slice();
             if let Some((phase, report)) = w.scroll() {
@@ -752,7 +757,11 @@ pub fn run_with_options(
             accept_latest(&tablet_listener, &mut st.tablet_stream)?;
             accept_latest(&mouse_listener, &mut st.mouse_stream)?;
             if accept_latest(&trackpad_listener, &mut st.trackpad_stream)? {
-                st.trackpad = Trackpad::default();
+                st.trackpad = if vmapple {
+                    Trackpad::usb()
+                } else {
+                    Trackpad::default()
+                };
             }
             accept_latest(&gamepad_listener, &mut st.gamepad_stream)?;
             accept_latest(&touch_listener, &mut st.touch_stream)?;
@@ -1733,6 +1742,33 @@ mod tests {
                 );
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn usb_pad_wakes_once_on_viewer_input_without_synthesizing_a_touch() -> io::Result<()> {
+        let mut st = BridgeState::new();
+        let (tx, _rx) = UnixStream::pair()?;
+        let viewer = st.connect_viewer(tx)?;
+        let (pad, mut rx) = UnixStream::pair()?;
+        rx.set_nonblocking(true)?;
+        st.trackpad_stream = Some(VirtioStream::new(pad));
+        st.trackpad = Trackpad::usb();
+        let mut buf = [0; 64];
+        st.apply_writes(Vec::new());
+        assert_eq!(
+            rx.read(&mut buf).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        let motion = encode_report(&[VirtioInputEvent::abs(0, 100)]);
+        st.forward_input(viewer, InputDevice::Tablet, &motion);
+        let n = rx.read(&mut buf)?;
+        assert_eq!(&buf[..n], &VirtioInputEvent::SYN.to_le_bytes());
+        st.forward_input(viewer, InputDevice::Tablet, &motion);
+        assert_eq!(
+            rx.read(&mut buf).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
         Ok(())
     }
 
