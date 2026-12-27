@@ -28,6 +28,7 @@ use vvv_bridge_proto::{
 use crate::audio::{AudioChannel, MAX_AUDIO_QUEUE, ThreadedAudioSink};
 use crate::core::{BridgeCore, VirtioWrite};
 use crate::scanout::ScanoutServer;
+use crate::trackpad::Trackpad;
 use crate::virtio::{VirtioStream, accept_latest, build_power_button_packet, write_virtio};
 
 fn monotonic_ns() -> u64 {
@@ -65,6 +66,8 @@ pub(crate) struct BridgeState {
     tablet_stream: Option<VirtioStream>,
     mouse_stream: Option<VirtioStream>,
     vmapple: bool,
+    trackpad_stream: Option<VirtioStream>,
+    trackpad: Trackpad,
     gamepad_stream: Option<VirtioStream>,
     touch_stream: Option<VirtioStream>,
     keyboard_stream: Option<VirtioStream>,
@@ -79,6 +82,8 @@ impl BridgeState {
             tablet_stream: None,
             mouse_stream: None,
             vmapple: false,
+            trackpad_stream: None,
+            trackpad: Trackpad::default(),
             gamepad_stream: None,
             touch_stream: None,
             keyboard_stream: None,
@@ -95,10 +100,20 @@ impl BridgeState {
     fn apply_writes(&mut self, writes: Vec<VirtioWrite>) {
         for w in writes {
             let bytes = w.bytes.as_slice();
-            if w.device == InputDevice::Tablet
-                && let Some(report) =
-                    bytes.strip_prefix(&VirtioInputEvent::SCROLL_GESTURE.to_le_bytes())
-            {
+            if let Some((phase, report)) = w.scroll() {
+                if let Some(phase) = phase
+                    && let Some(pad) = &mut self.trackpad_stream
+                {
+                    let packets = self.trackpad.report(Instant::now(), phase, report);
+                    if pad.write_packet(&packets) {
+                        continue;
+                    }
+                    self.trackpad_stream = None;
+                    self.trackpad = Trackpad::default();
+                }
+                if report == VirtioInputEvent::SYN.to_le_bytes() {
+                    continue;
+                }
                 // USB needs the continuous marker to distinguish 15 points
                 // from a single detent. Virtio only needs the wheel events.
                 let wheel = if self.vmapple { bytes } else { report };
@@ -151,9 +166,13 @@ impl BridgeState {
     }
 
     fn flush_virtio(&mut self) {
+        if let Some(lift) = self.trackpad.expire(Instant::now()) {
+            write_virtio(&mut self.trackpad_stream, &lift);
+        }
         for slot in [
             &mut self.tablet_stream,
             &mut self.mouse_stream,
+            &mut self.trackpad_stream,
             &mut self.gamepad_stream,
             &mut self.touch_stream,
             &mut self.keyboard_stream,
@@ -560,6 +579,7 @@ pub fn run_with_options(
 
     let tablet_path = dir.join("mouse.sock");
     let mouse_path = dir.join("mouse-rel.sock");
+    let trackpad_path = dir.join("trackpad.sock");
     let gamepad_path = dir.join("gamepad.sock");
     let touch_path = dir.join("touch.sock");
     let keyboard_path = dir.join("keyboard.sock");
@@ -571,6 +591,7 @@ pub fn run_with_options(
         snd_path,
         tablet_path.clone(),
         mouse_path.clone(),
+        trackpad_path.clone(),
         gamepad_path.clone(),
         touch_path.clone(),
         keyboard_path.clone(),
@@ -596,6 +617,7 @@ pub fn run_with_options(
 
     let tablet_listener = bind_unix(&tablet_path)?;
     let mouse_listener = bind_unix(&mouse_path)?;
+    let trackpad_listener = bind_unix(&trackpad_path)?;
     let gamepad_listener = bind_unix(&gamepad_path)?;
     let touch_listener = bind_unix(&touch_path)?;
     let keyboard_listener = bind_unix(&keyboard_path)?;
@@ -642,6 +664,7 @@ pub fn run_with_options(
             fds.push(PollFd::new(audio_channel.wake_fd(), PollFlags::IN));
             fds.push(PollFd::new(&tablet_listener, PollFlags::IN));
             fds.push(PollFd::new(&mouse_listener, PollFlags::IN));
+            fds.push(PollFd::new(&trackpad_listener, PollFlags::IN));
             fds.push(PollFd::new(&gamepad_listener, PollFlags::IN));
             fds.push(PollFd::new(&touch_listener, PollFlags::IN));
             fds.push(PollFd::new(&keyboard_listener, PollFlags::IN));
@@ -650,6 +673,7 @@ pub fn run_with_options(
             for slot in [
                 &st.tablet_stream,
                 &st.mouse_stream,
+                &st.trackpad_stream,
                 &st.gamepad_stream,
                 &st.touch_stream,
                 &st.keyboard_stream,
@@ -711,6 +735,9 @@ pub fn run_with_options(
             let mut st = state.borrow_mut();
             accept_latest(&tablet_listener, &mut st.tablet_stream)?;
             accept_latest(&mouse_listener, &mut st.mouse_stream)?;
+            if accept_latest(&trackpad_listener, &mut st.trackpad_stream)? {
+                st.trackpad = Trackpad::default();
+            }
             accept_latest(&gamepad_listener, &mut st.gamepad_stream)?;
             accept_latest(&touch_listener, &mut st.touch_stream)?;
             accept_latest(&keyboard_listener, &mut st.keyboard_stream)?;
@@ -1690,6 +1717,56 @@ mod tests {
                 );
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn phased_scroll_uses_trackpad_only_and_releases_on_disconnect() -> io::Result<()> {
+        use vvv_bridge_proto::input::{BTN_TOUCH, ScrollPhase, iter_events};
+        let mut st = BridgeState::new();
+        let (tx, _rx) = UnixStream::pair()?;
+        let viewer = st.connect_viewer(tx)?;
+        let (mouse, mut mouse_rx) = UnixStream::pair()?;
+        let (pad, mut pad_rx) = UnixStream::pair()?;
+        mouse_rx.set_nonblocking(true)?;
+        pad_rx.set_nonblocking(true)?;
+        st.mouse_stream = Some(VirtioStream::new(mouse));
+        let fine = VirtioInputEvent::rel(11, 8);
+        let gesture = |phase: ScrollPhase| {
+            encode_report(&[VirtioInputEvent::SCROLL_GESTURE, phase.marker(), fine])
+        };
+        let mut buf = [0; 512];
+        // A regular guest retains momentum without the additional marker.
+        st.forward_input(viewer, InputDevice::Tablet, &gesture(ScrollPhase::Momentum));
+        let n = mouse_rx.read(&mut buf)?;
+        assert_eq!(&buf[..n], encode_report(&[fine]));
+        st.trackpad_stream = Some(VirtioStream::new(pad));
+        // Unphased precision wheel input (including RDP) stays on the mouse.
+        let unphased = encode_report(&[VirtioInputEvent::SCROLL_GESTURE, fine]);
+        st.forward_input(viewer, InputDevice::Tablet, &unphased);
+        let n = mouse_rx.read(&mut buf)?;
+        assert_eq!(&buf[..n], encode_report(&[fine]));
+        st.forward_input(viewer, InputDevice::Tablet, &gesture(ScrollPhase::Momentum));
+        assert_eq!(
+            pad_rx.read(&mut buf).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        st.forward_input(viewer, InputDevice::Tablet, &gesture(ScrollPhase::Begin));
+        let n = pad_rx.read(&mut buf)?;
+        assert!(iter_events(&buf[..n]).any(|ev| ev == VirtioInputEvent::key(BTN_TOUCH, true)));
+        st.forward_input(viewer, InputDevice::Tablet, &gesture(ScrollPhase::End));
+        let n = pad_rx.read(&mut buf)?;
+        assert!(iter_events(&buf[..n]).any(|ev| ev == VirtioInputEvent::key(BTN_TOUCH, false)));
+        st.forward_input(viewer, InputDevice::Tablet, &gesture(ScrollPhase::Begin));
+        let n = pad_rx.read(&mut buf)?;
+        assert!(iter_events(&buf[..n]).any(|ev| ev == VirtioInputEvent::key(BTN_TOUCH, true)));
+        st.disconnect_streamer(viewer);
+        let n = pad_rx.read(&mut buf)?;
+        assert!(iter_events(&buf[..n]).any(|ev| ev == VirtioInputEvent::key(BTN_TOUCH, false)));
+        assert_eq!(
+            mouse_rx.read(&mut buf).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
         Ok(())
     }
 

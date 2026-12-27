@@ -7,7 +7,8 @@ use apple_screen_sharing::input::{
 };
 use std::sync::Arc;
 use vvv_bridge_client::{
-    ABS_X, ABS_Y, InputSender, Screen, TouchContact, TouchDevice, VirtioInput, VirtioInputEvent,
+    ABS_X, ABS_Y, InputSender, Screen, ScrollPhase, TouchContact, TouchDevice, VirtioInput,
+    VirtioInputEvent,
 };
 use vvv_desktop::wheel::Wheel;
 
@@ -87,6 +88,7 @@ fn send_pointer_actions(
     tablet: &VirtioInput,
     wheel: &mut Wheel,
     actions: Vec<PtrAction>,
+    phase: Option<ScrollPhase>,
 ) -> Result<()> {
     let mut events = Vec::new();
     let mut scroll = [0; 2];
@@ -124,15 +126,34 @@ fn send_pointer_actions(
     if !events.is_empty() {
         tablet.report_events(&events)?;
     }
-    send_scroll(tablet, wheel, scroll)
+    send_scroll(tablet, wheel, scroll, phase)
 }
 
-fn send_scroll(tablet: &VirtioInput, wheel: &mut Wheel, units: [i32; 2]) -> Result<()> {
-    if units == [0, 0] {
+fn finger_phase(phase: u32) -> Option<ScrollPhase> {
+    match phase {
+        // Core Graphics may send MayBegin on contact before any movement.
+        1 | 128 => Some(ScrollPhase::Begin),
+        2 => Some(ScrollPhase::Update),
+        4 => Some(ScrollPhase::End),
+        8 => Some(ScrollPhase::Cancel),
+        _ => None,
+    }
+}
+
+fn send_scroll(
+    tablet: &VirtioInput,
+    wheel: &mut Wheel,
+    units: [i32; 2],
+    phase: Option<ScrollPhase>,
+) -> Result<()> {
+    if units == [0, 0] && phase.is_none() {
         return Ok(());
     }
-    let mut events = Vec::with_capacity(5);
+    let mut events = Vec::with_capacity(6);
     events.push(VirtioInputEvent::SCROLL_GESTURE);
+    if let Some(phase) = phase {
+        events.push(phase.marker());
+    }
     append_wheel(&mut events, wheel, units);
     tablet.report_events(&events)
 }
@@ -293,11 +314,22 @@ impl InputSink for GuestInput {
             &self.tablet,
             &mut self.wheel,
             self.pointer.pointer(x, y, buttons),
+            None,
         )
     }
 
     fn scroll(&mut self, event: &ScrollEvent) -> Result<()> {
-        send_pointer_actions(&self.tablet, &mut self.wheel, self.pointer.scroll(event))
+        let phase = match event.momentum_phase {
+            0 => finger_phase(event.scroll_phase),
+            3 => Some(ScrollPhase::MomentumEnd),
+            _ => Some(ScrollPhase::Momentum),
+        };
+        send_pointer_actions(
+            &self.tablet,
+            &mut self.wheel,
+            self.pointer.scroll(event),
+            phase,
+        )
     }
 
     fn set_extent(&mut self, w: u32, h: u32) {
@@ -315,7 +347,7 @@ impl InputSink for GuestInput {
                 ..
             } => {
                 let units = self.gesture.scroll(dx, dy, natural, phase);
-                send_scroll(&self.tablet, &mut self.wheel, units)
+                send_scroll(&self.tablet, &mut self.wheel, units, finger_phase(phase))
             }
             Gesture::Magnify {
                 magnification,
@@ -371,7 +403,12 @@ impl InputSink for GuestInput {
         let _ = self.touch.release_all();
         let actions = self.keyboard.release_all();
         self.shift.apply(actions, |c, d| self.keys.key(c, d))?;
-        send_pointer_actions(&self.tablet, &mut self.wheel, self.pointer.release_all())
+        send_pointer_actions(
+            &self.tablet,
+            &mut self.wheel,
+            self.pointer.release_all(),
+            None,
+        )
     }
 }
 
@@ -529,30 +566,55 @@ mod tests {
             Ok(report)
         };
 
+        // The event's scroll target must never move the viewer cursor.
+        guest.pointer(125, 185, 0)?;
+        read_tablet()?;
         // The client can clear the continuous flag after finger lift.
-        for (flags, momentum_phase) in [(2, 0), (0, 1), (0, 2)] {
+        for (flags, scroll_phase, momentum_phase, phase) in [
+            (2, 0, 0, None),
+            (2, 1, 0, Some(ScrollPhase::Begin)),
+            (0, 2, 0, Some(ScrollPhase::Update)),
+            (0, 0, 1, Some(ScrollPhase::Momentum)),
+            (0, 0, 2, Some(ScrollPhase::Momentum)),
+        ] {
             guest.scroll(&ScrollEvent {
                 flags,
+                scroll_phase,
                 momentum_phase,
                 point_x: 1,
                 point_y: 1,
+                x: 410,
+                y: 320,
+                ..Default::default()
+            })?;
+            let mut expected = vec![VirtioInputEvent::SCROLL_GESTURE];
+            expected.extend(phase.map(ScrollPhase::marker));
+            expected.push(VirtioInputEvent::rel(REL_HWHEEL_HI_RES, -8));
+            expected.push(VirtioInputEvent::rel(REL_WHEEL_HI_RES, 8));
+            assert_eq!(read_tablet()?, encode_report(&expected));
+        }
+
+        for (scroll_phase, momentum_phase, phase) in [
+            (4, 0, ScrollPhase::End),
+            (8, 0, ScrollPhase::Cancel),
+            (0, 3, ScrollPhase::MomentumEnd),
+            (128, 0, ScrollPhase::Begin),
+            (1, 0, ScrollPhase::Begin),
+        ] {
+            guest.scroll(&ScrollEvent {
+                scroll_phase,
+                momentum_phase,
                 ..Default::default()
             })?;
             assert_eq!(
                 read_tablet()?,
-                encode_report(&[
-                    VirtioInputEvent::SCROLL_GESTURE,
-                    VirtioInputEvent::rel(REL_HWHEEL_HI_RES, -8),
-                    VirtioInputEvent::rel(REL_WHEEL_HI_RES, 8),
-                ])
+                encode_report(&[VirtioInputEvent::SCROLL_GESTURE, phase.marker()])
             );
         }
-
-        // A phase-only end must not emit a step or consume the next wheel click.
-        guest.scroll(&ScrollEvent {
-            momentum_phase: 3,
-            ..Default::default()
-        })?;
+        assert_eq!(
+            *guest.screen.pointer_position.lock().unwrap(),
+            Some((125, 185))
+        );
         guest.scroll(&ScrollEvent {
             lines_y: -1,
             ..Default::default()

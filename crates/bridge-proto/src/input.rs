@@ -25,6 +25,44 @@ pub const KEY_POWER: u16 = 116;
 pub const BTN_SOUTH: u16 = 304;
 pub const BTN_TOUCH: u16 = 0x14a;
 
+/// Optional second MSC_GESTURE after SCROLL_GESTURE. The wheel payload
+/// remains usable by bridges and devices that do not understand phases.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(i32)]
+pub enum ScrollPhase {
+    Begin = 2,
+    Update = 3,
+    End = 4,
+    Cancel = 5,
+    Momentum = 6,
+    MomentumEnd = 7,
+}
+
+impl ScrollPhase {
+    pub const fn marker(self) -> VirtioInputEvent {
+        VirtioInputEvent::new(4, 2, self as i32)
+    }
+
+    pub fn split(report: &[u8]) -> (Option<Self>, &[u8]) {
+        let Some(first) = iter_events(report).next() else {
+            return (None, report);
+        };
+        for phase in [
+            Self::Begin,
+            Self::Update,
+            Self::End,
+            Self::Cancel,
+            Self::Momentum,
+            Self::MomentumEnd,
+        ] {
+            if first == phase.marker() {
+                return (Some(phase), &report[VirtioInputEvent::WIRE_SIZE..]);
+            }
+        }
+        (None, report)
+    }
+}
+
 /// One 8-byte little-endian `virtio_input_event` (`type`, `code`, `value`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VirtioInputEvent {

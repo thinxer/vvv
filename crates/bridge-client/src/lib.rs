@@ -23,6 +23,6 @@ pub use vvv_bridge_proto::{
     ClipboardFormat, InputDevice, MAX_CLIPBOARD_PAYLOAD, VirtioInputEvent,
     input::{
         ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_SLOT, ABS_MT_TRACKING_ID, ABS_X, ABS_Y,
-        BTN_TOUCH,
+        BTN_TOUCH, ScrollPhase,
     },
 };

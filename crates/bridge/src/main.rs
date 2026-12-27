@@ -2,6 +2,7 @@ mod audio;
 mod core;
 mod daemon;
 mod scanout;
+mod trackpad;
 mod virtio;
 
 use std::{

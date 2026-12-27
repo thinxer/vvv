@@ -6,7 +6,9 @@ use std::sync::Arc;
 use vvv_bridge_proto::{
     ClipboardFormat, Dmabuf, MAX_CLIPBOARD_PAYLOAD, SeatLayoutWire, SeatMemberWire, SeatProtocol,
     VirtioInputEvent,
-    input::{ABS_MT_SLOT, ABS_MT_TRACKING_ID, EV_ABS, EV_KEY, encode_report, iter_events},
+    input::{
+        ABS_MT_SLOT, ABS_MT_TRACKING_ID, EV_ABS, EV_KEY, ScrollPhase, encode_report, iter_events,
+    },
     protocol::{
         self, DecodeFrame, InputDevice, OutMsg, PreviewRequest, StreamerCommand, Subscription,
         decode_streamer_command,
@@ -121,6 +123,18 @@ pub(crate) struct VirtioWrite {
     pub(crate) bytes: Vec<u8>,
 }
 
+impl VirtioWrite {
+    pub(crate) fn scroll(&self) -> Option<(Option<ScrollPhase>, &[u8])> {
+        if self.device != InputDevice::Tablet {
+            return None;
+        }
+        let report = self
+            .bytes
+            .strip_prefix(&VirtioInputEvent::SCROLL_GESTURE.to_le_bytes())?;
+        Some(ScrollPhase::split(report))
+    }
+}
+
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct StreamerFeedResult {
     pub(crate) writes: Vec<VirtioWrite>,
@@ -149,6 +163,7 @@ pub(crate) struct StreamerCore<F> {
     pressed_touch_buttons: BTreeSet<u16>,
     active_touch_slots: BTreeSet<u16>,
     current_touch_slot: u16,
+    scrolling: bool,
 }
 
 impl<F> Default for StreamerCore<F> {
@@ -171,6 +186,7 @@ impl<F> Default for StreamerCore<F> {
             pressed_touch_buttons: BTreeSet::new(),
             active_touch_slots: BTreeSet::new(),
             current_touch_slot: 0,
+            scrolling: false,
         }
     }
 }
@@ -196,6 +212,7 @@ impl<F> StreamerCore<F> {
         self.pressed_touch_buttons.clear();
         self.active_touch_slots.clear();
         self.current_touch_slot = 0;
+        self.scrolling = false;
     }
 
     #[cfg(test)]
@@ -207,10 +224,20 @@ impl<F> StreamerCore<F> {
             || !self.pressed_touch_buttons.is_empty()
             || !self.active_touch_slots.is_empty()
             || self.current_touch_slot != 0
+            || self.scrolling
     }
 
     fn release_all_inputs(&mut self) -> Vec<VirtioWrite> {
         let mut writes = Vec::new();
+        if std::mem::take(&mut self.scrolling) {
+            writes.push(VirtioWrite {
+                device: InputDevice::Tablet,
+                bytes: encode_report(&[
+                    VirtioInputEvent::SCROLL_GESTURE,
+                    ScrollPhase::Cancel.marker(),
+                ]),
+            });
+        }
         for (device, held) in [
             (InputDevice::Keyboard, &mut self.pressed_keys),
             (InputDevice::Tablet, &mut self.pressed_buttons),
@@ -836,10 +863,17 @@ impl<F: Clone> BridgeCore<F> {
                 }
             }
         }
-        Some(VirtioWrite {
+        let write = VirtioWrite {
             device,
             bytes: payload.to_vec(),
-        })
+        };
+        if let Some((Some(phase), _)) = write.scroll() {
+            conn.scrolling = matches!(
+                phase,
+                ScrollPhase::Begin | ScrollPhase::Update | ScrollPhase::Momentum
+            );
+        }
+        Some(write)
     }
 
     fn seat_join(

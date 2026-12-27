@@ -63,9 +63,12 @@ coordinates and buttons. When a VNC pointer report includes both pointer
 and wheel events, each device receives its part with its own `SYN_REPORT`.
 Older streamers can keep using the same tablet messages.
 
-Screen Sharing uses eight wheel units per point and forwards movement
-during client momentum. The guest receives wheel deltas without the
-original finger and momentum phases.
+Screen Sharing uses eight wheel units per point. For phased gestures the
+streamer adds a second `MSC_GESTURE` after `SCROLL_GESTURE`, encoding
+[`ScrollPhase`](../crates/bridge-proto/src/input.rs). A lift or cancellation
+can carry zero movement. With a connected trackpad the bridge sends those
+gestures to the pad. Otherwise the mouse receives the client's scroll and
+momentum deltas.
 
 The Linux bridge strips markers before delivering the report to the
 [virtio mouse](../guest/virtio-mouse.json). For VMApple the supervisor
@@ -83,6 +86,37 @@ Linux exposes these reports as high-resolution wheel motion. In the Arch KDE
 test image, libinput combined the first two one-point samples after idle and
 preserved the total distance. Apps that consume only whole clicks can still
 scroll in steps.
+
+### Experimental Linux trackpad
+
+Set `VVV_LINUX_TRACKPAD=1` when starting a Linux guest to attach a separate
+crosvm `multi-touch-trackpad` on `trackpad.sock`. Use the matching supervisor,
+bridge and VNC streamer (including the VNC mux if connecting through it).
+Adding or removing the device requires a guest restart. The guest needs
+two-finger scrolling enabled. A guest agent is unnecessary.
+
+The bridge translates phased VNC scrolling into two contacts moving
+together. It ends a drag on lift, cancellation, loss of control, disconnect,
+or 500 ms of inactivity. The first momentum sample also ends a drag
+if needed. While the trackpad is connected, the bridge drops client
+momentum deltas so the guest application can provide its own inertia. Physical
+wheel clicks, unphased motion, RDP, cursor buttons and direct touch
+keep their original paths. Older VNC streamers send unphased motion.
+
+A zero-motion begin (including `MayBegin`) or the end of a momentum
+stream after a drag puts two fingers down at rest. This lets applications
+that handle hold gestures stop a fling. Marionette sends the same momentum
+end for a retouch and for natural decay, so either can stop guest inertia.
+The bridge keeps the contacts down for at least 260 ms to avoid a two-finger
+tap. A new swipe during that interval reuses the contacts.
+
+The contacts are reconstructed from deltas. The device has finite travel
+and libinput can ignore very short flicks. To verify, record a vertical
+and horizontal drag with `libinput debug-events` in the guest. Expect
+`POINTER_SCROLL_FINGER` and a stop on lift, without wheel or button events.
+After the client ends momentum, look for a two-finger `GESTURE_HOLD_BEGIN`
+and `GESTURE_HOLD_END` if the fingers stay still.
+Check fling behavior separately in a native Wayland browser.
 
 ## Subscriptions
 

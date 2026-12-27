@@ -641,6 +641,12 @@ fn spawn_crosvm_process(ctx: &GuestSpawnCtx<'_>, has_net: bool) -> Result<Child>
             "multi-touch[path={},width=65535,height=65535]",
             ctx.session_dir.join("touch.sock").display()
         ));
+    if env::var_os("VVV_LINUX_TRACKPAD").as_deref() == Some(std::ffi::OsStr::new("1")) {
+        crosvm_std.arg("--input").arg(format!(
+            "multi-touch-trackpad[path={},width=3500,height=2500]",
+            ctx.session_dir.join("trackpad.sock").display()
+        ));
+    }
     if ctx.spec.gamepad {
         crosvm_std.arg("--input").arg(format!(
             "custom[path={},config-path={}]",

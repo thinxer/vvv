@@ -94,14 +94,16 @@ pub(crate) fn write_virtio(slot: &mut Option<VirtioStream>, bytes: &[u8]) {
 pub(crate) fn accept_latest(
     listener: &UnixListener,
     slot: &mut Option<VirtioStream>,
-) -> io::Result<()> {
+) -> io::Result<bool> {
+    let mut changed = false;
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
                 stream.set_nonblocking(true)?;
                 *slot = Some(VirtioStream::new(stream));
+                changed = true;
             }
-            Err(err) if err.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => return Ok(changed),
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
             Err(err) => return Err(err),
         }
