@@ -99,7 +99,27 @@ scroll in steps.
 
 The [macOS USB prototype](../crates/vmapple/README.md#experimental-usb-trackpad)
 uses the same bridge contact stream with a separate device flag.
-Darwin needs a smaller initial finger movement than libinput.
+Darwin needs a smaller initial finger movement than libinput. On USB the
+bridge schedules the first motion 8 ms after a drag starts, even when
+the viewer has yet to send another sample. If the fingers have already
+rested on the pad for at least one frame, it splits the same initial
+distance across two reports. This keeps a closely spaced `MayBegin` and
+`Begin` from producing two USB reports with the same timestamp.
+
+Darwin also uses recent contact timing to estimate release velocity. A
+short swipe can lose inertia when the last movement and lift arrive
+together. The bridge spreads display-rate updates over two 8 ms USB
+frames and lifts on a separate frame. Early packets update the target
+position without queuing more frames. A movement of one pad unit stays
+in one report so the guest sees continuous motion even on a slow drag.
+Cancellation and retouch take effect immediately. This pacing applies
+only to USB scrolling.
+
+To check the timing, record AppKit scroll events over a scrollable view.
+Try a gentle drag, then a short flick with three or four updates. Look
+for a nonzero scroll delta during the drag and a nonzero `momentumPhase`
+after the flick. Repeat with a short pause between swipes. Putting two
+fingers back on the pad should stop an active fling.
 
 Set `VVV_LINUX_TRACKPAD=1` when starting a Linux guest to attach a separate
 crosvm `multi-touch-trackpad` on `trackpad.sock`. Use the matching supervisor,

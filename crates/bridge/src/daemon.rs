@@ -183,8 +183,8 @@ impl BridgeState {
     }
 
     fn flush_virtio(&mut self) {
-        if let Some(lift) = self.trackpad.expire(Instant::now()) {
-            write_virtio(&mut self.trackpad_stream, &lift);
+        if let Some(report) = self.trackpad.expire(Instant::now()) {
+            write_virtio(&mut self.trackpad_stream, &report);
         }
         for slot in [
             &mut self.tablet_stream,
@@ -724,6 +724,11 @@ pub fn run_with_options(
                 fds.push(PollFd::new(socket, flags));
                 streamer_slots.push((conn_id, idx));
             }
+            let timeout = st
+                .trackpad
+                .usb_deadline()
+                .and_then(|t| Timespec::try_from(t.saturating_duration_since(Instant::now())).ok())
+                .map_or(timeout, |t| t.min(timeout));
             if let Err(err) = poll(&mut fds, Some(&timeout)) {
                 if err == rustix::io::Errno::INTR {
                     continue;

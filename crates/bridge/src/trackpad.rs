@@ -13,6 +13,9 @@ const BTN_TOOL_DOUBLETAP: u16 = 0x14d;
 const ABS_PRESSURE: u16 = 0x18;
 const ABS_MT_PRESSURE: u16 = 0x3a;
 const PRESSURE: i32 = 60;
+// Darwin estimates release velocity from recent contact frames. Display-rate
+// reports and a lift in the same packet can leave a short flick with no inertia.
+const USB_FRAME: Duration = Duration::from_millis(8);
 const LOST_LIFT: Duration = Duration::from_millis(500);
 // A briefer stationary pair can become a secondary click with tap-to-click.
 const HOLD: Duration = Duration::from_millis(260);
@@ -30,7 +33,8 @@ enum State {
     Idle,
     Dragging {
         last: Instant,
-        first_motion_pending: bool,
+        frames: u8,
+        usb: Option<UsbDrag>,
     },
     Transforming {
         last: Instant,
@@ -39,8 +43,16 @@ enum State {
     },
     Coasting,
     Holding {
-        until: Instant,
+        since: Instant,
     },
+}
+
+// Keep one target (Trackpad::offset), never a queue of viewer samples.
+#[derive(Clone, Copy)]
+struct UsbDrag {
+    sent: [i32; 2],
+    next: Instant,
+    ending: bool,
 }
 
 #[derive(Default)]
@@ -81,12 +93,16 @@ impl Trackpad {
     }
 
     fn contacts(&self, out: &mut Vec<u8>, begin: bool) {
+        self.contacts_at(out, begin, self.offset);
+    }
+
+    fn contacts_at(&self, out: &mut Vec<u8>, begin: bool, offset: [i32; 2]) {
         let [vx, vy] = match self.state {
             State::Transforming { vector, .. } => vector,
             _ => [HALF_SPREAD, 0],
         };
-        let x = HOME[0] + self.offset[0] / UNITS - vx;
-        let y = HOME[1] + self.offset[1] / UNITS - vy;
+        let x = HOME[0] + offset[0] / UNITS - vx;
+        let y = HOME[1] + offset[1] / UNITS - vy;
         let mut push = |ev: Event| out.extend_from_slice(&ev.to_le_bytes());
         if begin {
             push(Event::key(BTN_TOUCH, true));
@@ -115,7 +131,7 @@ impl Trackpad {
     fn hold(&mut self, now: Instant, out: &mut Vec<u8>) {
         if !matches!(self.state, State::Holding { .. }) {
             self.down(out);
-            self.state = State::Holding { until: now + HOLD };
+            self.state = State::Holding { since: now };
         }
     }
 
@@ -129,13 +145,11 @@ impl Trackpad {
         // Otherwise a tap-enabled guest may generate a secondary click.
         if matches!(
             previous,
-            State::Dragging {
-                first_motion_pending: true,
-                ..
-            } | State::Transforming {
-                first_motion_pending: true,
-                ..
-            }
+            State::Dragging { frames: 1.., .. }
+                | State::Transforming {
+                    first_motion_pending: true,
+                    ..
+                }
         ) {
             self.contacts(out, false);
         }
@@ -155,15 +169,66 @@ impl Trackpad {
         self.offset = [0, 0];
     }
 
-    pub(crate) fn expire(&mut self, now: Instant) -> Option<Vec<u8>> {
+    pub(crate) fn usb_deadline(&self) -> Option<Instant> {
         match self.state {
+            State::Dragging {
+                frames,
+                usb: Some(usb),
+                ..
+            } if frames > 0 || usb.ending => Some(usb.next),
+            // Expiring a stationary hold on the next viewer packet can
+            // put the lift and the new touchdown in the same USB frame.
+            State::Holding { since } if matches!(self.device, Device::Usb { .. }) => {
+                Some(since + HOLD)
+            }
+            _ => None,
+        }
+    }
+
+    fn end_drag(&mut self, out: &mut Vec<u8>) {
+        match &mut self.state {
+            // Finish the movement, then lift on a separate USB frame. The
+            // viewer's first momentum event can arrive before either frame.
+            State::Dragging { usb: Some(usb), .. } => usb.ending = true,
+            State::Dragging { .. } => {
+                self.lift(out);
+                self.state = State::Coasting;
+            }
+            _ => {}
+        }
+    }
+
+    pub(crate) fn expire(&mut self, now: Instant) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        match &mut self.state {
             State::Dragging { last, .. } | State::Transforming { last, .. }
-                if now.saturating_duration_since(last) >= LOST_LIFT => {}
-            State::Holding { until } if now >= until => {}
+                if now.saturating_duration_since(*last) >= LOST_LIFT =>
+            {
+                self.lift(&mut out)
+            }
+            State::Holding { since } if now >= *since + HOLD => self.lift(&mut out),
+            State::Dragging {
+                frames,
+                usb: Some(usb),
+                ..
+            } if now >= usb.next => {
+                if *frames > 0 {
+                    for (sent, target) in usb.sent.iter_mut().zip(self.offset) {
+                        *sent += (target - *sent) / i32::from(*frames);
+                    }
+                    *frames -= 1;
+                    usb.next = now + USB_FRAME;
+                    let sent = usb.sent;
+                    self.contacts_at(&mut out, false, sent);
+                } else if usb.ending {
+                    self.lift(&mut out);
+                    self.state = State::Coasting;
+                } else {
+                    return None;
+                }
+            }
             _ => return None,
         }
-        let mut out = Vec::new();
-        self.lift(&mut out);
         Some(out)
     }
 
@@ -238,6 +303,83 @@ impl Trackpad {
         out
     }
 
+    fn start_drag(&mut self, now: Instant, [dx, dy]: [i32; 2], out: &mut Vec<u8>) {
+        // VNC already recognized a scroll. libinput needs ~3.2 mm to
+        // distinguish a drag from a tap. Darwin recognizes ~0.4 mm and
+        // a larger jump can distort the fling velocity.
+        let distance = match self.device {
+            Device::Virtio => 160.0,
+            Device::Usb { .. } => 10.0,
+        };
+        let length = f64::from(dx).hypot(f64::from(dy));
+        let lead = [dx, dy].map(|v| (f64::from(v) * distance / length).round() as i32 * UNITS);
+        let held = if let State::Holding { since } = self.state {
+            // MayBegin and Begin sometimes arrive a few hundred microseconds
+            // apart. Darwin can cancel a drag if the first two frames have
+            // the same timestamp. Only split the lead after a full frame.
+            if matches!(self.device, Device::Usb { .. }) && now >= since + USB_FRAME {
+                self.offset = lead.map(|v| v / 2);
+                self.contacts(out, false);
+            }
+            true
+        } else {
+            self.offset = lead.map(|v| -v);
+            self.down(out);
+            false
+        };
+        let usb = matches!(self.device, Device::Usb { .. }).then_some(UsbDrag {
+            sent: self.offset,
+            next: now + USB_FRAME,
+            ending: false,
+        });
+        self.state = State::Dragging {
+            last: now,
+            frames: u8::from(!held || usb.is_some()),
+            usb,
+        };
+        self.offset = if held { lead } else { [0, 0] };
+    }
+
+    fn drag(&mut self, now: Instant, delta: [i32; 2], ending: bool, out: &mut Vec<u8>) {
+        let starting = !matches!(self.state, State::Dragging { .. });
+        if starting {
+            self.start_drag(now, delta, out);
+        }
+        let [dx, dy] = delta;
+        self.offset[0] = self.offset[0]
+            .saturating_add(dx)
+            .clamp(-1150 * UNITS, 1150 * UNITS);
+        self.offset[1] = self.offset[1]
+            .saturating_add(dy)
+            .clamp(-950 * UNITS, 950 * UNITS);
+
+        let State::Dragging { last, frames, usb } = &mut self.state else {
+            unreachable!()
+        };
+        let interval = now.saturating_duration_since(*last);
+        *last = now;
+        if let Some(drag) = usb {
+            // Round the viewer interval to one or two frames. Splitting a
+            // single pad unit would insert a stationary sample, which can
+            // suppress gentle scrolling. Ignore sub-unit residue on lift.
+            let distance = self
+                .offset
+                .iter()
+                .zip(drag.sent)
+                .map(|(target, sent)| (target / UNITS - sent / UNITS).abs())
+                .max()
+                .unwrap();
+            if !ending && interval >= USB_FRAME * 3 / 2 && distance >= 2 {
+                *frames = 2;
+            } else if distance > 0 {
+                *frames = (*frames).max(1);
+            }
+        } else if !starting || *frames == 0 {
+            *frames = 0;
+            self.contacts(out, false);
+        }
+    }
+
     pub(crate) fn report(&mut self, now: Instant, phase: ScrollPhase, report: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
         if matches!(self.state, State::Transforming { .. }) {
@@ -263,15 +405,16 @@ impl Trackpad {
                 self.lift(&mut out);
                 return out;
             }
-            ScrollPhase::Momentum | ScrollPhase::MomentumEnd => {
+            ScrollPhase::Momentum => {
                 // Some clients omit the finger-up before the first momentum sample.
-                if matches!(self.state, State::Dragging { .. }) {
-                    self.lift(&mut out);
-                    self.state = State::Coasting;
-                }
+                self.end_drag(&mut out);
+                return out;
+            }
+            ScrollPhase::MomentumEnd => {
                 // Marionette ends its momentum stream when the fingers return.
-                // Report a stationary pair so libinput can cancel the guest fling.
-                if phase == ScrollPhase::MomentumEnd && matches!(self.state, State::Coasting) {
+                // A retouch takes priority over any pending USB movement.
+                if matches!(self.state, State::Dragging { .. } | State::Coasting) {
+                    self.lift(&mut out);
                     self.hold(now, &mut out);
                 }
                 return out;
@@ -296,47 +439,14 @@ impl Trackpad {
             // Wheel deltas describe viewport motion. Fingers move with the
             // content, in the opposite direction. VMApple already inverts
             // the contact center when it encodes the USB sensor report.
-            let [dx, dy] = match self.device {
+            let delta = match self.device {
                 Device::Virtio => [dx, dy].map(i32::saturating_neg),
                 Device::Usb { .. } => [dx, dy],
             };
-            let first = matches!(self.state, State::Idle | State::Coasting);
-            if first || matches!(self.state, State::Holding { .. }) {
-                // VNC already recognized a scroll. libinput needs ~3.2 mm
-                // to distinguish a slow drag from a tap. Darwin recognizes
-                // ~0.4 mm and a larger jump can distort the fling velocity.
-                // Use the same distance when dragging from a stationary hold.
-                let distance = match self.device {
-                    Device::Virtio => 160.0,
-                    Device::Usb { .. } => 10.0,
-                };
-                let length = f64::from(dx).hypot(f64::from(dy));
-                let lead = |v| (-f64::from(v) * distance / length).round() as i32 * UNITS;
-                if first {
-                    self.offset = [lead(dx), lead(dy)];
-                    self.down(&mut out);
-                    self.offset = [0, 0];
-                } else {
-                    self.offset = [-lead(dx), -lead(dy)];
-                }
-            }
-            self.offset[0] = self.offset[0]
-                .saturating_add(dx)
-                .clamp(-1150 * UNITS, 1150 * UNITS);
-            self.offset[1] = self.offset[1]
-                .saturating_add(dy)
-                .clamp(-950 * UNITS, 950 * UNITS);
-            if !first {
-                self.contacts(&mut out, false);
-            }
-            self.state = State::Dragging {
-                last: now,
-                first_motion_pending: first,
-            };
+            self.drag(now, delta, phase == ScrollPhase::End, &mut out);
         }
-        if phase == ScrollPhase::End && matches!(self.state, State::Dragging { .. }) {
-            self.lift(&mut out);
-            self.state = State::Coasting;
+        if phase == ScrollPhase::End {
+            self.end_drag(&mut out);
         }
         out
     }
@@ -366,14 +476,137 @@ mod tests {
             if held {
                 reports.extend(pad.report(now, ScrollPhase::Begin, &delta));
             }
-            reports.extend(pad.report(now, ScrollPhase::End, &encode_report(&[])));
+            assert!(pad.report(now, ScrollPhase::End, &[]).is_empty());
+            reports.extend(pad.expire(now + USB_FRAME).unwrap());
+            let lift = pad.expire(now + USB_FRAME * 2).unwrap();
+            assert!(events(&lift).contains(&Event::key(BTN_TOUCH, false)));
             let ys: Vec<_> = iter_events(&reports)
                 .filter(|ev| ev.code == ABS_MT_POSITION_Y)
                 .map(|ev| ev.value)
                 .collect();
+            // Contact and motion in one packet never produce two frames
+            // with the same timestamp.
             assert_eq!(ys.len(), 4);
-            assert_eq!(ys[2] - ys[0], 11);
-            assert_eq!(ys[3] - ys[1], 11);
+            assert_eq!(ys[ys.len() - 2] - ys[0], 11);
+            assert_eq!(ys[ys.len() - 1] - ys[1], 11);
+            assert!(pad.usb_deadline().is_none());
+        }
+    }
+
+    #[test]
+    fn usb_starts_a_slow_drag_before_the_next_viewer_sample() {
+        let now = Instant::now();
+        let delta = encode_report(&[Event::rel(REL_WHEEL_HI_RES, -8)]);
+        for held in [false, true] {
+            let mut pad = Trackpad::usb();
+            if held {
+                pad.report(now - USB_FRAME, ScrollPhase::Begin, &encode_report(&[]));
+                assert_eq!(pad.usb_deadline(), Some(now - USB_FRAME + HOLD));
+            }
+            let first = pad.report(now, ScrollPhase::Begin, &delta);
+            let deadline = now + USB_FRAME;
+            assert_eq!(pad.usb_deadline(), Some(deadline));
+            assert!(pad.expire(deadline - Duration::from_millis(1)).is_none());
+            let next = pad.expire(deadline).unwrap();
+            let y = |report: &[u8]| {
+                iter_events(report)
+                    .find(|e| e.code == ABS_MT_POSITION_Y)
+                    .unwrap()
+                    .value
+            };
+            assert!(y(&next) > y(&first));
+            assert_eq!(y(&next), HOME[1] + if held { 11 } else { 1 });
+            assert_eq!(pad.usb_deadline(), None);
+            assert!(pad.expire(deadline + USB_FRAME).is_none());
+            assert!(pad.expire(deadline + LOST_LIFT).is_some());
+        }
+    }
+
+    #[test]
+    fn usb_coalesces_early_updates_without_postponing_the_first_frame() {
+        let now = Instant::now();
+        let delta = encode_report(&[Event::rel(REL_WHEEL_HI_RES, -8)]);
+        let mut pad = Trackpad::usb();
+        pad.report(now, ScrollPhase::Begin, &delta);
+        assert!(
+            pad.report(now + USB_FRAME / 2, ScrollPhase::Update, &delta)
+                .is_empty()
+        );
+        assert_eq!(pad.usb_deadline(), Some(now + USB_FRAME));
+        let update = pad.expire(now + USB_FRAME).unwrap();
+        assert!(events(&update).contains(&Event::abs(ABS_MT_POSITION_Y, HOME[1] + 2)));
+        assert_eq!(pad.usb_deadline(), None);
+        let mut linux = Trackpad::default();
+        linux.report(now, ScrollPhase::Begin, &delta);
+        assert_eq!(linux.usb_deadline(), None);
+    }
+
+    #[test]
+    fn usb_keeps_single_unit_motion_and_skips_stationary_frames_on_lift() {
+        let now = Instant::now();
+        let delta = encode_report(&[Event::rel(REL_WHEEL_HI_RES, -8)]);
+        let mut pad = Trackpad::usb();
+        pad.report(now, ScrollPhase::Begin, &delta);
+        pad.expire(now + USB_FRAME).unwrap();
+        let last = now + 2 * USB_FRAME;
+        pad.report(last, ScrollPhase::Update, &delta);
+        let movement = pad.expire(last).unwrap();
+        assert!(events(&movement).contains(&Event::abs(ABS_Y, HOME[1] + 2)));
+        assert_eq!(pad.usb_deadline(), None);
+
+        let residue = encode_report(&[Event::rel(REL_WHEEL_HI_RES, -1)]);
+        pad.report(last, ScrollPhase::End, &residue);
+        let lift = pad.expire(last + USB_FRAME).unwrap();
+        assert!(events(&lift).contains(&Event::key(BTN_TOUCH, false)));
+        assert!(!events(&lift).iter().any(|ev| ev.code == ABS_Y));
+    }
+
+    #[test]
+    fn usb_finishes_a_display_rate_flick_before_lifting_even_if_momentum_arrives() {
+        let now = Instant::now();
+        let delta = encode_report(&[Event::rel(REL_WHEEL_HI_RES, -80)]);
+        let mut pad = Trackpad::usb();
+        pad.report(now, ScrollPhase::Begin, &delta);
+        pad.expire(now + USB_FRAME).unwrap();
+        let last = now + 2 * USB_FRAME;
+        pad.report(last, ScrollPhase::Update, &delta);
+        assert_eq!(pad.usb_deadline(), Some(last));
+        let midpoint = pad.expire(last).unwrap();
+        assert!(events(&midpoint).contains(&Event::abs(ABS_Y, HOME[1] + 15)));
+        assert!(pad.report(last, ScrollPhase::End, &[]).is_empty());
+        assert!(pad.report(last, ScrollPhase::Momentum, &delta).is_empty());
+        let end = pad.expire(last + USB_FRAME).unwrap();
+        assert!(events(&end).contains(&Event::abs(ABS_Y, HOME[1] + 20)));
+        assert!(!events(&end).contains(&Event::key(BTN_TOUCH, false)));
+        let lift = pad.expire(last + 2 * USB_FRAME).unwrap();
+        assert!(events(&lift).contains(&Event::key(BTN_TOUCH, false)));
+        assert!(pad.usb_deadline().is_none());
+        assert!(pad.expire(last + LOST_LIFT).is_none());
+    }
+
+    #[test]
+    fn usb_cancel_and_retouch_clear_pending_frames() {
+        for phase in [
+            ScrollPhase::Cancel,
+            ScrollPhase::MomentumEnd,
+            ScrollPhase::Begin,
+        ] {
+            let now = Instant::now();
+            let mut pad = Trackpad::usb();
+            let delta = encode_report(&[Event::rel(REL_WHEEL_HI_RES, -8)]);
+            pad.report(now, ScrollPhase::Begin, &delta);
+            pad.report(now, ScrollPhase::Momentum, &delta);
+            let report = events(&pad.report(now, phase, &[]));
+            assert!(report.contains(&Event::key(BTN_TOUCH, false)));
+            assert_eq!(
+                report.contains(&Event::key(BTN_TOUCH, true)),
+                phase != ScrollPhase::Cancel
+            );
+            let hold = (phase != ScrollPhase::Cancel).then_some(now + HOLD);
+            assert_eq!(pad.usb_deadline(), hold);
+            assert!(pad.expire(now + USB_FRAME).is_none());
+            assert_eq!(pad.expire(now + HOLD).is_some(), hold.is_some());
+            assert!(pad.usb_deadline().is_none());
         }
     }
 
