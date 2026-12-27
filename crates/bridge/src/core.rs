@@ -288,7 +288,7 @@ pub(crate) struct BridgeCore<F> {
     live_cursor: Option<LiveCursor>,
     display_config: (u32, u32, u32, u32),
     trackpad_connected: bool,
-    pub(crate) mac_gestures: bool,
+    pub(crate) vmapple: bool,
     pub(crate) edr_capable: bool,
     seat_members: Vec<SeatMemberWire>,
     pub(crate) seat_promoting: Option<(u32, u32, u64)>,
@@ -315,7 +315,7 @@ impl<F: Clone> BridgeCore<F> {
             live_cursor: None,
             display_config: (1280, 720, 96, 60),
             trackpad_connected: false,
-            mac_gestures: false,
+            vmapple: false,
             edr_capable: false,
             seat_members: Vec::new(),
             seat_promoting: None,
@@ -620,12 +620,12 @@ impl<F: Clone> BridgeCore<F> {
         if self.edr_capable {
             config.bytes[1] |= protocol::DISPLAY_FLAG_EDR;
         }
-        if self.trackpad_connected {
-            config.bytes[1] |= if self.mac_gestures {
-                protocol::DISPLAY_FLAG_MAC_GESTURES
-            } else {
-                protocol::DISPLAY_FLAG_TRACKPAD
-            };
+        // The Mac flag selects a wire format even while guest HID is offline.
+        // Clearing it would make the viewer synthesize wheel and key events.
+        if self.vmapple {
+            config.bytes[1] |= protocol::DISPLAY_FLAG_MAC_GESTURES;
+        } else if self.trackpad_connected {
+            config.bytes[1] |= protocol::DISPLAY_FLAG_TRACKPAD;
         }
         config
     }
@@ -634,13 +634,15 @@ impl<F: Clone> BridgeCore<F> {
         if self.trackpad_connected == connected {
             return Vec::new();
         }
-        if !connected && self.mac_gestures {
-            // Do not deliver the previous device's releases after a reset.
-            for conn in self.streamers.values_mut() {
-                conn.mac_gestures = ActiveMacGestures::default();
-            }
-        }
         self.trackpad_connected = connected;
+        if self.vmapple {
+            if !connected {
+                for conn in self.streamers.values_mut() {
+                    conn.mac_gestures = ActiveMacGestures::default();
+                }
+            }
+            return Vec::new();
+        }
         self.enqueue_control_all(self.display_message().cast_no_fd())
     }
 
@@ -859,12 +861,12 @@ impl<F: Clone> BridgeCore<F> {
         }
         let conn = self.streamers.get_mut(&conn_id)?;
         if device == InputDevice::MacGesture {
-            if !self.mac_gestures || !self.trackpad_connected {
+            if !self.vmapple || !self.trackpad_connected {
                 return None;
             }
             conn.mac_gestures.observe(MacGesture::decode(payload)?);
         } else if device == InputDevice::Trackpad {
-            if self.mac_gestures {
+            if self.vmapple {
                 return None;
             }
             let update = vvv_bridge_proto::input::TrackpadTransform::decode(payload)?;
@@ -917,6 +919,11 @@ impl<F: Clone> BridgeCore<F> {
             bytes: payload.to_vec(),
         };
         if let Some((Some(phase), _)) = write.scroll() {
+            // Older streamers can mark phased motion in a tablet report.
+            // It must never reach the USB mouse on the direct Mac route.
+            if self.vmapple {
+                return None;
+            }
             conn.scrolling = matches!(
                 phase,
                 ScrollPhase::Begin | ScrollPhase::Update | ScrollPhase::Momentum

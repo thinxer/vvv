@@ -5,10 +5,10 @@ use apple_screen_sharing::input::{
     keyboard::{KbAction, KeyboardEngine, MOD_SHIFT},
     pointer::{Axis, PointerEngine, PtrAction},
 };
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::Arc;
 use vvv_bridge_client::{
-    ABS_X, ABS_Y, ActiveMacGestures, InputSender, MacGesture, Screen, ScrollPhase, TouchContact,
-    TouchDevice, TrackpadTransform, VirtioInput, VirtioInputEvent,
+    ABS_X, ABS_Y, ActiveMacGestures, GestureRoute, InputSender, MacGesture, Screen, ScrollPhase,
+    TouchContact, TouchDevice, TrackpadTransform, VirtioInput, VirtioInputEvent,
 };
 use vvv_desktop::wheel::Wheel;
 
@@ -401,15 +401,19 @@ impl InputSink for GuestInput {
     }
 
     fn scroll(&mut self, event: &ScrollEvent) -> Result<()> {
-        if self.screen.mac_gestures.load(Ordering::Acquire)
-            && (event.scroll_phase != 0 || event.momentum_phase != 0)
-        {
-            return self.send_mac_gesture(MacGesture::Scroll {
-                phase: event.scroll_phase.try_into().unwrap_or(u8::MAX),
-                momentum: event.momentum_phase.try_into().unwrap_or(u8::MAX),
-                x: event.point_x,
-                y: event.point_y,
-            });
+        if event.scroll_phase != 0 || event.momentum_phase != 0 {
+            match self.screen.gesture_route() {
+                GestureRoute::Pending => return Ok(()),
+                GestureRoute::Mac => {
+                    return self.send_mac_gesture(MacGesture::Scroll {
+                        phase: event.scroll_phase.try_into().unwrap_or(u8::MAX),
+                        momentum: event.momentum_phase.try_into().unwrap_or(u8::MAX),
+                        x: event.point_x,
+                        y: event.point_y,
+                    });
+                }
+                GestureRoute::Wheel | GestureRoute::Contacts => {}
+            }
         }
         let phase = match event.momentum_phase {
             0 => finger_phase(event.scroll_phase),
@@ -430,31 +434,32 @@ impl InputSink for GuestInput {
     }
 
     fn gesture(&mut self, ev: &Gesture) -> Result<()> {
-        if self.screen.mac_gestures.load(Ordering::Acquire) {
-            match *ev {
+        let route = self.screen.gesture_route();
+        if route == GestureRoute::Pending {
+            return Ok(());
+        }
+        if route == GestureRoute::Mac {
+            // The picker has already handled its gestures. Only send events
+            // represented by the guest HID service, never shortcut emulation.
+            return match *ev {
                 Gesture::Magnify {
                     magnification,
                     phase,
                     ..
-                } => {
-                    return self.send_mac_gesture(MacGesture::Magnify {
-                        phase: phase.try_into().unwrap_or(u8::MAX),
-                        delta: magnification,
-                    });
-                }
+                } => self.send_mac_gesture(MacGesture::Magnify {
+                    phase: phase.try_into().unwrap_or(u8::MAX),
+                    delta: magnification,
+                }),
                 Gesture::Rotate {
                     rotation, phase, ..
-                } => {
-                    return self.send_mac_gesture(MacGesture::Rotate {
-                        phase: phase.try_into().unwrap_or(u8::MAX),
-                        degrees: rotation,
-                    });
-                }
-                Gesture::GestureScroll { .. } => return Ok(()),
-                _ => {}
-            }
+                } => self.send_mac_gesture(MacGesture::Rotate {
+                    phase: phase.try_into().unwrap_or(u8::MAX),
+                    degrees: rotation,
+                }),
+                _ => Ok(()),
+            };
         }
-        if self.screen.trackpad.load(Ordering::Acquire) || self.gesture.active_axes != 0 {
+        if route == GestureRoute::Contacts || self.gesture.active_axes != 0 {
             match *ev {
                 Gesture::Magnify {
                     magnification,
@@ -595,7 +600,7 @@ mod tests {
             800,
             600,
         );
-        screen.mac_gestures.store(true, Ordering::Release);
+        screen.set_gesture_route(GestureRoute::Mac);
         Ok((guest, rx))
     }
 
@@ -605,6 +610,66 @@ mod tests {
         assert_eq!(tag, TAG_INPUT);
         assert_eq!(InputDevice::from_flags(flags)?, InputDevice::MacGesture);
         Ok(MacGesture::decode(&bytes).unwrap())
+    }
+
+    #[test]
+    fn gestures_before_the_first_display_config_are_dropped() -> Result<()> {
+        let (mut guest, rx) = virtual_mac()?;
+        guest.screen.set_gesture_route(GestureRoute::Pending);
+        guest.gesture(&Gesture::Magnify {
+            magnification: 0.25,
+            x: 0,
+            y: 0,
+            phase: 1,
+            mask: 0,
+        })?;
+        let scroll = ScrollEvent {
+            scroll_phase: 1,
+            point_y: 3,
+            ..Default::default()
+        };
+        guest.scroll(&scroll)?;
+        guest.screen.set_gesture_route(GestureRoute::Mac);
+        guest.scroll(&scroll)?;
+        assert_eq!(
+            read_mac_gesture(&rx)?,
+            MacGesture::Scroll {
+                phase: 1,
+                momentum: 0,
+                x: 0,
+                y: 3
+            }
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn virtual_mac_does_not_translate_unsupported_gestures_to_keys_or_buttons() -> Result<()> {
+        let (mut guest, rx) = virtual_mac()?;
+        guest.gesture(&Gesture::SmartZoom { x: 0, y: 0 })?;
+        guest.gesture(&Gesture::Swipe {
+            motion: 1,
+            swipe_mask: 4,
+            progress: 1.0,
+            x: 0,
+            y: 0,
+        })?;
+        // The first frame on the bridge should be the native pinch.
+        guest.gesture(&Gesture::Magnify {
+            magnification: 0.2,
+            x: 0,
+            y: 0,
+            phase: 1,
+            mask: 0,
+        })?;
+        assert_eq!(
+            read_mac_gesture(&rx)?,
+            MacGesture::Magnify {
+                phase: 1,
+                delta: 0.2
+            }
+        );
+        Ok(())
     }
 
     #[test]
@@ -724,6 +789,7 @@ mod tests {
             y: 202,
         };
         // An older bridge still gets the shortcut and ignores rotation.
+        screen.set_gesture_route(GestureRoute::Wheel);
         guest.gesture(&rotate(25.0, 1))?;
         guest.gesture(&pinch(0.1, 1))?;
         for expected in [
@@ -734,7 +800,7 @@ mod tests {
             assert_eq!(read()?.0, expected);
         }
         guest.gesture(&pinch(0.0, 4))?;
-        screen.trackpad.store(true, Ordering::Release);
+        screen.set_gesture_route(GestureRoute::Contacts);
         for gesture in [
             pinch(0.25, 1),
             rotate(30.0, 1),
@@ -908,6 +974,7 @@ mod tests {
             Ok(report)
         };
 
+        guest.screen.set_gesture_route(GestureRoute::Wheel);
         // The event's scroll target must never move the viewer cursor.
         guest.pointer(125, 185, 0)?;
         read_tablet()?;

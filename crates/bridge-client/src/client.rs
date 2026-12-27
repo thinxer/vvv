@@ -21,6 +21,17 @@ use vvv_bridge_proto::{
     shm::{Format, Preference},
 };
 
+/// Select one gesture protocol per display configuration. Input may attach
+/// before the first config arrives, especially when the mux switches guests.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GestureRoute {
+    #[default]
+    Pending,
+    Wheel,
+    Contacts,
+    Mac,
+}
+
 #[derive(Debug)]
 pub enum BridgeEvent {
     PreviewPaused,
@@ -67,8 +78,7 @@ pub enum BridgeEvent {
         lease: OwnedFd,
     },
     DisplayConfig {
-        trackpad: bool,
-        mac_gestures: bool,
+        gestures: GestureRoute,
         edr_capable: bool,
         width: u32,
         height: u32,
@@ -440,8 +450,13 @@ fn decode_event(
                 return Err(invalid("bad DisplayConfig payload size"));
             }
             Ok(BridgeEvent::DisplayConfig {
-                trackpad: flags & protocol::DISPLAY_FLAG_TRACKPAD != 0,
-                mac_gestures: flags & protocol::DISPLAY_FLAG_MAC_GESTURES != 0,
+                gestures: if flags & protocol::DISPLAY_FLAG_MAC_GESTURES != 0 {
+                    GestureRoute::Mac
+                } else if flags & protocol::DISPLAY_FLAG_TRACKPAD != 0 {
+                    GestureRoute::Contacts
+                } else {
+                    GestureRoute::Wheel
+                },
                 edr_capable: flags & protocol::DISPLAY_FLAG_EDR != 0,
                 width: decode_u32(&payload[0..4]),
                 height: decode_u32(&payload[4..8]),
@@ -627,8 +642,7 @@ mod tests {
             )
             .unwrap(),
             BridgeEvent::DisplayConfig {
-                trackpad: false,
-                mac_gestures: true,
+                gestures: GestureRoute::Mac,
                 edr_capable: false,
                 ..
             }
@@ -637,8 +651,7 @@ mod tests {
         assert!(matches!(
             decode_event(TAG_DISPLAY_CONFIG, flags, v16.clone(), None).unwrap(),
             BridgeEvent::DisplayConfig {
-                trackpad: true,
-                mac_gestures: false,
+                gestures: GestureRoute::Contacts,
                 edr_capable: true,
                 ..
             }
@@ -646,8 +659,7 @@ mod tests {
         assert!(matches!(
             decode_event(TAG_DISPLAY_CONFIG, 0, v16, None).unwrap(),
             BridgeEvent::DisplayConfig {
-                trackpad: false,
-                mac_gestures: false,
+                gestures: GestureRoute::Wheel,
                 edr_capable: false,
                 width: 1920,
                 height: 1080,

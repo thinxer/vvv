@@ -185,51 +185,23 @@ AppKit test window. A synthetic 482-point drag and momentum sequence of
 cover input delivery at the default guest settings. Display and network
 timing can also affect perceived smoothness.
 
-### Experimental virtual trackpad
+### Virtual trackpad
 
-To try Apple's paravirtual HID service, rebuild `vvv`, `crosvm-vmapple`,
-`vvv-bridge` and `vvv-vnc` (including the mux when using it). Start a
-stopped session with the virtual trackpad enabled.
+The standard VMApple input devices include a [virtual trackpad](src/virtual_trackpad.rs).
+The VMM attaches it whenever `--input-dir` is present. The supervisor starts
+the bridge with `--vmapple` and supplies that directory. There is no device
+selection flag. Rebuild the supervisor, bridge, VMM and VNC streamer
+(including the mux) together and restart the guest to migrate from USB.
 
-```sh
-VVV_VMAPPLE_TRACKPAD=0 VVV_VMAPPLE_VIRTUAL_TRACKPAD=1 target/release/vvv up macos -d
-```
+Apple Screen Sharing supplies phased point scrolling, momentum, incremental
+pinch and rotation. The guest uses its built-in AppleVirtualPlatformHIDBridge.
+Check `hidutil list` for **Virtual Trackpad**. If the service is missing or
+disconnected, the bridge drops trackpad gestures. Wheel clicks, unphased
+precision wheel input and pointer buttons still work independently.
+The optional touchscreen has its own USB device and login agent.
 
-For a standalone launch, set `VVV_VMAPPLE_VIRTUAL_TRACKPAD=1` for both
-`vvv-bridge --vmapple` and `crosvm-vmapple --input-dir DIR`. The virtual
-and USB trackpads are mutually exclusive. Both work alongside the optional
-touchscreen. Changing devices requires a guest restart.
-
-Check `hidutil list` for **Virtual Trackpad** on the guest. Apple Screen
-Sharing supplies scroll phases and momentum, incremental pinch and rotation.
-No extra guest software is required. Wheel clicks and unphased motion still
-use the USB mouse. Leave both trackpad options off for mouse-only scrolling.
-
-The [device notes and measurements](../../docs/vmapple-virtual-trackpad.md)
-cover the tested macOS build, the effect of timing on drag distance and
-the behavior of clients that synthesize momentum.
-
-### Experimental USB trackpad
-
-Set `VVV_VMAPPLE_TRACKPAD=1` (or use `--trackpad --input-dir DIR` when
-launching the VMM directly). Rebuild the VMM, bridge and VNC streamer,
-including the mux if using it. Restart the guest with the matching bridge.
-The USB device emulates two fingers on an indirect trackpad. The guest
-uses its own multitouch driver and settings, including natural scrolling.
-It works independently of the direct touchscreen and its login agent.
-
-Phased VNC scroll, pinch and rotation use `trackpad.sock`. macOS generates
-momentum, so the bridge drops client momentum deltas. The USB mouse
-continues to handle wheel clicks and unphased scrolling. Leave both trackpad
-options off to send all scrolling, including client momentum, through the mouse.
-
-On macOS 27.3 (26C62) verify `AppleMultitouchTrackpadHIDEventDriver` in
-`ioreg` and check a foreground AppKit window for nonzero `phase` during
-a drag, `momentumPhase` after a flick, and magnify and rotate events.
-The pointer should stay still. Verify precision wheel events separately
-with an unphased input. The reconstructed contacts have finite travel,
-and gesture recognition and acceleration affect the delivered distances.
-See [input details](../../docs/bridge.md#experimental-linux-trackpad).
+See [device notes and measurements](../../docs/vmapple-virtual-trackpad.md)
+for the tested guest build, drag distance and client momentum behavior.
 
 For an application check, open a writable copy of a non-square PNG in
 Preview. Keep the pointer over the image, turn the trackpad gesture about

@@ -11,7 +11,7 @@ mod touch;
 pub mod virtio_input;
 
 pub use capture::Capture;
-pub use client::{BridgeClient, BridgeEvent, InputSender};
+pub use client::{BridgeClient, BridgeEvent, GestureRoute, InputSender};
 pub use clipboard::{ClipboardEvent, ClipboardHub};
 pub use compositor::Viewport;
 pub use desktop::{DesktopOutput, Screen, start_view_updates};

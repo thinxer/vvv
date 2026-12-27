@@ -65,28 +65,21 @@ and wheel events, each device receives its part with its own `SYN_REPORT`.
 Older streamers can keep using the same tablet messages.
 
 Apple Screen Sharing can send both a raw pan (EventMessage2 subtype 8) and
-a point scroll (subtype 11) for one swipe. The Linux and macOS USB
-trackpads reconstruct contacts. VNC forwards the first begin and prefers
-raw finger travel for those devices so the guest applies acceleration.
-The picker and wheel fallback use points. Sending both begins to a
-trackpad can cancel the swipe. The [macOS virtual trackpad](#macos-virtual-trackpad)
-uses the phased point stream alone.
+a point scroll (subtype 11) for one swipe. The [macOS virtual trackpad](#macos-virtual-trackpad)
+uses the phased point stream alone. On Linux, VNC forwards the first
+begin and prefers raw finger travel for a connected trackpad so the guest
+can apply its own acceleration. The picker and Linux wheel fallback use
+points. Sending both begins to a trackpad can cancel the swipe.
 
 VNC uses eight wheel units per point for the mouse and reconstructed
-contacts. For phased gestures the streamer adds a second `MSC_GESTURE`
-after `SCROLL_GESTURE`, encoding
-[`ScrollPhase`](../crates/bridge-proto/src/input.rs). A lift or cancellation
-can carry zero movement. With a connected trackpad the bridge sends those
-gestures to the pad. Otherwise the mouse receives the client's scroll and
-momentum deltas.
-
-The Linux bridge strips markers before delivering the report to the
-[virtio mouse](../guest/virtio-mouse.json). For VMApple the supervisor
-passes `--vmapple` to the bridge. This preserves the continuous marker
-for the [USB mouse](../crates/vmapple/src/usb_hid/mouse.rs) and selects
-Darwin's trackpad calibration independently of device connection order.
-Rebuild the supervisor, bridge and VMApple VMM together, then restart the
-session to pick up the new device layout.
+Linux contacts. For phased Linux gestures it adds a second `MSC_GESTURE`
+after `SCROLL_GESTURE`, encoding [`ScrollPhase`](../crates/bridge-proto/src/input.rs).
+The Linux bridge sends these gestures to the trackpad if connected.
+Otherwise it strips the markers and sends the client's scroll and
+momentum deltas to the [virtio mouse](../guest/virtio-mouse.json).
+For VMApple the supervisor passes `--vmapple` to the bridge. This preserves
+the continuous marker on unphased wheel input for the
+[USB mouse](../crates/vmapple/src/usb_hid/mouse.rs).
 
 RDP has no finger phases. The streamer marks the report as continuous
 when either axis includes a fraction of a detent (120 units per detent).
@@ -100,11 +93,12 @@ scroll in steps.
 
 ### macOS virtual trackpad
 
-With [the virtual device enabled](../crates/vmapple/README.md#experimental-virtual-trackpad),
-the bridge advertises `DISPLAY_FLAG_MAC_GESTURES` (16) while the guest HID
-service is connected to `virtual-trackpad.sock`. It leaves
-`DISPLAY_FLAG_TRACKPAD` clear. Only one trackpad socket is bound. This
-keeps contact reports and typed gesture packets on separate protocols.
+VNC drops phased scrolling and guest gestures until the first display
+config identifies the input route. The VMApple bridge always sets
+`DISPLAY_FLAG_MAC_GESTURES` (16) and leaves `DISPLAY_FLAG_TRACKPAD` clear.
+This selects the [virtual trackpad](../crates/vmapple/README.md#virtual-trackpad) protocol
+throughout the session, including while the guest HID service is offline.
+Only the VMApple bridge binds `virtual-trackpad.sock`.
 
 The primary viewer sends one 16-byte [MacGesture](../crates/bridge-proto/src/mac_gesture.rs)
 per `TAG_INPUT` with device 6. Scroll carries signed point deltas and
@@ -114,35 +108,14 @@ and forwards samples in order without reconstructing contacts or delaying
 lift. The VMM encodes HID records. Losing control cancels open gestures
 and ends active momentum. A streamer disconnect also releases held inputs.
 
-Unphased wheel input, pointer buttons, direct touch and RDP keep their
-existing routes. Before the guest HID service connects or after it
-disconnects, VNC uses the existing mouse fallback.
+The bridge drops gesture packets while the guest HID service is absent
+and discards phased tablet reports from older streamers. It never replays
+missed input on reconnect. Unsupported gestures, including Smart Zoom and
+swipe, produce no guest key or button events. The mux handles its own
+navigation before forwarding input. Unphased wheel input, pointer buttons,
+direct touch and RDP keep their existing routes.
 
 ### Experimental Linux trackpad
-
-The [macOS USB prototype](../crates/vmapple/README.md#experimental-usb-trackpad)
-uses the same bridge contact stream with a separate device flag.
-Darwin needs a smaller initial finger movement than libinput. On USB the
-bridge schedules the first motion 8 ms after a drag starts, even when
-the viewer has yet to send another sample. If the fingers have already
-rested on the pad for at least one frame, it splits the same initial
-distance across two reports. This keeps a closely spaced `MayBegin` and
-`Begin` from producing two USB reports with the same timestamp.
-
-Darwin also uses recent contact timing to estimate release velocity. A
-short swipe can lose inertia when the last movement and lift arrive
-together. The bridge spreads display-rate updates over two 8 ms USB
-frames and lifts on a separate frame. Early packets update the target
-position without queuing more frames. A movement of one pad unit stays
-in one report so the guest sees continuous motion even on a slow drag.
-Cancellation and retouch take effect immediately. This pacing applies
-only to USB scrolling.
-
-To check the timing, record AppKit scroll events over a scrollable view.
-Try a gentle drag, then a short flick with three or four updates. Look
-for a nonzero scroll delta during the drag and a nonzero `momentumPhase`
-after the flick. Repeat with a short pause between swipes. Putting two
-fingers back on the pad should stop an active fling.
 
 Set `VVV_LINUX_TRACKPAD=1` when starting a Linux guest to attach a separate
 crosvm `multi-touch-trackpad` on `trackpad.sock`. Use the matching supervisor,
@@ -187,13 +160,7 @@ wire. Incremental senders should use mask 0. Both the picker and guest
 receive the cumulative value. VNC adds incremental rotation
 deltas, including consecutive identical increments. Zero scale ends
 the gesture. Pinch and rotation share the same two contacts, centered on the
-pad. The virtio device uses proportional finger spacing. The USB device
-gives each doubling equal travel from 0.5× through 4× so large pinches
-continue moving. Darwin can skip pinch samples arriving at display
-cadence. When the viewer sends a pure pinch at 60 Hz, the USB bridge
-sends the midpoint of each change in finger spacing and reaches the
-target 8 ms later. Faster samples and rotations keep their own cadence.
-Lifting early flushes the last target before releasing the contacts.
+pad. Finger spacing is proportional to the requested scale.
 
 The bridge combines near-simultaneous updates and lifts on cancellation,
 lost input or disconnect. Without the flag, VNC keeps Ctrl+wheel for pinch

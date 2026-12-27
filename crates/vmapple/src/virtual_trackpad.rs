@@ -1,4 +1,4 @@
-//! Experimental macOS Virtual Trackpad using AppleVirtualPlatformHIDBridge.
+//! macOS Virtual Trackpad using AppleVirtualPlatformHIDBridge.
 //! The guest owns the HID service. Only typed gestures cross the host socket.
 use anyhow::{Context, Result};
 use base::{EventToken, RawDescriptor, WaitContext, WorkerThread};

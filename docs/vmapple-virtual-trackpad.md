@@ -19,7 +19,6 @@ independently identifies the PCI function and its HID roles.
 | Device observed on 26C62 | Role |
 | --- | --- |
 | AppleVirtIOInputTrackpad | Our existing absolute tablet. Its descriptor exposes mouse buttons and absolute X/Y. |
-| AppleMultitouchTrackpadHIDEventDriver | The [USB implementation](../crates/vmapple/README.md#experimental-usb-trackpad). Darwin recognizes reconstructed finger contacts and generates inertia. |
 | AppleVirtualPlatformHIDBridge | Apple's dedicated VirtIO PCI device, vendor `106b`, device `1a04`. The guest creates an AppleVirtualPlatformHIDInterface and starts its own /usr/libexec/AppleVirtualPlatformHIDBridge. The system service delivers serialized HID events. |
 
 The guest's AppleVirtualPlatform.kext personalities, the VM service's
@@ -88,19 +87,17 @@ An early probe with an extra digitizer wrapper ran out of receive buffers
 once and lost a momentum begin. The live device omits that wrapper and
 waits for a complete receive buffer before consuming the next sample.
 
-## Live prototype
+## Guest integration
 
-See the [launch instructions](../crates/vmapple/README.md#experimental-virtual-trackpad)
-for supervised and standalone sessions.
-
-Set `VVV_VMAPPLE_VIRTUAL_TRACKPAD=1` in both the VM and bridge environments
-and leave the USB trackpad option off. The VMM connects to
-`virtual-trackpad.sock` after the guest HID service sends its first command.
-The bridge advertises `DISPLAY_FLAG_MAC_GESTURES` only while connected.
-The VNC streamer uses the point stream for phased scrolling, forwards
-client momentum, and keeps pinch and rotation incremental. It ignores
-the paired raw pan on this path. Unphased wheel movement and clicks
-continue through the existing pointer devices.
+The [standard input devices](../crates/vmapple/README.md#virtual-trackpad)
+include the virtual trackpad. The VMM connects to `virtual-trackpad.sock`
+after the guest HID service sends its first command. The bridge selects
+the gesture protocol with `DISPLAY_FLAG_MAC_GESTURES` from startup and
+drops incoming samples until the service is ready. A disconnect stops
+delivery and clears outstanding bridge gesture state. The VNC streamer
+uses phased point scrolls, forwards client momentum and keeps pinch and
+rotation incremental. It ignores the paired raw pan. Unphased wheel
+movement and clicks continue through the existing pointer devices.
 
 A [typed gesture message](../crates/bridge-proto/src/mac_gesture.rs) carries
 one sample. The [VMM](../crates/vmapple/src/virtual_trackpad.rs) holds one
@@ -144,7 +141,7 @@ incremental pinch amounts independently of the gesture mask.
 * The test used natural scrolling on the guest. Check both preference
   settings and cross-application momentum routing. The current message
   carries points and phases, omitting fixed-line values and inversion flags.
-* Compare slow drags without inertia against USB and test retouch during
+* Measure slow drags without inertia and test retouch during
   momentum. The live implementation keeps adjacent motion and lift together.
 * The VMM waits for guest buffers. A prolonged stall can still fill the
   bridge's bounded socket queue and cause it to discard new packets.

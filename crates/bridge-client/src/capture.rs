@@ -157,6 +157,7 @@ impl GuestCapture {
         input: InputSender,
         max_fps: u32,
     ) -> Result<DetachGuard> {
+        self.screen.set_gesture_route(crate::GestureRoute::Pending);
         input.attach(client.try_clone_stream()?);
         client.enable_video(input.clone());
         self.seat.clipboard.attach(input.clone());
@@ -356,18 +357,14 @@ impl GuestCapture {
                 self.commit(scanout_id, buffer, timestamp_ns);
             }
             BridgeEvent::DisplayConfig {
-                trackpad,
-                mac_gestures,
+                gestures,
                 edr_capable,
                 width,
                 height,
                 dpi,
                 refresh_hz,
             } => {
-                self.screen.trackpad.store(trackpad, Ordering::Release);
-                self.screen
-                    .mac_gestures
-                    .store(mac_gestures, Ordering::Release);
+                self.screen.set_gesture_route(gestures);
                 self.seat.set_edr_capable(edr_capable);
                 self.screen.set_configured_size(width, height);
                 self.screen.display_dpi.store(dpi, Ordering::Release);

@@ -10,11 +10,11 @@ use apple_screen_sharing::{
     server::ExternalScreen,
 };
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, Weak, atomic::Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 #[cfg(test)]
 use vvv_bridge_client::ViewerSeat;
-use vvv_bridge_client::{InputDevice, Screen, TouchDevice, Viewer, VirtioInput};
+use vvv_bridge_client::{GestureRoute, InputDevice, Screen, TouchDevice, Viewer, VirtioInput};
 use vvv_desktop::DisplayLayout;
 use vvv_mux::{Controls, Guest, TrackpadMotion, TrackpadPhase};
 
@@ -353,7 +353,7 @@ impl InputSink for AppleInput {
     }
 
     fn scroll(&mut self, event: &ScrollEvent) -> Result<()> {
-        let trackpad = self.screen.trackpad.load(Ordering::Acquire);
+        let trackpad = self.screen.gesture_route() == GestureRoute::Contacts;
         if !self.gestures.scroll(event, trackpad) || self.mux_trackpad(trackpad_scroll(event)) {
             return Ok(());
         }
@@ -363,13 +363,14 @@ impl InputSink for AppleInput {
     }
 
     fn gesture(&mut self, ev: &Gesture) -> Result<()> {
-        let direct = self.screen.mac_gestures.load(Ordering::Acquire);
+        let route = self.screen.gesture_route();
+        let direct = route == GestureRoute::Mac;
         // This device uses the complete point stream, including momentum.
         // Suppress the paired raw pan before it can claim the scroll begin.
         if direct && matches!(ev, Gesture::GestureScroll { .. }) {
             return Ok(());
         }
-        let trackpad = self.screen.trackpad.load(Ordering::Acquire);
+        let trackpad = route == GestureRoute::Contacts;
         let Some(event) = self.gestures.gesture(*ev, trackpad) else {
             return Ok(());
         };
@@ -975,7 +976,7 @@ mod tests {
         assert_eq!(rec2.lock().unwrap().gestures, vec![zoom]);
 
         // A paired raw pan arriving first must not consume the point begin.
-        input2.screen.mac_gestures.store(true, Ordering::Release);
+        input2.screen.set_gesture_route(GestureRoute::Mac);
         input2.gesture(&Gesture::GestureScroll {
             dx: 0.0,
             dy: 3.0,

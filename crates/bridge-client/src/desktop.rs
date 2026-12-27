@@ -1,12 +1,12 @@
 //! Shared guest scanout, presentation and observer updates.
 use crate::session::{ViewerSeat, Views};
-use crate::{InputSender, Viewport, compositor::ViewerCompositor, resize};
+use crate::{GestureRoute, InputSender, Viewport, compositor::ViewerCompositor, resize};
 use anyhow::Result;
 use cuda_scanout::buffer::DmabufBuffer;
 use std::{
     sync::{
         Arc, Condvar, Mutex, OnceLock, Weak,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicU32, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -39,8 +39,7 @@ pub struct Screen {
     pub cursor: Mutex<Option<Arc<CursorImage>>>,
     pub pointer_position: Mutex<Option<(i32, i32)>>,
     pub configured_size: Mutex<(u16, u16)>,
-    pub trackpad: AtomicBool,
-    pub mac_gestures: AtomicBool,
+    gestures: Mutex<GestureRoute>,
     pub display_dpi: AtomicU32,
     pub display_refresh_hz: AtomicU32,
     frame_seq: tokio::sync::watch::Sender<u64>,
@@ -62,8 +61,7 @@ impl Default for Screen {
             cursor: Mutex::new(None),
             pointer_position: Mutex::new(None),
             configured_size: Mutex::new((1280, 720)),
-            trackpad: AtomicBool::new(false),
-            mac_gestures: AtomicBool::new(false),
+            gestures: Mutex::default(),
             display_dpi: AtomicU32::new(96),
             display_refresh_hz: AtomicU32::new(vvv_desktop::DEFAULT_REFRESH_HZ),
             frame_seq: tokio::sync::watch::channel(0).0,
@@ -83,6 +81,14 @@ impl Drop for Screen {
 }
 
 impl Screen {
+    pub fn gesture_route(&self) -> GestureRoute {
+        *self.gestures.lock().unwrap()
+    }
+
+    pub fn set_gesture_route(&self, route: GestureRoute) {
+        *self.gestures.lock().unwrap() = route;
+    }
+
     /// Picker and transition frames are published directly. Guest scanouts
     /// wait behind the transition and then use the local viewer's canvas.
     pub fn for_viewer() -> Self {
@@ -132,8 +138,7 @@ impl Screen {
     /// numbers monotonic across all sources on the same viewer connection.
     pub fn reset_source(&self, cursor: CursorImage) {
         self.reset_scanouts();
-        self.trackpad.store(false, Ordering::Release);
-        self.mac_gestures.store(false, Ordering::Release);
+        self.set_gesture_route(GestureRoute::Pending);
         self.audio.silence();
         *self.pointer_position.lock().unwrap() = None;
         let cursor = Arc::new(cursor);

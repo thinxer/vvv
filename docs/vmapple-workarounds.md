@@ -60,24 +60,13 @@ confirm that the separate Swift memory change succeeded.
   [`UsbHidPci`](../crates/vmapple/src/usb_hid.rs) because Darwin 27.2's
   `AppleVirtIOInputKeyboard` omits `"HIDDefaultBehavior"`, preventing
   `AppleUserHIDDrivers.dext` from binding an event service.
-* **[Experimental USB trackpad](../crates/vmapple/README.md#experimental-usb-trackpad).**
+* **[Virtual trackpad](vmapple-virtual-trackpad.md).**
   On 27.3, Darwin's `AppleVirtIOInputTrackpad` exposed crosvm's multitouch
-  device as a mouse. Moving two contacts moved the pointer. A generic USB
-  touchpad registered but did not produce AppKit gestures. The opt-in
-  [USB implementation](../crates/vmapple/src/usb_hid/trackpad.rs) uses the
-  Magic Trackpad 2 identity and boot mouse interface with stationary axes.
-  The driver reads the sensor description (feature report 0xdb) and selects
-  multitouch mode. The bridge sends an empty frame on the first viewer
-  input so pointer movement can start that exchange before the first drag.
-  Each active frame has a 12-byte header plus nine bytes per finger. Use
-  the upper 18 bits of bytes 9–11 for the millisecond timestamp and send
-  both fingers in contact from the first frame. With the clock advancing
-  eight times too slowly, AppKit cancelled short swipes before scrolling.
-  Verify with a 12-sample drag at 8 ms per sample as well as a long drag.
-  For wire conventions see the [Linux input driver](https://github.com/torvalds/linux/blob/master/drivers/hid/hid-magicmouse.c)
-  and [VoodooInput's sensor report documentation and implementation](https://github.com/acidanthera/VoodooInput/blob/master/VoodooInput/VoodooInputSimulator/VoodooInputSimulatorDevice.cpp).
-  This prototype implements two contacts on the host and needs no guest
-  extension. Test again after macOS updates.
+  device as a mouse. Moving two contacts moved the pointer. VMApple uses
+  the guest's AppleVirtualPlatformHIDBridge to receive phased gestures.
+  This interface is private. Check device discovery, short flicks and pinch
+  after macOS updates. Missing gesture support leaves ordinary mouse input
+  available.
 * **[Experimental multitouch](../crates/vmapple/README.md#experimental-multitouch).**
   The non-removable USB port makes macOS 27.3 treat the digitizer as built in.
   The [per-user LaunchAgent](../tools/vmapple/org.vvv.touch.plist) checks

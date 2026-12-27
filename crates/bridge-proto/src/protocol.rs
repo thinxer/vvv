@@ -39,7 +39,8 @@ pub const DISPLAY_FLAG_VIDEO: u8 = 2;
 pub const DISPLAY_FLAG_EDR: u8 = 4;
 /// Streamer link only. The bridge accepts absolute pinch and rotation updates.
 pub const DISPLAY_FLAG_TRACKPAD: u8 = 8;
-/// The VM consumes phased gestures directly, including client momentum.
+/// Send phased gestures directly, including client momentum. This is a
+/// routing rule for the lifetime of the VM, independent of HID readiness.
 pub const DISPLAY_FLAG_MAC_GESTURES: u8 = 16;
 // Producer link only. With neither bit set the lease changes independently
 // of the display profile, including while a new viewer is negotiating.
