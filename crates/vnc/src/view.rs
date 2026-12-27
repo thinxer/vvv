@@ -210,7 +210,7 @@ fn trackpad_gesture(event: &Gesture) -> Option<TrackpadEvent> {
         Gesture::Begin { x, y, .. } => Some(((x, y), Begin, TrackpadMotion::Boundary)),
         Gesture::End { x, y, .. } => Some(((x, y), End, TrackpadMotion::Boundary)),
         // Screen Sharing sends the pointer in framebuffer pixels even at 2x.
-        // Magnification is relative to the start, and goes back to zero on lift.
+        // ViewerGestures has already accumulated incremental magnification.
         Gesture::Magnify {
             magnification,
             x,

@@ -207,8 +207,8 @@ impl GestureState {
         if phase == 1 {
             self.zoom_steps = 0;
         }
-        // Screen Sharing reports the total change since touchdown. A zero
-        // on lift ends the pinch without undoing the guest's zoom.
+        // The amount is relative to touchdown. A zero on lift ends the
+        // pinch without undoing the guest's zoom.
         let mut delta = 0;
         if amount.is_finite() && phase != 8 && !(phase == 4 && amount == 0.0) {
             // Bound the number of wheel events even for extreme input.
@@ -306,8 +306,8 @@ impl GuestInput {
         if phase == 1 && self.gesture.active_axes & axis != 0 {
             self.end_transform()?;
         }
-        // Marionette sends cumulative magnification but incremental rotation
-        // in degrees. A zero on lift only marks the gesture boundary.
+        // Magnification is cumulative here. Rotation is incremental in
+        // degrees. A zero on lift only marks the gesture boundary.
         let ending = phase == 4;
         if amount.is_finite() && !(ending && amount == 0.0) {
             let state = &mut self.gesture;
@@ -628,7 +628,7 @@ mod tests {
 
     #[test]
     fn guest_zoom_is_independent_of_pinch_sample_rate() {
-        // One Screen Sharing spread, replayed with and without intermediate reports.
+        // One cumulative spread, replayed with and without intermediate reports.
         let samples = [
             0.062, 0.100, 0.138, 0.24997, 0.31996, 0.388, 0.504, 0.564, 0.624, 0.67993, 0.734,
             0.778, 0.822,

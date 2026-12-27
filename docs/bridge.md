@@ -155,9 +155,14 @@ tap. A new swipe during that interval reuses the contacts.
 When the trackpad connects, the bridge sets `DISPLAY_FLAG_TRACKPAD` on
 the streamer display config. Only then does VNC send `InputDevice::Trackpad`
 with a single eight-byte `TrackpadTransform` (little-endian f32 scale and
-counterclockwise degrees relative to gesture start). Marionette sends
-cumulative magnification and incremental rotation. VNC accumulates the
-rotation deltas, including consecutive identical increments. Zero scale ends
+counterclockwise degrees relative to gesture start). Apple Screen Sharing
+sends incremental magnification (mask 0). VNC multiplies successive
+`1 + delta` factors, including the last increment on lift. For compatibility
+with the tested iPadOS Marionette client, VNC treats mask 4 as a total
+since touchdown. This assumption comes from the observed values on the
+wire. Incremental senders should use mask 0. Both the picker and guest
+receive the cumulative value. VNC adds incremental rotation
+deltas, including consecutive identical increments. Zero scale ends
 the gesture. Pinch and rotation share the same two contacts, centered on the
 pad. The virtio device uses proportional finger spacing. The USB device
 gives each doubling equal travel from 0.5× through 4× so large pinches

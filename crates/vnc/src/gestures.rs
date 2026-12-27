@@ -19,6 +19,7 @@ enum Scroll {
 #[derive(Default)]
 pub(super) struct ViewerGestures {
     scroll: Scroll,
+    magnification: f64,
 }
 
 impl ViewerGestures {
@@ -81,11 +82,32 @@ impl ViewerGestures {
         self.accept(Source::Points, event.scroll_phase, trackpad)
     }
 
-    pub(super) fn gesture(&mut self, event: Gesture, trackpad: bool) -> Option<Gesture> {
-        match &event {
+    pub(super) fn gesture(&mut self, mut event: Gesture, trackpad: bool) -> Option<Gesture> {
+        match &mut event {
             Gesture::GestureScroll { phase, .. } => {
                 if !self.accept(Source::Pan, *phase, trackpad) {
                     return None;
+                }
+            }
+            Gesture::Magnify {
+                magnification,
+                phase,
+                mask,
+                ..
+            } => {
+                // Apple sends scale increments, including a possible last
+                // increment on lift. The tested iPadOS viewer sent running
+                // totals with mask 4. Keep that compatibility case narrow.
+                if *phase == 1 {
+                    self.magnification = 0.0;
+                }
+                if *mask != 4 && *phase != 8 && magnification.is_finite() {
+                    let scale = (1.0 + self.magnification) * (1.0 + *magnification);
+                    self.magnification = scale.clamp(0.1, 4.0) - 1.0;
+                    *magnification = self.magnification;
+                }
+                if matches!(*phase, 4 | 8) {
+                    self.magnification = 0.0;
                 }
             }
             Gesture::Begin { .. } | Gesture::End { .. } => *self = Self::default(),
@@ -197,6 +219,44 @@ mod tests {
         for phase in [128, 8, 1, 2, 4, 1, 4, 0] {
             assert_eq!(viewer.gesture(pan(phase), false), Some(pan(phase)));
             assert!(viewer.scroll(&wheel, false));
+        }
+    }
+
+    fn pinch(magnification: f64, phase: u64, mask: u64) -> Gesture {
+        Gesture::Magnify {
+            magnification,
+            phase,
+            mask,
+            x: 12,
+            y: 34,
+        }
+    }
+
+    #[test]
+    fn screen_sharing_compounds_pinch_increments_and_resets_between_gestures() {
+        let mut viewer = ViewerGestures::default();
+        for (delta, phase, total) in [
+            (0.25, 1, 0.25),
+            (0.25, 2, 0.5625),
+            (-0.5, 4, -0.21875),
+            (-0.5, 1, -0.5),
+            (0.0, 8, 0.0),
+            (0.125, 2, 0.125),
+            (0.25, 1, 0.25),
+        ] {
+            assert_eq!(
+                viewer.gesture(pinch(delta, phase, 0), true),
+                Some(pinch(total, phase, 0))
+            );
+        }
+    }
+
+    #[test]
+    fn preserve_cumulative_mask_four_magnification() {
+        let mut viewer = ViewerGestures::default();
+        for (total, phase) in [(0.25, 1), (0.25, 2), (0.5, 2), (0.0, 4)] {
+            let event = pinch(total, phase, 4);
+            assert_eq!(viewer.gesture(event, true), Some(event));
         }
     }
 }
