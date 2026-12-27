@@ -203,9 +203,40 @@ fn make_memfd(size: usize) -> OwnedFd {
 }
 
 #[test]
+fn hdr_edid_requires_gpu_scanout_and_guest_support() {
+    let base = build_edid(1280, 720, 96, 60);
+    let color = 1 << VVV_GPU_F_COLOR_SCANOUT;
+    for mode in [ScanoutMode::DmaBuf, ScanoutMode::Shm, ScanoutMode::Disabled] {
+        let mut dev = VirtioGpuDevice::new(MockBackend::new(), mode);
+        let mut sink = TestSink::default();
+        let offered = VhostDeviceAdapter {
+            dev: &mut dev,
+            sink: &mut sink,
+        }
+        .advertised_features();
+        assert_eq!(offered & color != 0, mode == ScanoutMode::DmaBuf);
+        assert_eq!(dev.edid(), base);
+        for missing in [
+            color,
+            1 << VIRTIO_GPU_F_EDID,
+            1 << VIRTIO_GPU_F_RESOURCE_BLOB,
+        ] {
+            dev.set_acked_features(offered & !missing);
+            assert_eq!(dev.edid(), base);
+        }
+        dev.set_acked_features(offered);
+        if mode == ScanoutMode::DmaBuf {
+            assert_eq!(dev.edid(), crate::edid::hdr_edid(base));
+        } else {
+            assert_eq!(dev.edid(), base);
+        }
+    }
+}
+
+#[test]
 fn color_scanout_requires_negotiation_and_reimports_on_color_change() {
     use vvv_bridge_proto::ScanoutColor;
-    let mut dev = VirtioGpuDevice::new(MockBackend::new(), false);
+    let mut dev = VirtioGpuDevice::new(MockBackend::new(), ScanoutMode::DmaBuf);
     let mut sink = TestSink::default();
     dev.backend.dmabufs.insert(1, make_memfd(4096));
     dev.resources.insert(
@@ -240,12 +271,12 @@ fn color_scanout_requires_negotiation_and_reimports_on_color_change() {
         invalid
     );
     cmd.padding = 3;
-    dev.shm_fallback = true;
+    dev.scanout_mode = ScanoutMode::Shm;
     assert_eq!(
         dev.cmd_set_scanout_blob(&cmd, &mut sink).resp_type(),
         invalid
     );
-    dev.shm_fallback = false;
+    dev.scanout_mode = ScanoutMode::DmaBuf;
     let flush = VirtioGpuResourceFlush {
         resource_id: 1,
         ..Default::default()
@@ -273,7 +304,7 @@ fn color_scanout_requires_negotiation_and_reimports_on_color_change() {
     dev.viewer_hdr = Some(true);
     dev.reset_device(None, &mut sink);
     assert!(!dev.color_negotiated);
-    assert_eq!(dev.viewer_hdr, Some(false));
+    assert_eq!(dev.viewer_hdr, None);
 }
 
 #[test]
@@ -281,7 +312,7 @@ fn twod_transfer_swizzle_and_blob_formats() {
     let fd = make_memfd(65536);
     let mem = GuestMemory::from_mmap_regions(&[(0x1000_0000, 65536, 0x7f00_0000_0000, 0, fd.as_fd())])
         .unwrap();
-    let mut dev = VirtioGpuDevice::new(MockBackend::new(), false);
+    let mut dev = VirtioGpuDevice::new(MockBackend::new(), ScanoutMode::DmaBuf);
     let mut sink = TestSink::default();
 
     // Create 2x2 R8G8B8X8 2D resource, attach guest backing at GPA 0x1000_8000, transfer & flush.
@@ -541,6 +572,7 @@ fn twod_transfer_swizzle_and_blob_formats() {
     };
     let resp: VirtioGpuRespGetEdid = read_pod(resp_bytes).unwrap();
     assert_eq!(resp.hdr.type_, VIRTIO_GPU_RESP_OK_EDID);
+    assert_eq!(resp.size, 256);
     assert_eq!(&resp.edid[..256], &build_edid(864, 1024, 192, 120));
 }
 
@@ -643,7 +675,7 @@ fn in_memory_ctrlq_and_cursorq_cover_venus_blobs_fences_and_reset() {
         .unwrap();
     cursorq.enabled = true;
 
-    let mut dev = VirtioGpuDevice::new(MockBackend::new(), false);
+    let mut dev = VirtioGpuDevice::new(MockBackend::new(), ScanoutMode::DmaBuf);
     let reqs = MockBackendReq::default();
     let mut sink = TestSink::default();
     let mut slot = 0u16;
@@ -1054,7 +1086,7 @@ fn blob_mem_guest_scanout_reads_backing_iovecs_with_stride_offset_and_swizzle() 
     let fd = make_memfd(65536);
     let mem = GuestMemory::from_mmap_regions(&[(0x1000_0000, 65536, 0x7f00_0000_0000, 0, fd.as_fd())])
         .unwrap();
-    let mut dev = VirtioGpuDevice::new(MockBackend::new(), false);
+    let mut dev = VirtioGpuDevice::new(MockBackend::new(), ScanoutMode::DmaBuf);
     let mut sink = TestSink::default();
 
     // Populate a 2x2 R8G8B8A8 scanout across two split guest-RAM iovecs with offset=4 and stride=12.
@@ -1155,7 +1187,7 @@ fn blob_mem_guest_cursor_reads_backing_iovecs() {
     let fd = make_memfd(65536);
     let mem = GuestMemory::from_mmap_regions(&[(0x1000_0000, 65536, 0x7f00_0000_0000, 0, fd.as_fd())])
         .unwrap();
-    let mut dev = VirtioGpuDevice::new(MockBackend::new(), false);
+    let mut dev = VirtioGpuDevice::new(MockBackend::new(), ScanoutMode::DmaBuf);
     let mut sink = TestSink::default();
 
     let cursor_bytes = 64 * 64 * 4;
@@ -1210,7 +1242,7 @@ fn blob_mem_guest_cursor_reads_backing_iovecs() {
 
 #[test]
 fn move_cursor_skips_sync_blob_while_update_cursor_syncs() {
-    let mut dev = VirtioGpuDevice::new(MockBackend::new(), false);
+    let mut dev = VirtioGpuDevice::new(MockBackend::new(), ScanoutMode::DmaBuf);
     let mut sink = TestSink::default();
 
     let cursor_bytes = 64 * 64 * 4;
@@ -1308,7 +1340,7 @@ fn process_ctrlq_signals_flush_and_early_fences_and_pipelines_submit_3d() {
 
     let mut backend = MockBackend::new();
     backend.pipeline_fence = true;
-    let mut dev = VirtioGpuDevice::new(backend, false);
+    let mut dev = VirtioGpuDevice::new(backend, ScanoutMode::DmaBuf);
     let mut sink = TestSink::default();
 
     // 1. SUBMIT_3D with async fence routes through submit_cmd_with_fence and skips create_context_fence.

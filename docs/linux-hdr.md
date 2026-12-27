@@ -1,9 +1,9 @@
 # Linux guest HDR prototype
 
-KDE and GNOME on Wayland can drive a virtual HDR10 monitor. The controlling
-Apple High Performance viewer can request HDR, and an RDP controller
-requests SDR. The host imports the guest image into CUDA and feeds the
-existing Display P3 PQ path to NVENC.
+The host automatically offers HDR on Linux GPU scanout. A guest with
+the patched virtio-gpu driver can use a virtual HDR10 monitor. The
+desktop chooses SDR or HDR. The host imports the guest image into
+CUDA and feeds the existing Display P3 PQ path to NVENC.
 
 ## Try it
 
@@ -15,7 +15,7 @@ and `guest/initramfs-arm64.img` point to the outputs under `.local/guest/`.
 ```sh
 ./build.sh
 tools/build-guest-kernel.sh --install
-VVV_LINUX_HDR=1 ./target/release/vvv up hdr -P kde --dev-login --net \
+./target/release/vvv up hdr -P kde --dev-login --net \
     --vnc-listen 127.0.0.1:45990 --media-port 45992 --rdp-listen 127.0.0.1:43989
 ```
 
@@ -29,25 +29,34 @@ range. For host diagnostics, add
 The stream's bit depth alone cannot distinguish HDR content from SDR
 converted to PQ.
 
-| `VVV_LINUX_HDR` at startup | Behavior |
-| --- | --- |
-| Unset or `0` | Original SDR monitor and scanout protocol |
-| `1` | KDE and GNOME follow the primary viewer. KDE sets 100-nit desktop white. GNOME keeps its brightness setting. |
-| `manual` | Advertise HDR and leave color settings to the guest user |
+## Negotiation and desktop control
 
-Automatic mode requests SDR at boot. The desktop can briefly restore its
-previous setting before the helper runs. A pending negotiation or
-disconnect preserves the last request. Switching range does not change
-the EDID or require a hotplug. An unpatched guest or `--shm` keeps the
-original SDR interface. Rebuild the GPU daemon, bridge and clients together.
+No host flag is required. The GPU advertises color scanout and waits
+for the guest to acknowledge it along with EDID and resource blobs.
+Until then the guest sees the original 256-byte SDR EDID. Stock
+drivers stay on that path automatically. Shared-memory (`--shm`) and
+headless (`--no-scanout`) modes omit the color feature.
+
+The patched driver gets a 384-byte EDID with HDR capabilities. At
+boot there is no viewer preference, so the guest can restore its own
+display settings. A guest without a display helper can use its normal
+desktop controls throughout the session.
+
+The bundled helpers apply requests from the controlling viewer. Apple
+High Performance can request SDR or HDR, and RDP requests SDR. KDE sets
+desktop white to 100 nits in HDR. GNOME keeps its brightness setting.
+A pending negotiation or disconnect preserves the last request. Switching
+range does not change the EDID or require a hotplug. Rebuild the GPU
+daemon, bridge and clients together.
 
 ## Arch GNOME
 
-Custom Arch images need the matching patched kernel and modules plus
-the [GNOME display helper](../examples/debian/vvv-output-scale) in the
-logged-in user's session. The Debian profile bundles the same helper.
-It uses Mutter's temporary `ApplyMonitorsConfig` method and preserves
-the selected color mode across resizes in manual mode.
+Custom Arch images need the matching patched kernel and modules.
+For viewer control, run the [GNOME display helper](../examples/debian/vvv-output-scale)
+in the logged-in user's session. The Debian profile bundles the same
+helper. It uses Mutter's temporary `ApplyMonitorsConfig` method and
+preserves the selected color mode across resizes when the viewer has
+no preference.
 
 Check `vulkaninfo --summary` and `eglinfo -B` in the desktop session.
 The tested combination was GNOME 51.2, Mutter 51.2-2 and Mesa 26.3.3
@@ -64,7 +73,7 @@ The switch test checks the GPU frame format. It cannot detect a
 temporary color error in the viewer.
 
 With no other viewer connected, this test requests HDR, SDR, then HDR.
-It requires an automatic guest and leaves it in HDR.
+It requires a running guest display helper and leaves the guest in HDR.
 
 ```sh
 VVV_BENCH_SCANOUT="$PWD/.local/sessions/arch-gnome/streamer.sock" \
@@ -97,9 +106,9 @@ levels before drawing conclusions from the metadata.
 - **Viewer preference.** The [bridge](bridge.md) sends the primary
   viewer's requested range. A private config word at byte 20 is exposed
   through `/sys/bus/virtio/devices/virtio*/vvv_hdr`. Both helpers wait
-  for `POLLPRI` and apply 0 (manual), 1 (SDR) or 2 (HDR) through
-  `kscreen-doctor` or Mutter's DisplayConfig API. Only the committed
-  KMS state determines pixel decoding.
+  for `POLLPRI`. They leave the desktop setting alone for 0 and apply
+  1 (SDR) or 2 (HDR) through `kscreen-doctor` or Mutter's DisplayConfig
+  API. Only the committed KMS state determines pixel decoding.
 - **GPU processing.** A color change on the same allocation gets a new
   bridge buffer ID. CUDA samples the packed linear or optimal image,
   converts BT.2020 to Display P3 in linear light and packs PQ10 for the

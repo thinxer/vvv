@@ -196,7 +196,7 @@ Apple HP automatically uses 10-bit HDR when the viewer requests it and NVENC sup
 
 For HDR streams, CUDA converts SDR textures and linear GPU frames to Display P3 PQ without a host readback. [Desktop white maps to 100 nits](crates/pvg/README.md#extended-dynamic-range-on-macos-273) to match Apple Screen Sharing. Host BGRA and native packed PQ strips are uploaded directly. CUDA writes 10-bit 4:4:4 or 4:2:0 into a reusable NVENC input surface. HDR grids and zooms on CUDA hosts feed the same conversion directly from a packed GPU canvas. These canvases require CUDA input preparation. Other sources retain their existing CPU fallback. The media log reports the median and 95th percentile for input preparation (`convert_p50_ms`, `convert_p95_ms`) separately from NVENC submission and readback (`encode_p50_ms`, `encode_p95_ms`).
 
-[Linux guest HDR](docs/linux-hdr.md) is an opt-in prototype for KDE and GNOME on Wayland. It requires the patched guest virtio-gpu module. Use `VVV_LINUX_HDR=1` with the guest display helper for viewer control or `VVV_LINUX_HDR=manual` for desktop control.
+[Linux guest HDR](docs/linux-hdr.md) is available automatically on GPU scanout. The patched virtio-gpu driver negotiates an HDR-capable monitor, and the guest desktop chooses the active range. The KDE and GNOME helpers can follow the controlling viewer. Stock guest drivers and `--shm` sessions keep the SDR display.
 
 [macOS guests](crates/vmapple/README.md#hdr-on-macos) start in SDR, follow the controlling viewer’s negotiated mode and keep the last profile across disconnects.
 

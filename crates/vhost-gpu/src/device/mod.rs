@@ -287,10 +287,16 @@ pub(super) struct PendingFence {
     pub(super) written: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScanoutMode {
+    DmaBuf,
+    Shm,
+    Disabled,
+}
+
 pub struct VirtioGpuDevice<B: VenusBackend> {
     pub backend: B,
-    pub(super) shm_fallback: bool,
-    pub(crate) offer_color: bool,
+    scanout_mode: ScanoutMode,
     pub(crate) color_negotiated: bool,
     pub(crate) viewer_hdr: Option<bool>,
     pub(super) width: u32,
@@ -310,11 +316,10 @@ pub struct VirtioGpuDevice<B: VenusBackend> {
 }
 
 impl<B: VenusBackend> VirtioGpuDevice<B> {
-    pub fn new(backend: B, shm_fallback: bool) -> Self {
+    pub fn new(backend: B, scanout_mode: ScanoutMode) -> Self {
         Self {
             backend,
-            shm_fallback,
-            offer_color: false,
+            scanout_mode,
             color_negotiated: false,
             viewer_hdr: None,
             width: 1280,
@@ -331,6 +336,27 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
             pixel_bytes: 0,
             pending_fences: Vec::new(),
             completed_fences: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn set_acked_features(&mut self, features: u64) {
+        // Match the guest driver's prerequisites before exposing the HDR EDID.
+        const REQUIRED: u64 = (1 << VVV_GPU_F_COLOR_SCANOUT)
+            | (1 << VIRTIO_GPU_F_EDID)
+            | (1 << VIRTIO_GPU_F_RESOURCE_BLOB);
+        self.color_negotiated =
+            self.scanout_mode == ScanoutMode::DmaBuf && features & REQUIRED == REQUIRED;
+        if !self.color_negotiated {
+            self.viewer_hdr = None;
+        }
+    }
+
+    fn edid(&self) -> Vec<u8> {
+        let base = build_edid(self.width, self.height, self.dpi, self.refresh_rate);
+        if self.color_negotiated {
+            crate::edid::hdr_edid(base).to_vec()
+        } else {
+            base.to_vec()
         }
     }
 
@@ -388,7 +414,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
         }
         self.events_read = 0;
         self.color_negotiated = false;
-        self.viewer_hdr = self.viewer_hdr.map(|_| false);
+        self.viewer_hdr = None;
         self.backend.reset();
     }
 
@@ -648,12 +674,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
                 if cmd.scanout != 0 {
                     return GpuReply::Err(VIRTIO_GPU_RESP_ERR_INVALID_SCANOUT_ID);
                 }
-                let edid = build_edid(self.width, self.height, self.dpi, self.refresh_rate);
-                GpuReply::Edid(if self.color_negotiated {
-                    crate::edid::hdr_edid(edid).to_vec()
-                } else {
-                    edid.to_vec()
-                })
+                GpuReply::Edid(self.edid())
             }
             VIRTIO_GPU_CMD_GET_CAPSET_INFO => {
                 let Some(cmd) = read_rest::<VirtioGpuGetCapsetInfo>(hdr_bytes, reader) else {
@@ -866,7 +887,7 @@ pub struct VhostDeviceAdapter<'a, B: VenusBackend, S: DisplaySink> {
 impl<B: VenusBackend, S: DisplaySink> VhostHandler for VhostDeviceAdapter<'_, B, S> {
     fn advertised_features(&self) -> u64 {
         (1u64 << VIRTIO_GPU_F_VIRGL)
-            | (u64::from(self.dev.offer_color) << VVV_GPU_F_COLOR_SCANOUT)
+            | (u64::from(self.dev.scanout_mode == ScanoutMode::DmaBuf) << VVV_GPU_F_COLOR_SCANOUT)
             | (1u64 << VIRTIO_GPU_F_EDID)
             | (1u64 << VIRTIO_GPU_F_RESOURCE_UUID)
             | (1u64 << VIRTIO_GPU_F_RESOURCE_BLOB)

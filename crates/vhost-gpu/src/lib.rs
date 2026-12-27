@@ -8,7 +8,7 @@ pub mod protocol;
 pub use backend::VenusBackend;
 #[cfg(feature = "virgl")]
 pub use backend::VirglVenusBackend;
-pub use device::{DisplaySink, DmabufInfo, VirtioGpuDevice, VhostDeviceAdapter};
+pub use device::{DisplaySink, DmabufInfo, ScanoutMode, VhostDeviceAdapter, VirtioGpuDevice};
 use protocol::NUM_QUEUES;
 use rustix::event::{PollFd, PollFlags};
 use std::io;
@@ -26,27 +26,22 @@ impl<B: VenusBackend> VhostGpuServer<B> {
     pub fn bind_with_backend(
         sock_path: PathBuf,
         backend: B,
-        shm_fallback: bool,
+        scanout_mode: ScanoutMode,
     ) -> Result<Self, Box<dyn std::error::Error>> {
         Ok(Self {
             server: VhostServer::bind(sock_path)?,
-            device: VirtioGpuDevice::new(backend, shm_fallback),
+            device: VirtioGpuDevice::new(backend, scanout_mode),
             guest_exited: false,
             guest_disconnected: false,
         })
     }
 
-    pub fn offer_color_scanout(&mut self, follow_viewer: bool) {
-        self.device.offer_color = !self.device.shm_fallback;
-        self.device.viewer_hdr = follow_viewer.then_some(false);
-    }
-
-    pub fn follows_viewer(&self) -> bool {
-        self.device.color_negotiated && self.device.viewer_hdr.is_some()
+    pub fn color_negotiated(&self) -> bool {
+        self.device.color_negotiated
     }
 
     pub fn set_viewer_hdr(&mut self, enabled: bool) -> io::Result<()> {
-        if self.follows_viewer() && self.device.viewer_hdr != Some(enabled) {
+        if self.color_negotiated() && self.device.viewer_hdr != Some(enabled) {
             self.device.viewer_hdr = Some(enabled);
             // Trigger the driver sysfs notification without a DRM hotplug.
             if let Some(req) = self.server.conn.as_ref().and_then(VhostState::backend_req) {
@@ -135,8 +130,7 @@ impl<B: VenusBackend> VhostGpuServer<B> {
                 return Ok(());
             }
 
-            self.device.color_negotiated = self.device.offer_color
-                && conn.acked_features & (1 << protocol::VVV_GPU_F_COLOR_SCANOUT) != 0;
+            self.device.set_acked_features(conn.acked_features);
             for q in &conn.queues {
                 q.drain_kick();
             }
@@ -284,13 +278,32 @@ mod tests {
         u64::from_ne_bytes(val_bytes)
     }
 
+    fn ack_features(
+        client: &mut UnixStream,
+        server: &mut VhostGpuServer<DummyBackend>,
+        sink: &mut DummySink,
+        features: u64,
+    ) {
+        let req = VhostUserMsgHeader {
+            request: 2, // FE_SET_FEATURES
+            flags: 0x1,
+            size: 8,
+        };
+        client.write_all(as_pod_bytes(&req)).unwrap();
+        client.write_all(&features.to_ne_bytes()).unwrap();
+        server.poll_once(sink).unwrap();
+    }
+
     #[test]
     fn guest_disconnect_and_reconnect_resets_device_and_preserves_display_config() {
         let sock_path = std::env::temp_dir().join(format!("vvv-gpu-reconnect-{}.sock", std::process::id()));
         let _ = std::fs::remove_file(&sock_path);
-        let mut server =
-            VhostGpuServer::bind_with_backend(sock_path.clone(), DummyBackend { resets: 0 }, false)
-                .unwrap();
+        let mut server = VhostGpuServer::bind_with_backend(
+            sock_path.clone(),
+            DummyBackend { resets: 0 },
+            ScanoutMode::DmaBuf,
+        )
+        .unwrap();
         let mut sink = DummySink;
 
         let mut client1 = UnixStream::connect(&sock_path).unwrap();
@@ -298,7 +311,14 @@ mod tests {
         assert!(!server.guest_exited());
         assert!(!server.take_guest_disconnected());
         let feats1 = query_features(&mut client1, &mut server, &mut sink);
-        assert_ne!(feats1, 0);
+        let color = 1 << protocol::VVV_GPU_F_COLOR_SCANOUT;
+        assert_ne!(feats1 & color, 0);
+        assert!(!server.color_negotiated());
+        ack_features(&mut client1, &mut server, &mut sink, feats1);
+        assert!(server.color_negotiated());
+        assert_eq!(server.device.viewer_hdr, None);
+        server.set_viewer_hdr(true).unwrap();
+        assert_eq!(server.device.viewer_hdr, Some(true));
 
         server.resize(1920, 1080, 192, 120).unwrap();
         assert_eq!(server.display_config(), (1920, 1080, 192, 120));
@@ -317,6 +337,11 @@ mod tests {
         assert!(!server.take_guest_disconnected());
         let feats2 = query_features(&mut client2, &mut server, &mut sink);
         assert_eq!(feats2, feats1);
+        // An unpatched driver can reuse the daemon without inheriting HDR.
+        ack_features(&mut client2, &mut server, &mut sink, feats2 & !color);
+        assert!(!server.color_negotiated());
+        server.set_viewer_hdr(true).unwrap();
+        assert_eq!(server.device.viewer_hdr, None);
 
         // Replacing an active connection resets the device and flags guest_disconnected.
         let mut client3 = UnixStream::connect(&sock_path).unwrap();

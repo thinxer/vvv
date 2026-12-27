@@ -202,8 +202,10 @@ viewer's negotiated mode. With no primary or while negotiation is pending,
 both bits are clear and C1 keeps its current profile. A new boot starts in SDR.
 
 The [Linux HDR prototype](linux-hdr.md) also advertises
-`DISPLAY_FLAG_EDR` when the guest follows the viewer. It leaves
-`DISPLAY_FLAG_VIDEO` clear and ignores the requested lease format.
+`DISPLAY_FLAG_EDR` once the guest driver negotiates color scanout.
+It leaves `DISPLAY_FLAG_VIDEO` clear and ignores the requested lease
+format. The guest may apply the viewer preference or choose a range
+independently. The committed scanout determines how to interpret pixels.
 For Linux `ImportDmabuf`, flag bit 0 still selects optimal storage.
 Bit 1 denotes BT.2020 RGB and bit 2 adds PQ. A change of color
 interpretation requires a new buffer ID.

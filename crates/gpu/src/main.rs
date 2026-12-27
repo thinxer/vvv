@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 use venus_renderer::VramBudget;
-use vhost_gpu::{DisplaySink, DmabufInfo, VenusBackend, VhostGpuServer};
+use vhost_gpu::{DisplaySink, DmabufInfo, ScanoutMode, VenusBackend, VhostGpuServer};
 use vvv_bridge_proto::{
     Dmabuf,
     gmem::{self, Backend as GraphicsBackend, Snapshot},
@@ -84,7 +84,7 @@ struct ScanoutConn {
     pending_cursor: Option<PendingCursor>,
     leases: vvv_bridge_proto::shm::LeasePool,
     waiting_for_lease: bool,
-    follow_viewer: bool,
+    color_negotiated: bool,
     pending_hdr: Option<bool>,
 }
 
@@ -100,7 +100,7 @@ impl ScanoutConn {
             pending_cursor: None,
             leases: Default::default(),
             waiting_for_lease: false,
-            follow_viewer: false,
+            color_negotiated: false,
             pending_hdr: None,
         };
         let (w, h, dpi, hz) = display_config;
@@ -236,7 +236,7 @@ impl ScanoutConn {
                     return Err(());
                 };
                 // A pending negotiation or disconnect preserves the last range.
-                if self.follow_viewer && hdr.is_some() {
+                if self.color_negotiated && hdr.is_some() {
                     self.pending_hdr = hdr;
                 }
                 consumed_total += protocol::HEADER_LEN;
@@ -344,7 +344,7 @@ impl ScanoutSink {
     fn set_display_config(&mut self, w: u32, h: u32, dpi: u32, hz: u32) {
         if let Some(conn) = &mut self.conn {
             let mut msg = protocol::encode_display_config(w, h, dpi, hz);
-            if conn.follow_viewer {
+            if conn.color_negotiated {
                 msg.bytes[1] |= protocol::DISPLAY_FLAG_EDR;
             }
             if !conn.enqueue_control(msg) {
@@ -640,11 +640,10 @@ fn open_venus_backend(vram_limit_bytes: Option<u64>) -> Result<Renderer, Box<dyn
 
 fn run_daemon(
     session_dir: &Path,
-    shm: bool,
+    mode: ScanoutMode,
     persistent: bool,
     vram_mib: Option<u32>,
     mut ready_fd: Option<OwnedFd>,
-    no_scanout: bool,
     stop: &AtomicBool,
 ) -> Result<(), Box<dyn Error>> {
     let abs = std::path::absolute(session_dir)?;
@@ -654,7 +653,7 @@ fn run_daemon(
         abs
     };
     let gpu_path = dir.join("gpu.sock");
-    let scanout_path = (!no_scanout).then(|| dir.join("scanout.sock"));
+    let scanout_path = (mode != ScanoutMode::Disabled).then(|| dir.join("scanout.sock"));
     let vram_limit_bytes = vram_mib.map(|m| u64::from(m) * 1024 * 1024);
     let Renderer { backend, budget } = open_venus_backend(vram_limit_bytes)?;
     let stats = budget.as_ref().and_then(|budget| {
@@ -668,14 +667,7 @@ fn run_daemon(
             .ok()
             .map(|listener| (listener, budget))
     });
-    let mut vhost_gpu = VhostGpuServer::bind_with_backend(gpu_path.clone(), backend, shm)?;
-    if !shm && !no_scanout {
-        match env::var("VVV_LINUX_HDR").as_deref() {
-            Ok("1") => vhost_gpu.offer_color_scanout(true),
-            Ok("manual") => vhost_gpu.offer_color_scanout(false),
-            _ => {}
-        }
-    }
+    let mut vhost_gpu = VhostGpuServer::bind_with_backend(gpu_path.clone(), backend, mode)?;
     let _cleanup = SocketCleanup(gpu_path);
 
     let mut sink = ScanoutSink::new(scanout_path, vhost_gpu.display_config())?;
@@ -766,9 +758,9 @@ fn run_daemon(
         }
         vhost_gpu.poll_once(&mut sink)?;
         if let Some(conn) = &mut sink.conn
-            && conn.follow_viewer != vhost_gpu.follows_viewer()
+            && conn.color_negotiated != vhost_gpu.color_negotiated()
         {
-            conn.follow_viewer = vhost_gpu.follows_viewer();
+            conn.color_negotiated = vhost_gpu.color_negotiated();
             let (w, h, dpi, hz) = vhost_gpu.display_config();
             sink.set_display_config(w, h, dpi, hz);
         }
@@ -817,19 +809,20 @@ fn main() -> Result<(), Box<dyn Error>> {
         );
     }
     let mut session_dir: Option<PathBuf> = None;
-    let mut shm = false;
+    let mut mode = ScanoutMode::DmaBuf;
     let mut persistent = false;
-    let mut no_scanout = false;
     let mut vram_mib: Option<u32> = None;
     let mut ready_fd: Option<OwnedFd> = None;
     let mut args = env::args_os().skip(1);
     while let Some(arg) = args.next() {
         if arg == "--shm" {
-            shm = true;
+            if mode != ScanoutMode::Disabled {
+                mode = ScanoutMode::Shm;
+            }
         } else if arg == "--persistent" {
             persistent = true;
         } else if arg == "--no-scanout" {
-            no_scanout = true;
+            mode = ScanoutMode::Disabled;
         } else if arg == "--vram-mib" {
             let val_str = args.next().ok_or(USAGE)?;
             let mib: u32 = val_str.to_str().ok_or(USAGE)?.parse().map_err(|_| USAGE)?;
@@ -851,15 +844,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     let session_dir = session_dir.ok_or(USAGE)?;
-    run_daemon(
-        &session_dir,
-        shm,
-        persistent,
-        vram_mib,
-        ready_fd,
-        no_scanout,
-        &STOP,
-    )
+    run_daemon(&session_dir, mode, persistent, vram_mib, ready_fd, &STOP)
 }
 
 #[cfg(test)]
@@ -972,7 +957,7 @@ mod tests {
         send(Some(true))?;
         assert_eq!(conn.read_commands(), Ok(vec![]));
         assert_eq!(conn.pending_hdr, None);
-        conn.follow_viewer = true;
+        conn.color_negotiated = true;
         send(Some(true))?;
         send(None)?;
         protocol::send_msg_blocking(rx.as_fd(), protocol::encode_resize(1920, 1080, 96, 60))?;

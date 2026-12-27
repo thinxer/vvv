@@ -1,7 +1,7 @@
 //! 2D resource management, scanout/cursor presentation, and guest SHM readback helpers.
 
 use super::{
-    DisplaySink, DmabufInfo, GpuReply, Resource, TwoDResource, VirtioGpuDevice,
+    DisplaySink, DmabufInfo, GpuReply, Resource, ScanoutMode, TwoDResource, VirtioGpuDevice,
     traced_shmem_unmap,
 };
 use crate::backend::{BlobFdType, VenusBackend};
@@ -204,7 +204,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
     ) -> GpuReply {
         use vvv_bridge_proto::ScanoutColor;
         let extended = cmd.hdr.type_ == VVV_GPU_CMD_COLOR_SCANOUT;
-        if extended && (!self.color_negotiated || self.shm_fallback) {
+        if extended && (!self.color_negotiated || self.scanout_mode != ScanoutMode::DmaBuf) {
             return GpuReply::Err(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER);
         }
         if cmd.scanout_id != 0 {
@@ -369,7 +369,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
                         h: info.height,
                         pixels,
                     }
-                } else if self.shm_fallback {
+                } else if self.scanout_mode == ScanoutMode::Shm {
                     let pixels = self.readback_blob_bgrx(res_id, &info)?;
                     sink.frame_shm(0, info.width, info.height, pixels);
                     return Ok(());
@@ -498,7 +498,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
                         h: 64,
                         pixels,
                     }
-                } else if self.shm_fallback {
+                } else if self.scanout_mode == ScanoutMode::Shm {
                     let pixels = self.readback_blob_bgrx(res_id, &cursor_info)?;
                     sink.cursor_shm(64, 64, &pixels, x, y, hot_x, hot_y);
                     return Ok(());
