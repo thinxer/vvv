@@ -620,6 +620,13 @@ impl Session {
                 h,
             } => {
                 debug!(incremental, x, y, w, h, "FramebufferUpdateRequest");
+                // Screen Sharing can request a full refresh alongside a resize. The first
+                // HP keyframe supplies it. Encoding the paused RFB source can put a large
+                // Raw rectangle ahead of the media answer on this same TCP connection.
+                if self.hp_restarting {
+                    debug!(w, h, "leaving the resize refresh to HP");
+                    return Ok(());
+                }
                 let rect = clamp((x, y, w, h), self.fb_size);
                 if incremental {
                     self.pending = Some(rect);
@@ -1208,6 +1215,7 @@ impl Session {
     /// Keep media_active set until the viewer answers the replacement offer.
     fn stop_hp_for_display_change(&mut self) {
         if self.media_active
+            && !self.hp_restarting
             && let Some(hp) = &self.cfg.hp
         {
             blocking(|| hp.stop(self.id));
@@ -1220,6 +1228,7 @@ impl Session {
     fn reoffer_hp(&mut self, now: Instant) {
         if self.media_active {
             self.sync_size();
+            self.hp_offer_deadline = None;
             self.hp_offered = false;
             self.offer_media_stream(now);
         }
@@ -1421,15 +1430,30 @@ impl Session {
 
     fn set_media_mode(&mut self, answer: Option<&media::MediaAnswer>) {
         self.media_active = answer.is_some();
+        self.hp_restarting = false;
+        self.hp_offer_deadline = None;
+        self.deferred_frame = false;
         self.range_negotiated = true;
         if let Some(display) = &self.cfg.display {
             blocking(|| display.set_hdr(self.id, answer.is_some_and(|a| a.hdr)));
         }
     }
 
+    fn resume_standard_frames(&mut self, now: Instant) -> Result<()> {
+        // The paused source can still hold the previous, larger display. Refresh it
+        // before encoding so the fallback covers the current framebuffer exactly.
+        blocking(|| self.source.advance());
+        self.sync_size();
+        let full = (0, 0, self.fb_size.0, self.fb_size.1);
+        self.pending = Some(full);
+        self.send_frame(&[full], now)
+    }
+
     fn media_stream_config(&mut self, raw: &[u8], now: Instant) -> Result<()> {
-        self.hp_offer_deadline = None;
-        self.deferred_frame = false;
+        if !self.hp_restarting {
+            self.hp_offer_deadline = None;
+            self.deferred_frame = false;
+        }
         let Some(hp) = self.cfg.hp.clone() else {
             warn!(
                 len = raw.len(),
@@ -1456,7 +1480,6 @@ impl Session {
                 }) {
                     Ok(Some(answer)) => {
                         self.set_media_mode(Some(&answer));
-                        self.hp_restarting = false;
                         if let Some(display) = answer.display
                             && (display.pixels != self.fb_size
                                 || display.scale != self.display_scale)
@@ -1474,15 +1497,12 @@ impl Session {
                         warn!("HP backend failed: {e:#}");
                         let resume = self.media_active;
                         self.set_media_mode(None);
-                        self.hp_restarting = false;
                         self.hp_offered_at = None;
                         self.outbound.send(&media::error_update(2, 0));
                         if !resume {
                             return Ok(());
                         }
-                        let full = (0, 0, self.fb_size.0, self.fb_size.1);
-                        self.pending = Some(full);
-                        return self.send_frame(&[full], now);
+                        return self.resume_standard_frames(now);
                     }
                 }
             }
@@ -1716,7 +1736,18 @@ impl Session {
         let Some(hp) = &self.cfg.hp else {
             return;
         };
-        if !self.media_active || self.hp_restarting || hp.active(self.id) {
+        if !self.media_active {
+            return;
+        }
+        if self.hp_restarting {
+            // Housekeeping runs after the offer has been written. Do not charge display
+            // reconfiguration or a slow TCP flush against the viewer's response time.
+            let deadline = *self.hp_offer_deadline.get_or_insert(now + HP_OFFER_GRACE);
+            if now < deadline {
+                return;
+            }
+            warn!(size = ?self.fb_size, "no HP configuration after display change");
+        } else if hp.active(self.id) {
             return;
         }
         // Without DesktopSize the viewer can't be told the new size, so a new stream would
@@ -1745,8 +1776,7 @@ impl Session {
         self.set_media_mode(None);
         self.hp_offered_at = None;
         self.outbound.send(&media::error_update(3, 0));
-        self.pending = Some((0, 0, self.fb_size.0, self.fb_size.1));
-        if let Err(e) = self.send_frame(&[(0, 0, self.fb_size.0, self.fb_size.1)], now) {
+        if let Err(e) = self.resume_standard_frames(now) {
             warn!("sending Standard fallback frame: {e:#}");
         }
     }
@@ -3404,6 +3434,119 @@ mod tests {
         assert_eq!(sealed.len(), 2 + t);
         let plain = client_reader.open(&sealed[2..]).unwrap();
         assert_eq!(plain, media::ports_update(&media::MediaPorts::default()));
+    }
+
+    fn hp_resize_session(now: Instant) -> Session {
+        let mut cfg = test_config();
+        cfg.hp = Some(Arc::new(ActiveHp::new(Arc::new(Log::default()))));
+        cfg.display = Some(Arc::new(ResizingDisplay));
+        let (mut s, _) = make_sans_io_session(cfg, now);
+        let mut set = vec![2, 0, 0, 4];
+        for id in [
+            ENC_MEDIA_STREAM,
+            ENC_MVS,
+            ENC_ZLIB,
+            pseudo::ENC_DISPLAY_INFO2,
+        ] {
+            set.extend_from_slice(&id.to_be_bytes());
+        }
+        s.handle_bytes(&set, true, now).unwrap();
+        s.handle_bytes(&media_config().encode(), true, now).unwrap();
+        s.outbound.actions.clear();
+        s
+    }
+
+    #[test]
+    fn hp_resize_full_pull_cannot_block_the_media_answer() {
+        let now = Instant::now();
+        let mut s = hp_resize_session(now);
+        s.source = Box::new(crate::source::BlankFrame::new(3840, 2160));
+        s.fb_size = (3840, 2160);
+        s.display_scale = 2.0;
+        s.dynamic_resolution = true;
+        // Neither edge is an 8-pixel boundary in the paused 4K source. An MVS
+        // pull against that source would send 16,302,752 bytes of Raw pixels.
+        let (w, h) = (2692u16, 1514u16);
+        s.renegotiate_for_output(
+            media::OutputResize {
+                pixels: (w, h),
+                first_frame_mismatch: false,
+            },
+            now,
+        );
+        let OutboundAction::Send { bytes, .. } = s.outbound.pop_front().unwrap() else {
+            panic!("expected DisplayInfo2");
+        };
+        assert_eq!(&bytes[8..10], &w.to_be_bytes());
+        assert_eq!(&bytes[10..12], &h.to_be_bytes());
+        assert_eq!(&bytes[12..16], &pseudo::ENC_DISPLAY_INFO2.to_be_bytes());
+        let OutboundAction::Send { bytes, .. } = s.outbound.pop_front().unwrap() else {
+            panic!("expected media ports");
+        };
+        assert_eq!(bytes, media::ports_update(&MediaPorts::default()));
+
+        let mut pull = vec![3, 0, 0, 0, 0, 0];
+        pull.extend_from_slice(&w.to_be_bytes());
+        pull.extend_from_slice(&h.to_be_bytes());
+        s.handle_bytes(&pull, true, now).unwrap();
+        assert!(s.outbound.is_empty());
+        s.housekeeping(&StaticCursor::default(), now).unwrap();
+        pull.extend_from_slice(&auto_msg(1, 0, w, h));
+        pull.extend_from_slice(&media_config().encode());
+        s.handle_bytes(&pull, true, now).unwrap();
+        let OutboundAction::Send { bytes, .. } = s.outbound.pop_front().unwrap() else {
+            panic!("expected media answer");
+        };
+        assert_eq!(bytes, media::answer_update(&MediaAnswer::default()));
+        assert_eq!(s.outbound.pop_front(), Some(OutboundAction::HpAnswerSent));
+        s.housekeeping(&StaticCursor::default(), now + HP_OFFER_GRACE)
+            .unwrap();
+        assert!(s.outbound.is_empty());
+        assert!(s.media_active && !s.hp_restarting);
+        assert_eq!(s.fb_size, (w, h));
+    }
+
+    #[test]
+    fn hp_resize_timeout_tracks_the_latest_offer_and_allows_a_late_answer() {
+        let now = Instant::now();
+        let mut s = hp_resize_session(now);
+        let (handle, factory) = NotifyHandle::new(80, 48);
+        s.source = factory().unwrap();
+        handle.publish(0x0011_2233);
+        let resize = include_bytes!("../../tests/fixtures/msg29-0.bin");
+        let cursor = StaticCursor::default();
+        for time in [now, now + HP_OFFER_GRACE / 2] {
+            s.handle_bytes(resize, true, time).unwrap();
+            s.outbound.actions.clear();
+            s.handle_bytes(&[3, 0, 0, 0, 0, 0, 0, 80, 0, 48], true, time)
+                .unwrap();
+            assert!(s.outbound.is_empty());
+            s.housekeeping(&cursor, time).unwrap();
+        }
+        s.housekeeping(&cursor, now + HP_OFFER_GRACE).unwrap();
+        assert!(s.hp_restarting && s.outbound.is_empty());
+        let timeout = now + HP_OFFER_GRACE / 2 + HP_OFFER_GRACE;
+        s.housekeeping(&cursor, timeout).unwrap();
+        assert!(!s.media_active && !s.hp_restarting);
+        let OutboundAction::Send { bytes, .. } = s.outbound.pop_front().unwrap() else {
+            panic!("expected timeout error");
+        };
+        assert_eq!(bytes, media::error_update(3, 0));
+        assert_eq!(s.source.frame().pixels[0], 0x0011_2233);
+        let OutboundAction::Send { bytes, .. } = s.outbound.pop_front().unwrap() else {
+            panic!("expected updated Standard frame");
+        };
+        assert_eq!(&bytes[8..12], &[0, 80, 0, 48]);
+        s.housekeeping(&cursor, timeout + Duration::from_millis(33))
+            .unwrap();
+        assert!(s.outbound.is_empty());
+        s.handle_bytes(
+            &media_config().encode(),
+            true,
+            timeout + Duration::from_secs(1),
+        )
+        .unwrap();
+        assert!(s.media_active && !s.hp_restarting);
     }
 
     #[test]
