@@ -182,6 +182,25 @@ impl BridgeState {
         }
     }
 
+    // Unlike other input devices the trackpad changes viewer capabilities.
+    // poll reports HUP/ERR even when we have no queued writes.
+    fn trackpad_poll_fd(&self) -> Option<PollFd<'_>> {
+        let conn = self.trackpad_stream.as_ref()?;
+        let flags = if conn.has_pending() {
+            PollFlags::OUT
+        } else {
+            PollFlags::empty()
+        };
+        Some(PollFd::new(&conn.stream, flags))
+    }
+
+    fn handle_trackpad_events(&mut self, events: PollFlags) {
+        if events.intersects(PollFlags::HUP | PollFlags::ERR) {
+            self.trackpad_stream = None;
+            self.trackpad = Trackpad::default();
+        }
+    }
+
     fn flush_virtio(&mut self) {
         if let Some(report) = self.trackpad.expire(Instant::now()) {
             write_virtio(&mut self.trackpad_stream, &report);
@@ -678,7 +697,7 @@ pub fn run_with_options(
             }
         }
 
-        let (readable_streamers, writable_streamers, vdagent_readable) = {
+        let (readable_streamers, writable_streamers, vdagent_readable, trackpad_events) = {
             let st = state.borrow();
             let mut fds = Vec::with_capacity(22 + st.streamer_streams.len());
             scanout.push_poll_fds(&mut fds);
@@ -691,10 +710,13 @@ pub fn run_with_options(
             fds.push(PollFd::new(&keyboard_listener, PollFlags::IN));
             fds.push(PollFd::new(&vdagent_listener, PollFlags::IN));
             fds.push(PollFd::new(&streamer_listener, PollFlags::IN));
+            let trackpad_idx = st.trackpad_poll_fd().map(|fd| {
+                fds.push(fd);
+                fds.len() - 1
+            });
             for slot in [
                 &st.tablet_stream,
                 &st.mouse_stream,
-                &st.trackpad_stream,
                 &st.gamepad_stream,
                 &st.touch_stream,
                 &st.keyboard_stream,
@@ -752,7 +774,10 @@ pub fn run_with_options(
                     }
                 }
             }
-            (readable, writable, vd_read)
+            let trackpad_events = trackpad_idx
+                .map(|idx| fds[idx].revents())
+                .unwrap_or_else(PollFlags::empty);
+            (readable, writable, vd_read, trackpad_events)
         };
 
         let iter_t0 = (stall_thresh > 0).then(Instant::now);
@@ -761,6 +786,7 @@ pub fn run_with_options(
             let mut st = state.borrow_mut();
             accept_latest(&tablet_listener, &mut st.tablet_stream)?;
             accept_latest(&mouse_listener, &mut st.mouse_stream)?;
+            st.handle_trackpad_events(trackpad_events);
             if accept_latest(&trackpad_listener, &mut st.trackpad_stream)? {
                 st.trackpad = if vmapple {
                     Trackpad::usb()
@@ -1862,7 +1888,18 @@ mod tests {
         st.disconnect_streamer(viewer);
         let n = pad_rx.read(&mut buf)?;
         assert!(iter_events(&buf[..n]).any(|ev| ev == VirtioInputEvent::key(BTN_TOUCH, false)));
-        st.trackpad_stream = None;
+        // No more writes are queued. Closing the peer must still withdraw
+        // the capability before the next viewer gesture.
+        let mut fds = [st.trackpad_poll_fd().unwrap()];
+        let now = Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        assert_eq!(poll(&mut fds, Some(&now))?, 0);
+        drop(pad_rx);
+        assert_eq!(poll(&mut fds, Some(&now))?, 1);
+        let events = fds[0].revents();
+        st.handle_trackpad_events(events);
         st.flush_virtio();
         st.flush_all_streamers();
         check_config(&next_rx, false)
