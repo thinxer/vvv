@@ -7,8 +7,8 @@ use apple_screen_sharing::input::{
 };
 use std::sync::{Arc, atomic::Ordering};
 use vvv_bridge_client::{
-    ABS_X, ABS_Y, InputSender, Screen, ScrollPhase, TouchContact, TouchDevice, TrackpadTransform,
-    VirtioInput, VirtioInputEvent,
+    ABS_X, ABS_Y, ActiveMacGestures, InputSender, MacGesture, Screen, ScrollPhase, TouchContact,
+    TouchDevice, TrackpadTransform, VirtioInput, VirtioInputEvent,
 };
 use vvv_desktop::wheel::Wheel;
 
@@ -241,6 +241,7 @@ pub struct GuestInput {
     tablet: Arc<VirtioInput>,
     touch: Arc<TouchDevice>,
     gesture: GestureState,
+    mac_gestures: ActiveMacGestures,
 }
 
 impl GuestInput {
@@ -274,7 +275,19 @@ impl GuestInput {
             held_buttons: 0,
             suppressed_buttons: 0,
             gesture: GestureState::default(),
+            mac_gestures: ActiveMacGestures::default(),
         }
+    }
+
+    fn send_mac_gesture(&mut self, event: MacGesture) -> Result<()> {
+        if event.is_valid() {
+            self.bridge.send(
+                vvv_bridge_client::InputDevice::MacGesture,
+                &event.to_le_bytes(),
+            )?;
+            self.mac_gestures.observe(event);
+        }
+        Ok(())
     }
 
     fn send_transform(&self, transform: TrackpadTransform) -> Result<()> {
@@ -388,6 +401,16 @@ impl InputSink for GuestInput {
     }
 
     fn scroll(&mut self, event: &ScrollEvent) -> Result<()> {
+        if self.screen.mac_gestures.load(Ordering::Acquire)
+            && (event.scroll_phase != 0 || event.momentum_phase != 0)
+        {
+            return self.send_mac_gesture(MacGesture::Scroll {
+                phase: event.scroll_phase.try_into().unwrap_or(u8::MAX),
+                momentum: event.momentum_phase.try_into().unwrap_or(u8::MAX),
+                x: event.point_x,
+                y: event.point_y,
+            });
+        }
         let phase = match event.momentum_phase {
             0 => finger_phase(event.scroll_phase),
             3 => Some(ScrollPhase::MomentumEnd),
@@ -407,6 +430,30 @@ impl InputSink for GuestInput {
     }
 
     fn gesture(&mut self, ev: &Gesture) -> Result<()> {
+        if self.screen.mac_gestures.load(Ordering::Acquire) {
+            match *ev {
+                Gesture::Magnify {
+                    magnification,
+                    phase,
+                    ..
+                } => {
+                    return self.send_mac_gesture(MacGesture::Magnify {
+                        phase: phase.try_into().unwrap_or(u8::MAX),
+                        delta: magnification,
+                    });
+                }
+                Gesture::Rotate {
+                    rotation, phase, ..
+                } => {
+                    return self.send_mac_gesture(MacGesture::Rotate {
+                        phase: phase.try_into().unwrap_or(u8::MAX),
+                        degrees: rotation,
+                    });
+                }
+                Gesture::GestureScroll { .. } => return Ok(()),
+                _ => {}
+            }
+        }
         if self.screen.trackpad.load(Ordering::Acquire) || self.gesture.active_axes != 0 {
             match *ev {
                 Gesture::Magnify {
@@ -486,6 +533,9 @@ impl InputSink for GuestInput {
         self.held_buttons = 0;
         self.suppressed_buttons = 0;
         self.wheel = Default::default();
+        for end in std::mem::take(&mut self.mac_gestures).release() {
+            let _ = self.send_mac_gesture(end);
+        }
         let _ = self.end_transform();
         self.gesture = GestureState::default();
         let _ = self.touch.release_all();
@@ -527,6 +577,113 @@ mod tests {
             assert_eq!(gesture.scroll(-0.0625, 0.0, true, 2), [0, 0]);
             assert_eq!(gesture.scroll(1.0, 1.0, true, 8), [0, 0]);
         }
+    }
+
+    fn virtual_mac() -> Result<(GuestInput, UnixStream)> {
+        let (tx, rx) = UnixStream::pair()?;
+        rx.set_read_timeout(Some(std::time::Duration::from_secs(1)))?;
+        let sender = InputSender::new();
+        sender.attach(tx);
+        let device = |kind| Arc::new(VirtioInput::new(sender.clone(), kind));
+        let screen = Arc::new(Screen::default());
+        let guest = GuestInput::new(
+            screen.clone(),
+            sender.clone(),
+            device(InputDevice::Keyboard),
+            device(InputDevice::Tablet),
+            Arc::new(TouchDevice::new(sender)),
+            800,
+            600,
+        );
+        screen.mac_gestures.store(true, Ordering::Release);
+        Ok((guest, rx))
+    }
+
+    fn read_mac_gesture(rx: &UnixStream) -> Result<MacGesture> {
+        use vvv_bridge_proto::protocol::{TAG_INPUT, read_frame};
+        let (tag, flags, bytes, _) = read_frame(rx.as_fd())?.unwrap();
+        assert_eq!(tag, TAG_INPUT);
+        assert_eq!(InputDevice::from_flags(flags)?, InputDevice::MacGesture);
+        Ok(MacGesture::decode(&bytes).unwrap())
+    }
+
+    #[test]
+    fn virtual_mac_stops_coasting_on_viewer_handoff() -> Result<()> {
+        let (mut guest, rx) = virtual_mac()?;
+        guest.scroll(&ScrollEvent {
+            momentum_phase: 1,
+            point_x: 2,
+            ..Default::default()
+        })?;
+        guest.release_all()?;
+        for (momentum, x) in [(1, 2), (3, 0)] {
+            assert_eq!(
+                read_mac_gesture(&rx)?,
+                MacGesture::Scroll {
+                    phase: 0,
+                    momentum,
+                    x,
+                    y: 0
+                }
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn virtual_mac_preserves_point_motion_lift_and_incremental_transforms() -> Result<()> {
+        let (mut guest, rx) = virtual_mac()?;
+        for (phase, momentum, y) in [
+            (128, 0, 0),
+            (1, 0, 1),
+            (2, 0, 2),
+            (4, 0, 0),
+            (0, 1, 2),
+            (0, 2, 1),
+            (0, 3, 0),
+            // An empty begin is still a viewer-supplied phase boundary.
+            (1, 0, -3),
+            (4, 0, 0),
+            (0, 1, 0),
+            (0, 2, -24),
+            (0, 3, 0),
+        ] {
+            guest.scroll(&ScrollEvent {
+                point_y: y,
+                scroll_phase: phase,
+                momentum_phase: momentum,
+                flags: 6,
+                ..Default::default()
+            })?;
+            assert_eq!(
+                read_mac_gesture(&rx)?,
+                MacGesture::Scroll {
+                    phase: phase as u8,
+                    momentum: momentum as u8,
+                    x: 0,
+                    y
+                }
+            );
+        }
+        for mask in [0, 4] {
+            for (phase, delta) in [(1, 0.25), (2, 0.25), (4, -0.125)] {
+                guest.gesture(&Gesture::Magnify {
+                    magnification: delta,
+                    x: 0,
+                    y: 0,
+                    phase,
+                    mask,
+                })?;
+                assert_eq!(
+                    read_mac_gesture(&rx)?,
+                    MacGesture::Magnify {
+                        phase: phase as u8,
+                        delta
+                    }
+                );
+            }
+        }
+        Ok(())
     }
 
     #[test]

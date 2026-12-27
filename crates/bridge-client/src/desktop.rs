@@ -40,6 +40,7 @@ pub struct Screen {
     pub pointer_position: Mutex<Option<(i32, i32)>>,
     pub configured_size: Mutex<(u16, u16)>,
     pub trackpad: AtomicBool,
+    pub mac_gestures: AtomicBool,
     pub display_dpi: AtomicU32,
     pub display_refresh_hz: AtomicU32,
     frame_seq: tokio::sync::watch::Sender<u64>,
@@ -62,6 +63,7 @@ impl Default for Screen {
             pointer_position: Mutex::new(None),
             configured_size: Mutex::new((1280, 720)),
             trackpad: AtomicBool::new(false),
+            mac_gestures: AtomicBool::new(false),
             display_dpi: AtomicU32::new(96),
             display_refresh_hz: AtomicU32::new(vvv_desktop::DEFAULT_REFRESH_HZ),
             frame_seq: tokio::sync::watch::channel(0).0,
@@ -131,6 +133,7 @@ impl Screen {
     pub fn reset_source(&self, cursor: CursorImage) {
         self.reset_scanouts();
         self.trackpad.store(false, Ordering::Release);
+        self.mac_gestures.store(false, Ordering::Release);
         self.audio.silence();
         *self.pointer_position.lock().unwrap() = None;
         let cursor = Arc::new(cursor);

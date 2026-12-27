@@ -12,6 +12,7 @@ mod rtc;
 mod swift_clock;
 mod uart;
 mod usb_hid;
+mod virtual_trackpad;
 
 use anyhow::{Context, Result, bail, ensure};
 use base::Tube;
@@ -506,7 +507,7 @@ impl BusDevice for ConfigQueryStub {
     }
 }
 
-fn check_devices(args: &Args) -> Result<()> {
+fn check_devices(args: &Args, virtual_trackpad: bool) -> Result<()> {
     // Clap's "requires" also triggers for explicit environment overrides of 0.
     ensure!(
         !args.touchscreen || args.input_dir.is_some(),
@@ -515,6 +516,14 @@ fn check_devices(args: &Args) -> Result<()> {
     ensure!(
         !args.trackpad || args.input_dir.is_some(),
         "--trackpad requires --input-dir"
+    );
+    ensure!(
+        !virtual_trackpad || args.input_dir.is_some(),
+        "VVV_VMAPPLE_VIRTUAL_TRACKPAD requires --input-dir"
+    );
+    ensure!(
+        !(args.trackpad && virtual_trackpad),
+        "select only one of --trackpad (USB) and VVV_VMAPPLE_VIRTUAL_TRACKPAD"
     );
     Ok(())
 }
@@ -536,7 +545,9 @@ fn main() -> Result<std::process::ExitCode> {
     }
 
     let args = Args::parse();
-    check_devices(&args)?;
+    let virtual_trackpad = std::env::var_os("VVV_VMAPPLE_VIRTUAL_TRACKPAD").as_deref()
+        == Some(std::ffi::OsStr::new("1"));
+    check_devices(&args, virtual_trackpad)?;
     let ready = args
         .ready_fd
         .map(|fd| {
@@ -660,6 +671,9 @@ fn main() -> Result<std::process::ExitCode> {
     }
     if let Some(input_dir) = &args.input_dir {
         pci_builder.add_inputs(input_dir, args.touchscreen, args.trackpad)?;
+        if virtual_trackpad {
+            pci_builder.add_virtual_trackpad(input_dir)?;
+        }
     }
 
     let (irq_tubes, memory_tubes, device_tubes) =
@@ -935,7 +949,7 @@ mod tests {
     #[test]
     fn touch_devices_are_opt_in_and_need_the_bridge() {
         use clap::{CommandFactory, FromArgMatches};
-        let parse = |extra: &[&str]| -> Result<(bool, bool)> {
+        let devices = |extra: &[&str], virtual_trackpad| -> Result<(bool, bool)> {
             let matches = Args::command()
                 .mut_arg("touchscreen", |arg| arg.env(None::<&str>))
                 .mut_arg("trackpad", |arg| arg.env(None::<&str>))
@@ -945,9 +959,13 @@ mod tests {
                         .chain(extra.iter().copied()),
                 )?;
             let args = Args::from_arg_matches(&matches)?;
-            check_devices(&args)?;
+            check_devices(&args, virtual_trackpad)?;
             Ok((args.touchscreen, args.trackpad))
         };
+        assert!(devices(&[], true).is_err());
+        assert!(devices(&["--input-dir", ".", "--trackpad"], true).is_err());
+        assert!(devices(&["--input-dir", ".", "--touchscreen"], true).is_ok());
+        let parse = |extra: &[&str]| devices(extra, false);
         assert_eq!(parse(&[]).unwrap(), (false, false));
         assert_eq!(parse(&["--input-dir", "."]).unwrap(), (false, false));
         assert!(parse(&["--touchscreen"]).is_err());

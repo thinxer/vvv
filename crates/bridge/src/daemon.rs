@@ -98,7 +98,8 @@ impl BridgeState {
     }
 
     fn apply_writes(&mut self, writes: Vec<VirtioWrite>) {
-        if !writes.is_empty()
+        if !self.core.mac_gestures
+            && !writes.is_empty()
             && let Some(wake) = self.trackpad.wake()
         {
             write_virtio(&mut self.trackpad_stream, &wake);
@@ -106,7 +107,8 @@ impl BridgeState {
         for w in writes {
             let bytes = w.bytes.as_slice();
             if let Some((phase, report)) = w.scroll() {
-                if let Some(phase) = phase
+                if !self.core.mac_gestures
+                    && let Some(phase) = phase
                     && let Some(pad) = &mut self.trackpad_stream
                 {
                     let packets = self.trackpad.report(Instant::now(), phase, report);
@@ -134,7 +136,16 @@ impl BridgeState {
                 InputDevice::Mouse => &mut self.mouse_stream,
                 InputDevice::Gamepad => &mut self.gamepad_stream,
                 InputDevice::Touch => &mut self.touch_stream,
+                InputDevice::MacGesture => {
+                    if self.core.mac_gestures {
+                        write_virtio(&mut self.trackpad_stream, bytes);
+                    }
+                    continue;
+                }
                 InputDevice::Trackpad => {
+                    if self.core.mac_gestures {
+                        continue;
+                    }
                     if let Some(update) = TrackpadTransform::decode(bytes)
                         && let Some(pad) = &mut self.trackpad_stream
                     {
@@ -202,7 +213,9 @@ impl BridgeState {
     }
 
     fn flush_virtio(&mut self) {
-        if let Some(report) = self.trackpad.expire(Instant::now()) {
+        if !self.core.mac_gestures
+            && let Some(report) = self.trackpad.expire(Instant::now())
+        {
             write_virtio(&mut self.trackpad_stream, &report);
         }
         for slot in [
@@ -619,7 +632,15 @@ pub fn run_with_options(
 
     let tablet_path = dir.join("mouse.sock");
     let mouse_path = dir.join("mouse-rel.sock");
-    let trackpad_path = dir.join("trackpad.sock");
+    let mac_gestures = vmapple
+        && std::env::var_os("VVV_VMAPPLE_VIRTUAL_TRACKPAD").as_deref()
+            == Some(std::ffi::OsStr::new("1"));
+    state.borrow_mut().core.mac_gestures = mac_gestures;
+    let trackpad_path = dir.join(if mac_gestures {
+        vvv_bridge_proto::mac_gesture::SOCKET_NAME
+    } else {
+        "trackpad.sock"
+    });
     let gamepad_path = dir.join("gamepad.sock");
     let touch_path = dir.join("touch.sock");
     let keyboard_path = dir.join("keyboard.sock");
@@ -788,7 +809,7 @@ pub fn run_with_options(
             accept_latest(&mouse_listener, &mut st.mouse_stream)?;
             st.handle_trackpad_events(trackpad_events);
             if accept_latest(&trackpad_listener, &mut st.trackpad_stream)? {
-                st.trackpad = if vmapple {
+                st.trackpad = if vmapple && !mac_gestures {
                     Trackpad::usb()
                 } else {
                     Trackpad::default()
@@ -1850,6 +1871,58 @@ mod tests {
             mouse_rx.read(&mut buf).unwrap_err().kind(),
             io::ErrorKind::WouldBlock
         );
+        Ok(())
+    }
+
+    #[test]
+    fn virtual_mac_keeps_adjacent_motion_lift_and_momentum_in_order() -> io::Result<()> {
+        use vvv_bridge_proto::mac_gesture::MacGesture;
+        let mut st = BridgeState::new();
+        st.core.mac_gestures = true;
+        let (pad, mut pad_rx) = UnixStream::pair()?;
+        pad_rx.set_nonblocking(true)?;
+        st.trackpad_stream = Some(VirtioStream::new(pad));
+        st.flush_virtio();
+        let (tx, rx) = UnixStream::pair()?;
+        let viewer = st.connect_viewer(tx)?;
+        assert!(drain_available(&rx)?.iter().any(|(tag, flags, _, _)| {
+            *tag == protocol::TAG_DISPLAY_CONFIG
+                && flags & protocol::DISPLAY_FLAG_MAC_GESTURES != 0
+                && flags & protocol::DISPLAY_FLAG_TRACKPAD == 0
+        }));
+        let scroll = |phase, momentum, y| {
+            MacGesture::Scroll {
+                phase,
+                momentum,
+                x: 0,
+                y,
+            }
+            .to_le_bytes()
+        };
+        let expected = [
+            scroll(1, 0, 1),
+            scroll(2, 0, 5),
+            scroll(4, 0, 0),
+            scroll(0, 1, 3),
+        ];
+        // Contact reports and invalid phase combinations must never share
+        // the virtual device stream.
+        st.forward_input(
+            viewer,
+            InputDevice::Trackpad,
+            &TrackpadTransform::END.to_le_bytes(),
+        );
+        st.forward_input(viewer, InputDevice::MacGesture, &scroll(4, 1, 5));
+        for packet in expected {
+            st.forward_input(viewer, InputDevice::MacGesture, &packet);
+        }
+        let mut got = [0; MacGesture::SIZE * 4];
+        pad_rx.read_exact(&mut got)?;
+        assert_eq!(got.as_slice(), expected.concat());
+        st.disconnect_streamer(viewer);
+        let mut tail = [0; MacGesture::SIZE];
+        pad_rx.read_exact(&mut tail)?;
+        assert_eq!(tail, scroll(0, 3, 0));
         Ok(())
     }
 

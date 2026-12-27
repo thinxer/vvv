@@ -1,4 +1,4 @@
-//! Apple block PCI identity over crosvm's virtio BARs, ioeventfds and MSI-X.
+//! Apple block and HID PCI identities over crosvm's virtio BARs, ioeventfds and MSI-X.
 use base::{RawDescriptor, SharedMemory};
 use devices::{
     BarRange, IrqLevelEvent, PciAddress, PciBarConfiguration, PciBarIndex, PciDevice,
@@ -8,12 +8,25 @@ use resources::SystemAllocator;
 
 pub struct AppleVirtioPci {
     inner: VirtioPciDevice,
+    hid: bool,
     caps: Option<(usize, usize)>,
 }
 
 impl AppleVirtioPci {
     pub fn new(inner: VirtioPciDevice) -> Self {
-        Self { inner, caps: None }
+        Self {
+            inner,
+            caps: None,
+            hid: false,
+        }
+    }
+
+    pub fn hid(inner: VirtioPciDevice) -> Self {
+        Self {
+            inner,
+            caps: None,
+            hid: true,
+        }
     }
 }
 
@@ -67,6 +80,9 @@ impl PciDevice for AppleVirtioPci {
 
     fn register_device_capabilities(&mut self) -> std::result::Result<(), PciDeviceError> {
         self.inner.register_device_capabilities()?;
+        if self.hid {
+            return Ok(());
+        }
         // Only AppleVirtIOBlockStorage needs the 14-byte Apple vendor capability.
         let cfg_byte = |offset: usize| -> u8 {
             self.inner.read_config_register(offset / 4).to_le_bytes()[offset % 4]
@@ -96,6 +112,13 @@ impl PciDevice for AppleVirtioPci {
     }
 
     fn read_config_register(&self, reg_idx: usize) -> u32 {
+        if self.hid {
+            return match reg_idx {
+                0 | 11 => 0x1a04_106b, // Apple HID bridge, including subsystem IDs
+                2 => 0x0980_0001,      // Other input controller, revision 1
+                _ => self.inner.read_config_register(reg_idx),
+            };
+        }
         match (reg_idx, self.caps) {
             (0, _) => 0x1a00_106b,
             (2, _) => 0x0100_0001, // SCSI mass storage controller, rev 1

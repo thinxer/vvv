@@ -39,6 +39,8 @@ pub const DISPLAY_FLAG_VIDEO: u8 = 2;
 pub const DISPLAY_FLAG_EDR: u8 = 4;
 /// Streamer link only. The bridge accepts absolute pinch and rotation updates.
 pub const DISPLAY_FLAG_TRACKPAD: u8 = 8;
+/// The VM consumes phased gestures directly, including client momentum.
+pub const DISPLAY_FLAG_MAC_GESTURES: u8 = 16;
 // Producer link only. With neither bit set the lease changes independently
 // of the display profile, including while a new viewer is negotiating.
 const SCANOUT_FLAG_SDR: u8 = 0x40;
@@ -157,6 +159,8 @@ pub enum InputDevice {
     Touch = 4,
     /// One TrackpadTransform instead of a raw virtio report.
     Trackpad = 5,
+    /// One MacGesture sample, negotiated by DISPLAY_FLAG_MAC_GESTURES.
+    MacGesture = 6,
 }
 
 impl InputDevice {
@@ -168,6 +172,7 @@ impl InputDevice {
             3 => Ok(Self::Gamepad),
             4 => Ok(Self::Touch),
             5 => Ok(Self::Trackpad),
+            6 => Ok(Self::MacGesture),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("unknown input device flag {flags}"),

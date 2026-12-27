@@ -2,6 +2,7 @@
 pub mod gmem;
 pub mod hdr;
 pub mod input;
+pub mod mac_gesture;
 pub mod protocol;
 pub mod shm;
 pub mod vdagent;

@@ -58,21 +58,23 @@ with one or both axes, any accumulated whole steps and a trailing `SYN_REPORT`.
 A 15-point scroll and a physical click can both be 120 units. The prefix
 lets the bridge distinguish them without guessing from speed.
 
-After seat arbitration the bridge routes all wheel input to the relative
+After seat arbitration the bridge routes ordinary wheel input to the relative
 mouse on `mouse-rel.sock`. The tablet on `mouse.sock` handles absolute
 coordinates and buttons. When a VNC pointer report includes both pointer
 and wheel events, each device receives its part with its own `SYN_REPORT`.
 Older streamers can keep using the same tablet messages.
 
-Apple Screen Sharing sends both a raw pan (EventMessage2 subtype 8) and
-a point scroll (subtype 11) for one swipe. The VNC streamer forwards the
-first begin immediately. When both streams arrive, a virtual trackpad
-uses raw finger travel so the guest can apply its own acceleration. The
-picker and wheel fallback use the point stream. Either stream also works
-on its own. Sending both begins to a trackpad can cancel the entire swipe.
+Apple Screen Sharing can send both a raw pan (EventMessage2 subtype 8) and
+a point scroll (subtype 11) for one swipe. The Linux and macOS USB
+trackpads reconstruct contacts. VNC forwards the first begin and prefers
+raw finger travel for those devices so the guest applies acceleration.
+The picker and wheel fallback use points. Sending both begins to a
+trackpad can cancel the swipe. The [macOS virtual trackpad](#macos-virtual-trackpad)
+uses the phased point stream alone.
 
-VNC uses eight wheel units per point. For phased gestures the
-streamer adds a second `MSC_GESTURE` after `SCROLL_GESTURE`, encoding
+VNC uses eight wheel units per point for the mouse and reconstructed
+contacts. For phased gestures the streamer adds a second `MSC_GESTURE`
+after `SCROLL_GESTURE`, encoding
 [`ScrollPhase`](../crates/bridge-proto/src/input.rs). A lift or cancellation
 can carry zero movement. With a connected trackpad the bridge sends those
 gestures to the pad. Otherwise the mouse receives the client's scroll and
@@ -95,6 +97,26 @@ Linux exposes these reports as high-resolution wheel motion. In the Arch KDE
 test image, libinput combined the first two one-point samples after idle and
 preserved the total distance. Apps that consume only whole clicks can still
 scroll in steps.
+
+### macOS virtual trackpad
+
+With [the virtual device enabled](../crates/vmapple/README.md#experimental-virtual-trackpad),
+the bridge advertises `DISPLAY_FLAG_MAC_GESTURES` (16) while the guest HID
+service is connected to `virtual-trackpad.sock`. It leaves
+`DISPLAY_FLAG_TRACKPAD` clear. Only one trackpad socket is bound. This
+keeps contact reports and typed gesture packets on separate protocols.
+
+The primary viewer sends one 16-byte [MacGesture](../crates/bridge-proto/src/mac_gesture.rs)
+per `TAG_INPUT` with device 6. Scroll carries signed point deltas and
+separate finger and momentum phases. Magnification carries a fractional
+change and rotation carries degrees, both incremental. The bridge validates
+and forwards samples in order without reconstructing contacts or delaying
+lift. The VMM encodes HID records. Losing control cancels open gestures
+and ends active momentum. A streamer disconnect also releases held inputs.
+
+Unphased wheel input, pointer buttons, direct touch and RDP keep their
+existing routes. Before the guest HID service connects or after it
+disconnects, VNC uses the existing mouse fallback.
 
 ### Experimental Linux trackpad
 

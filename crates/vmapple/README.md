@@ -185,6 +185,30 @@ AppKit test window. A synthetic 482-point drag and momentum sequence of
 cover input delivery at the default guest settings. Display and network
 timing can also affect perceived smoothness.
 
+### Experimental virtual trackpad
+
+To try Apple's paravirtual HID service, rebuild `vvv`, `crosvm-vmapple`,
+`vvv-bridge` and `vvv-vnc` (including the mux when using it). Start a
+stopped session with the virtual trackpad enabled.
+
+```sh
+VVV_VMAPPLE_TRACKPAD=0 VVV_VMAPPLE_VIRTUAL_TRACKPAD=1 target/release/vvv up macos -d
+```
+
+For a standalone launch, set `VVV_VMAPPLE_VIRTUAL_TRACKPAD=1` for both
+`vvv-bridge --vmapple` and `crosvm-vmapple --input-dir DIR`. The virtual
+and USB trackpads are mutually exclusive. Both work alongside the optional
+touchscreen. Changing devices requires a guest restart.
+
+Check `hidutil list` for **Virtual Trackpad** on the guest. Apple Screen
+Sharing supplies scroll phases and momentum, incremental pinch and rotation.
+No extra guest software is required. Wheel clicks and unphased motion still
+use the USB mouse. Leave both trackpad options off for mouse-only scrolling.
+
+The [device notes and measurements](../../docs/vmapple-virtual-trackpad.md)
+cover the tested macOS build, the effect of timing on drag distance and
+the behavior of clients that synthesize momentum.
+
 ### Experimental USB trackpad
 
 Set `VVV_VMAPPLE_TRACKPAD=1` (or use `--trackpad --input-dir DIR` when
@@ -196,8 +220,8 @@ It works independently of the direct touchscreen and its login agent.
 
 Phased VNC scroll, pinch and rotation use `trackpad.sock`. macOS generates
 momentum, so the bridge drops client momentum deltas. The USB mouse
-continues to handle wheel clicks and unphased scrolling. Omit the option
-to send all scrolling, including client momentum, through the mouse.
+continues to handle wheel clicks and unphased scrolling. Leave both trackpad
+options off to send all scrolling, including client momentum, through the mouse.
 
 On macOS 27.3 (26C62) verify `AppleMultitouchTrackpadHIDEventDriver` in
 `ioreg` and check a foreground AppKit window for nonzero `phase` during

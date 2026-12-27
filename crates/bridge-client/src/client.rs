@@ -68,6 +68,7 @@ pub enum BridgeEvent {
     },
     DisplayConfig {
         trackpad: bool,
+        mac_gestures: bool,
         edr_capable: bool,
         width: u32,
         height: u32,
@@ -440,6 +441,7 @@ fn decode_event(
             }
             Ok(BridgeEvent::DisplayConfig {
                 trackpad: flags & protocol::DISPLAY_FLAG_TRACKPAD != 0,
+                mac_gestures: flags & protocol::DISPLAY_FLAG_MAC_GESTURES != 0,
                 edr_capable: flags & protocol::DISPLAY_FLAG_EDR != 0,
                 width: decode_u32(&payload[0..4]),
                 height: decode_u32(&payload[4..8]),
@@ -616,11 +618,27 @@ mod tests {
         for n in [1920u32, 1080, 144, 120] {
             v16.extend_from_slice(&n.to_le_bytes());
         }
+        assert!(matches!(
+            decode_event(
+                TAG_DISPLAY_CONFIG,
+                protocol::DISPLAY_FLAG_MAC_GESTURES,
+                v16.clone(),
+                None
+            )
+            .unwrap(),
+            BridgeEvent::DisplayConfig {
+                trackpad: false,
+                mac_gestures: true,
+                edr_capable: false,
+                ..
+            }
+        ));
         let flags = protocol::DISPLAY_FLAG_TRACKPAD | protocol::DISPLAY_FLAG_EDR;
         assert!(matches!(
             decode_event(TAG_DISPLAY_CONFIG, flags, v16.clone(), None).unwrap(),
             BridgeEvent::DisplayConfig {
                 trackpad: true,
+                mac_gestures: false,
                 edr_capable: true,
                 ..
             }
@@ -629,6 +647,7 @@ mod tests {
             decode_event(TAG_DISPLAY_CONFIG, 0, v16, None).unwrap(),
             BridgeEvent::DisplayConfig {
                 trackpad: false,
+                mac_gestures: false,
                 edr_capable: false,
                 width: 1920,
                 height: 1080,

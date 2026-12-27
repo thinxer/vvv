@@ -363,6 +363,12 @@ impl InputSink for AppleInput {
     }
 
     fn gesture(&mut self, ev: &Gesture) -> Result<()> {
+        let direct = self.screen.mac_gestures.load(Ordering::Acquire);
+        // This device uses the complete point stream, including momentum.
+        // Suppress the paired raw pan before it can claim the scroll begin.
+        if direct && matches!(ev, Gesture::GestureScroll { .. }) {
+            return Ok(());
+        }
         let trackpad = self.screen.trackpad.load(Ordering::Acquire);
         let Some(event) = self.gestures.gesture(*ev, trackpad) else {
             return Ok(());
@@ -370,8 +376,11 @@ impl InputSink for AppleInput {
         if self.mux_trackpad(trackpad_gesture(&event)) {
             return Ok(());
         }
+        // The picker needs cumulative zoom. The virtual Mac accepts each
+        // incremental change from the viewer, including the value on lift.
+        let guest = if direct { ev } else { &event };
         self.viewer
-            .input(|| self.sink.lock().unwrap().gesture(&event))
+            .input(|| self.sink.lock().unwrap().gesture(guest))
             .unwrap_or(Ok(()))
     }
 
@@ -832,6 +841,7 @@ mod tests {
         #[derive(Default)]
         struct RecordingState {
             touches: Vec<TouchReport>,
+            scrolls: Vec<ScrollEvent>,
             gestures: Vec<Gesture>,
             releases: usize,
         }
@@ -845,7 +855,8 @@ mod tests {
             fn pointer(&mut self, _: i32, _: i32, _: u8) -> Result<()> {
                 Ok(())
             }
-            fn scroll(&mut self, _: &ScrollEvent) -> Result<()> {
+            fn scroll(&mut self, event: &ScrollEvent) -> Result<()> {
+                self.0.lock().unwrap().scrolls.push(*event);
                 Ok(())
             }
             fn gesture(&mut self, ev: &Gesture) -> Result<()> {
@@ -961,6 +972,27 @@ mod tests {
         input2.touch(&center_touch)?;
         input2.gesture(&zoom)?;
         assert_eq!(rec2.lock().unwrap().touches, vec![center_touch]);
+        assert_eq!(rec2.lock().unwrap().gestures, vec![zoom]);
+
+        // A paired raw pan arriving first must not consume the point begin.
+        input2.screen.mac_gestures.store(true, Ordering::Release);
+        input2.gesture(&Gesture::GestureScroll {
+            dx: 0.0,
+            dy: 3.0,
+            dz: 0.0,
+            natural: true,
+            phase: 1,
+            mask: 0,
+            x: 12,
+            y: 34,
+        })?;
+        let scroll = ScrollEvent {
+            scroll_phase: 1,
+            point_y: 1,
+            ..Default::default()
+        };
+        input2.scroll(&scroll)?;
+        assert_eq!(rec2.lock().unwrap().scrolls, vec![scroll]);
         assert_eq!(rec2.lock().unwrap().gestures, vec![zoom]);
         Ok(())
     }

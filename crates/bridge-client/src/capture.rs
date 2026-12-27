@@ -357,6 +357,7 @@ impl GuestCapture {
             }
             BridgeEvent::DisplayConfig {
                 trackpad,
+                mac_gestures,
                 edr_capable,
                 width,
                 height,
@@ -364,6 +365,9 @@ impl GuestCapture {
                 refresh_hz,
             } => {
                 self.screen.trackpad.store(trackpad, Ordering::Release);
+                self.screen
+                    .mac_gestures
+                    .store(mac_gestures, Ordering::Release);
                 self.seat.set_edr_capable(edr_capable);
                 self.screen.set_configured_size(width, height);
                 self.screen.display_dpi.store(dpi, Ordering::Release);

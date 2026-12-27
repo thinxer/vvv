@@ -9,6 +9,7 @@ use vvv_bridge_proto::{
     input::{
         ABS_MT_SLOT, ABS_MT_TRACKING_ID, EV_ABS, EV_KEY, ScrollPhase, encode_report, iter_events,
     },
+    mac_gesture::{ActiveMacGestures, MacGesture},
     protocol::{
         self, DecodeFrame, InputDevice, OutMsg, PreviewRequest, StreamerCommand, Subscription,
         decode_streamer_command,
@@ -164,6 +165,7 @@ pub(crate) struct StreamerCore<F> {
     active_touch_slots: BTreeSet<u16>,
     current_touch_slot: u16,
     scrolling: bool,
+    mac_gestures: ActiveMacGestures,
 }
 
 impl<F> Default for StreamerCore<F> {
@@ -187,6 +189,7 @@ impl<F> Default for StreamerCore<F> {
             active_touch_slots: BTreeSet::new(),
             current_touch_slot: 0,
             scrolling: false,
+            mac_gestures: ActiveMacGestures::default(),
         }
     }
 }
@@ -213,6 +216,7 @@ impl<F> StreamerCore<F> {
         self.active_touch_slots.clear();
         self.current_touch_slot = 0;
         self.scrolling = false;
+        self.mac_gestures = ActiveMacGestures::default();
     }
 
     #[cfg(test)]
@@ -225,10 +229,17 @@ impl<F> StreamerCore<F> {
             || !self.active_touch_slots.is_empty()
             || self.current_touch_slot != 0
             || self.scrolling
+            || !self.mac_gestures.is_empty()
     }
 
     fn release_all_inputs(&mut self) -> Vec<VirtioWrite> {
         let mut writes = Vec::new();
+        for end in std::mem::take(&mut self.mac_gestures).release() {
+            writes.push(VirtioWrite {
+                device: InputDevice::MacGesture,
+                bytes: end.to_le_bytes().to_vec(),
+            });
+        }
         if std::mem::take(&mut self.scrolling) {
             writes.push(VirtioWrite {
                 device: InputDevice::Tablet,
@@ -277,6 +288,7 @@ pub(crate) struct BridgeCore<F> {
     live_cursor: Option<LiveCursor>,
     display_config: (u32, u32, u32, u32),
     trackpad_connected: bool,
+    pub(crate) mac_gestures: bool,
     pub(crate) edr_capable: bool,
     seat_members: Vec<SeatMemberWire>,
     pub(crate) seat_promoting: Option<(u32, u32, u64)>,
@@ -303,6 +315,7 @@ impl<F: Clone> BridgeCore<F> {
             live_cursor: None,
             display_config: (1280, 720, 96, 60),
             trackpad_connected: false,
+            mac_gestures: false,
             edr_capable: false,
             seat_members: Vec::new(),
             seat_promoting: None,
@@ -608,7 +621,11 @@ impl<F: Clone> BridgeCore<F> {
             config.bytes[1] |= protocol::DISPLAY_FLAG_EDR;
         }
         if self.trackpad_connected {
-            config.bytes[1] |= protocol::DISPLAY_FLAG_TRACKPAD;
+            config.bytes[1] |= if self.mac_gestures {
+                protocol::DISPLAY_FLAG_MAC_GESTURES
+            } else {
+                protocol::DISPLAY_FLAG_TRACKPAD
+            };
         }
         config
     }
@@ -616,6 +633,12 @@ impl<F: Clone> BridgeCore<F> {
     pub(crate) fn set_trackpad_connected(&mut self, connected: bool) -> Vec<VirtioWrite> {
         if self.trackpad_connected == connected {
             return Vec::new();
+        }
+        if !connected && self.mac_gestures {
+            // Do not deliver the previous device's releases after a reset.
+            for conn in self.streamers.values_mut() {
+                conn.mac_gestures = ActiveMacGestures::default();
+            }
         }
         self.trackpad_connected = connected;
         self.enqueue_control_all(self.display_message().cast_no_fd())
@@ -835,7 +858,15 @@ impl<F: Clone> BridgeCore<F> {
             return None;
         }
         let conn = self.streamers.get_mut(&conn_id)?;
-        if device == InputDevice::Trackpad {
+        if device == InputDevice::MacGesture {
+            if !self.mac_gestures || !self.trackpad_connected {
+                return None;
+            }
+            conn.mac_gestures.observe(MacGesture::decode(payload)?);
+        } else if device == InputDevice::Trackpad {
+            if self.mac_gestures {
+                return None;
+            }
             let update = vvv_bridge_proto::input::TrackpadTransform::decode(payload)?;
             conn.scrolling = update.scale != 0.0;
         } else if device == InputDevice::Touch {
@@ -867,7 +898,9 @@ impl<F: Clone> BridgeCore<F> {
                 InputDevice::Tablet => &mut conn.pressed_buttons,
                 InputDevice::Mouse => &mut conn.pressed_mouse_buttons,
                 InputDevice::Gamepad => &mut conn.pressed_gamepad_buttons,
-                InputDevice::Touch | InputDevice::Trackpad => unreachable!(),
+                InputDevice::Touch | InputDevice::Trackpad | InputDevice::MacGesture => {
+                    unreachable!()
+                }
             };
             for ev in iter_events(payload) {
                 if ev.kind == EV_KEY {
