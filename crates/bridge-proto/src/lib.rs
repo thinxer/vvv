@@ -13,7 +13,7 @@ pub use protocol::{
 };
 pub use vdagent::{ClipboardFormat, MAX_CLIPBOARD_PAYLOAD};
 
-/// Metadata for a single-plane GPU scanout buffer shared between `vvv-bridge` and `vvv-remote`.
+/// Single-plane GPU scanout metadata shared by the GPU, bridge and streamers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Dmabuf {
     pub width: u32,

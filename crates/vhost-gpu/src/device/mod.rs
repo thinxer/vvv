@@ -118,16 +118,7 @@ pub(super) fn traced_shmem_unmap(
     res
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DmabufInfo {
-    pub width: u32,
-    pub height: u32,
-    pub fourcc: u32,
-    pub stride: u32,
-    pub offset: u32,
-    pub modifier: u64,
-    pub opaque_size: Option<u64>,
-}
+pub use vvv_bridge_proto::Dmabuf as DmabufInfo;
 
 pub trait DisplaySink {
     fn frame_shm(&mut self, display: u32, width: u32, height: u32, pixels: Vec<u8>);

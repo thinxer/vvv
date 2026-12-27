@@ -55,18 +55,6 @@ fn stall_threshold_ms() -> u64 {
     })
 }
 
-fn dmabuf_from_info(info: &DmabufInfo) -> Dmabuf {
-    Dmabuf {
-        width: info.width,
-        height: info.height,
-        fourcc: info.fourcc,
-        stride: info.stride,
-        offset: info.offset,
-        modifier: info.modifier,
-        opaque_size: info.opaque_size,
-    }
-}
-
 enum PendingCursor {
     Dmabuf {
         id: u64,
@@ -431,7 +419,7 @@ impl DisplaySink for ScanoutSink {
         dmabuf: &DmabufInfo,
         fd: BorrowedFd<'_>,
     ) -> io::Result<()> {
-        let info = dmabuf_from_info(dmabuf);
+        let info = *dmabuf;
         let owned = fd.try_clone_to_owned()?;
         let copy_for_wire = owned.try_clone()?;
         self.live_dmabufs.insert(id, (info, owned));

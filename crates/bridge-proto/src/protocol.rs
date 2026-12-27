@@ -244,6 +244,43 @@ pub fn encode_import_dmabuf_with_fd<F>(buf_id: u64, dmabuf: &Dmabuf, fd: F) -> O
     msg
 }
 
+/// Parse the same import metadata on the producer and streamer links.
+pub fn decode_import_dmabuf(flags: u8, payload: &[u8]) -> io::Result<(u64, Dmabuf)> {
+    let invalid = || {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "bad ImportDmabuf flags or payload",
+        )
+    };
+    let opaque_size = match (flags, payload.len()) {
+        (0, 36) => None,
+        (IMPORT_FLAG_OPAQUE_OPTIMAL, 44) => {
+            let size = decode_u64(&payload[36..44]);
+            if size == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "ImportDmabuf opaque allocation size must be > 0",
+                ));
+            }
+            Some(size)
+        }
+        _ => return Err(invalid()),
+    };
+    let fourcc = decode_u32(&payload[16..20]);
+    Ok((
+        decode_u64(&payload[0..8]),
+        Dmabuf {
+            width: decode_u32(&payload[8..12]),
+            height: decode_u32(&payload[12..16]),
+            fourcc,
+            stride: decode_u32(&payload[20..24]),
+            offset: decode_u32(&payload[24..28]),
+            modifier: decode_u64(&payload[28..36]),
+            opaque_size,
+        },
+    ))
+}
+
 pub fn encode_destroy_dmabuf(buf_id: u64) -> OutMsg {
     let mut msg = OutMsg::new(TAG_DESTROY_DMABUF, 0, 8, None);
     msg.bytes.extend_from_slice(&buf_id.to_le_bytes());
@@ -1219,6 +1256,9 @@ mod tests {
         assert_eq!(decode_u64(&p[0..8]), 1);
         assert_eq!(decode_u32(&p[8..12]), 1280);
         assert_eq!(decode_u64(&p[28..36]), 0x0300_0000_00e0_8014);
+        assert_eq!(decode_import_dmabuf(flags, &p)?, (1, dmabuf1));
+        assert!(decode_import_dmabuf(IMPORT_FLAG_OPAQUE_OPTIMAL, &p).is_err());
+        assert!(decode_import_dmabuf(0x80, &p).is_err());
         let mut buf = String::new();
         std::fs::File::from(fd.unwrap()).read_to_string(&mut buf)?;
         assert_eq!(buf, "fd-one");
@@ -1230,6 +1270,9 @@ mod tests {
         );
         assert_eq!(decode_u64(&p[0..8]), 2);
         assert_eq!(decode_u64(&p[36..44]), 8_847_360);
+        assert_eq!(decode_import_dmabuf(flags, &p)?, (2, dmabuf2));
+        assert!(decode_import_dmabuf(0, &p).is_err());
+        assert!(decode_import_dmabuf(flags, &[0; 44]).is_err());
         let mut buf = String::new();
         std::fs::File::from(fd.unwrap()).read_to_string(&mut buf)?;
         assert_eq!(buf, "fd-two");

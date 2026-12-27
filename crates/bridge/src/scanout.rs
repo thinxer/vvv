@@ -17,9 +17,9 @@ use std::{
 use vvv_bridge_proto::{
     Dmabuf,
     protocol::{
-        self as wire, CURSOR_FLAG_HOTSPOT, IMPORT_FLAG_OPAQUE_OPTIMAL, OutMsg, TAG_CURSOR_DMABUF,
-        TAG_CURSOR_HIDE, TAG_CURSOR_SHM, TAG_DESTROY_DMABUF, TAG_DISPLAY_CONFIG, TAG_IMPORT_DMABUF,
-        TAG_PRESENT, TAG_SCANOUT_REMOVED, TAG_SHM_FRAME, decode_i32, decode_u32, decode_u64,
+        self as wire, CURSOR_FLAG_HOTSPOT, OutMsg, TAG_CURSOR_DMABUF, TAG_CURSOR_HIDE,
+        TAG_CURSOR_SHM, TAG_DESTROY_DMABUF, TAG_DISPLAY_CONFIG, TAG_IMPORT_DMABUF, TAG_PRESENT,
+        TAG_SCANOUT_REMOVED, TAG_SHM_FRAME, decode_i32, decode_u32, decode_u64,
     },
     shm::Format,
 };
@@ -99,31 +99,9 @@ fn decode_scanout_event(
             })
         }
         TAG_IMPORT_DMABUF => {
-            let opaque_size = match (flags, payload.len()) {
-                (0, 36) => None,
-                (IMPORT_FLAG_OPAQUE_OPTIMAL, 44) => {
-                    let sz = decode_u64(&payload[36..44]);
-                    if sz == 0 {
-                        return Err(invalid("ImportDmabuf opaque allocation size must be > 0"));
-                    }
-                    Some(sz)
-                }
-                _ => return Err(invalid("bad ImportDmabuf flags or payload size")),
-            };
+            let (buf_id, dmabuf) = wire::decode_import_dmabuf(flags, payload)?;
             let fd = fd.ok_or_else(|| invalid("ImportDmabuf missing FD"))?;
-            Ok(ScanoutEvent::ImportDmabuf {
-                buf_id: decode_u64(&payload[0..8]),
-                dmabuf: Dmabuf {
-                    width: decode_u32(&payload[8..12]),
-                    height: decode_u32(&payload[12..16]),
-                    fourcc: decode_u32(&payload[16..20]),
-                    stride: decode_u32(&payload[20..24]),
-                    offset: decode_u32(&payload[24..28]),
-                    modifier: decode_u64(&payload[28..36]),
-                    opaque_size,
-                },
-                fd,
-            })
+            Ok(ScanoutEvent::ImportDmabuf { buf_id, dmabuf, fd })
         }
         TAG_DESTROY_DMABUF => {
             if payload.len() != 8 {

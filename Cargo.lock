@@ -2437,6 +2437,7 @@ dependencies = [
  "rustix",
  "venus-backend",
  "vhost-core",
+ "vvv-bridge-proto",
 ]
 
 [[package]]

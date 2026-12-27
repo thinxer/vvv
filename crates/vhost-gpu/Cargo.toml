@@ -10,6 +10,7 @@ default = []
 virgl = []
 
 [dependencies]
+vvv-bridge-proto = { path = "../bridge-proto" }
 venus-backend = { path = "../venus-backend" }
 vhost-core = { path = "../vhost-core" }
 libc = { workspace = true }
