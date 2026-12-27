@@ -1,4 +1,4 @@
-//! 256-byte EDID (base EDID 1.4 + DisplayID Type 1 detailed timing extension).
+//! EDID 1.4 + DisplayID timing, with optional CTA HDR capabilities.
 //! Ported from crosvm/devices/src/virtio/gpu/edid.rs for full kernel compatibility.
 
 const EDID_DATA_LENGTH: usize = 128;
@@ -45,6 +45,32 @@ pub fn build_edid(width: u32, height: u32, dpi: u32, refresh_rate: u32) -> [u8; 
     ext[0] = DISPLAYID_EXT;
     populate_displayid_detailed_timings(ext, 1, width, height, refresh_rate);
     calculate_checksum(ext, 127);
+    edid
+}
+
+/// Keep DisplayID at block 1 for the existing guest scaling helpers.
+pub fn hdr_edid(base: [u8; 256]) -> [u8; 384] {
+    let mut edid = [0u8; 384];
+    edid[..256].copy_from_slice(&base);
+    edid[20] = 0xb5; // digital, 10 bpc, DisplayPort
+    edid[23] = 120; // gamma 2.2
+    edid[24] = 0x02; // RGB, preferred timing
+    // Display P3 / D65 native chromaticities, in EDID 10-bit fixed point.
+    for (i, value) in [696u16, 328, 271, 707, 154, 61, 320, 337]
+        .into_iter()
+        .enumerate()
+    {
+        edid[25 + i / 4] |= ((value & 3) as u8) << (6 - 2 * (i % 4));
+        edid[27 + i] = (value >> 2) as u8;
+    }
+    edid[126] = 2;
+    calculate_checksum(&mut edid, 127);
+    let cta = &mut edid[256..];
+    cta[..15].copy_from_slice(&[
+        0x02, 0x03, 15, 0, 0xe3, 0x05, 0x80, 0, // Colorimetry: BT.2020 RGB
+        0xe6, 0x06, 0x05, 1, 138, 106, 1, // SDR + PQ, type 1, ~1000 / 500 nits
+    ]);
+    calculate_checksum(cta, 127);
     edid
 }
 
@@ -230,6 +256,18 @@ fn calculate_checksum(block: &mut [u8], len: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hdr_preserves_timing_and_adds_a_valid_cta_block() {
+        let base = build_edid(3840, 2160, 192, 120);
+        let hdr = hdr_edid(base);
+        assert_eq!(&hdr[128..256], &base[128..]);
+        assert_eq!(hdr[126], 2);
+        assert_eq!(&hdr[260..268], &[0xe3, 5, 0x80, 0, 0xe6, 6, 5, 1]);
+        for block in hdr.chunks_exact(128) {
+            assert_eq!(block.iter().copied().fold(0u8, u8::wrapping_add), 0);
+        }
+    }
 
     #[test]
     fn edid_checksums_and_dimensions() {

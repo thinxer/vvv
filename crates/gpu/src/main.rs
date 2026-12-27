@@ -84,6 +84,8 @@ struct ScanoutConn {
     pending_cursor: Option<PendingCursor>,
     leases: vvv_bridge_proto::shm::LeasePool,
     waiting_for_lease: bool,
+    follow_viewer: bool,
+    pending_hdr: Option<bool>,
 }
 
 impl ScanoutConn {
@@ -98,6 +100,8 @@ impl ScanoutConn {
             pending_cursor: None,
             leases: Default::default(),
             waiting_for_lease: false,
+            follow_viewer: false,
+            pending_hdr: None,
         };
         let (w, h, dpi, hz) = display_config;
         conn.out_queue
@@ -221,7 +225,24 @@ impl ScanoutConn {
         let mut resizes = Vec::new();
         let mut consumed_total = 0usize;
         loop {
-            match protocol::decode_streamer_command(&self.read_buf[consumed_total..]) {
+            let input = &self.read_buf[consumed_total..];
+            if let Some(header) = input.first_chunk::<{ protocol::HEADER_LEN }>()
+                && header[0] == protocol::TAG_SCANOUT_FORMAT
+            {
+                let Ok((_, flags, 0)) = protocol::decode_header(header) else {
+                    return Err(());
+                };
+                let Some((_, hdr)) = protocol::decode_scanout_request(flags) else {
+                    return Err(());
+                };
+                // A pending negotiation or disconnect preserves the last range.
+                if self.follow_viewer && hdr.is_some() {
+                    self.pending_hdr = hdr;
+                }
+                consumed_total += protocol::HEADER_LEN;
+                continue;
+            }
+            match protocol::decode_streamer_command(input) {
                 DecodeFrame::Incomplete => break,
                 DecodeFrame::Complete { value, consumed } => {
                     consumed_total += consumed;
@@ -321,10 +342,14 @@ impl ScanoutSink {
     }
 
     fn set_display_config(&mut self, w: u32, h: u32, dpi: u32, hz: u32) {
-        if let Some(conn) = &mut self.conn
-            && !conn.enqueue_control(protocol::encode_display_config(w, h, dpi, hz))
-        {
-            self.conn = None;
+        if let Some(conn) = &mut self.conn {
+            let mut msg = protocol::encode_display_config(w, h, dpi, hz);
+            if conn.follow_viewer {
+                msg.bytes[1] |= protocol::DISPLAY_FLAG_EDR;
+            }
+            if !conn.enqueue_control(msg) {
+                self.conn = None;
+            }
         }
     }
 
@@ -644,6 +669,13 @@ fn run_daemon(
             .map(|listener| (listener, budget))
     });
     let mut vhost_gpu = VhostGpuServer::bind_with_backend(gpu_path.clone(), backend, shm)?;
+    if !shm && !no_scanout {
+        match env::var("VVV_LINUX_HDR").as_deref() {
+            Ok("1") => vhost_gpu.offer_color_scanout(true),
+            Ok("manual") => vhost_gpu.offer_color_scanout(false),
+            _ => {}
+        }
+    }
     let _cleanup = SocketCleanup(gpu_path);
 
     let mut sink = ScanoutSink::new(scanout_path, vhost_gpu.display_config())?;
@@ -729,7 +761,17 @@ fn run_daemon(
         }
 
         let gpu_t0 = (stall_thresh > 0).then(Instant::now);
+        if let Some(hdr) = sink.conn.as_mut().and_then(|c| c.pending_hdr.take()) {
+            vhost_gpu.set_viewer_hdr(hdr)?;
+        }
         vhost_gpu.poll_once(&mut sink)?;
+        if let Some(conn) = &mut sink.conn
+            && conn.follow_viewer != vhost_gpu.follows_viewer()
+        {
+            conn.follow_viewer = vhost_gpu.follows_viewer();
+            let (w, h, dpi, hz) = vhost_gpu.display_config();
+            sink.set_display_config(w, h, dpi, hz);
+        }
         if vhost_gpu.take_guest_disconnected() && (persistent || !vhost_gpu.guest_exited()) {
             sink.cycle_on_guest_disconnect(vhost_gpu.display_config());
         }
@@ -918,6 +960,31 @@ mod tests {
     }
 
     #[test]
+    fn viewer_range_requires_negotiation_and_survives_disconnect() -> io::Result<()> {
+        let (tx, rx) = UnixStream::pair()?;
+        let mut conn = ScanoutConn::new(tx, (1280, 720, 96, 60))?;
+        let send = |hdr| {
+            protocol::send_msg_blocking(
+                rx.as_fd(),
+                protocol::request_scanout(vvv_bridge_proto::shm::Format::Bgra, hdr),
+            )
+        };
+        send(Some(true))?;
+        assert_eq!(conn.read_commands(), Ok(vec![]));
+        assert_eq!(conn.pending_hdr, None);
+        conn.follow_viewer = true;
+        send(Some(true))?;
+        send(None)?;
+        protocol::send_msg_blocking(rx.as_fd(), protocol::encode_resize(1920, 1080, 96, 60))?;
+        assert_eq!(conn.read_commands(), Ok(vec![(1920, 1080, 96, 60)]));
+        assert_eq!(conn.pending_hdr.take(), Some(true));
+        send(Some(false))?;
+        assert_eq!(conn.read_commands(), Ok(vec![]));
+        assert_eq!(conn.pending_hdr.take(), Some(false));
+        Ok(())
+    }
+
+    #[test]
     fn scanout_sink_flushes_immediately_coalesces_under_backpressure_and_reads_resize()
     -> io::Result<()> {
         let (tx, rx) = UnixStream::pair()?;
@@ -950,6 +1017,7 @@ mod tests {
             stride: 2560,
             offset: 0,
             modifier: 0,
+            color: Default::default(),
             opaque_size: None,
         };
         let fd1 = temp_fd(b"one")?;

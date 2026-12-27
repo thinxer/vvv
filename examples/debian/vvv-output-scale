@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Apply the mode and scale encoded in the vvv monitor's EDID to GNOME/Mutter."""
+"""Apply EDID mode, scale and optional viewer HDR requests to GNOME/Mutter."""
 import os
 from pathlib import Path
 import select
@@ -26,7 +26,7 @@ def desired_mode_and_scale(connector):
     return width, height, scale
 
 
-def reconcile():
+def reconcile(request):
     connectors = list(Path("/sys/class/drm").glob("card*-Virtual-*"))
     active = [c for c in connectors if (c / "status").read_text().strip() == "connected"]
     if len(active) != 1:
@@ -81,7 +81,21 @@ def reconcile():
                 current_transform = int(lm[3])
                 break
 
-    if current_mode_id == best_mode_id and current_scale is not None and abs(current_scale - chosen_scale) < 0.01:
+    # Mutter resets the color mode on a modeset if omitted. Preserve the
+    # current mode for manual HDR and only request BT.2100 when advertised.
+    current_color = mon[2].get("color-mode")
+    color = current_color
+    if current_color is not None and 1 in mon[2].get("supported-color-modes", []):
+        if request == "2":
+            color = 1  # BT.2100
+        elif request == "1" and current_color == 1:
+            color = 0  # Default SDR
+    monitor_props = dbus.Dictionary({}, signature="sv")
+    if color is not None and request is not None:
+        monitor_props["color-mode"] = dbus.UInt32(color)
+
+    if (current_mode_id == best_mode_id and current_scale is not None
+            and abs(current_scale - chosen_scale) < 0.01 and color == current_color):
         return True
 
     logical_cfg = dbus.Array([
@@ -95,7 +109,7 @@ def reconcile():
                 dbus.Struct((
                     dbus.String(name),
                     dbus.String(best_mode_id),
-                    dbus.Dictionary({}, signature="sv"),
+                    monitor_props,
                 ), signature=None)
             ], signature="(ssa{sv})"),
         ), signature=None)
@@ -112,17 +126,24 @@ def reconcile():
 
 
 def main():
+    requests = list(Path("/sys/bus/virtio/devices").glob("virtio*/vvv_hdr"))
+    hdr_request = requests[0].open() if len(requests) == 1 else None
     with subprocess.Popen(
         ["udevadm", "monitor", "--udev", "--subsystem-match=drm"],
         stdout=subprocess.PIPE,
     ) as monitor:
         while monitor.poll() is None:
             try:
-                settled = reconcile()
+                request = None
+                if hdr_request is not None:
+                    hdr_request.seek(0)
+                    request = hdr_request.read().strip()
+                settled = reconcile(request)
             except Exception as error:
                 print(error, file=sys.stderr, flush=True)
                 settled = False
-            ready, _, _ = select.select([monitor.stdout], [], [], None if settled else 0.5)
+            ready, _, _ = select.select([monitor.stdout], [], [hdr_request] if hdr_request else [],
+                                        None if settled else 0.5)
             if ready:
                 if not os.read(monitor.stdout.fileno(), 65536):
                     break

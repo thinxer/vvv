@@ -168,17 +168,56 @@ impl CanvasParams {
     }
 }
 
-/// Produce RGBA only for an SDR reader of an existing HDR canvas.
-pub(crate) fn display(src: &Frame) -> Result<Frame> {
+/// Resolve packed Linux scanouts on the GPU before sharing the frame with
+/// encoders and previews. XR30 and AR30 can also be an ordinary SDR desktop.
+pub(crate) fn linux_scanout(
+    src: crate::GpuSource,
+    rgb10: bool,
+    color: vvv_bridge_proto::ScanoutColor,
+) -> Result<DmabufBuffer> {
+    use crate::GpuSourceData;
+    use vvv_bridge_proto::ScanoutColor;
+    let dst = Frame::allocate(src.width, src.height)?;
+    let mut p = CanvasParams::target(&dst, whole(&dst))?;
+    match src.data {
+        GpuSourceData::Linear { ptr, pitch } => {
+            ensure!(
+                pitch >= src.width * 4 && pitch % 4 == 0 && ptr % 4 == 0,
+                "invalid packed RGB layout"
+            );
+            p.src = ptr;
+            p.src_stride = pitch / 4;
+        }
+        GpuSourceData::Texture { tex } => p.src = tex,
+    }
+    p.format = color as u32 | (u32::from(rgb10) << 2);
+    if color == ScanoutColor::Bt2020Pq {
+        p.linear = display_tables()?.0;
+    }
+    p.launch(kernels()?.linux)?;
+    let frame = Arc::new(std::sync::Mutex::new(dst));
+    Ok(if color == ScanoutColor::Bt2020Pq {
+        DmabufBuffer::from_device_pq(frame)
+    } else {
+        DmabufBuffer::from_fitted(frame)
+    })
+}
+
+fn display_tables() -> Result<(u64, u64)> {
     static TABLES: LazyLock<Tables> = LazyLock::new(|| {
         let (decode, encode) = vvv_bridge_proto::hdr::sdr_tables();
         upload_tables(decode, encode)
     });
     let (decode, encode) = TABLES.as_ref().map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok((decode.ptr, encode.ptr))
+}
+
+/// Produce RGBA only for an SDR reader of an existing HDR canvas.
+pub(crate) fn display(src: &Frame) -> Result<Frame> {
     let dst = Frame::allocate(src.width.into(), src.height.into())?;
     let mut p = CanvasParams::target(&dst, whole(&dst))?;
     p.source(src);
-    (p.linear, p.pq) = (decode.ptr, encode.ptr);
+    (p.linear, p.pq) = display_tables()?;
     p.launch(kernels()?.display)?;
     Ok(dst)
 }
@@ -333,6 +372,38 @@ mod tests {
             .copied()
             .map(u32::from_le_bytes)
             .collect())
+    }
+
+    #[test]
+    #[ignore = "requires an NVIDIA GPU and driver"]
+    fn linux_xr30_sdr_and_bt2020_pq() -> Result<()> {
+        use vvv_bridge_proto::ScanoutColor;
+        let mut src = Frame::allocate(6, 2)?;
+        let codes = [0u32, 520, 592, 692, 769];
+        let mut row = codes.map(|v| v * 0x100401).to_vec();
+        row.push(769 << 20);
+        let bytes: Vec<_> = row
+            .iter()
+            .flat_map(|v| (v | 0xc0000000).to_le_bytes())
+            .collect();
+        src.upload_rgba(whole(&src), &bytes.repeat(2))?;
+        let pq = linux_scanout(src.gpu_source(), true, ScanoutColor::Bt2020Pq)?;
+        assert!(pq.is_gpu() && pq.is_pq_canvas());
+        for line in words(&pq)?.chunks_exact(6) {
+            assert_eq!(&line[..5], &row[..5]);
+            assert!((line[5] & 1023) > 769 && (line[5] >> 10 & 1023) == 0);
+        }
+        let sdr = linux_scanout(src.gpu_source(), true, ScanoutColor::Srgb)?;
+        assert!(sdr.is_gpu() && !sdr.is_pq_canvas());
+        sdr.with_read(|p| {
+            assert_eq!(&p.bytes()[4..8], &[130, 130, 130, 255]);
+            assert_eq!(&p.bytes()[20..24], &[0, 0, 192, 255]);
+        })?;
+        pq.with_read(|p| {
+            let luma = [4, 8, 12, 16].map(|i| p.bytes()[i]);
+            assert!(luma.windows(2).all(|v| v[0] < v[1]), "{luma:?}");
+        })?;
+        Ok(())
     }
 
     #[test]

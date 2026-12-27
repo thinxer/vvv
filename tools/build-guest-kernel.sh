@@ -21,6 +21,7 @@ PATCH_DIR="${ROOT}/patches/kernel/${KERNEL_VERSION}"
 BASE_CONFIG="${PATCH_DIR}/virt.aarch64.config"
 FRAGMENT="${PATCH_DIR}/vvv-virt.fragment"
 BTF_PATCH="${PATCH_DIR}/0001-resolve_btfids-preserve-tag-and-parameter-names.patch"
+COLOR_PATCH="${PATCH_DIR}/0002-virtio-gpu-color-scanout.patch"
 IMAGE="docker.io/library/debian:trixie-slim"
 INSTALL=1
 
@@ -49,7 +50,7 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-for f in "$BASE_CONFIG" "$FRAGMENT" "$BTF_PATCH"; do
+for f in "$BASE_CONFIG" "$FRAGMENT" "$BTF_PATCH" "$COLOR_PATCH"; do
     [[ -f "$f" ]] || { echo "Missing required input file: $f" >&2; exit 1; }
 done
 
@@ -70,6 +71,8 @@ SRC="${WORKDIR}/linux-${KERNEL_VERSION}"
 
 echo "Applying ${BTF_PATCH}..."
 patch -d "$SRC" -p1 --no-backup-if-mismatch --fuzz=0 < "$BTF_PATCH"
+echo "Applying ${COLOR_PATCH}..."
+patch -d "$SRC" -p1 --no-backup-if-mismatch --fuzz=0 < "$COLOR_PATCH"
 
 mkdir -p "${WORKDIR}/patches" "${WORKDIR}/out"
 cp "$BASE_CONFIG" "${WORKDIR}/patches/virt.aarch64.config"

@@ -203,6 +203,80 @@ fn make_memfd(size: usize) -> OwnedFd {
 }
 
 #[test]
+fn color_scanout_requires_negotiation_and_reimports_on_color_change() {
+    use vvv_bridge_proto::ScanoutColor;
+    let mut dev = VirtioGpuDevice::new(MockBackend::new(), false);
+    let mut sink = TestSink::default();
+    dev.backend.dmabufs.insert(1, make_memfd(4096));
+    dev.resources.insert(
+        1,
+        Resource::Blob(BlobResource {
+            size: 4096,
+            blob_mem: VIRTIO_GPU_BLOB_MEM_HOST3D,
+            backing_iovecs: Box::new([]),
+            shmem_offset: None,
+            scanout_meta: None,
+            imported: None,
+        }),
+    );
+    let mut cmd = VirtioGpuSetScanoutBlob {
+        resource_id: 1,
+        width: 32,
+        height: 32,
+        format: FOURCC_AR30,
+        strides: [128, 0, 0, 0],
+        ..Default::default()
+    };
+    cmd.hdr.type_ = VVV_GPU_CMD_COLOR_SCANOUT;
+    let invalid = VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER;
+    assert_eq!(
+        dev.cmd_set_scanout_blob(&cmd, &mut sink).resp_type(),
+        invalid
+    );
+    dev.color_negotiated = true;
+    cmd.padding = 2; // PQ without BT.2020.
+    assert_eq!(
+        dev.cmd_set_scanout_blob(&cmd, &mut sink).resp_type(),
+        invalid
+    );
+    cmd.padding = 3;
+    dev.shm_fallback = true;
+    assert_eq!(
+        dev.cmd_set_scanout_blob(&cmd, &mut sink).resp_type(),
+        invalid
+    );
+    dev.shm_fallback = false;
+    let flush = VirtioGpuResourceFlush {
+        resource_id: 1,
+        ..Default::default()
+    };
+    for color in [
+        ScanoutColor::Bt2020Pq,
+        ScanoutColor::Srgb,
+        ScanoutColor::Srgb,
+    ] {
+        cmd.padding = color as u32;
+        assert_eq!(
+            dev.cmd_set_scanout_blob(&cmd, &mut sink).resp_type(),
+            VIRTIO_GPU_RESP_OK_NODATA
+        );
+        assert_eq!(
+            dev.cmd_flush(&flush, &mut sink).resp_type(),
+            VIRTIO_GPU_RESP_OK_NODATA
+        );
+        assert_eq!(sink.imports.last().unwrap().1.color, color);
+    }
+    assert_eq!(sink.imports.len(), 2);
+    assert_eq!(sink.destroyed, [sink.imports[0].0]);
+    assert_ne!(sink.imports[0].0, sink.imports[1].0);
+    assert!(sink.shm_frames.is_empty());
+    dev.viewer_hdr = Some(true);
+    dev.reset_device(None, &mut sink);
+    assert!(!dev.color_negotiated);
+    assert_eq!(dev.viewer_hdr, Some(false));
+}
+
+#[test]
 fn twod_transfer_swizzle_and_blob_formats() {
     let fd = make_memfd(65536);
     let mem = GuestMemory::from_mmap_regions(&[(0x1000_0000, 65536, 0x7f00_0000_0000, 0, fd.as_fd())])

@@ -36,6 +36,26 @@ impl<B: VenusBackend> VhostGpuServer<B> {
         })
     }
 
+    pub fn offer_color_scanout(&mut self, follow_viewer: bool) {
+        self.device.offer_color = !self.device.shm_fallback;
+        self.device.viewer_hdr = follow_viewer.then_some(false);
+    }
+
+    pub fn follows_viewer(&self) -> bool {
+        self.device.color_negotiated && self.device.viewer_hdr.is_some()
+    }
+
+    pub fn set_viewer_hdr(&mut self, enabled: bool) -> io::Result<()> {
+        if self.follows_viewer() && self.device.viewer_hdr != Some(enabled) {
+            self.device.viewer_hdr = Some(enabled);
+            // Trigger the driver sysfs notification without a DRM hotplug.
+            if let Some(req) = self.server.conn.as_ref().and_then(VhostState::backend_req) {
+                req.config_change()?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn display_config(&self) -> (u32, u32, u32, u32) {
         self.device.display_config()
     }
@@ -115,6 +135,8 @@ impl<B: VenusBackend> VhostGpuServer<B> {
                 return Ok(());
             }
 
+            self.device.color_negotiated = self.device.offer_color
+                && conn.acked_features & (1 << protocol::VVV_GPU_F_COLOR_SCANOUT) != 0;
             for q in &conn.queues {
                 q.drain_kick();
             }

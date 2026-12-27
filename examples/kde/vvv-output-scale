@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""Apply the scale encoded in the crosvm monitor's EDID to the Plasma session."""
+"""Apply the virtual monitor scale and optional viewer HDR request to Plasma."""
 import json
 import os
 from pathlib import Path
@@ -24,36 +24,57 @@ def desired_scale(connector):
     return max(1, min(4, round(scale * 8) / 8))
 
 
-def reconcile():
+def reconcile(request):
     connectors = list(Path("/sys/class/drm").glob("card*-Virtual-*"))
     active = [c for c in connectors if (c / "status").read_text().strip() == "connected"]
     if len(active) != 1:  # Hotplug presents both monitors briefly.
         return False
     connector = active[0]
     scale = desired_scale(connector)
-    if scale is None:
+    if scale is None and request is None:
         return False
     name = connector.name.split("-", 1)[1]
     outputs = json.loads(subprocess.check_output(["kscreen-doctor", "-j"], timeout=4))["outputs"]
     output = next((o for o in outputs if o["name"] == name and o["enabled"]), None)
     if output is None:
         return False
-    if abs(output["scale"] - scale) < 0.01:
+    changes = []
+    if scale is not None and abs(output["scale"] - scale) >= 0.01:
+        changes.append(f"output.{name}.scale.{scale:g}")
+    # The viewer requests SDR (1) or HDR (2). Zero leaves the user's settings alone.
+    if request in ("1", "2") and "hdr" in output and "wcg" in output:
+        enabled = request == "2"
+        action = "enable" if enabled else "disable"
+        if output["hdr"] != enabled or output["wcg"] != enabled:
+            changes.extend([f"output.{name}.hdr.{action}", f"output.{name}.wcg.{action}"])
+        if enabled and output.get("sdr-brightness", 100) != 100:
+            changes.append(f"output.{name}.sdr-brightness.100")
+    if not changes:
         return True
-    subprocess.run(["kscreen-doctor", f"output.{name}.scale.{scale:g}"], check=True, timeout=4)
+    subprocess.run(["kscreen-doctor", *changes], check=True, timeout=4)
     return False  # Confirm KWin applied the change.
 
 
 def main():
+    # The optional driver attribute generates POLLPRI on a viewer change.
+    # The EDID stays stable so this does not reconfigure the monitor layout.
+    requests = list(Path("/sys/bus/virtio/devices").glob("virtio*/vvv_hdr"))
+    hdr_request = requests[0].open() if len(requests) == 1 else None
     with subprocess.Popen(["udevadm", "monitor", "--udev", "--subsystem-match=drm"],
                           stdout=subprocess.PIPE) as monitor:
         while monitor.poll() is None:
             try:
-                settled = reconcile()
+                # Acknowledge POLLPRI even while waiting for a connected output.
+                request = None
+                if hdr_request is not None:
+                    hdr_request.seek(0)
+                    request = hdr_request.read().strip()
+                settled = reconcile(request)
             except (OSError, subprocess.SubprocessError, ValueError, KeyError) as error:
                 print(error, file=sys.stderr, flush=True)
                 settled = False
-            ready, _, _ = select.select([monitor.stdout], [], [], None if settled else 1)
+            ready, _, _ = select.select([monitor.stdout], [], [hdr_request] if hdr_request else [],
+                                        None if settled else 1)
             if ready:
                 if not os.read(monitor.stdout.fileno(), 65536):
                     break

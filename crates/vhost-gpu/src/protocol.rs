@@ -20,6 +20,13 @@ pub const VIRTIO_GPU_F_RESOURCE_UUID: u32 = 2;
 pub const VIRTIO_GPU_F_RESOURCE_BLOB: u32 = 3;
 pub const VIRTIO_GPU_F_CONTEXT_INIT: u32 = 4;
 
+// Private guest module extension. Same layout as SET_SCANOUT_BLOB with
+// format = DRM fourcc, padding = bit 0 BT.2020 RGB, bit 1 PQ.
+pub const VVV_GPU_F_COLOR_SCANOUT: u32 = 23;
+pub const VVV_GPU_CMD_COLOR_SCANOUT: u32 = 0x10ff;
+pub const FOURCC_AR30: u32 = u32::from_le_bytes(*b"AR30");
+pub const FOURCC_XR30: u32 = u32::from_le_bytes(*b"XR30");
+
 pub const VIRTIO_GPU_SHM_ID_HOST_VISIBLE: u8 = 1;
 pub const HOST_VISIBLE_BAR_SIZE: u64 = 1u64 << 33; // 8 GiB
 pub const VIRTIO_GPU_MAX_SCANOUTS: usize = 16;
@@ -110,6 +117,9 @@ pub struct VirtioGpuConfig {
     pub events_clear: u32,
     pub num_scanouts: u32,
     pub num_capsets: u32,
+    pub blob_alignment: u32,
+    /// Private config word at offset 20. 0 = manual, 1 = SDR, 2 = HDR.
+    pub viewer_range: u32,
 }
 
 #[derive(Copy, Clone, Debug, Default)]
@@ -459,7 +469,7 @@ impl_pod!(
 );
 
 const _: () = {
-    assert!(size_of::<VirtioGpuConfig>() == 16);
+    assert!(size_of::<VirtioGpuConfig>() == 24);
     assert!(size_of::<VirtioGpuCtrlHdr>() == 24);
     assert!(size_of::<VirtioGpuUpdateCursor>() == 56);
     assert!(size_of::<VirtioGpuTransferToHost2d>() == 56);

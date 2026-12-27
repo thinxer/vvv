@@ -249,14 +249,21 @@ impl DmabufBuffer {
         })
     }
 
-    pub fn from_dmabuf(dmabuf: Arc<ImportedDmabuf>) -> Self {
-        Self {
+    pub fn from_dmabuf(dmabuf: Arc<ImportedDmabuf>) -> Result<Self> {
+        if dmabuf.is_rgb10() || dmabuf.color != vvv_bridge_proto::ScanoutColor::Srgb {
+            return crate::hdr::canvas::linux_scanout(
+                dmabuf.gpu_source(),
+                dmabuf.is_rgb10(),
+                dmabuf.color,
+            );
+        }
+        Ok(Self {
             width: dmabuf.width,
             height: dmabuf.height,
             storage: Storage::Dmabuf(dmabuf),
             lease: None,
             badge: None,
-        }
+        })
     }
 
     pub fn from_fitted(frame: Arc<Mutex<crate::Frame>>) -> Self {

@@ -1,0 +1,302 @@
+Subject: [PATCH] drm/virtio: negotiate vvv 10-bit scanout with connector color state
+
+Private prototype. Enable only on devices offering bit 23 and resource blobs.
+A color-only commit must refresh the primary even with no pixel damage.
+
+--- a/drivers/gpu/drm/virtio/virtgpu_drv.h
++++ b/drivers/gpu/drm/virtio/virtgpu_drv.h
+@@ -45,6 +45,14 @@
+ 
+ #include <xen/xen.h>
+ 
++/* Private vvv extension: same layout as set_scanout_blob, with a DRM
++ * fourcc in format and color flags in padding. No standard op is changed.
++ */
++#define VVV_GPU_F_COLOR_SCANOUT 23
++#define VVV_GPU_CMD_COLOR_SCANOUT 0x10ff
++#define VVV_SCANOUT_BT2020 BIT(0)
++#define VVV_SCANOUT_PQ BIT(1)
++
+ #define DRIVER_NAME "virtio_gpu"
+ #define DRIVER_DESC "virtio GPU"
+ 
+@@ -214,6 +222,7 @@
+ 	int cur_x;
+ 	int cur_y;
+ 	bool needs_modeset;
++	u32 scanout_color;
+ };
+ #define drm_crtc_to_virtio_gpu_output(x) \
+ 	container_of(x, struct virtio_gpu_output, crtc)
+@@ -283,6 +292,7 @@
+ 
+ 	bool has_virgl_3d;
+ 	bool has_edid;
++	bool has_color_scanout;
+ 	bool has_indirect;
+ 	bool has_resource_assign_uuid;
+ 	bool has_resource_blob;
+--- a/drivers/gpu/drm/virtio/virtgpu_drv.c
++++ b/drivers/gpu/drm/virtio/virtgpu_drv.c
+@@ -71,6 +71,25 @@
+ 	return 0;
+ }
+ 
++/* One extra config word at offset 20. The current connector state is
++ * owned by userspace; this is only a viewer preference for the helper.
++ */
++struct vvv_gpu_config {
++	struct virtio_gpu_config base;
++	__le32 hdr;
++};
++
++static ssize_t vvv_hdr_show(struct device *dev, struct device_attribute *attr,
++			    char *buf)
++{
++	struct virtio_device *vdev = container_of(dev, struct virtio_device, dev);
++	u32 hdr;
++
++	virtio_cread_le(vdev, struct vvv_gpu_config, hdr, &hdr);
++	return sysfs_emit(buf, "%u\n", hdr);
++}
++static DEVICE_ATTR_RO(vvv_hdr);
++
+ static int virtio_gpu_probe(struct virtio_device *vdev)
+ {
+ 	struct drm_device *dev;
+@@ -108,6 +127,10 @@
+ 	if (ret)
+ 		goto err_deinit;
+ 
++	if (((struct virtio_gpu_device *)dev->dev_private)->has_color_scanout &&
++	    device_create_file(&vdev->dev, &dev_attr_vvv_hdr))
++		drm_warn(dev, "viewer HDR control unavailable\n");
++
+ 	drm_client_setup(vdev->priv, NULL);
+ 
+ 	return 0;
+@@ -135,6 +158,8 @@
+ static void virtio_gpu_remove(struct virtio_device *vdev)
+ {
+ 	struct drm_device *dev = vdev->priv;
++
++	device_remove_file(&vdev->dev, &dev_attr_vvv_hdr);
+ 
+ 	virtio_gpu_release_vqs(dev);
+ 	drm_dev_unplug(dev);
+@@ -182,6 +207,7 @@
+ 	VIRTIO_GPU_F_RESOURCE_BLOB,
+ 	VIRTIO_GPU_F_CONTEXT_INIT,
+ 	VIRTIO_GPU_F_BLOB_ALIGNMENT,
++	VVV_GPU_F_COLOR_SCANOUT,
+ };
+ 
+ #ifdef CONFIG_PM_SLEEP
+--- a/drivers/gpu/drm/virtio/virtgpu_kms.c
++++ b/drivers/gpu/drm/virtio/virtgpu_kms.c
+@@ -41,6 +41,10 @@
+ 			     config_changed_work);
+ 	u32 events_read, events_clear = 0;
+ 
++	/* A preference update need not change the EDID or trigger hotplug. */
++	if (vgdev->has_color_scanout)
++		sysfs_notify(&vgdev->vdev->dev.kobj, NULL, "vvv_hdr");
++
+ 	/* read the config space */
+ 	virtio_cread_le(vgdev->vdev, struct virtio_gpu_config,
+ 			events_read, &events_read);
+@@ -219,6 +223,9 @@
+ 	if (virtio_has_feature(vgdev->vdev, VIRTIO_GPU_F_RESOURCE_BLOB))
+ 		vgdev->has_resource_blob = true;
+ 
++	vgdev->has_color_scanout = vgdev->has_resource_blob && vgdev->has_edid &&
++		virtio_has_feature(vgdev->vdev, VVV_GPU_F_COLOR_SCANOUT);
++
+ 	if (virtio_get_shm_region(vgdev->vdev, &vgdev->host_visible_region,
+ 				  VIRTIO_GPU_SHM_ID_HOST_VISIBLE)) {
+ 		if (!devm_request_mem_region(&vgdev->vdev->dev,
+--- a/drivers/gpu/drm/virtio/virtgpu_display.c
++++ b/drivers/gpu/drm/virtio/virtgpu_display.c
+@@ -27,6 +27,7 @@
+ 
+ #include <drm/drm_atomic_helper.h>
+ #include <drm/drm_damage_helper.h>
++#include <linux/hdmi.h>
+ #include <drm/drm_edid.h>
+ #include <drm/drm_fourcc.h>
+ #include <drm/drm_gem_framebuffer_helper.h>
+@@ -306,6 +307,17 @@
+ 	if (vgdev->has_edid)
+ 		drm_connector_attach_edid_property(connector);
+ 
++	if (vgdev->has_color_scanout) {
++		ret = drm_mode_create_hdmi_colorspace_property(connector,
++				BIT(DRM_MODE_COLORIMETRY_BT2020_RGB));
++		if (ret)
++			return ret;
++		ret = drm_connector_attach_colorspace_property(connector);
++		if (ret)
++			return ret;
++		drm_connector_attach_hdr_output_metadata_property(connector);
++	}
++
+ 	drm_simple_encoder_init(dev, encoder, DRM_MODE_ENCODER_VIRTUAL);
+ 	drm_encoder_helper_add(encoder, &virtio_gpu_enc_helper_funcs);
+ 	encoder->possible_crtcs = 1 << index;
+@@ -326,7 +338,10 @@
+ 	int ret;
+ 
+ 	if (mode_cmd->pixel_format != DRM_FORMAT_HOST_XRGB8888 &&
+-	    mode_cmd->pixel_format != DRM_FORMAT_HOST_ARGB8888)
++	    mode_cmd->pixel_format != DRM_FORMAT_HOST_ARGB8888 &&
++	    !((mode_cmd->pixel_format == DRM_FORMAT_XRGB2101010 ||
++	       mode_cmd->pixel_format == DRM_FORMAT_ARGB2101010) &&
++	      ((struct virtio_gpu_device *)dev->dev_private)->has_color_scanout))
+ 		return ERR_PTR(-ENOENT);
+ 
+ 	/* lookup object associated with res handle */
+@@ -350,9 +365,41 @@
+ 	return &virtio_gpu_fb->base;
+ }
+ 
++static int virtio_gpu_atomic_check(struct drm_device *dev,
++				   struct drm_atomic_commit *state)
++{
++	struct drm_connector_state *old, *new;
++	struct drm_connector *conn;
++	int i;
++
++	for_each_oldnew_connector_in_state(state, conn, old, new, i) {
++		struct drm_plane_state *plane;
++
++		if (!new->crtc)
++			continue;
++		if (new->hdr_output_metadata) {
++			const struct hdr_output_metadata *hdr = new->hdr_output_metadata->data;
++
++			if (new->hdr_output_metadata->length != sizeof(*hdr) ||
++			    hdr->metadata_type != 0 ||
++			    hdr->hdmi_metadata_type1.eotf != HDMI_EOTF_SMPTE_ST2084 ||
++			    new->colorspace != DRM_MODE_COLORIMETRY_BT2020_RGB)
++				return -EINVAL;
++		}
++		if (old->colorspace == new->colorspace &&
++		    old->hdr_output_metadata == new->hdr_output_metadata)
++			continue;
++		plane = drm_atomic_get_plane_state(state, new->crtc->primary);
++		if (IS_ERR(plane))
++			return PTR_ERR(plane);
++		plane->ignore_damage_clips = true;
++	}
++	return drm_atomic_helper_check(dev, state);
++}
++
+ static const struct drm_mode_config_funcs virtio_gpu_mode_funcs = {
+ 	.fb_create = virtio_gpu_user_framebuffer_create,
+-	.atomic_check = drm_atomic_helper_check,
++	.atomic_check = virtio_gpu_atomic_check,
+ 	.atomic_commit = drm_atomic_helper_commit,
+ };
+ 
+@@ -389,6 +436,13 @@
+ 		return ret;
+ 
+ 	drm_mode_config_reset(vgdev->ddev);
++	if (vgdev->has_color_scanout) {
++		for (i = 0; i < vgdev->num_scanouts; ++i) {
++			ret = drm_connector_attach_max_bpc_property(&vgdev->outputs[i].conn, 8, 10);
++			if (ret)
++				return ret;
++		}
++	}
+ 	return 0;
+ }
+ 
+--- a/drivers/gpu/drm/virtio/virtgpu_plane.c
++++ b/drivers/gpu/drm/virtio/virtgpu_plane.c
+@@ -37,6 +37,8 @@
+ 
+ static const uint32_t virtio_gpu_formats[] = {
+ 	DRM_FORMAT_HOST_XRGB8888,
++	DRM_FORMAT_XRGB2101010,
++	DRM_FORMAT_ARGB2101010,
+ };
+ 
+ static const uint32_t virtio_gpu_cursor_formats[] = {
+@@ -116,6 +118,11 @@
+ 	 * has changed since the last plane update (page-flip). In this case, a
+ 	 * full plane update should happen because uploads are done per-buffer.
+ 	 */
++	if (!is_cursor && (new_plane_state->fb->format->format == DRM_FORMAT_XRGB2101010 ||
++			   new_plane_state->fb->format->format == DRM_FORMAT_ARGB2101010) &&
++	    !gem_to_virtio_gpu_obj(new_plane_state->fb->obj[0])->host3d_blob)
++		return -EINVAL;
++
+ 	if (old_plane_state->fb != new_plane_state->fb)
+ 		new_plane_state->ignore_damage_clips = true;
+ 
+@@ -259,6 +266,24 @@
+ 					   0, 0);
+ 		virtio_gpu_notify(vgdev);
+ 		return;
++	}
++
++	if (vgdev->has_color_scanout) {
++		struct drm_connector_state *conn =
++			drm_atomic_get_new_connector_state(state, &output->conn);
++
++		if (conn) {
++			u32 color = 0;
++
++			if (conn->colorspace == DRM_MODE_COLORIMETRY_BT2020_RGB)
++				color |= VVV_SCANOUT_BT2020;
++			if (conn->hdr_output_metadata)
++				color |= VVV_SCANOUT_PQ;
++			if (output->scanout_color != color) {
++				output->scanout_color = color;
++				output->needs_modeset = true;
++			}
++		}
+ 	}
+ 
+ 	if (!drm_atomic_helper_damage_merged(old_state, plane->state, &rect))
+@@ -597,6 +622,8 @@
+ 	} else {
+ 		formats = virtio_gpu_formats;
+ 		nformats = ARRAY_SIZE(virtio_gpu_formats);
++		if (!vgdev->has_color_scanout)
++			nformats -= 2;
+ 		funcs = &virtio_gpu_primary_helper_funcs;
+ 	}
+ 
+--- a/drivers/gpu/drm/virtio/virtgpu_vq.c
++++ b/drivers/gpu/drm/virtio/virtgpu_vq.c
+@@ -1565,16 +1565,25 @@
+ 	uint32_t i;
+ 	struct virtio_gpu_set_scanout_blob *cmd_p;
+ 	struct virtio_gpu_vbuffer *vbuf;
+-	uint32_t format = virtio_gpu_translate_format(fb->format->format);
++	u32 color = vgdev->outputs[scanout_id].scanout_color;
++	bool extended = vgdev->has_color_scanout && bo->host3d_blob &&
++			(color || fb->format->format == DRM_FORMAT_XRGB2101010 ||
++			 fb->format->format == DRM_FORMAT_ARGB2101010);
+ 
+ 	cmd_p = virtio_gpu_alloc_cmd(vgdev, &vbuf, sizeof(*cmd_p));
+ 	memset(cmd_p, 0, sizeof(*cmd_p));
+ 
+-	cmd_p->hdr.type = cpu_to_le32(VIRTIO_GPU_CMD_SET_SCANOUT_BLOB);
++	if (extended) {
++		cmd_p->hdr.type = cpu_to_le32(VVV_GPU_CMD_COLOR_SCANOUT);
++		cmd_p->format = cpu_to_le32(fb->format->format);
++		cmd_p->padding = cpu_to_le32(color);
++	} else {
++		cmd_p->hdr.type = cpu_to_le32(VIRTIO_GPU_CMD_SET_SCANOUT_BLOB);
++		cmd_p->format = cpu_to_le32(virtio_gpu_translate_format(fb->format->format));
++	}
+ 	cmd_p->resource_id = cpu_to_le32(bo->hw_res_handle);
+ 	cmd_p->scanout_id = cpu_to_le32(scanout_id);
+ 
+-	cmd_p->format = cpu_to_le32(format);
+ 	cmd_p->width  = cpu_to_le32(fb->width);
+ 	cmd_p->height = cpu_to_le32(fb->height);
+ 

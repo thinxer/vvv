@@ -201,7 +201,14 @@ remembers each viewer's preference. Its format requests to C1 carry
 viewer's negotiated mode. With no primary or while negotiation is pending,
 both bits are clear and C1 keeps its current profile. A new boot starts in SDR.
 
-The low bits select the shared lease format independently. With only
+The [Linux HDR prototype](linux-hdr.md) also advertises
+`DISPLAY_FLAG_EDR` when the guest follows the viewer. It leaves
+`DISPLAY_FLAG_VIDEO` clear and ignores the requested lease format.
+For Linux `ImportDmabuf`, flag bit 0 still selects optimal storage.
+Bit 1 denotes BT.2020 RGB and bit 2 adds PQ. A change of color
+interpretation requires a new buffer ID.
+
+For C1 the low bits select the shared lease format independently. With only
 previews attached the bridge requests packed PQ on capable displays.
 An sRGB display substitutes BGRA. A mixed group of viewers can still
 require BGRA without changing the guest display profile.

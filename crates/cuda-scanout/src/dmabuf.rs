@@ -10,10 +10,13 @@ use std::{
     ptr,
     sync::Arc,
 };
+use vvv_bridge_proto::ScanoutColor;
 
 const AB24: u32 = u32::from_le_bytes(*b"AB24");
 const XB24: u32 = u32::from_le_bytes(*b"XB24");
 const AR24: u32 = u32::from_le_bytes(*b"AR24");
+const AR30: u32 = u32::from_le_bytes(*b"AR30");
+const XR30: u32 = u32::from_le_bytes(*b"XR30");
 const XR24: u32 = u32::from_le_bytes(*b"XR24");
 const DRM_FORMAT_MOD_LINEAR: u64 = 0;
 const DRM_FORMAT_MOD_INVALID: u64 = 0x00ff_ffff_ffff_ffff;
@@ -114,6 +117,7 @@ pub struct ImportedDmabuf {
     pub width: u32,
     pub height: u32,
     pub fourcc: u32,
+    pub color: ScanoutColor,
 }
 
 unsafe impl Send for ImportedDmabuf {}
@@ -124,6 +128,10 @@ impl ImportedDmabuf {
         if let ImportedBacking::Linear { fd, .. } = &self.backing {
             wait_dmabuf_read(fd.as_raw_fd());
         }
+    }
+
+    pub fn is_rgb10(&self) -> bool {
+        matches!(self.fourcc, XR30 | AR30)
     }
 
     pub fn is_bgra(&self) -> bool {
@@ -143,6 +151,10 @@ impl ImportedDmabuf {
 
     /// Direct 1-copy readback from the imported CUDA buffer/array into tightly packed BGRA host memory.
     pub fn read_bgra(&self) -> Result<Vec<u8>> {
+        ensure!(
+            !self.is_rgb10() && self.color == ScanoutColor::Srgb,
+            "color scanout requires CUDA conversion"
+        );
         let row = self.width as usize * 4;
         let mut data = vec![0u8; row * self.height as usize];
         let _ctx = self.cuda.enter()?;
@@ -216,6 +228,7 @@ fn import_opaque_cuda(
     alloc_size: u64,
     width: u32,
     height: u32,
+    rgb10: bool,
 ) -> Result<(usize, usize, usize, u64)> {
     let _ctx = cuda.enter()?;
     let mut ext_mem = 0usize;
@@ -241,9 +254,17 @@ fn import_opaque_cuda(
             width: width as usize,
             height: height as usize,
             depth: 0,
-            format: CU_AD_FORMAT_UNSIGNED_INT8,
+            format: if rgb10 {
+                CU_AD_FORMAT_UNORM_INT_101010_2
+            } else {
+                CU_AD_FORMAT_UNSIGNED_INT8
+            },
             num_channels: 4,
-            flags: 0,
+            flags: if rgb10 {
+                CUDA_ARRAY3D_COLOR_ATTACHMENT
+            } else {
+                0
+            },
             _pad: 0,
         },
         num_levels: 1,
@@ -282,7 +303,7 @@ fn import_opaque_cuda(
     let tdesc = TextureDesc {
         address_mode: [CU_TR_ADDRESS_MODE_CLAMP; 3],
         filter_mode: CU_TR_FILTER_MODE_POINT,
-        flags: CU_TRSF_READ_AS_INTEGER,
+        flags: if rgb10 { 0 } else { CU_TRSF_READ_AS_INTEGER },
         ..Default::default()
     };
     let mut tex = 0u64;
@@ -369,12 +390,13 @@ impl DmabufImporter {
         width: u32,
         height: u32,
         fourcc: u32,
+        color: ScanoutColor,
         stride: u32,
         offset: u32,
         modifier: u64,
     ) -> Result<Arc<ImportedDmabuf>> {
         ensure!(
-            matches!(fourcc, AB24 | XB24 | AR24 | XR24),
+            matches!(fourcc, AB24 | XB24 | AR24 | XR24 | XR30 | AR30),
             "unsupported DMA-BUF fourcc {fourcc:#x}"
         );
         ensure!(
@@ -407,6 +429,7 @@ impl DmabufImporter {
             width,
             height,
             fourcc,
+            color,
         });
         self.buffers.insert(id, imported.clone());
         Ok(imported)
@@ -419,10 +442,11 @@ impl DmabufImporter {
         width: u32,
         height: u32,
         fourcc: u32,
+        color: ScanoutColor,
         alloc_size: u64,
     ) -> Result<Arc<ImportedDmabuf>> {
         ensure!(
-            matches!(fourcc, AB24 | XB24 | AR24 | XR24),
+            matches!(fourcc, AB24 | XB24 | AR24 | XR24 | XR30 | AR30),
             "unsupported scanout fourcc {fourcc:#x}"
         );
         ensure!(
@@ -431,8 +455,14 @@ impl DmabufImporter {
         );
         ensure!(alloc_size > 0, "empty OPAQUE_FD allocation size");
 
-        let (ext_mem, mip_array, array, tex) =
-            import_opaque_cuda(self.cuda, fd, alloc_size, width, height)?;
+        let (ext_mem, mip_array, array, tex) = import_opaque_cuda(
+            self.cuda,
+            fd,
+            alloc_size,
+            width,
+            height,
+            matches!(fourcc, XR30 | AR30),
+        )?;
 
         let imported = Arc::new(ImportedDmabuf {
             cuda: self.cuda,
@@ -445,6 +475,7 @@ impl DmabufImporter {
             width,
             height,
             fourcc,
+            color,
         });
         self.buffers.insert(id, imported.clone());
         Ok(imported)

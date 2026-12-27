@@ -1,6 +1,7 @@
-//! Live, local HEVC throughput probe driven by tools/vmapple/pvg/bench-video.
+//! Live HEVC throughput and color probes for macOS and Linux guests.
 //! Read through Capture and Screen so slow encodes skip stale frames as in VNC.
 use super::*;
+use anyhow::Context;
 use apple_screen_sharing::{capture::monotonic_now, encode::Rect};
 use cuda_scanout::buffer::DmabufBuffer;
 use std::{
@@ -323,6 +324,109 @@ fn live_edr_hevc() -> Result<()> {
             eprintln!("{chroma:?} decoded 10-bit luma = {levels:?}");
             for (code, expected) in levels.into_iter().zip([509, 509, 573, 572, 657, 722]) {
                 assert!(code.abs_diff(expected) <= 6);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a Linux guest following viewer HDR requests and an idle seat"]
+fn live_linux_hdr_switch() -> Result<()> {
+    let socket = std::env::var_os("VVV_BENCH_SCANOUT").context("set VVV_BENCH_SCANOUT")?;
+    let screen = Arc::new(Screen::default());
+    let seat = Arc::new(vvv_bridge_client::ViewerSeat::default());
+    let viewer = seat.join("Apple", || {}, |_| {});
+    let capture = Capture::connect_once(
+        Path::new(&socket),
+        false,
+        screen.clone(),
+        Default::default(),
+        seat,
+        60,
+    )?;
+    let mut seq = 0;
+    for hdr in [true, false, true] {
+        viewer.set_hdr(hdr);
+        let deadline = Instant::now() + Duration::from_secs(12);
+        loop {
+            ensure!(
+                !capture.finished() && Instant::now() < deadline,
+                "missing GPU scanout for HDR={hdr}"
+            );
+            let Some(frame) = screen.next_frame(seq, Duration::from_millis(100)) else {
+                continue;
+            };
+            seq = frame.seq;
+            if frame.buffer.is_gpu() && frame.buffer.is_pq_canvas() == hdr {
+                eprintln!("GPU scanout HDR={hdr} sequence={seq}");
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires tools/smoke/linux-hdr.c, 100 nit desktop white, CUDA, NVENC and ffmpeg"]
+fn live_linux_hdr_hevc() -> Result<()> {
+    let socket = std::env::var_os("VVV_BENCH_SCANOUT").context("set VVV_BENCH_SCANOUT")?;
+    let screen = Arc::new(Screen::default());
+    let seat = Arc::new(vvv_bridge_client::ViewerSeat::default());
+    let viewer = seat.join("Apple", || {}, |_| {});
+    viewer.set_hdr(true);
+    let capture = Capture::connect_once(
+        Path::new(&socket),
+        false,
+        screen.clone(),
+        Default::default(),
+        seat,
+        60,
+    )?;
+    let mut seq = 0;
+    let deadline = Instant::now() + Duration::from_secs(12);
+    let frame = loop {
+        ensure!(
+            !capture.finished() && Instant::now() < deadline,
+            "missing GPU PQ scanout"
+        );
+        let Some(frame) = screen.next_frame(seq, Duration::from_millis(100)) else {
+            continue;
+        };
+        seq = frame.seq;
+        if frame.buffer.is_gpu() && frame.buffer.is_pq_canvas() {
+            break frame;
+        }
+    };
+    // KWin and Mutter map the HDR10 reference (203 nits) to the desktop
+    // reference (100 nits). The decoded HEVC signal uses limited range.
+    let expected = [0., 100., 200., 500., 1000.].map(|nits| {
+        let code = vvv_bridge_proto::hdr::pq10(nits * 100. / 203.);
+        (64 + (876 * code + 511) / 1023) as u16
+    });
+    let width = frame.buffer.width as usize;
+    let layout = TileLayout::new(frame.buffer.width, frame.buffer.height);
+    for chroma in [Chroma::Yuv444, Chroma::Yuv420] {
+        let (_, hdr) = EncoderConfig::probe(chroma)?;
+        let config = hdr.context("10-bit HEVC unavailable")?;
+        ensure!(config.chroma == chroma, "10-bit {chroma:?} unavailable");
+        let output = decode_tiles(
+            frame.buffer.clone(),
+            config,
+            &["-vf", "crop=iw:2:0:ih/2,extractplanes=y"],
+        )?;
+        assert_eq!(output.len(), layout.tile_count * width * 4);
+        for tile in output.chunks_exact(width * 4) {
+            let levels = [1, 3, 5, 7, 9].map(|i| {
+                let off = (width * i / 10) * 2;
+                u16::from_le_bytes(tile[off..off + 2].try_into().unwrap())
+            });
+            eprintln!("{chroma:?} decoded 10-bit luma = {levels:?}");
+            for (code, expected) in levels.into_iter().zip(expected) {
+                assert!(
+                    code.abs_diff(expected) <= 6,
+                    "expected {expected}, got {code}"
+                );
             }
         }
     }

@@ -97,6 +97,7 @@ struct Kernels {
     tile: usize,
     fade: usize,
     display: usize,
+    linux: usize,
 }
 
 fn kernels() -> Result<Kernels> {
@@ -118,6 +119,7 @@ fn load_kernels() -> Result<Kernels> {
         tile: 0,
         fade: 0,
         display: 0,
+        linux: 0,
     };
     unsafe {
         ok(
@@ -130,6 +132,7 @@ fn load_kernels() -> Result<Kernels> {
             (&mut kernels.tile, c"pq_tile"),
             (&mut kernels.fade, c"pq_fade"),
             (&mut kernels.display, c"pq_display"),
+            (&mut kernels.linux, c"linux_scanout"),
         ] {
             ok(
                 (d.function)(function, module, name.as_ptr().cast()),

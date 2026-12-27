@@ -230,6 +230,7 @@ pub fn encode_import_dmabuf_with_fd<F>(buf_id: u64, dmabuf: &Dmabuf, fd: F) -> O
     } else {
         (0, 36)
     };
+    let flags = flags | ((dmabuf.color as u8) << 1);
     let mut msg = OutMsg::new(TAG_IMPORT_DMABUF, flags, payload_len, Some(fd));
     msg.bytes.extend_from_slice(&buf_id.to_le_bytes());
     msg.bytes.extend_from_slice(&dmabuf.width.to_le_bytes());
@@ -252,7 +253,8 @@ pub fn decode_import_dmabuf(flags: u8, payload: &[u8]) -> io::Result<(u64, Dmabu
             "bad ImportDmabuf flags or payload",
         )
     };
-    let opaque_size = match (flags, payload.len()) {
+    let color = crate::ScanoutColor::from_bits(u32::from(flags >> 1)).ok_or_else(invalid)?;
+    let opaque_size = match (flags & IMPORT_FLAG_OPAQUE_OPTIMAL, payload.len()) {
         (0, 36) => None,
         (IMPORT_FLAG_OPAQUE_OPTIMAL, 44) => {
             let size = decode_u64(&payload[36..44]);
@@ -267,12 +269,18 @@ pub fn decode_import_dmabuf(flags: u8, payload: &[u8]) -> io::Result<(u64, Dmabu
         _ => return Err(invalid()),
     };
     let fourcc = decode_u32(&payload[16..20]);
+    if color != crate::ScanoutColor::Srgb
+        && !matches!(&fourcc.to_le_bytes(), b"XR30" | b"AR30" | b"XR24")
+    {
+        return Err(invalid());
+    }
     Ok((
         decode_u64(&payload[0..8]),
         Dmabuf {
             width: decode_u32(&payload[8..12]),
             height: decode_u32(&payload[12..16]),
             fourcc,
+            color,
             stride: decode_u32(&payload[20..24]),
             offset: decode_u32(&payload[24..28]),
             modifier: decode_u64(&payload[28..36]),
@@ -1203,6 +1211,33 @@ mod tests {
     }
 
     #[test]
+    fn import_color_is_independent_of_storage_and_fourcc() {
+        use crate::ScanoutColor::*;
+        for color in [Srgb, Bt2020Sdr, Bt2020Pq] {
+            for opaque_size in [None, Some(8192)] {
+                let info = Dmabuf {
+                    color,
+                    opaque_size,
+                    fourcc: u32::from_le_bytes(*b"XR30"),
+                    width: 32,
+                    height: 16,
+                    stride: 128,
+                    offset: 0,
+                    modifier: 0,
+                };
+                let msg = encode_import_dmabuf_with_fd(11, &info, ());
+                let bytes = &msg.bytes[HEADER_LEN..];
+                assert_eq!(
+                    decode_import_dmabuf(msg.bytes[1], bytes).unwrap(),
+                    (11, info)
+                );
+                assert!(decode_import_dmabuf(4, bytes).is_err());
+                assert!(decode_import_dmabuf(8, bytes).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn round_trip_mixed_frames_and_back_to_back_scm_rights() -> io::Result<()> {
         let (tx, rx) = UnixStream::pair()?;
         let dmabuf1 = Dmabuf {
@@ -1212,6 +1247,7 @@ mod tests {
             stride: 5120,
             offset: 0,
             modifier: 0x0300_0000_00e0_8014,
+            color: Default::default(),
             opaque_size: None,
         };
         let dmabuf2 = Dmabuf {
@@ -1221,6 +1257,7 @@ mod tests {
             stride: 3456,
             offset: 64,
             modifier: 0,
+            color: Default::default(),
             opaque_size: Some(8_847_360),
         };
 

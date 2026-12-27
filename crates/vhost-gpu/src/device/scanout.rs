@@ -202,6 +202,11 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
         cmd: &VirtioGpuSetScanoutBlob,
         sink: &mut impl DisplaySink,
     ) -> GpuReply {
+        use vvv_bridge_proto::ScanoutColor;
+        let extended = cmd.hdr.type_ == VVV_GPU_CMD_COLOR_SCANOUT;
+        if extended && (!self.color_negotiated || self.shm_fallback) {
+            return GpuReply::Err(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER);
+        }
         if cmd.scanout_id != 0 {
             return GpuReply::Err(VIRTIO_GPU_RESP_ERR_INVALID_SCANOUT_ID);
         }
@@ -211,12 +216,35 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
             }
             return GpuReply::NoData;
         }
-        let Some(fourcc) = format_to_fourcc(cmd.format) else {
-            eprintln!("vhost-gpu: unsupported SetScanoutBlob format {}", cmd.format);
+        let (fourcc, color) = if extended {
+            let Some(color) = ScanoutColor::from_bits(cmd.padding) else {
+                return GpuReply::Err(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER);
+            };
+            if !matches!(cmd.format, FOURCC_XR30 | FOURCC_AR30 | FOURCC_XR24)
+                || !(1..=8192).contains(&cmd.width)
+                || !(1..=8192).contains(&cmd.height)
+                || cmd.strides[0] < cmd.width * 4
+                || !cmd.strides[0].is_multiple_of(4)
+                || !cmd.offsets[0].is_multiple_of(4)
+            {
+                return GpuReply::Err(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER);
+            }
+            (cmd.format, color)
+        } else if let Some(fourcc) = format_to_fourcc(cmd.format) {
+            (fourcc, ScanoutColor::Srgb)
+        } else {
+            eprintln!(
+                "vhost-gpu: unsupported SetScanoutBlob format {}",
+                cmd.format
+            );
             return GpuReply::Err(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER);
         };
         if let Some(Resource::Blob(blob)) = self.resources.get_mut(&cmd.resource_id) {
+            if extended && blob.blob_mem != VIRTIO_GPU_BLOB_MEM_HOST3D {
+                return GpuReply::Err(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER);
+            }
             blob.scanout_meta = Some(DmabufInfo {
+                color,
                 width: cmd.width,
                 height: cmd.height,
                 fourcc,
@@ -286,6 +314,11 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
                 import_info.opaque_size = Some(alloc_size);
             }
             BlobFdType::Shm => {
+                if matches!(info.fourcc, FOURCC_XR30 | FOURCC_AR30)
+                    || info.color != vvv_bridge_proto::ScanoutColor::Srgb
+                {
+                    return Err(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER);
+                }
                 return Ok(Err(readback_fd_bgrx(fd.as_fd(), &info)?));
             }
         }
@@ -444,6 +477,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
             width: 64,
             height: 64,
             fourcc: FOURCC_AR24,
+            color: Default::default(),
             stride: 256,
             offset: 0,
             modifier: 0,

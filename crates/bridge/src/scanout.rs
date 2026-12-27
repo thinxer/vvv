@@ -362,8 +362,12 @@ impl ScanoutServer {
         let Some(conn) = &mut self.conn else {
             return Ok(());
         };
-        if conn.video && conn.pending_out.is_none() {
-            let format = st.core.scanout_format();
+        if (conn.video || st.core.edr_capable) && conn.pending_out.is_none() {
+            let format = if conn.video {
+                st.core.scanout_format()
+            } else {
+                Format::Bgra
+            };
             let edr = st.core.primary_hdr();
             if conn.scanout != (format, edr) {
                 conn.pending_out = Some(wire::request_scanout(format, edr));
@@ -403,7 +407,7 @@ impl ScanoutServer {
                     refresh_hz,
                 } => {
                     conn.video = video;
-                    st.core.edr_capable = video && edr_capable;
+                    st.core.edr_capable = edr_capable;
                     self.producer_mode = Some((width, height, dpi, refresh_hz));
                     st.set_display_config(width, height, dpi, refresh_hz);
                 }
@@ -572,6 +576,7 @@ mod tests {
             stride: 2560 * 4,
             offset: 0,
             modifier: 0,
+            color: Default::default(),
             opaque_size: None,
         };
         wire::send_msg_blocking(
@@ -628,6 +633,50 @@ mod tests {
         ));
 
         let _ = fs::remove_dir_all(&dir);
+        Ok(())
+    }
+
+    #[test]
+    fn dma_buf_producer_follows_viewer_range_without_video_leases() -> io::Result<()> {
+        let dir = env::temp_dir().join(format!("vvv-hdr-{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let path = dir.join("scanout.sock");
+        let mut server = ScanoutServer::bind(&path)?;
+        let mut st = BridgeState::new();
+        let producer = UnixStream::connect(&path)?;
+        let id = st.core.connect_viewer();
+        let join = wire::encode_seat_join(1, wire::SeatProtocol::Apple);
+        st.core.feed_streamer_bytes(id, &join.bytes, 0);
+        st.core
+            .feed_streamer_bytes(id, &wire::request_format(Format::Nv12).bytes, 1);
+        st.core
+            .feed_streamer_bytes(id, &wire::encode_seat_hdr(1, true).bytes, 2);
+
+        // The guest initially advertises only SDR until virtio negotiation.
+        let config = wire::encode_display_config(1280, 720, 96, 60);
+        wire::send_msg_blocking(producer.as_fd(), config)?;
+        server.poll_once(&mut st)?;
+        server.poll_once(&mut st)?;
+        assert!(drain_available(&producer)?.is_empty());
+
+        let mut config = wire::encode_display_config(1280, 720, 96, 60);
+        config.bytes[1] |= wire::DISPLAY_FLAG_EDR;
+        wire::send_msg_blocking(producer.as_fd(), config)?;
+        server.poll_once(&mut st)?;
+        for hdr in [true, false, true] {
+            st.core
+                .feed_streamer_bytes(id, &wire::encode_seat_hdr(1, hdr).bytes, 3);
+            server.poll_once(&mut st)?;
+            server.poll_once(&mut st)?;
+            let packets = drain_available(&producer)?;
+            assert_eq!(packets.len(), 1);
+            assert_eq!(packets[0].0, wire::TAG_SCANOUT_FORMAT);
+            assert_eq!(
+                wire::decode_scanout_request(packets[0].1),
+                Some((Format::Bgra, Some(hdr)))
+            );
+        }
+        fs::remove_dir_all(dir)?;
         Ok(())
     }
 

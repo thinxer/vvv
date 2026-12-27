@@ -53,6 +53,7 @@ fn ctrl_cmd_name(type_: u32) -> &'static str {
         VIRTIO_GPU_CMD_RESOURCE_ASSIGN_UUID => "RESOURCE_ASSIGN_UUID",
         VIRTIO_GPU_CMD_RESOURCE_CREATE_BLOB => "RESOURCE_CREATE_BLOB",
         VIRTIO_GPU_CMD_SET_SCANOUT_BLOB => "SET_SCANOUT_BLOB",
+        VVV_GPU_CMD_COLOR_SCANOUT => "COLOR_SCANOUT",
         VIRTIO_GPU_CMD_CTX_CREATE => "CTX_CREATE",
         VIRTIO_GPU_CMD_CTX_DESTROY => "CTX_DESTROY",
         VIRTIO_GPU_CMD_CTX_ATTACH_RESOURCE => "CTX_ATTACH_RESOURCE",
@@ -171,7 +172,7 @@ pub(super) enum GpuReply {
         max_size: u32,
     },
     Capset(Vec<u8>),
-    Edid([u8; 256]),
+    Edid(Vec<u8>),
     ResourceUuid([u8; 16]),
     MapInfo(u32),
     Err(u32),
@@ -248,8 +249,8 @@ impl GpuReply {
             Self::Edid(edid) => {
                 let mut msg = VirtioGpuRespGetEdid::default();
                 msg.hdr = hdr;
-                msg.size = 256;
-                msg.edid[..256].copy_from_slice(&edid);
+                msg.size = edid.len() as u32;
+                msg.edid[..edid.len()].copy_from_slice(&edid);
                 writer.write_all(as_pod_bytes(&msg))
             }
             Self::ResourceUuid(uuid) => {
@@ -289,6 +290,9 @@ pub(super) struct PendingFence {
 pub struct VirtioGpuDevice<B: VenusBackend> {
     pub backend: B,
     pub(super) shm_fallback: bool,
+    pub(crate) offer_color: bool,
+    pub(crate) color_negotiated: bool,
+    pub(crate) viewer_hdr: Option<bool>,
     pub(super) width: u32,
     pub(super) height: u32,
     pub(super) dpi: u32,
@@ -310,6 +314,9 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
         Self {
             backend,
             shm_fallback,
+            offer_color: false,
+            color_negotiated: false,
+            viewer_hdr: None,
             width: 1280,
             height: 720,
             dpi: 96,
@@ -380,6 +387,8 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
             sink.cursor_shm(0, 0, &[], 0, 0, 0, 0);
         }
         self.events_read = 0;
+        self.color_negotiated = false;
+        self.viewer_hdr = self.viewer_hdr.map(|_| false);
         self.backend.reset();
     }
 
@@ -639,7 +648,12 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
                 if cmd.scanout != 0 {
                     return GpuReply::Err(VIRTIO_GPU_RESP_ERR_INVALID_SCANOUT_ID);
                 }
-                GpuReply::Edid(build_edid(self.width, self.height, self.dpi, self.refresh_rate))
+                let edid = build_edid(self.width, self.height, self.dpi, self.refresh_rate);
+                GpuReply::Edid(if self.color_negotiated {
+                    crate::edid::hdr_edid(edid).to_vec()
+                } else {
+                    edid.to_vec()
+                })
             }
             VIRTIO_GPU_CMD_GET_CAPSET_INFO => {
                 let Some(cmd) = read_rest::<VirtioGpuGetCapsetInfo>(hdr_bytes, reader) else {
@@ -708,7 +722,7 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
                 };
                 self.cmd_set_scanout(&cmd, sink)
             }
-            VIRTIO_GPU_CMD_SET_SCANOUT_BLOB => {
+            VIRTIO_GPU_CMD_SET_SCANOUT_BLOB | VVV_GPU_CMD_COLOR_SCANOUT => {
                 let Some(cmd) = read_rest::<VirtioGpuSetScanoutBlob>(hdr_bytes, reader) else {
                     return GpuReply::Err(VIRTIO_GPU_RESP_ERR_INVALID_PARAMETER);
                 };
@@ -852,6 +866,7 @@ pub struct VhostDeviceAdapter<'a, B: VenusBackend, S: DisplaySink> {
 impl<B: VenusBackend, S: DisplaySink> VhostHandler for VhostDeviceAdapter<'_, B, S> {
     fn advertised_features(&self) -> u64 {
         (1u64 << VIRTIO_GPU_F_VIRGL)
+            | (u64::from(self.dev.offer_color) << VVV_GPU_F_COLOR_SCANOUT)
             | (1u64 << VIRTIO_GPU_F_EDID)
             | (1u64 << VIRTIO_GPU_F_RESOURCE_UUID)
             | (1u64 << VIRTIO_GPU_F_RESOURCE_BLOB)
@@ -874,6 +889,12 @@ impl<B: VenusBackend, S: DisplaySink> VhostHandler for VhostDeviceAdapter<'_, B,
             events_clear: 0,
             num_scanouts: 1,
             num_capsets: 1,
+            blob_alignment: 0,
+            viewer_range: if self.dev.color_negotiated {
+                self.dev.viewer_hdr.map_or(0, |hdr| 1 + u32::from(hdr))
+            } else {
+                0
+            },
         };
         vhost_core::pod::read_pod_slice(&cfg, offset, dst);
     }

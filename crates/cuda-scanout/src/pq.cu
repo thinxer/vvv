@@ -175,3 +175,54 @@ extern "C" __global__ void pq_display(CanvasParams p) {
         srgb(encode, -0.042057f * r + 1.042057f * g),
         srgb(encode, -0.019642f * r - 0.078655f * g + 1.098297f * b), 255);
 }
+
+// Input in units of 100 nits. Keep the existing absolute ST 2084 scale.
+__device__ __forceinline__ unsigned encode_pq(float v) {
+    float p = __powf(__saturatef(v * 0.01f), 2610.f / 16384.f);
+    float a = (3424.f / 4096.f + (2413.f / 128.f) * p) / (1.f + (2392.f / 128.f) * p);
+    return __float2uint_rn(1023.f * __powf(a, 2523.f / 32.f));
+}
+
+// format = ScanoutColor in bits 0..1, RGB10 in bit 2. A zero stride
+// denotes a CUDA texture. All three formats store blue in the low bits.
+extern "C" __global__ void linux_scanout(CanvasParams p) {
+    int x = blockIdx.x * blockDim.x + threadIdx.x;
+    int y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (x >= p.w || y >= p.h) return;
+    float r, g, b;
+    auto tex = reinterpret_cast<cudaTextureObject_t>(p.src);
+    if ((p.format & 4) && !p.src_stride) {
+        float4 c = tex2D<float4>(tex, x, y);
+        r = c.z; g = c.y; b = c.x;
+    } else if (p.format & 4) {
+        unsigned c = reinterpret_cast<const unsigned *>(p.src)[y * p.src_stride + x];
+        r = ((c >> 20) & 1023) / 1023.f;
+        g = ((c >> 10) & 1023) / 1023.f;
+        b = (c & 1023) / 1023.f;
+    } else {
+        uchar4 c = p.src_stride ? reinterpret_cast<const uchar4 *>(p.src)[y * p.src_stride + x]
+                                : tex2D<uchar4>(tex, x, y);
+        r = c.z / 255.f; g = c.y / 255.f; b = c.x / 255.f;
+    }
+    int pos = y * p.dst_stride + x;
+    if (p.format & 2) {
+        // BT.2020 PQ -> linear light -> Display P3 PQ, clipping to P3.
+        auto lut = reinterpret_cast<const float *>(p.linear);
+        r = lut[__float2uint_rn(r * 1023.f)];
+        g = lut[__float2uint_rn(g * 1023.f)];
+        b = lut[__float2uint_rn(b * 1023.f)];
+        p.dst[pos] = encode_pq(1.343578f*r - 0.282180f*g - 0.061398f*b)
+                   | encode_pq(-0.065298f*r + 1.075788f*g - 0.010490f*b) << 10
+                   | encode_pq(0.002822f*r - 0.019598f*g + 1.016776f*b) << 20;
+        return;
+    }
+    if (p.format & 1) {
+        // KWin also permits wide gamut with the SDR gamma 2.2 transfer.
+        float lr = __powf(r, 2.2f), lg = __powf(g, 2.2f), lb = __powf(b, 2.2f);
+        r = __powf(__saturatef(1.660491f*lr - 0.587641f*lg - 0.072850f*lb), 1.f/2.2f);
+        g = __powf(__saturatef(-0.124550f*lr + 1.132900f*lg - 0.008350f*lb), 1.f/2.2f);
+        b = __powf(__saturatef(-0.018151f*lr - 0.100579f*lg + 1.118730f*lb), 1.f/2.2f);
+    }
+    reinterpret_cast<uchar4 *>(p.dst)[pos] = make_uchar4(
+        __float2uint_rn(r*255.f), __float2uint_rn(g*255.f), __float2uint_rn(b*255.f), 255);
+}

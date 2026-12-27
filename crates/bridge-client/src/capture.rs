@@ -230,6 +230,7 @@ impl GuestCapture {
                             dmabuf.width,
                             dmabuf.height,
                             dmabuf.fourcc,
+                            dmabuf.color,
                             alloc_size,
                         )
                         .context("Vulkan OPAQUE_FD scanout import failed")?;
@@ -241,11 +242,17 @@ impl GuestCapture {
                             dmabuf.width,
                             dmabuf.height,
                             dmabuf.fourcc,
+                            dmabuf.color,
                             dmabuf.stride,
                             dmabuf.offset,
                             dmabuf.modifier,
                         )
                         .context("DMA-BUF import failed")?;
+                }
+                if dmabuf.color != vvv_bridge_proto::ScanoutColor::Srgb
+                    || matches!(&dmabuf.fourcc.to_le_bytes(), b"XR30" | b"AR30")
+                {
+                    tracing::debug!(buf_id, color = ?dmabuf.color, fourcc = %String::from_utf8_lossy(&dmabuf.fourcc.to_le_bytes()), "imported Linux color scanout");
                 }
                 if !self.dmabuf_logged {
                     self.dmabuf_logged = true;
@@ -289,7 +296,7 @@ impl GuestCapture {
                 self.last_shm = None;
                 self.commit(
                     scanout_id,
-                    DmabufBuffer::from_dmabuf(imported).with_lease(lease),
+                    DmabufBuffer::from_dmabuf(imported)?.with_lease(lease),
                     timestamp_ns,
                 );
             }

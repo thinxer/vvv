@@ -937,6 +937,7 @@ mod tests {
             stride: 5120,
             offset: 0,
             modifier: 0x0300_0000_00e0_8014,
+            color: Default::default(),
             opaque_size: None,
         };
         let fd = temp_fd(b"dmabuf-content")?;
@@ -975,6 +976,7 @@ mod tests {
             stride: 2560,
             offset: 0,
             modifier: 0,
+            color: Default::default(),
             opaque_size: None,
         };
         let (tx, rx) = UnixStream::pair()?;
@@ -1026,6 +1028,7 @@ mod tests {
             stride: 2560,
             offset: 0,
             modifier: 0,
+            color: Default::default(),
             opaque_size: None,
         };
         let (tx, rx) = UnixStream::pair()?;
@@ -1222,6 +1225,7 @@ mod tests {
             stride: 7680,
             offset: 0,
             modifier: 42,
+            color: Default::default(),
             opaque_size: None,
         };
         assert!(core.import_dmabuf(10, &dmabuf, 777).is_empty());
