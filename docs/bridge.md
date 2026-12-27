@@ -166,7 +166,12 @@ deltas, including consecutive identical increments. Zero scale ends
 the gesture. Pinch and rotation share the same two contacts, centered on the
 pad. The virtio device uses proportional finger spacing. The USB device
 gives each doubling equal travel from 0.5× through 4× so large pinches
-continue moving.
+continue moving. Darwin can skip pinch samples arriving at display
+cadence. When the viewer sends a pure pinch at 60 Hz, the USB bridge
+sends the midpoint of each change in finger spacing and reaches the
+target 8 ms later. Faster samples and rotations keep their own cadence.
+Lifting early flushes the last target before releasing the contacts.
+
 The bridge combines near-simultaneous updates and lifts on cancellation,
 lost input or disconnect. Without the flag, VNC keeps Ctrl+wheel for pinch
 and ignores rotation. Mux gestures that begin in the picker stay local.

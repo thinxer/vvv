@@ -39,12 +39,20 @@ enum State {
     Transforming {
         last: Instant,
         vector: [i32; 2],
-        first_motion_pending: bool,
+        motion: TransformMotion,
     },
     Coasting,
     Holding {
         since: Instant,
     },
+}
+
+#[derive(Clone, Copy)]
+enum TransformMotion {
+    Sent,
+    Coalescing,
+    // The midpoint was sent. The target is due one USB frame later.
+    MidpointSent,
 }
 
 // Keep one target (Trackpad::offset), never a queue of viewer samples.
@@ -93,14 +101,14 @@ impl Trackpad {
     }
 
     fn contacts(&self, out: &mut Vec<u8>, begin: bool) {
-        self.contacts_at(out, begin, self.offset);
-    }
-
-    fn contacts_at(&self, out: &mut Vec<u8>, begin: bool, offset: [i32; 2]) {
-        let [vx, vy] = match self.state {
+        let vector = match self.state {
             State::Transforming { vector, .. } => vector,
             _ => [HALF_SPREAD, 0],
         };
+        self.contacts_at(out, begin, self.offset, vector);
+    }
+
+    fn contacts_at(&self, out: &mut Vec<u8>, begin: bool, offset: [i32; 2], [vx, vy]: [i32; 2]) {
         let x = HOME[0] + offset[0] / UNITS - vx;
         let y = HOME[1] + offset[1] / UNITS - vy;
         let mut push = |ev: Event| out.extend_from_slice(&ev.to_le_bytes());
@@ -147,7 +155,7 @@ impl Trackpad {
             previous,
             State::Dragging { frames: 1.., .. }
                 | State::Transforming {
-                    first_motion_pending: true,
+                    motion: TransformMotion::Coalescing | TransformMotion::MidpointSent,
                     ..
                 }
         ) {
@@ -176,6 +184,11 @@ impl Trackpad {
                 usb: Some(usb),
                 ..
             } if frames > 0 || usb.ending => Some(usb.next),
+            State::Transforming {
+                last,
+                motion: TransformMotion::MidpointSent,
+                ..
+            } => Some(last + USB_FRAME),
             // Expiring a stationary hold on the next viewer packet can
             // put the lift and the new touchdown in the same USB frame.
             State::Holding { since } if matches!(self.device, Device::Usb { .. }) => {
@@ -207,6 +220,14 @@ impl Trackpad {
                 self.lift(&mut out)
             }
             State::Holding { since } if now >= *since + HOLD => self.lift(&mut out),
+            State::Transforming {
+                last,
+                motion: motion @ TransformMotion::MidpointSent,
+                ..
+            } if now >= *last + USB_FRAME => {
+                *motion = TransformMotion::Sent;
+                self.contacts(&mut out, false);
+            }
             State::Dragging {
                 frames,
                 usb: Some(usb),
@@ -219,7 +240,7 @@ impl Trackpad {
                     *frames -= 1;
                     usb.next = now + USB_FRAME;
                     let sent = usb.sent;
-                    self.contacts_at(&mut out, false, sent);
+                    self.contacts_at(&mut out, false, sent, [HALF_SPREAD, 0]);
                 } else if usb.ending {
                     self.lift(&mut out);
                     self.state = State::Coasting;
@@ -281,25 +302,50 @@ impl Trackpad {
             self.state = State::Transforming {
                 last: now,
                 vector: start,
-                first_motion_pending: false,
+                motion: TransformMotion::Sent,
             };
             self.down(&mut out);
         }
         // Magnify and rotate can arrive back to back for one hardware sample.
         // Merge them into the next frame to keep libinput's speed estimate valid.
-        let last = match self.state {
-            State::Transforming { last, .. } => last,
-            _ => now,
+        let (last, previous, motion) = match self.state {
+            State::Transforming {
+                last,
+                vector,
+                motion,
+            } => (last, vector, motion),
+            _ => (now, vector, TransformMotion::Sent),
         };
-        let pending = first || now.saturating_duration_since(last) < Duration::from_millis(3);
+        let interval = now.saturating_duration_since(last);
+        let (last, motion) =
+            if matches!(motion, TransformMotion::MidpointSent) && interval < USB_FRAME {
+                // Replace the pending target without delaying its deadline.
+                (last, motion)
+            } else if first || interval < Duration::from_millis(3) {
+                (last, TransformMotion::Coalescing)
+            } else if matches!(self.device, Device::Usb { .. })
+                && interval >= USB_FRAME * 3 / 2
+                && previous[1] == 0
+                && vector[1] == 0
+                && previous[0] > 0
+                && vector[0] > 0
+                && previous[0].abs_diff(vector[0]) >= 2
+            {
+                // At display cadence Darwin can discard alternate pinch samples.
+                // Split finger travel only for a pure pinch. Interpolating a turn
+                // along a straight line would also change the finger separation.
+                let halfway = [previous[0].midpoint(vector[0]), 0];
+                self.contacts_at(&mut out, false, self.offset, halfway);
+                (now, TransformMotion::MidpointSent)
+            } else {
+                self.contacts_at(&mut out, false, self.offset, vector);
+                (now, TransformMotion::Sent)
+            };
         self.state = State::Transforming {
-            last: if pending { last } else { now },
+            last,
             vector,
-            first_motion_pending: pending,
+            motion,
         };
-        if !pending {
-            self.contacts(&mut out, false);
-        }
         out
     }
 
@@ -669,34 +715,86 @@ mod tests {
         }
     }
 
+    fn pinch(scale: f32) -> TrackpadTransform {
+        TrackpadTransform {
+            scale,
+            rotation_degrees: 0.0,
+        }
+    }
+
+    fn radius(report: &[u8]) -> i32 {
+        let xs: Vec<_> = iter_events(report)
+            .filter(|ev| ev.code == ABS_MT_POSITION_X)
+            .map(|ev| ev.value)
+            .collect();
+        assert_eq!(xs.len(), 2);
+        assert_eq!(xs[0] + xs[1], 2 * HOME[0]);
+        xs[1] - HOME[0]
+    }
+
+    #[test]
+    fn usb_pinch_splits_display_rate_motion_and_reaches_each_target() {
+        let mut pad = Trackpad::usb();
+        let mut now = Instant::now();
+        pad.transform(now, pinch(1.1));
+        now += USB_FRAME;
+        let start = radius(&pad.transform(now, pinch(1.0)));
+        assert!(pad.usb_deadline().is_none());
+
+        now += 2 * USB_FRAME;
+        let mid = radius(&pad.transform(now, pinch(2.0)));
+        assert_eq!(pad.usb_deadline(), Some(now + USB_FRAME));
+        assert!(pad.expire(now + USB_FRAME / 2).is_none());
+        let end = radius(&pad.expire(now + USB_FRAME).unwrap());
+        assert!(start < mid && mid < end);
+        assert_eq!(mid, start.midpoint(end));
+        assert!(pad.usb_deadline().is_none());
+
+        now += 2 * USB_FRAME;
+        assert_eq!(radius(&pad.transform(now, pinch(1.0))), mid);
+        // Lift before the second frame flushes the endpoint exactly once.
+        let up = pad.transform(now, TrackpadTransform::END);
+        assert_eq!(radius(&up), start);
+        assert!(events(&up).contains(&Event::key(BTN_TOUCH, false)));
+        assert!(pad.expire(now + USB_FRAME).is_none());
+    }
+
+    #[test]
+    fn usb_pinch_merges_a_simultaneous_turn_without_interpolating_rotation() {
+        let mut pad = Trackpad::usb();
+        let now = Instant::now();
+        pad.transform(now, pinch(1.1));
+        let next = now + 2 * USB_FRAME;
+        pad.transform(next, pinch(1.5));
+        let turn = TrackpadTransform {
+            scale: 1.5,
+            rotation_degrees: 90.0,
+        };
+        assert!(pad.transform(next, turn).is_empty());
+        let turned = pad.expire(next + USB_FRAME).unwrap();
+        assert_eq!(radius(&turned), 0);
+        let straight = pad.transform(next + 2 * USB_FRAME, pinch(1.5));
+        let r = radius(&straight);
+        assert!(r > 0);
+        assert!(events(&turned).contains(&Event::abs(ABS_MT_POSITION_Y, HOME[1] + r)));
+        assert!(pad.usb_deadline().is_none());
+    }
+
     #[test]
     fn usb_pinch_keeps_moving_past_double_size_and_through_a_reversal() {
         let mut pad = Trackpad::usb();
         let mut now = Instant::now();
-        let mut radius = |scale| {
+        let mut sample = |scale| {
             now += Duration::from_millis(8);
-            let frame = pad.transform(
-                now,
-                TrackpadTransform {
-                    scale,
-                    rotation_degrees: 0.0,
-                },
-            );
-            let xs: Vec<_> = iter_events(&frame)
-                .filter(|ev| ev.code == ABS_MT_POSITION_X)
-                .map(|ev| ev.value)
-                .collect();
-            assert_eq!(xs.len(), 2);
-            assert_eq!(xs[0] + xs[1], 2 * HOME[0]);
-            xs[1] - HOME[0]
+            radius(&pad.transform(now, pinch(scale)))
         };
-        radius(1.01);
-        let sizes = [1.0, 2.0, 2.4, 2.64, 4.0].map(&mut radius);
+        sample(1.01);
+        let sizes = [1.0, 2.0, 2.4, 2.64, 4.0].map(&mut sample);
         assert!(sizes.windows(2).all(|p| p[0] < p[1]));
         assert!(sizes[4] < HOME[1]); // also fits when rotated a quarter turn
         assert!((sizes[4] - 2 * sizes[1] + sizes[0]).abs() <= 1);
-        assert_eq!(radius(2.64), sizes[3]);
-        let sizes = [1.0, 0.5, 0.33, 0.25, 0.1].map(radius);
+        assert_eq!(sample(2.64), sizes[3]);
+        let sizes = [1.0, 0.5, 0.33, 0.25, 0.1].map(sample);
         assert!(sizes.windows(2).all(|p| p[0] > p[1]));
         assert!(sizes[4] > 0);
     }
