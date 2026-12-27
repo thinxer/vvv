@@ -1,5 +1,5 @@
 //! Full-range Display P3 (D65) RGB, SMPTE ST 2084, 10 bits per component.
-//! SDR desktop reference white is 203 cd/m² (ITU-R BT.2408).
+//! Use Apple Screen Sharing's 100 cd/m² desktop white.
 pub(crate) mod canvas;
 pub use canvas::PqCompositor;
 
@@ -513,10 +513,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn sdr_white_has_expected_pq_code() {
-        let white = from_bgrx(&[255; 4]);
-        assert!((591..=595).contains(&(white & 1023)));
-        assert!((591..=595).contains(&((white >> 10) & 1023)));
-        assert!((591..=595).contains(&((white >> 20) & 1023)));
+    fn sdr_grays_match_apple_desktop_pq_levels() {
+        for (gray, code) in [(0, 0), (128, 372), (255, 520)] {
+            assert_eq!(from_bgrx(&[gray, gray, gray, 255]), code * 0x100401);
+        }
     }
 }

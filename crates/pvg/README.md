@@ -605,39 +605,56 @@ reports the controlling viewer's negotiated range independently of its
 lease format. C1 publishes a new mode list even for a color-only change
 and rechecks pending changes on the guest's acknowledgement.
 For HDR, C1 writes Display P3 primaries and
-minimum, peak and SDR luminance (0.005, 1,000 and 203 cd/m²) to the
+minimum, peak and SDR luminance (0.005, 1,000 and 100 cd/m²) to the
 display page. Each mode sets bits 0 and 1 of the flags byte for EDR
 and 10 bits per component. On build 26C62 this changed
 `SupportsPQEOTF` from No to Yes and both current and potential
 `NSScreen` headroom from 1 to 5.
 
-A Metal layer with extended linear Display P3 patches produced these
-values on a 3840 × 2160 desktop. WindowServer applies the extended sRGB
-transfer curve to the half floats. C1 reverses it before encoding PQ,
-with a ceiling of 1,000 cd/m².
+The 100-nit reference matches [Marionette's measurements of Mac Screen Sharing](https://github.com/TuringSoftware/Marionette/blob/main/Docs/protocol/apple-screen-sharing.md#hdr)
+and the [HDR10 optical output scale Apple describes for iOS](https://developer.apple.com/videos/play/wwdc2022/10113/).
+The [203-nit HDR television reference](https://www.itu.int/dms_pub/itu-r/opb/rep/R-REP-BT.2408-7-2023-PDF-E.pdf#page=8)
+would put ordinary desktop white at 2.03× the viewer's SDR white.
 
-| Linear patch | RGBA16Float channel | Full-range PQ code | Decoded limited-range luma |
-| --- | --- | --- | --- |
-| SDR white | 1.0000 | 594 | 573 |
-| 2× white | 1.3535 | 669 | 637 |
-| 5× white | 2.0078 | 769 | 722 |
+The [Metal test pattern](../../tools/vmapple/pvg/check-edr.js) compares
+extended linear Display P3 patches with 10-bit Display P3 PQ layers
+using HDR10 metadata. WindowServer applies the extended sRGB transfer
+curve to the half floats. C1 reverses it before encoding PQ, with a
+ceiling of 1,000 cd/m². On a 3840 × 2160 desktop, the 100-nit video
+patch matched linear white. The 10× patch survived capture even though
+`NSScreen` reported 5× headroom.
+
+| Metal patch | Full-range PQ code | Decoded limited-range luma |
+| --- | --- | --- |
+| Linear SDR white | 520 | 509 |
+| PQ video, 100 nits | 520 | 509 |
+| PQ video, 203 nits | 594 | 573 |
+| Linear 2× white | 593 | 572 |
+| Linear 5× white | 692 | 657 |
+| Linear 10× white | 769 | 722 |
 
 Both HEVC chroma layouts preserved these levels in all four strips.
 The streamer borrows packed [`P3Pq10` pixels](../../docs/bridge.md#scanouts)
 directly from the lease. When an HDR controller shares the screen with
 an SDR reader, C1 compresses highlights above 75% of SDR white, converts
 P3 to sRGB and produces BGRA or 8-bit video. Native SDR bypasses that
-conversion. In a 4K loopback test a single viewer switched SDR → HDR →
-SDR → HDR using each chroma layout. macOS reported 1× → 5× → 1× → 5×
-headroom and kept 5× on disconnect. Full-range SDR white stayed at 255.
+conversion. In a 4K SDR → HDR → SDR test, AppKit and WebKit patches
+at sRGB 128 and 255 decoded at full-range luma 128 and 255 in SDR
+and limited-range luma 383 and 509 in HDR.
 With only previews attached, the bridge requests packed PQ. The mux
 samples at preview resolution. It preserves the 10-bit Display P3 values
 for HDR viewers and applies the same highlight compression as C1 for SDR
 viewers. The next controlling viewer can change the guest profile after
 negotiating its mode.
 
-To repeat the patch test, use a GPU with 10-bit HEVC 4:4:4 and 4:2:0
-support. Log in to a 4K guest and disconnect other viewers.
+To check SDR desktop conversion without a guest, run this test with
+FFmpeg and a GPU with 10-bit HEVC 4:4:4 and 4:2:0 support.
+
+```sh
+cargo test --locked -p vvv-vnc --lib sdr_desktop_levels_in_sdr_and_hdr_hevc -- --ignored --nocapture
+```
+
+To repeat the Metal test, log in to a 4K guest and disconnect other viewers.
 Set `session` to its session directory. Run the reader
 in the worktree, then run the second command in another terminal within
 30 seconds. The guest shows a temporary full-screen Metal test pattern.

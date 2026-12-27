@@ -2,7 +2,9 @@
 //! word per pixel with R in bits 0..9, G in 10..19 and B in 20..29.
 use std::sync::LazyLock;
 
-pub const SDR_NITS: f64 = 203.;
+/// Apple Screen Sharing maps desktop white (EDR 1.0) to PQ code 520.
+/// Use the same reference for native EDR, SDR promotion and SDR previews.
+pub const SDR_NITS: f64 = 100.;
 pub const PEAK_NITS: f64 = 1000.;
 
 pub fn pq10(nits: f64) -> u32 {
@@ -76,15 +78,20 @@ mod tests {
 
     #[test]
     fn pq_reference_levels_and_sdr_highlight_rolloff() {
-        assert_eq!(
-            [0., SDR_NITS, 406., PEAK_NITS, 10000.].map(pq10),
-            [0, 594, 669, 769, 1023]
-        );
+        let levels = [
+            0.,
+            SDR_NITS,
+            2. * SDR_NITS,
+            5. * SDR_NITS,
+            PEAK_NITS,
+            10000.,
+        ];
+        assert_eq!(levels.map(pq10), [0, 520, 592, 692, 769, 1023]);
         let gray = |nits| bgr(pq10(nits) * 0x100401);
         assert_eq!(gray(0.), [0; 3]);
         assert!(gray(linear(128. / 255.) * SDR_NITS)[0].abs_diff(128) <= 1);
-        assert!(gray(SDR_NITS)[0] < gray(406.)[0]);
-        assert!(gray(406.)[0] < gray(PEAK_NITS)[0]);
+        assert!(gray(SDR_NITS)[0] < gray(2. * SDR_NITS)[0]);
+        assert!(gray(2. * SDR_NITS)[0] < gray(PEAK_NITS)[0]);
         assert_eq!(bgr(pq10(SDR_NITS)), [0, 0, 255]);
         assert!(bgr(pq10(SDR_NITS) << 20)[0] > 245);
     }

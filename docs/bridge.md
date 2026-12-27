@@ -21,6 +21,7 @@ The frame flags identify BGRA, NV12, NV12 for AVC, planar YUV444 or
 `P3Pq10` (9). Each `P3Pq10` pixel occupies one little-endian 32-bit word
 with red in bits 0–9, green in 10–19 and blue in 20–29. The top two bits
 are zero. The channels use Display P3 primaries, D65 and full-range PQ.
+Desktop white (EDR 1.0) is 100 cd/m², or code 520 in each channel.
 Bitmap readers tone-map these pixels to SDR on replay. [Grid and
 Observe](mux-observe.md) sample packed PQ at preview resolution and
 preserve the original codes for HDR output. Only SDR previews tone-map

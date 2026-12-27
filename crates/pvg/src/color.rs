@@ -50,7 +50,7 @@ impl Display {
         static PQ: LazyLock<Vec<u16>> = LazyLock::new(|| {
             LINEAR
                 .iter()
-                .map(|&v| hdr::pq10((v as f64 * hdr::SDR_NITS).min(hdr::PEAK_NITS)) as u16)
+                .map(|&v| hdr::pq10(v as f64 * hdr::SDR_NITS) as u16)
                 .collect()
         });
         match self {
@@ -61,7 +61,6 @@ impl Display {
 }
 
 // Keep the SDR lookup's saturation rules for non-finite values too.
-// The brightest 5x patch on macOS 27.3 measures 2.0078125.
 fn half(bits: u16) -> f32 {
     if bits >= 0x8000 {
         return 0.;
@@ -79,8 +78,10 @@ fn half(bits: u16) -> f32 {
 }
 
 static LINEAR: LazyLock<Vec<f32>> = LazyLock::new(|| {
+    // Limit highlights in linear light, in units of desktop white (EDR 1.0).
+    let headroom = hdr::PEAK_NITS / hdr::SDR_NITS;
     (0..=u16::MAX)
-        .map(|bits| hdr::linear(half(bits).min(2.008) as f64) as f32)
+        .map(|bits| hdr::linear(half(bits) as f64).min(headroom) as f32)
         .collect()
 });
 

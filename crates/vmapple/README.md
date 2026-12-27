@@ -439,7 +439,7 @@ Rebuild the C1 worker, bridge, launcher and streamers together. Start the
 guest normally and select HDR in an Apple High Performance viewer.
 Both direct connections and the VNC mux negotiate HDR automatically.
 The guest starts in sRGB. When the controlling viewer negotiates HDR, C1
-advertises Display P3 with 1,000-nit peak brightness and 203-nit SDR white.
+advertises Display P3 with 1,000-nit peak brightness and 100-nit SDR white.
 Switching to SDR or handing control to an SDR viewer restores sRGB.
 The guest keeps the last profile when the viewer disconnects and while
 a new viewer negotiates. Observers and previews cannot change it.

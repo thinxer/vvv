@@ -215,12 +215,55 @@ fn decode_native_tiles_with_padded_tail() -> Result<()> {
     Ok(())
 }
 
+#[test]
+#[ignore = "requires 10-bit NVENC and ffmpeg"]
+fn sdr_desktop_levels_in_sdr_and_hdr_hevc() -> Result<()> {
+    let mut canvas = cuda_scanout::Frame::allocate(384, 256)?;
+    let row: Vec<_> = [0, 128, 255]
+        .into_iter()
+        .flat_map(|v| [v, v, v, 255].repeat(128))
+        .collect();
+    canvas.upload_rgba(
+        vvv_desktop::Rect {
+            x: 0,
+            y: 0,
+            width: 384,
+            height: 256,
+        },
+        &row.repeat(256),
+    )?;
+    let canvas = Arc::new(std::sync::Mutex::new(canvas));
+    let buffer = Arc::new(DmabufBuffer::from_fitted(canvas));
+    let filters = ["-vf", "crop=iw:2:0:ih/2,extractplanes=y"];
+    for chroma in [Chroma::Yuv444, Chroma::Yuv420] {
+        let (sdr, hdr) = EncoderConfig::probe(chroma)?;
+        let hdr = hdr.ok_or_else(|| anyhow::anyhow!("10-bit HEVC unavailable"))?;
+        ensure!(hdr.chroma == chroma, "10-bit {chroma:?} unavailable");
+        let plain = decode_tiles(buffer.clone(), sdr, &filters)?;
+        let pq = decode_tiles(buffer.clone(), hdr, &filters)?;
+        let sdr_levels = [64, 192, 320].map(|x| plain[x]);
+        let hdr_levels = [64, 192, 320].map(|x| u16::from_le_bytes([pq[2 * x], pq[2 * x + 1]]));
+        eprintln!("{chroma:?} black, mid-gray, white: SDR {sdr_levels:?}, HDR {hdr_levels:?}");
+        for (code, expected) in sdr_levels.into_iter().zip([0, 128, 255]) {
+            assert!(code.abs_diff(expected) <= 3);
+        }
+        // Limited-range PQ at 0, 21.6 and 100 nits. A Mac puts desktop white
+        // at full-range PQ 520, which corresponds to luma 509 on this stream.
+        for (code, expected) in hdr_levels.into_iter().zip([64, 383, 509]) {
+            assert!(code.abs_diff(expected) <= 4);
+        }
+    }
+    Ok(())
+}
+
 /// Start this reader first, then run tools/vmapple/pvg/check-edr.js in the guest.
 #[test]
 #[ignore = "requires a running macOS EDR guest, NVENC and ffmpeg"]
 fn live_edr_hevc() -> Result<()> {
     use vvv_bridge_proto::shm::Format;
 
+    // Linear white, two PQ video layers (100 and 203 nits), then 2x, 5x, 10x.
+    const PATCHES: [usize; 6] = [1, 2, 3, 10, 12, 13];
     let Some(socket) = std::env::var_os("VVV_BENCH_SCANOUT") else {
         return Ok(());
     };
@@ -256,8 +299,9 @@ fn live_edr_hevc() -> Result<()> {
             let pos = (h / 2 * w + w * (2 * i + 1) / 32) * 4;
             u32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap())
         };
-        if [7, 10, 13].map(sample) == [594, 669, 769].map(|v| v * 0x100401) {
-            eprintln!("EDR lease white / 2x / 5x = 594 / 669 / 769");
+        let levels = PATCHES.map(sample);
+        if levels == [520, 520, 594, 593, 692, 769].map(|v| v * 0x100401) {
+            eprintln!("EDR lease 10-bit PQ codes = {:?}", levels.map(|v| v & 1023));
             break frame;
         }
     };
@@ -272,12 +316,12 @@ fn live_edr_hevc() -> Result<()> {
         let size = row * if chroma == Chroma::Yuv444 { 6 } else { 3 };
         assert_eq!(output.len(), size * layout.tile_count);
         for tile in output.chunks_exact(size) {
-            let levels = [7, 10, 13].map(|i| {
+            let levels = PATCHES.map(|i| {
                 let off = (width as usize * (2 * i + 1) / 32) * 2;
                 u16::from_le_bytes(tile[off..off + 2].try_into().unwrap())
             });
             eprintln!("{chroma:?} decoded 10-bit luma = {levels:?}");
-            for (code, expected) in levels.into_iter().zip([573, 637, 723]) {
+            for (code, expected) in levels.into_iter().zip([509, 509, 573, 572, 657, 722]) {
                 assert!(code.abs_diff(expected) <= 6);
             }
         }

@@ -1266,11 +1266,17 @@ mod tests {
     #[test]
     fn sdr_preview_tone_maps_hdr_at_the_output_resolution() -> Result<()> {
         use vvv_bridge_proto::{
-            hdr::pq10,
+            hdr::{SDR_NITS, pq10},
             shm::{Format, LeasePool, Mapping},
         };
         let gray = |nits| pq10(nits) * 0x100401;
-        let words = [gray(0.), gray(203.), gray(406.), gray(1000.), pq10(101.5)];
+        let words = [
+            gray(0.),
+            gray(SDR_NITS),
+            gray(2. * SDR_NITS),
+            gray(1000.),
+            pq10(0.5 * SDR_NITS),
+        ];
         let bytes: Vec<_> = words.into_iter().flat_map(u32::to_le_bytes).collect();
         let mut pool = LeasePool::default();
         let fd = pool.publish(&bytes)?.unwrap();
@@ -1298,7 +1304,7 @@ mod tests {
     #[test]
     fn pq_tiles_keep_highlights_and_letterboxing_through_zoom() -> Result<()> {
         use vvv_bridge_proto::shm::{LeasePool, Mapping, Preference};
-        let codes = [594, 669, 769].map(|v| v * 0x100401u32);
+        let codes = [520, 592, 769].map(|v| v * 0x100401u32);
         let bytes: Vec<_> = codes.into_iter().flat_map(u32::to_le_bytes).collect();
         let fd = LeasePool::default().publish(&bytes)?.unwrap();
         // SAFETY: the published descriptor keeps the immutable backing alive.

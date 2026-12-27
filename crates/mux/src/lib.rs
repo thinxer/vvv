@@ -1034,7 +1034,9 @@ mod tests {
         apple.activate()?;
         let mut preview = bridge.connect([0, 0, 0, 255], false)?;
         expect_request(&mut preview, protocol::PreviewRequest::Next)?;
-        let word = hdr::pq10(1000.) | (hdr::pq10(406.) << 10) | (hdr::pq10(203.) << 20);
+        let word = hdr::pq10(hdr::PEAK_NITS)
+            | (hdr::pq10(2. * hdr::SDR_NITS) << 10)
+            | (hdr::pq10(hdr::SDR_NITS) << 20);
         let fd = LeasePool::default().publish(&word.to_le_bytes())?.unwrap();
         protocol::send_msg_blocking(
             preview.as_fd(),

@@ -338,7 +338,7 @@ mod tests {
     #[test]
     #[ignore = "requires an NVIDIA GPU and driver"]
     fn mixed_grid_and_zoom_preserve_raw_pq_and_lease_preferences() -> Result<()> {
-        let codes = [594u32, 669, 769].map(|x| x * 0x100401);
+        let codes = [520u32, 592, 769].map(|x| x * 0x100401);
         let bytes: Vec<_> = codes.iter().flat_map(|x| x.to_le_bytes()).collect();
         let mut leases = LeasePool::default();
         let fd = leases.publish(&bytes)?.unwrap();

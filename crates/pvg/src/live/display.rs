@@ -408,21 +408,21 @@ mod tests {
         assert_eq!(Display::Srgb.luminance(), [0.; 3]);
         assert_eq!(Display::Srgb.format(Format::P3Pq10), Format::Bgra);
         assert_eq!(Display::Edr.mode_flags(), 3);
-        assert_eq!(Display::Edr.luminance(), [0.005, 1000., 203.]);
+        assert_eq!(Display::Edr.luminance(), [0.005, 1000., 100.]);
         let file = memory::ram(PAGE)?;
-        // White, 2x and 5x, as measured with an extended linear P3 layer.
+        // Extended sRGB half floats for white, 2x, 5x and the 10x peak.
         let mut line = Vec::new();
-        for v in [0x3c00u16, 0x3d6a, 0x4004] {
+        for v in [0x3c00u16, 0x3d6a, 0x4004, 0x4166] {
             for c in [v, v, v, 0] {
                 line.extend_from_slice(&c.to_le_bytes());
             }
         }
         file.write_all_at(&line, 1)?;
         let view = View::map(&file, &[0])?;
-        let mut pixels = [0; 12];
+        let mut pixels = [0; 16];
         let mode = (Display::Edr, Format::P3Pq10);
         assert_eq!(
-            convert(&view, 1, 24, 3, 0x52476841, mode, &mut pixels)?,
+            convert(&view, 1, 32, 4, 0x52476841, mode, &mut pixels)?,
             Format::P3Pq10
         );
         assert_eq!(
@@ -433,21 +433,21 @@ mod tests {
                 .copied()
                 .map(u32::from_le_bytes)
                 .collect::<Vec<_>>(),
-            [594, 669, 769].map(|x| x * 0x100401)
+            [520, 593, 692, 769].map(|x| x * 0x100401)
         );
         assert_eq!(
             convert(
                 &view,
                 1,
-                24,
-                3,
+                32,
+                4,
                 0x52476841,
                 (Display::Edr, Format::Bgra),
                 &mut pixels
             )?,
             Format::Bgra
         );
-        assert!(pixels[0] < pixels[4] && pixels[4] < pixels[8]);
+        assert!(pixels[0] < pixels[4] && pixels[4] < pixels[8] && pixels[8] < pixels[12]);
         Ok(())
     }
 
@@ -463,7 +463,12 @@ mod tests {
         let source = scanout.source(View::map(&file, &[0])?)?;
         let view = View::map(&file, &[0])?;
         let mut line = Vec::new();
-        for rgb in [[0x3c00u16; 3], [0x3d6a; 3], [0x4004; 3], [0x3c00, 0, 0]] {
+        for rgb in [
+            [0x3c00u16; 3],
+            [0x4004; 3],
+            [0x4166; 3],
+            [0x4166, 0x4004, 0],
+        ] {
             for c in rgb.into_iter().chain([0]) {
                 line.extend_from_slice(&c.to_le_bytes());
             }
@@ -494,7 +499,7 @@ mod tests {
             if format == Format::P3Pq10 {
                 assert_eq!(cpu_format, format);
                 assert_eq!(&*pixels, cpu);
-                assert_eq!(&pixels[12..16], 594u32.to_le_bytes());
+                assert_eq!(&pixels[12..16], (769u32 | (692 << 10)).to_le_bytes());
             } else if format == Format::Bgra {
                 assert!(pixels.iter().zip(cpu).all(|(a, b)| a.abs_diff(b) <= 1));
             } else {
@@ -516,7 +521,7 @@ mod tests {
         scanout.set_color(Display::Edr);
         pixels = scanout.convert(&source, 8, 40, (4, 2), Format::P3Pq10, pixels)?;
         assert_eq!(pixels.format(), Format::P3Pq10);
-        assert_eq!(&pixels[..4], &(594u32 * 0x100401).to_le_bytes());
+        assert_eq!(&pixels[..4], &(520u32 * 0x100401).to_le_bytes());
         Ok(())
     }
 

@@ -451,7 +451,7 @@ mod tests {
         let sdr = frame(Format::Bgra, &[255; 4])?;
         assert_eq!(sdr.bgra_for_pq().unwrap().0, &[255; 4]);
         assert_eq!(preference.get(), Format::P3Pq10);
-        assert_eq!(sdr.p3_pq10()?.as_ref(), &[594 * 0x100401]);
+        assert_eq!(sdr.p3_pq10()?.as_ref(), &[520 * 0x100401]);
         assert_eq!(preference.get(), Format::P3Pq10);
         let hdr = frame(Format::P3Pq10, &peak.to_le_bytes())?;
         assert!(hdr.bgra_for_pq().is_none());

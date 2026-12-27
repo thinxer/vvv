@@ -1,5 +1,5 @@
 // Run with osascript -l JavaScript on a disposable desktop while the host
-// runs live_edr_hevc. Draw linear P3 patches, including five times SDR white.
+// runs live_edr_hevc. Draw linear P3 patches up to ten times SDR white.
 ObjC.import("AppKit")
 ObjC.import("QuartzCore")
 ObjC.import("CoreGraphics")
@@ -19,14 +19,23 @@ win.contentView.wantsLayer = true
 const device = $.MTLCreateSystemDefaultDevice()
 const queue = device.newCommandQueue
 const space = $.CGColorSpaceCreateWithName($.kCGColorSpaceExtendedLinearDisplayP3)
+const pq = $.CGColorSpaceCreateWithName($.kCGColorSpaceDisplayP3_PQ)
 const layers = []
-const colors = [0, .01, .05, .18, .25, .5, .75, 1, 1.25, 1.5, 2, 3, 4, 5, [1, 0, 0], [0, 1, 0]]
+// Compare linear white with the same Metal layer setup as an Apple HP viewer.
+// Patches 2 and 3 are full-range PQ codes for 100 and 203 nits.
+const colors = [0, 1, 520 / 1023, 594 / 1023, .01, .05, .18, .25, .5, .75, 2, 3, 5, 10, [1, 0, 0], [0, 1, 0]]
 const width = frame.size.width / colors.length
 for (let i = 0; i < colors.length; i++) {
     const layer = $.CAMetalLayer.layer
     layer.device = device
-    layer.pixelFormat = 115 // RGBA16Float
-    layer.colorspace = space
+    if (i === 2 || i === 3) {
+        layer.pixelFormat = 94 // BGR10A2Unorm
+        layer.colorspace = pq
+        layer.edrMetadata = $.CAEDRMetadata.HDR10MetadataWithMinLuminanceMaxLuminanceOpticalOutputScale(.0005, 1000, 100)
+    } else {
+        layer.pixelFormat = 115 // RGBA16Float
+        layer.colorspace = space
+    }
     layer.wantsExtendedDynamicRangeContent = true
     layer.frame = $.CGRectMake(i * width, 0, width, frame.size.height)
     win.contentView.layer.addSublayer(layer)

@@ -1,8 +1,9 @@
 // WindowServer supplies extended Display P3 with the sRGB transfer curve.
 // A white patch at 2x SDR is 1.3535 in the half-float surface.
 vec3 edr_linear(vec3 encoded) {
-    vec3 c = clamp(encoded, 0.0, 2.008);
-    return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), greaterThan(c, vec3(0.04045)));
+    vec3 c = max(encoded, 0.0);
+    vec3 linear = mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), greaterThan(c, vec3(0.04045)));
+    return min(linear, 10.0); // 1,000 nit peak / 100 nit desktop white, as in color.rs
 }
 
 // Match vvv_bridge_proto::hdr::sdr_bgr for bitmap and SDR video output.
