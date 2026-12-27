@@ -67,6 +67,7 @@ pub enum BridgeEvent {
         lease: OwnedFd,
     },
     DisplayConfig {
+        trackpad: bool,
         edr_capable: bool,
         width: u32,
         height: u32,
@@ -438,6 +439,7 @@ fn decode_event(
                 return Err(invalid("bad DisplayConfig payload size"));
             }
             Ok(BridgeEvent::DisplayConfig {
+                trackpad: flags & protocol::DISPLAY_FLAG_TRACKPAD != 0,
                 edr_capable: flags & protocol::DISPLAY_FLAG_EDR != 0,
                 width: decode_u32(&payload[0..4]),
                 height: decode_u32(&payload[4..8]),
@@ -614,9 +616,19 @@ mod tests {
         for n in [1920u32, 1080, 144, 120] {
             v16.extend_from_slice(&n.to_le_bytes());
         }
+        let flags = protocol::DISPLAY_FLAG_TRACKPAD | protocol::DISPLAY_FLAG_EDR;
+        assert!(matches!(
+            decode_event(TAG_DISPLAY_CONFIG, flags, v16.clone(), None).unwrap(),
+            BridgeEvent::DisplayConfig {
+                trackpad: true,
+                edr_capable: true,
+                ..
+            }
+        ));
         assert!(matches!(
             decode_event(TAG_DISPLAY_CONFIG, 0, v16, None).unwrap(),
             BridgeEvent::DisplayConfig {
+                trackpad: false,
                 edr_capable: false,
                 width: 1920,
                 height: 1080,

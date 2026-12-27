@@ -37,6 +37,8 @@ pub const TAG_DISPLAY_CONFIG: u8 = 9;
 pub const DISPLAY_FLAG_VIDEO: u8 = 2;
 /// The display can switch between SDR and EDR while connected.
 pub const DISPLAY_FLAG_EDR: u8 = 4;
+/// Streamer link only. The bridge accepts absolute pinch and rotation updates.
+pub const DISPLAY_FLAG_TRACKPAD: u8 = 8;
 // Producer link only. With neither bit set the lease changes independently
 // of the display profile, including while a new viewer is negotiating.
 const SCANOUT_FLAG_SDR: u8 = 0x40;
@@ -153,6 +155,8 @@ pub enum InputDevice {
     Mouse = 2,
     Gamepad = 3,
     Touch = 4,
+    /// One TrackpadTransform instead of a raw virtio report.
+    Trackpad = 5,
 }
 
 impl InputDevice {
@@ -163,6 +167,7 @@ impl InputDevice {
             2 => Ok(Self::Mouse),
             3 => Ok(Self::Gamepad),
             4 => Ok(Self::Touch),
+            5 => Ok(Self::Trackpad),
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!("unknown input device flag {flags}"),

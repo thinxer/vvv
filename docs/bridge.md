@@ -110,13 +110,28 @@ end for a retouch and for natural decay, so either can stop guest inertia.
 The bridge keeps the contacts down for at least 260 ms to avoid a two-finger
 tap. A new swipe during that interval reuses the contacts.
 
+When the trackpad connects, the bridge sets `DISPLAY_FLAG_TRACKPAD` on
+the streamer display config. Only then does VNC send `InputDevice::Trackpad`
+with a single eight-byte `TrackpadTransform` (little-endian f32 scale and
+counterclockwise degrees relative to gesture start). Marionette sends
+cumulative magnification and incremental rotation. VNC accumulates the
+rotation deltas, including consecutive identical increments. Zero scale ends
+the gesture. Pinch and rotation share the same two contacts, centered on the
+pad. The virtio device uses proportional finger spacing.
+The bridge combines near-simultaneous updates and lifts on cancellation,
+lost input or disconnect. Without the flag, VNC keeps Ctrl+wheel for pinch
+and ignores rotation. Mux gestures that begin in the picker stay local.
+
 The contacts are reconstructed from deltas. The device has finite travel
 and libinput can ignore very short flicks. To verify, record a vertical
 and horizontal drag with `libinput debug-events` in the guest. Expect
 `POINTER_SCROLL_FINGER` and a stop on lift, without wheel or button events.
 After the client ends momentum, look for a two-finger `GESTURE_HOLD_BEGIN`
 and `GESTURE_HOLD_END` if the fingers stay still.
-Check fling behavior separately in a native Wayland browser.
+Check fling behavior separately in a native Wayland browser. For pinch,
+rotation or both together, expect two-finger `GESTURE_PINCH_UPDATE` events
+with changes in scale or angle, without cursor motion or wheel clicks.
+The compositor and app decide which gestures to act on.
 
 ## Subscriptions
 

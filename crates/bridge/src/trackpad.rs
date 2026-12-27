@@ -4,7 +4,8 @@ use vvv_bridge_proto::{
     VirtioInputEvent as Event,
     input::{
         ABS_MT_POSITION_X, ABS_MT_POSITION_Y, ABS_MT_SLOT, ABS_MT_TRACKING_ID, ABS_X, ABS_Y,
-        BTN_TOUCH, EV_REL, REL_HWHEEL_HI_RES, REL_WHEEL_HI_RES, ScrollPhase, iter_events,
+        BTN_TOUCH, EV_REL, REL_HWHEEL_HI_RES, REL_WHEEL_HI_RES, ScrollPhase, TrackpadTransform,
+        iter_events,
     },
 };
 
@@ -31,6 +32,11 @@ enum State {
         last: Instant,
         first_motion_pending: bool,
     },
+    Transforming {
+        last: Instant,
+        vector: [i32; 2],
+        first_motion_pending: bool,
+    },
     Coasting,
     Holding {
         until: Instant,
@@ -46,7 +52,10 @@ pub(crate) struct Trackpad {
 
 impl Trackpad {
     fn contacts(&self, out: &mut Vec<u8>, begin: bool) {
-        let [vx, vy] = [HALF_SPREAD, 0];
+        let [vx, vy] = match self.state {
+            State::Transforming { vector, .. } => vector,
+            _ => [HALF_SPREAD, 0],
+        };
         let x = HOME[0] + self.offset[0] / UNITS - vx;
         let y = HOME[1] + self.offset[1] / UNITS - vy;
         let mut push = |ev: Event| out.extend_from_slice(&ev.to_le_bytes());
@@ -94,6 +103,9 @@ impl Trackpad {
             State::Dragging {
                 first_motion_pending: true,
                 ..
+            } | State::Transforming {
+                first_motion_pending: true,
+                ..
             }
         ) {
             self.contacts(out, false);
@@ -116,7 +128,8 @@ impl Trackpad {
 
     pub(crate) fn expire(&mut self, now: Instant) -> Option<Vec<u8>> {
         match self.state {
-            State::Dragging { last, .. } if now.saturating_duration_since(last) >= LOST_LIFT => {}
+            State::Dragging { last, .. } | State::Transforming { last, .. }
+                if now.saturating_duration_since(last) >= LOST_LIFT => {}
             State::Holding { until } if now >= until => {}
             _ => return None,
         }
@@ -125,8 +138,72 @@ impl Trackpad {
         Some(out)
     }
 
+    pub(crate) fn transform(&mut self, now: Instant, update: TrackpadTransform) -> Vec<u8> {
+        let mut out = Vec::new();
+        if update.scale == 0.0 {
+            if matches!(self.state, State::Transforming { .. }) {
+                self.lift(&mut out);
+            }
+            return out;
+        }
+        // The pair rotates around a fixed center in pad coordinates. Apple
+        // measures positive angles counterclockwise, while pad Y grows down.
+        let rest = 500.0;
+        let radius = (rest * f64::from(update.scale)).clamp(80.0, 1000.0);
+        let (sin, cos) = (-f64::from(update.rotation_degrees)).to_radians().sin_cos();
+        let vector = [(radius * cos).round() as i32, (radius * sin).round() as i32];
+        let first = !matches!(
+            self.state,
+            State::Transforming { .. } | State::Holding { .. }
+        );
+        if first {
+            let dx = f64::from(vector[0]) - rest;
+            let dy = f64::from(vector[1]);
+            let length = dx.hypot(dy);
+            if length == 0.0 {
+                return out;
+            }
+            self.lift(&mut out);
+            // Start just behind the requested movement. Otherwise libinput
+            // consumes the first part of the transform recognizing the pinch.
+            let start = [
+                (rest - 150.0 * dx / length).round() as i32,
+                (-150.0 * dy / length).round() as i32,
+            ];
+            self.state = State::Transforming {
+                last: now,
+                vector: start,
+                first_motion_pending: false,
+            };
+            self.down(&mut out);
+        }
+        // Magnify and rotate can arrive back to back for one hardware sample.
+        // Merge them into the next frame to keep libinput's speed estimate valid.
+        let last = match self.state {
+            State::Transforming { last, .. } => last,
+            _ => now,
+        };
+        let pending = first || now.saturating_duration_since(last) < Duration::from_millis(3);
+        self.state = State::Transforming {
+            last: if pending { last } else { now },
+            vector,
+            first_motion_pending: pending,
+        };
+        if !pending {
+            self.contacts(&mut out, false);
+        }
+        out
+    }
+
     pub(crate) fn report(&mut self, now: Instant, phase: ScrollPhase, report: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
+        if matches!(self.state, State::Transforming { .. }) {
+            if matches!(phase, ScrollPhase::Begin | ScrollPhase::Cancel) {
+                self.lift(&mut out);
+            } else {
+                return out;
+            }
+        }
         // A stationary pair must outlast the tap timeout, including when a
         // zero-motion begin is immediately followed by cancel. A new drag
         // reuses these contacts instead of lifting and tapping them.
@@ -258,6 +335,38 @@ mod tests {
             2
         );
         assert!(pad.report(now, ScrollPhase::Momentum, &delta).is_empty());
+    }
+
+    #[test]
+    fn transforms_rotate_and_scale_about_a_fixed_center_without_restarting_the_pair() {
+        let mut pad = Trackpad::default();
+        let now = Instant::now();
+        let update = |scale, rotation_degrees| TrackpadTransform {
+            scale,
+            rotation_degrees,
+        };
+        assert!(pad.transform(now, update(1.0, 0.0)).is_empty());
+        let down = events(&pad.transform(now, update(1.1, 0.0)));
+        assert!(down.contains(&Event::key(BTN_TOUCH, true)));
+        assert!(pad.transform(now, update(1.1, 10.0)).is_empty());
+        let next = now + Duration::from_millis(8);
+        let motion = events(&pad.transform(next, update(1.5, 90.0)));
+        assert_eq!(
+            &motion[..6],
+            &[
+                Event::abs(ABS_MT_SLOT, 0),
+                Event::abs(ABS_MT_POSITION_X, HOME[0]),
+                Event::abs(ABS_MT_POSITION_Y, HOME[1] + 750),
+                Event::abs(ABS_MT_SLOT, 1),
+                Event::abs(ABS_MT_POSITION_X, HOME[0]),
+                Event::abs(ABS_MT_POSITION_Y, HOME[1] - 750),
+            ]
+        );
+        let up = events(&pad.transform(next, TrackpadTransform::END));
+        assert!(up.contains(&Event::key(BTN_TOUCH, false)));
+        assert!(pad.transform(next, TrackpadTransform::END).is_empty());
+        pad.transform(next, update(0.9, 0.0));
+        assert!(pad.expire(next + LOST_LIFT).is_some());
     }
 
     #[test]

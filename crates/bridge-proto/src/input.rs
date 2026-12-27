@@ -25,6 +25,37 @@ pub const KEY_POWER: u16 = 116;
 pub const BTN_SOUTH: u16 = 304;
 pub const BTN_TOUCH: u16 = 0x14a;
 
+/// One absolute trackpad update since gesture start, in little-endian floats.
+/// A zero scale releases the pair. Never send this payload to a virtio device.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TrackpadTransform {
+    pub scale: f32,
+    pub rotation_degrees: f32,
+}
+
+impl TrackpadTransform {
+    pub const END: Self = Self {
+        scale: 0.0,
+        rotation_degrees: 0.0,
+    };
+
+    pub fn to_le_bytes(self) -> [u8; 8] {
+        let mut out = [0; 8];
+        out[..4].copy_from_slice(&self.scale.to_le_bytes());
+        out[4..].copy_from_slice(&self.rotation_degrees.to_le_bytes());
+        out
+    }
+
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let scale = f32::from_le_bytes(bytes.get(..4)?.try_into().ok()?);
+        let rotation_degrees = f32::from_le_bytes(bytes[4..].try_into().ok()?);
+        (scale.is_finite() && scale >= 0.0 && rotation_degrees.is_finite()).then_some(Self {
+            scale,
+            rotation_degrees,
+        })
+    }
+}
+
 /// Optional second MSC_GESTURE after SCROLL_GESTURE. The wheel payload
 /// remains usable by bridges and devices that do not understand phases.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

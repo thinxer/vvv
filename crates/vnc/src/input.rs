@@ -5,10 +5,10 @@ use apple_screen_sharing::input::{
     keyboard::{KbAction, KeyboardEngine, MOD_SHIFT},
     pointer::{Axis, PointerEngine, PtrAction},
 };
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 use vvv_bridge_client::{
-    ABS_X, ABS_Y, InputSender, Screen, ScrollPhase, TouchContact, TouchDevice, VirtioInput,
-    VirtioInputEvent,
+    ABS_X, ABS_Y, InputSender, Screen, ScrollPhase, TouchContact, TouchDevice, TrackpadTransform,
+    VirtioInput, VirtioInputEvent,
 };
 use vvv_desktop::wheel::Wheel;
 
@@ -163,6 +163,10 @@ const MAGNIFY_STEP: f64 = 0.08;
 #[derive(Default)]
 struct GestureState {
     zoom_steps: i8,
+    // Absolute values for the shared contact pair, updated on separate axes.
+    magnification: Option<f64>,
+    rotation: Option<f64>,
+    active_axes: u8,
     scroll_remainder: [f64; 2],
 }
 
@@ -271,6 +275,69 @@ impl GuestInput {
         }
     }
 
+    fn send_transform(&self, transform: TrackpadTransform) -> Result<()> {
+        self.bridge.send(
+            vvv_bridge_client::InputDevice::Trackpad,
+            &transform.to_le_bytes(),
+        )?;
+        Ok(())
+    }
+
+    fn end_transform(&mut self) -> Result<()> {
+        if self.gesture.active_axes != 0 {
+            self.gesture.active_axes = 0;
+            self.gesture.magnification = None;
+            self.gesture.rotation = None;
+            self.send_transform(TrackpadTransform::END)?;
+        }
+        Ok(())
+    }
+
+    fn transform(&mut self, rotating: bool, amount: f64, phase: u64) -> Result<()> {
+        let axis = if rotating { 2 } else { 1 };
+        if self.gesture.active_axes & axis == 0 || matches!(phase, 4 | 8) {
+            tracing::debug!(target: "vvv_vnc::trackpad", rotating, phase, "trackpad transform boundary");
+        }
+        if phase == 8 {
+            return self.end_transform();
+        }
+        if phase == 1 && self.gesture.active_axes & axis != 0 {
+            self.end_transform()?;
+        }
+        // Marionette sends cumulative magnification but incremental rotation
+        // in degrees. A zero on lift only marks the gesture boundary.
+        let ending = phase == 4;
+        if amount.is_finite() && !(ending && amount == 0.0) {
+            let state = &mut self.gesture;
+            let value = if rotating {
+                &mut state.rotation
+            } else {
+                &mut state.magnification
+            };
+            let amount = if rotating {
+                (value.unwrap_or_default() + amount % 360.0) % 360.0
+            } else {
+                amount
+            };
+            if *value != Some(amount) {
+                *value = Some(amount);
+                state.active_axes |= axis;
+                let transform = TrackpadTransform {
+                    scale: (1.0 + state.magnification.unwrap_or_default()).clamp(0.1, 4.0) as f32,
+                    rotation_degrees: state.rotation.unwrap_or_default() as f32,
+                };
+                self.send_transform(transform)?;
+            }
+        }
+        if ending {
+            if self.gesture.active_axes & !axis == 0 {
+                return self.end_transform();
+            }
+            self.gesture.active_axes &= !axis;
+        }
+        Ok(())
+    }
+
     fn emit_zoom_step(&mut self, zoom_in: bool) -> Result<()> {
         self.keys.key(KEY_LEFTCTRL, true)?;
         let mut events = Vec::new();
@@ -338,6 +405,23 @@ impl InputSink for GuestInput {
     }
 
     fn gesture(&mut self, ev: &Gesture) -> Result<()> {
+        if self.screen.trackpad.load(Ordering::Acquire) || self.gesture.active_axes != 0 {
+            match *ev {
+                Gesture::Magnify {
+                    magnification,
+                    phase,
+                    ..
+                } => {
+                    return self.transform(false, magnification, phase);
+                }
+                Gesture::Rotate {
+                    rotation, phase, ..
+                } => {
+                    return self.transform(true, rotation, phase);
+                }
+                _ => {}
+            }
+        }
         match *ev {
             Gesture::GestureScroll {
                 dx,
@@ -384,6 +468,7 @@ impl InputSink for GuestInput {
                 Ok(())
             }
             Gesture::Begin { .. } | Gesture::End { .. } => {
+                self.end_transform()?;
                 self.gesture = GestureState::default();
                 Ok(())
             }
@@ -399,6 +484,7 @@ impl InputSink for GuestInput {
         self.held_buttons = 0;
         self.suppressed_buttons = 0;
         self.wheel = Default::default();
+        let _ = self.end_transform();
         self.gesture = GestureState::default();
         let _ = self.touch.release_all();
         let actions = self.keyboard.release_all();
@@ -439,6 +525,103 @@ mod tests {
             assert_eq!(gesture.scroll(-0.0625, 0.0, true, 2), [0, 0]);
             assert_eq!(gesture.scroll(1.0, 1.0, true, 8), [0, 0]);
         }
+    }
+
+    #[test]
+    fn native_pinch_and_rotate_share_contacts_and_leave_the_cursor_alone() -> Result<()> {
+        use vvv_bridge_proto::protocol::{TAG_INPUT, read_frame};
+        let (tx, rx) = UnixStream::pair()?;
+        rx.set_read_timeout(Some(std::time::Duration::from_secs(1)))?;
+        let sender = InputSender::new();
+        sender.attach(tx);
+        let device = |kind| Arc::new(VirtioInput::new(sender.clone(), kind));
+        let screen = Arc::new(Screen::default());
+        let mut guest = GuestInput::new(
+            screen.clone(),
+            sender.clone(),
+            device(InputDevice::Keyboard),
+            device(InputDevice::Tablet),
+            Arc::new(TouchDevice::new(sender)),
+            800,
+            600,
+        );
+        let read = || -> Result<_> {
+            let (tag, flags, bytes, _) = read_frame(rx.as_fd())?.unwrap();
+            assert_eq!(tag, TAG_INPUT);
+            Ok((InputDevice::from_flags(flags)?, bytes))
+        };
+        let pinch = |magnification, phase| Gesture::Magnify {
+            magnification,
+            phase,
+            mask: 4,
+            x: 301,
+            y: 202,
+        };
+        let rotate = |rotation, phase| Gesture::Rotate {
+            rotation,
+            phase,
+            mask: 4,
+            x: 301,
+            y: 202,
+        };
+        // An older bridge still gets the shortcut and ignores rotation.
+        guest.gesture(&rotate(25.0, 1))?;
+        guest.gesture(&pinch(0.1, 1))?;
+        for expected in [
+            InputDevice::Keyboard,
+            InputDevice::Tablet,
+            InputDevice::Keyboard,
+        ] {
+            assert_eq!(read()?.0, expected);
+        }
+        guest.gesture(&pinch(0.0, 4))?;
+        screen.trackpad.store(true, Ordering::Release);
+        for gesture in [
+            pinch(0.25, 1),
+            rotate(30.0, 1),
+            pinch(0.5, 2),
+            pinch(0.0, 4),
+            rotate(30.0, 2),
+            rotate(-1.25, 2),
+            rotate(-1.25, 2),
+            rotate(0.0, 4),
+            pinch(f64::NAN, 1),
+            pinch(-0.5, 0),
+            Gesture::End {
+                series: 0,
+                x: 0,
+                y: 0,
+            },
+            rotate(20.0, 1),
+            rotate(0.0, 8),
+        ] {
+            guest.gesture(&gesture)?;
+        }
+        for (scale, rotation_degrees) in [
+            (1.25, 0.0),
+            (1.25, 30.0),
+            (1.5, 30.0),
+            (1.5, 60.0),
+            (1.5, 58.75),
+            (1.5, 57.5),
+            (0.0, 0.0),
+            (0.5, 0.0),
+            (0.0, 0.0),
+            (1.0, 20.0),
+            (0.0, 0.0),
+        ] {
+            let (device, bytes) = read()?;
+            assert_eq!(device, InputDevice::Trackpad);
+            assert_eq!(
+                TrackpadTransform::decode(&bytes),
+                Some(TrackpadTransform {
+                    scale,
+                    rotation_degrees
+                })
+            );
+        }
+        assert!(screen.pointer_position.lock().unwrap().is_none());
+        Ok(())
     }
 
     #[test]

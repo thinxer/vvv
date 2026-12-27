@@ -276,6 +276,7 @@ pub(crate) struct BridgeCore<F> {
     last_removal: Option<u32>,
     live_cursor: Option<LiveCursor>,
     display_config: (u32, u32, u32, u32),
+    trackpad_connected: bool,
     pub(crate) edr_capable: bool,
     seat_members: Vec<SeatMemberWire>,
     pub(crate) seat_promoting: Option<(u32, u32, u64)>,
@@ -301,6 +302,7 @@ impl<F: Clone> BridgeCore<F> {
             last_removal: None,
             live_cursor: None,
             display_config: (1280, 720, 96, 60),
+            trackpad_connected: false,
             edr_capable: false,
             seat_members: Vec::new(),
             seat_promoting: None,
@@ -605,7 +607,18 @@ impl<F: Clone> BridgeCore<F> {
         if self.edr_capable {
             config.bytes[1] |= protocol::DISPLAY_FLAG_EDR;
         }
+        if self.trackpad_connected {
+            config.bytes[1] |= protocol::DISPLAY_FLAG_TRACKPAD;
+        }
         config
+    }
+
+    pub(crate) fn set_trackpad_connected(&mut self, connected: bool) -> Vec<VirtioWrite> {
+        if self.trackpad_connected == connected {
+            return Vec::new();
+        }
+        self.trackpad_connected = connected;
+        self.enqueue_control_all(self.display_message().cast_no_fd())
     }
 
     pub(crate) fn set_display_config(
@@ -822,7 +835,10 @@ impl<F: Clone> BridgeCore<F> {
             return None;
         }
         let conn = self.streamers.get_mut(&conn_id)?;
-        if device == InputDevice::Touch {
+        if device == InputDevice::Trackpad {
+            let update = vvv_bridge_proto::input::TrackpadTransform::decode(payload)?;
+            conn.scrolling = update.scale != 0.0;
+        } else if device == InputDevice::Touch {
             for ev in iter_events(payload) {
                 if ev.kind == EV_ABS {
                     if ev.code == ABS_MT_SLOT
@@ -851,7 +867,7 @@ impl<F: Clone> BridgeCore<F> {
                 InputDevice::Tablet => &mut conn.pressed_buttons,
                 InputDevice::Mouse => &mut conn.pressed_mouse_buttons,
                 InputDevice::Gamepad => &mut conn.pressed_gamepad_buttons,
-                InputDevice::Touch => unreachable!(),
+                InputDevice::Touch | InputDevice::Trackpad => unreachable!(),
             };
             for ev in iter_events(payload) {
                 if ev.kind == EV_KEY {

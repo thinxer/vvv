@@ -21,7 +21,7 @@ use vhost_rtc::VhostRtcServer;
 use vhost_snd::VhostSndServer;
 use vvv_bridge_proto::{
     Dmabuf, VirtioInputEvent,
-    input::{EV_REL, KEY_POWER, iter_events},
+    input::{EV_REL, KEY_POWER, TrackpadTransform, iter_events},
     protocol::{self, InputDevice},
 };
 
@@ -129,6 +129,18 @@ impl BridgeState {
                 InputDevice::Mouse => &mut self.mouse_stream,
                 InputDevice::Gamepad => &mut self.gamepad_stream,
                 InputDevice::Touch => &mut self.touch_stream,
+                InputDevice::Trackpad => {
+                    if let Some(update) = TrackpadTransform::decode(bytes)
+                        && let Some(pad) = &mut self.trackpad_stream
+                    {
+                        let packets = self.trackpad.transform(Instant::now(), update);
+                        if !pad.write_packet(&packets) {
+                            self.trackpad_stream = None;
+                            self.trackpad = Trackpad::default();
+                        }
+                    }
+                    continue;
+                }
             };
             write_virtio(slot, bytes);
         }
@@ -183,6 +195,10 @@ impl BridgeState {
                 *slot = None;
             }
         }
+        let writes = self
+            .core
+            .set_trackpad_connected(self.trackpad_stream.is_some());
+        self.apply_writes(writes);
         self.flush_vdagent();
     }
 
@@ -1768,6 +1784,47 @@ mod tests {
             io::ErrorKind::WouldBlock
         );
         Ok(())
+    }
+
+    #[test]
+    fn advertises_transforms_only_while_connected_and_lifts_on_viewer_exit() -> io::Result<()> {
+        use vvv_bridge_proto::input::{BTN_TOUCH, iter_events};
+        let mut st = BridgeState::new();
+        let (tx, rx) = UnixStream::pair()?;
+        let viewer = st.connect_viewer(tx)?;
+        let check_config = |rx: &UnixStream, enabled| -> io::Result<()> {
+            let frames = drain_available(rx)?;
+            assert!(frames.iter().any(|(tag, flags, _, _)| {
+                *tag == protocol::TAG_DISPLAY_CONFIG
+                    && (flags & protocol::DISPLAY_FLAG_TRACKPAD != 0) == enabled
+            }));
+            Ok(())
+        };
+        check_config(&rx, false)?;
+        let (pad, mut pad_rx) = UnixStream::pair()?;
+        pad_rx.set_nonblocking(true)?;
+        st.trackpad_stream = Some(VirtioStream::new(pad));
+        st.flush_virtio();
+        st.flush_all_streamers();
+        check_config(&rx, true)?;
+        let mut buf = [0; 512];
+        let sample = TrackpadTransform {
+            scale: 1.2,
+            rotation_degrees: 15.0,
+        };
+        st.forward_input(viewer, InputDevice::Trackpad, &sample.to_le_bytes());
+        let n = pad_rx.read(&mut buf)?;
+        assert!(iter_events(&buf[..n]).any(|ev| ev == VirtioInputEvent::key(BTN_TOUCH, true)));
+        let (next_tx, next_rx) = UnixStream::pair()?;
+        st.connect_viewer(next_tx)?;
+        check_config(&next_rx, true)?;
+        st.disconnect_streamer(viewer);
+        let n = pad_rx.read(&mut buf)?;
+        assert!(iter_events(&buf[..n]).any(|ev| ev == VirtioInputEvent::key(BTN_TOUCH, false)));
+        st.trackpad_stream = None;
+        st.flush_virtio();
+        st.flush_all_streamers();
+        check_config(&next_rx, false)
     }
 
     #[test]

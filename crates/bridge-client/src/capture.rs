@@ -356,12 +356,14 @@ impl GuestCapture {
                 self.commit(scanout_id, buffer, timestamp_ns);
             }
             BridgeEvent::DisplayConfig {
+                trackpad,
                 edr_capable,
                 width,
                 height,
                 dpi,
                 refresh_hz,
             } => {
+                self.screen.trackpad.store(trackpad, Ordering::Release);
                 self.seat.set_edr_capable(edr_capable);
                 self.screen.set_configured_size(width, height);
                 self.screen.display_dpi.store(dpi, Ordering::Release);
