@@ -135,16 +135,44 @@ pub fn plan(
     let unit = format.and_then(texel).context("blit needs an image")?;
     let bytes = u64::from(size[0]) * unit;
     let count = size[1];
+    let identical = from == to;
     let (a, b) = (allocation(from)?, allocation(to)?);
     let (from, to) = (src, dst);
     let from_end = end(from, count, bytes, a.length)?;
     let to_end = end(to, count, bytes, b.length)?;
-    ensure!(
-        a.block != b.block
-            || a.address(from_end)? <= b.address(to.offset)?
-            || b.address(to_end)? <= a.address(from.offset)?,
-        "overlapping image transfers unsupported"
-    );
+    if a.block == b.block {
+        let (src, dst) = (a.address(from.offset)?, b.address(to.offset)?);
+        let (src_end, dst_end) = (a.address(from_end)?, b.address(to_end)?);
+        // Maps can copy an atlas edge onto itself. Validate the entire region
+        // as usual, but never encode an overlapping buffer copy for it.
+        if identical {
+            return Ok(Some(Rows {
+                from,
+                to,
+                count: 0,
+                bytes,
+            }));
+        }
+        if src < dst_end && dst < src_end {
+            // The enclosing spans include gaps between rows. Merge the two
+            // sorted lists of row starts so even aliases with different
+            // pitches are checked against earlier and later rows.
+            let starts = |base, pitch| (0..count).map(move |i| base + u64::from(i) * pitch);
+            let mut reads = starts(src, from.row_bytes).peekable();
+            let mut writes = starts(dst, to.row_bytes).peekable();
+            while let (Some(&read), Some(&write)) = (reads.peek(), writes.peek()) {
+                ensure!(
+                    read.abs_diff(write) >= bytes,
+                    "overlapping image transfers unsupported"
+                );
+                if read < write {
+                    reads.next();
+                } else {
+                    writes.next();
+                }
+            }
+        }
+    }
     // For a packed surface emit a single copy, regardless of its height.
     let packed = from.row_bytes == bytes && to.row_bytes == bytes;
     Ok(Some(Rows {
@@ -248,6 +276,60 @@ mod tests {
     }
 
     #[test]
+    fn disjoint_columns_in_the_same_texture() -> Result<()> {
+        let left = texture(385, 0, 0);
+        let right = texture(385, 258, 0);
+        for (from, to) in [(left, right), (right, left)] {
+            let r = plan(
+                from,
+                to,
+                [1, 20, 1],
+                |id| {
+                    let mut img = image(id);
+                    img.desc.width = 259;
+                    img.desc.height = 20;
+                    img.layout.as_mut().unwrap().row_bytes = 1088;
+                    Ok(img)
+                },
+                |_| {
+                    Ok(Allocation {
+                        block: 7,
+                        offset: 32,
+                        length: 64 + 20 * 1088,
+                    })
+                },
+            )?
+            .unwrap();
+            assert_eq!((r.count, r.bytes), (20, 4));
+            assert_eq!(r.from.offset.abs_diff(r.to.offset), 258 * 4);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn identical_region_needs_no_copy_but_still_checks_bounds() -> Result<()> {
+        let t = texture(2, 0, 0);
+        assert_eq!(rows(t, t, [8, 4, 1])?.count, 0);
+        assert!(rows(t, t, [8, 5, 1]).is_err());
+        assert!(rows(t, texture(2, 1, 0), [7, 4, 1]).is_err());
+        assert!(rows(t, texture(2, 0, 1), [8, 3, 1]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn aliased_rows_compare_across_different_pitches() {
+        // Texture rows start at 64, 96 and 128. Buffer rows at 72, 88
+        // and 104 fit in the gaps. Moving them one byte aliases row two.
+        let t = texture(1, 0, 0);
+        for b in [buffer(72, 16), buffer(73, 16), buffer(96, 32)] {
+            for (from, to) in [(t, b), (b, t)] {
+                let result = rows(from, to, [2, 3, 1]);
+                assert_eq!(result.is_ok(), b == buffer(72, 16));
+            }
+        }
+    }
+
+    #[test]
     fn overlap_is_relative_to_the_shared_block() {
         let check = |offset| {
             plan(
@@ -280,7 +362,7 @@ mod tests {
             buffer(u64::MAX, 32),
             buffer(0, u64::MAX),
             buffer(0, 31),
-            texture(2, 0, 0),
+            texture(2, 0, 1),
             texture(3, 1, 0),
             texture(3, u32::MAX, 0),
         ] {

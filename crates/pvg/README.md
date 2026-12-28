@@ -2526,8 +2526,11 @@ textures in either direction, and between two such textures. It supports
 matching RGBA8, BGRA8 (including sRGB) and RGBA16Float texels at slice and
 level zero. A packed rectangle takes one buffer copy. Pitched rectangles
 take one copy per row to preserve padding. Standalone images and unsupported
-formats use the runtime image operations. The planner rejects overlapping
-byte spans in a single buffer and checks both ranges before encoding.
+formats use the runtime image operations. For copies within one allocation
+block, the planner checks actual row intervals before encoding. Disjoint
+columns can share a texture. A copy onto the identical texture region
+validates the bounds and issues no writes. Any write overlapping a source
+row is rejected, even through another view with a different pitch.
 
 `check` also clears an imported render target, first alone and then beside
 a standalone target. It copies a 5 × 3 rectangle across a guest page

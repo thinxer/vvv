@@ -353,6 +353,10 @@ fn verify_regions(
             let dst = pages[page + offset / PAGE] * PAGE + offset % PAGE;
             expected.copy_within(src..src + 20, dst);
         }
+        // The left column of the rectangle also went to column 10 of
+        // the same texture. All intervening texels and padding must survive.
+        let dst = pages[2 * PAGES] * PAGE + 256 + (4 + row) * 64 + 10 * 4;
+        expected.copy_within(src..src + 4, dst);
     }
     file.read_exact_at(actual, 0)?;
     ensure!(
@@ -376,16 +380,17 @@ fn verify_regions(
     Ok(())
 }
 
-// Three differently pitched copies of a 5 × 3 rectangle. Texture 5 shares
+// A 5 × 3 rectangle and a same-texture column copy. Texture 5 shares
 // buffer 4 and texture 6 is offset inside buffer 3. Texture 7 is standalone.
 #[rustfmt::skip]
 fn regions() -> Result<[abi::Segment; 2]> {
     let decode = |v: &[u32]| abi::decode(&v.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<_>>());
     Ok([
         decode(&[
-            296, 2,
+            392, 2,
             300, 96, 1, 5, 60,0,40,0,0,0, 5,0,3,0,1,0, 13,0,14,0,0,0, 0,0,
             303, 96, 5, 6, 13,0,14,0,0,0, 5,0,3,0,1,0, 2,0,4,0,0,0, 0,0,
+            303, 96, 6, 6, 2,0,4,0,0,0, 1,0,3,0,1,0, 10,0,4,0,0,0, 0,0,
             302, 96, 6, 2, 2,0,4,0,0,0, 5,0,3,0,1,0, 72,0,36,0,0,0, 0,0,
         ])?,
         decode(&[
