@@ -189,7 +189,8 @@ static FREE_COUNT: AtomicU64 = AtomicU64::new(0);
 
 fn log_cuda_alloc() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("VVV_LOG_CUDA_ALLOC").as_deref() == Some(OsStr::new("1")))
+    *ENABLED
+        .get_or_init(|| std::env::var_os("VVV_LOG_CUDA_ALLOC").as_deref() == Some(OsStr::new("1")))
 }
 
 /// Cumulative `(allocations, frees)` executed via `cuMemAlloc_v2` / `cuMemFree_v2`.
@@ -212,6 +213,34 @@ pub fn driver() -> Result<&'static Driver> {
         .map_err(|e| anyhow::anyhow!("{e}"))
 }
 impl Driver {
+    /// Restrict direct preview reads to coherent integrated GPUs. Query
+    /// device zero, whose primary context we retain when loading the driver.
+    pub(crate) fn direct_host_reads(&self) -> bool {
+        static SUPPORTED: OnceLock<bool> = OnceLock::new();
+        *SUPPORTED.get_or_init(|| unsafe {
+            type GetAttribute = unsafe extern "C" fn(*mut i32, i32, i32) -> i32;
+            let Ok(get) = self._library.get::<GetAttribute>(b"cuDeviceGetAttribute") else {
+                return false;
+            };
+            // CUdevice_attribute values from cuda.h.
+            const INTEGRATED: i32 = 18;
+            const UNIFIED_ADDRESSING: i32 = 41;
+            const PAGEABLE_MEMORY_ACCESS: i32 = 88;
+            const PAGEABLE_MEMORY_ACCESS_USES_HOST_PAGE_TABLES: i32 = 100;
+            [
+                INTEGRATED,
+                UNIFIED_ADDRESSING,
+                PAGEABLE_MEMORY_ACCESS,
+                PAGEABLE_MEMORY_ACCESS_USES_HOST_PAGE_TABLES,
+            ]
+            .into_iter()
+            .all(|attr| {
+                let mut value = 0;
+                get(&mut value, attr, 0) == 0 && value != 0
+            })
+        })
+    }
+
     pub fn enter(&self) -> Result<Guard<'_>> {
         unsafe {
             ok((self.push)(self.context), "push context")?;

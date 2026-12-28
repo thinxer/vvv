@@ -313,9 +313,19 @@ impl Staging {
                     format.len(p.sw, p.sh)
                 };
                 ensure!(len == Some(bytes.len()), "invalid preview planes");
+                let lease = raw.lease_mapping();
+                // A first GPU read faults in thousands of pages on GB10.
+                // Stage each new mapping once, then sample the live lease
+                // in place. tile() synchronizes before the lease can drop.
+                if lease.is_some_and(|m| m.was_staged()) && driver()?.direct_host_reads() {
+                    p.src = bytes.as_ptr() as u64;
+                    p.format = format as u32;
+                    return p.tile(pq);
+                }
                 self.last = Weak::new();
                 self.upload.write(bytes)?;
-                if raw.lease_format().is_some() {
+                if let Some(lease) = lease {
+                    lease.mark_staged();
                     self.last = Arc::downgrade(buffer);
                 }
             }
@@ -469,7 +479,7 @@ impl GridCompositor {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use vvv_bridge_proto::shm::{LeasePool, Mapping, Preference};
+    use vvv_bridge_proto::shm::{LeasePool, Mapping, MappingCache, Preference};
 
     // Test-only raw readback, bypassing the SDR compatibility view.
     fn words(frame: &DmabufBuffer) -> Result<Vec<u32>> {
@@ -795,6 +805,57 @@ pub(crate) mod tests {
         assert_eq!(words(&backdrop)?, pixels);
         assert_eq!(pref.get(), Format::Nv12);
         assert_eq!(Arc::strong_count(&hdr), 1);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires an NVIDIA GPU and driver"]
+    fn reused_preview_mappings_match_staging_after_republication() -> Result<()> {
+        let direct = driver()?.direct_host_reads();
+        let (w, h) = (68, 38);
+        for format in [
+            Format::Bgra,
+            Format::Bt2020Pq10,
+            Format::Yuv444,
+            Format::Nv12,
+            Format::Nv12Avc,
+        ] {
+            let mut leases = LeasePool::default();
+            let mut cache = MappingCache::default();
+            for generation in 0..3 {
+                let bytes: Vec<_> = (0..format.len(w, h).unwrap())
+                    .map(|i| (i * 53 + (i >> 7) + generation * 41) as u8)
+                    .collect();
+                let fd = leases.publish(&bytes)?.unwrap();
+                assert_eq!(leases.allocated_bytes(), bytes.len());
+                // SAFETY: both mappings own a descriptor for the current
+                // publication. The producer waits until both have closed.
+                let (fresh, cached) = unsafe {
+                    (
+                        Mapping::with_format(fd.try_clone()?, w, h, format)?,
+                        cache.map(fd, w, h, format)?,
+                    )
+                };
+                let source = |m| DmabufBuffer::from_lease(w, h, m, format, None).map(Arc::new);
+                let fresh = source(fresh)?;
+                let cached = source(cached)?;
+                let mut reference = Staging::default();
+                let mut actual = Staging::default();
+                for (width, height) in [(68, 38), (17, 11)] {
+                    let mut baseline = ObserverCanvas::new(width, height)?;
+                    let mut canvas = ObserverCanvas::new(width, height)?;
+                    let rect = whole(&canvas.frame().lock().unwrap());
+                    for pq in [false, true] {
+                        reference.draw(&mut baseline, &fresh, rect, pq, 0)?;
+                        let expected = baseline.frame().lock().unwrap().read_pixels()?;
+                        actual.draw(&mut canvas, &cached, rect, pq, 0)?;
+                        let result = canvas.frame().lock().unwrap().read_pixels()?;
+                        assert_eq!(result, expected, "{format:?} {generation} {width} {pq}");
+                        assert_eq!(actual.upload.ptr == 0, direct && generation > 0);
+                    }
+                }
+            }
+        }
         Ok(())
     }
 

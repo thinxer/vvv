@@ -7,7 +7,10 @@ use std::{
     os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
     os::unix::fs::MetadataExt,
     ptr::{self, NonNull},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 const MAX_SLOTS: usize = 4;
@@ -315,6 +318,7 @@ fn validate_lease(
 struct Region {
     address: NonNull<u8>,
     len: usize,
+    staged: AtomicBool,
 }
 
 // SAFETY: the address and length never change. Access requires the lease
@@ -370,6 +374,19 @@ impl MappingCache {
 }
 
 impl Mapping {
+    /// Performance hint for consumers that stage a cold mapping once before
+    /// reading it directly. This persists across publications of the same
+    /// region. It says nothing about the contents or the current lease.
+    pub fn was_staged(&self) -> bool {
+        self.region.staged.load(Ordering::Relaxed)
+    }
+
+    /// Record a successful full transfer. Concurrent first readers may both
+    /// stage the region. Neither reader depends on the other's copy.
+    pub fn mark_staged(&self) {
+        self.region.staged.store(true, Ordering::Relaxed);
+    }
+
     /// # Safety
     /// The producer must honor the lease and all receivers must retain their
     /// descriptor without unlocking it for as long as they read this frame.
@@ -417,7 +434,11 @@ impl Region {
             unsafe { libc::munmap(addr, len) };
             return Err(io::Error::other("null SHM mapping"));
         };
-        Ok(Self { address, len })
+        Ok(Self {
+            address,
+            len,
+            staged: AtomicBool::new(false),
+        })
     }
 }
 
@@ -469,6 +490,11 @@ mod tests {
             if i != 0 {
                 assert!(Arc::ptr_eq(&region.upgrade().unwrap(), &frame.region));
             }
+            // A cache hit alone does not imply that a renderer used it.
+            assert_eq!(frame.was_staged(), i > 1);
+            if i == 1 {
+                frame.mark_staged();
+            }
             assert_eq!(frame.as_ref(), &[i; 16]);
             region = Arc::downgrade(&frame.region);
             drop(frame);
@@ -488,6 +514,8 @@ mod tests {
             // SAFETY: these producers are dropped, so the bytes are immutable.
             let frame = unsafe { cache.map(fd.try_clone()?, 2, 2, Format::Bgra)? };
             assert!(unsafe { cache.map(fd, 3, 2, Format::Bgra) }.is_err());
+            assert!(!frame.was_staged());
+            frame.mark_staged();
             held.push(frame);
         }
         assert_eq!(cache.regions.len(), MAX_SLOTS);
@@ -495,6 +523,7 @@ mod tests {
         let fd = LeasePool::default().publish(&[42; 32])?.unwrap();
         let resized = unsafe { cache.map(fd, 4, 2, Format::Bgra)? };
         assert_eq!(cache.regions.len(), 1);
+        assert!(!resized.was_staged());
         assert_eq!(resized.as_ref(), &[42; 32]);
         drop(cache);
         for (n, frame) in held.iter().enumerate() {

@@ -158,6 +158,13 @@ impl DmabufBuffer {
         }
     }
 
+    pub(crate) fn lease_mapping(&self) -> Option<&Mapping> {
+        match &self.storage {
+            Storage::Leased { pixels, .. } => Some(pixels),
+            _ => None,
+        }
+    }
+
     pub fn lease_format(&self) -> Option<Format> {
         if let Storage::Leased { format, .. } = &self.storage {
             Some(*format)

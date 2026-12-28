@@ -89,8 +89,14 @@ covers, weighting partial pixels by area. Enlargements use bilinear
 interpolation. Native HDR previews are filtered in linear light and
 retain their exact 10-bit PQ codes at 1:1. Imported 8-bit CUDA arrays
 use hardware bilinear sampling to combine up to four taps per lookup.
-Pitched pixels and uploaded native planes are read directly. Without
-CUDA the existing bitmap renderer still uses point sampling.
+Without CUDA the existing bitmap renderer still uses point sampling.
+
+For shared-memory previews on integrated GPUs with coherent pageable
+access through the host page tables, the mux uploads each new mapping
+once to avoid slow first-touch GPU faults. For later publications it
+samples the current lease directly from that mapping. The kernel
+finishes before the mux releases the lease. Other CUDA devices continue
+to upload changed frames into a reusable device buffer.
 
 During the 200 ms transition between Grid and Observe, the selected
 desktop keeps its original resolution. On CUDA hosts the mux makes one
