@@ -196,7 +196,7 @@ Apple HP automatically uses 10-bit HDR when the viewer requests it and NVENC sup
 
 For single-picture HDR sessions opened at up to the 4K60 pixel rate, CUDA compares 64×16 strips of luma against the preceding picture. Unique vertical matches within 511 rows supply motion hints to NVENC. Only the hint table needs a host address. Unchanged areas, ambiguous matches and long-term reference recovery leave motion search to NVENC. If initialization with hints fails, the streamer retries without them.
 
-With hints enabled, targets up to 8 Mbps and 345.6 million pixels/s use full-resolution two-pass rate control. Other streams use a single pass.
+With hints enabled, targets up to 8 Mbps and 345.6 million pixels/s use full-resolution two-pass rate control. Other streams use a single pass. After a pause, the streamer sends one cleanup picture. If a two-pass picture remains heavily quantized, it can send up to 23 more at half cadence capped at 20 Hz. Fresh captures and repair requests take priority and use the interactive rate.
 
 Apple HDR streams use BT.2020 primaries, PQ and full-range 10-bit YCbCr with the BT.2020 non-constant luminance matrix. The grid, zooms and guest desktops share this color space. [macOS desktop white](crates/pvg/README.md#extended-dynamic-range-on-macos-273) and SDR content promoted to HDR use 100 nits. [Linux HDR](docs/linux-hdr.md) also targets 100 nits when the desktop reports its nominal white. Without a report, the streamer passes through native PQ levels.
 

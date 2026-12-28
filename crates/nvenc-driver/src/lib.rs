@@ -287,12 +287,18 @@ pub struct BitstreamBuffer {
     session: Arc<SessionInner>,
     handle: NonNull<c_void>,
     locked: bool,
+    last_qp: u32,
 }
 
 // SAFETY: `BitstreamBuffer` is `!Clone` and serialized by its owning encoder.
 unsafe impl Send for BitstreamBuffer {}
 
 impl BitstreamBuffer {
+    /// Average quantizer of the last successfully locked picture.
+    pub fn last_qp(&self) -> u32 {
+        self.last_qp
+    }
+
     /// Lock the bitstream buffer and return a slice valid until `unlock` or next `&mut` call.
     pub fn lock(&mut self) -> Result<&[u8]> {
         self.unlock()?;
@@ -308,6 +314,7 @@ impl BitstreamBuffer {
             }
             anyhow::bail!("empty NVENC bitstream");
         }
+        self.last_qp = bits.frameAvgQP;
         self.locked = true;
         // SAFETY: NVENC guarantees `bitstreamSizeInBytes` readable bytes at `bitstreamBufferPtr` while locked.
         Ok(unsafe {
@@ -592,6 +599,7 @@ impl Session {
             session: Arc::clone(&self.inner),
             handle,
             locked: false,
+            last_qp: 0,
         })
     }
 

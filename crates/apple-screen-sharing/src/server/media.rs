@@ -1132,6 +1132,43 @@ impl SubmitTiming {
     }
 }
 
+/// Always allow one cleanup after a capture. A heavily quantized picture
+/// can take several more P pictures to converge. Bound the burst even if
+/// the encoder never reaches its quality target.
+#[derive(Default)]
+struct IdleCleanup {
+    remaining: u8,
+}
+
+impl IdleCleanup {
+    const LIMIT: u8 = 24;
+
+    fn new_capture(&mut self) {
+        self.remaining = Self::LIMIT;
+    }
+
+    fn pending(&mut self, refine: bool) -> bool {
+        if self.remaining < Self::LIMIT && !refine {
+            self.remaining = 0;
+        }
+        self.remaining > 0
+    }
+
+    // The first cleanup uses the normal budget. Subsequent pictures can
+    // spend the bits available over the longer interval between repeats.
+    fn fps(&self, interactive: u32) -> u32 {
+        if self.remaining == Self::LIMIT || self.remaining == 0 {
+            interactive
+        } else {
+            interactive.div_ceil(2).min(20)
+        }
+    }
+
+    fn sent(&mut self) {
+        self.remaining -= 1;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn encode_loop<B: FrameBuffer>(
     stop: &AtomicBool,
@@ -1161,9 +1198,8 @@ fn encode_loop<B: FrameBuffer>(
     let mut last_forced_idr: Option<Instant> = None;
     let mut last_submit: Option<SubmitTiming> = None;
     let mut last: Option<crate::capture::Frame<B>> = None;
-    // Emit at most one full-damage cleanup frame once guest scanouts settle after motion,
-    // advancing the viewer's playout buffer and sharpening CBR residuals without racing VBlank.
-    let mut needs_settle = false;
+    let mut settle = IdleCleanup::default();
+    let mut encoder_fps = current_fps;
 
     while !stop.load(Ordering::Relaxed) {
         let display_fps = screen.refresh_hz().clamp(1, 240);
@@ -1189,12 +1225,16 @@ fn encode_loop<B: FrameBuffer>(
             current_fps = desired_fps;
             last_fps_change = Some(Instant::now());
             pacing_fps.store(current_fps, Ordering::Relaxed);
-            enc.set_fps(current_fps);
         }
 
         let frame_interval = Duration::from_secs_f64(1.0 / f64::from(current_fps));
-        let settle_delay = (frame_interval * 2).max(Duration::from_millis(30));
+        let needs_settle = settle.pending(enc.wants_refinement());
+        let settle_fps = settle.fps(current_fps);
+        let settle_delay = (frame_interval * 2)
+            .max(Duration::from_millis(30))
+            .max(Duration::from_secs_f64(1.0 / f64::from(settle_fps)));
 
+        let mut submit_fps = current_fps;
         let frame = {
             let mut s = mailbox.state.lock().unwrap();
             if stop.load(Ordering::Relaxed) {
@@ -1235,7 +1275,7 @@ fn encode_loop<B: FrameBuffer>(
             let picked = if !can_submit {
                 None
             } else if s.latest.is_some() && cadence_wait.is_zero() {
-                needs_settle = true;
+                settle.new_capture();
                 s.latest.take()
             } else if s.latest.is_none() && urgent {
                 last.as_ref().map(|f| repeat_frame(f, false))
@@ -1243,7 +1283,8 @@ fn encode_loop<B: FrameBuffer>(
                 && needs_settle
                 && last_submit.is_some_and(|t| t.finished.elapsed() >= settle_delay)
             {
-                needs_settle = false;
+                submit_fps = settle_fps;
+                settle.sent();
                 last.as_ref().map(|f| repeat_frame(f, true))
             } else {
                 None
@@ -1282,6 +1323,10 @@ fn encode_loop<B: FrameBuffer>(
         };
 
         let started = Instant::now();
+        if submit_fps != encoder_fps {
+            enc.set_fps(submit_fps);
+            encoder_fps = submit_fps;
+        }
         let res = enc.submit(&frame);
         let mut s = mailbox.state.lock().unwrap();
         s.busy = false;
@@ -2219,6 +2264,36 @@ mod tests {
         fn size(&self) -> (u32, u32) {
             (self.0, self.1)
         }
+    }
+
+    #[test]
+    fn idle_cleanup_stops_at_quality_target_or_budget_and_restarts_on_capture() {
+        let mut cleanup = IdleCleanup::default();
+        assert!(!cleanup.pending(true));
+        cleanup.new_capture();
+        assert!(cleanup.pending(false));
+        cleanup.sent();
+        assert!(!cleanup.pending(false));
+        assert!(!cleanup.pending(true));
+        cleanup.new_capture();
+        assert_eq!(cleanup.fps(60), 60);
+        cleanup.sent();
+        assert!(cleanup.pending(true));
+        assert_eq!(cleanup.fps(60), 20);
+        assert_eq!(cleanup.fps(30), 15);
+        cleanup.new_capture();
+        assert_eq!(cleanup.fps(60), 60);
+        cleanup.sent();
+        // Backpressure can delay the next submit without consuming its budget.
+        assert!(cleanup.pending(true));
+        cleanup.sent();
+        assert!(!cleanup.pending(false));
+        cleanup.new_capture();
+        for _ in 0..IdleCleanup::LIMIT {
+            assert!(cleanup.pending(true));
+            cleanup.sent();
+        }
+        assert!(!cleanup.pending(true));
     }
 
     #[test]

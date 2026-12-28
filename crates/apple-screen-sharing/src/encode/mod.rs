@@ -131,6 +131,11 @@ pub trait VideoEncoder {
     /// Whether to submit again even without a new capture (resubmit the last frame): a
     /// keyframe request is pending, or the stream is due a heartbeat picture.
     fn wants_frame(&self) -> bool;
+    /// Request another paced cleanup picture while the last capture is idle.
+    /// New captures, refresh requests and transport limits take priority.
+    fn wants_refinement(&self) -> bool {
+        false
+    }
     /// Sends coded frames to `tx` as they finish.
     fn set_stream_output(&mut self, tx: std::sync::mpsc::Sender<anyhow::Result<EncodedFrame>>);
 }

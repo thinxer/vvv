@@ -462,6 +462,10 @@ impl VideoEncoder for NvencEncoder {
         self.refresh || self.ltr.refresh_pending || self.last_coded.elapsed() >= HEARTBEAT
     }
 
+    fn wants_refinement(&self) -> bool {
+        self.handle.needs_refinement()
+    }
+
     fn set_stream_output(&mut self, tx: mpsc::Sender<Result<EncodedFrame>>) {
         self.output = Some(tx);
     }

@@ -428,6 +428,14 @@ impl Nvidia {
         Ok(())
     }
 
+    pub(super) fn needs_refinement(&self) -> bool {
+        // On the scrolling text fixture most overshoot has cleared by
+        // QP 23. Never target a quantizer below the rate-control floor.
+        let rc = &self.config.rcParams;
+        rc.multiPass == NV_ENC_TWO_PASS_FULL_RESOLUTION
+            && self.slots[0].output.last_qp() > rc.minQP.qpInterP.max(23)
+    }
+
     pub(super) fn encode(
         &mut self,
         y: &[u8],
