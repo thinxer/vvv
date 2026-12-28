@@ -3,7 +3,7 @@
 The host automatically offers HDR on Linux GPU scanout. A guest with
 the patched virtio-gpu driver can use a virtual HDR10 monitor. The
 desktop chooses SDR or HDR. The host imports the guest image into
-CUDA and feeds the existing Display P3 PQ path to NVENC.
+CUDA and sends BT.2020 PQ to NVENC for HDR viewers.
 
 ## Try it
 
@@ -111,10 +111,11 @@ levels before drawing conclusions from the metadata.
   API. Only the committed KMS state determines pixel decoding.
 - **GPU processing.** A color change on the same allocation gets a new
   bridge buffer ID. CUDA samples the packed linear or optimal image,
-  converts BT.2020 to Display P3 in linear light and packs PQ10 for the
-  existing encoder. The prototype allocates a GPU frame and performs an
-  extra GPU pass per presentation. Out-of-P3 colors clip. It does not
-  transport per-title mastering metadata or dynamic metadata.
+  then repacks the BT.2020 PQ channels for the mux and encoder. This
+  extra GPU pass preserves the 10-bit codes, including colors outside
+  Display P3 and the compositor's chosen white level. HEVC uses full-range
+  BT.2020 non-constant luminance YCbCr. The prototype does not transport
+  per-title mastering metadata or dynamic metadata.
 
 ## Verify highlights
 

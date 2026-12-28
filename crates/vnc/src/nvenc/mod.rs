@@ -8,7 +8,7 @@ use apple_screen_sharing::encode::*;
 pub use encoder::NvencEncoder;
 use vvv_nvenc_driver::{Session, guid, sys};
 
-/// VUI colour description. The matrix is always BT.709 (the GPU conversion uses it).
+/// VUI colour description. SDR uses the BT.709 matrix, PQ uses BT.2020 NCL.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ColorTags {
     pub primaries: Primaries,
@@ -19,14 +19,14 @@ pub struct ColorTags {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Primaries {
     Bt709,
-    DisplayP3,
+    Bt2020,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Transfer {
     /// IEC 61966-2-1, what Hyprland outputs and Apple tags.
     Srgb,
-    /// SMPTE ST 2084 with 10-bit P3-D65 input.
+    /// SMPTE ST 2084 with 10-bit BT.2020 input.
     Pq,
 }
 
@@ -129,7 +129,7 @@ impl EncoderConfig {
         Some(Self {
             chroma,
             color: ColorTags {
-                primaries: Primaries::DisplayP3,
+                primaries: Primaries::Bt2020,
                 transfer: Transfer::Pq,
                 full_range: true,
             },
@@ -154,7 +154,7 @@ mod tests {
         );
         let hdr = sdr.hdr_variant(&[subsampled, full]).unwrap();
         assert_eq!(hdr.chroma, Chroma::Yuv444);
-        assert_eq!(hdr.color.primaries, Primaries::DisplayP3);
+        assert_eq!(hdr.color.primaries, Primaries::Bt2020);
         assert_eq!(hdr.color.transfer, Transfer::Pq);
         assert!(hdr.color.full_range);
         assert_eq!(

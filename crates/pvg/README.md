@@ -604,7 +604,7 @@ and initially presents an sRGB screen. The [bridge](../../docs/bridge.md#subscri
 reports the controlling viewer's negotiated range independently of its
 lease format. C1 publishes a new mode list even for a color-only change
 and rechecks pending changes on the guest's acknowledgement.
-For HDR, C1 writes Display P3 primaries and
+For HDR, C1 writes BT.2020 primaries, D65 white and
 minimum, peak and SDR luminance (0.005, 1,000 and 100 cd/m²) to the
 display page. Each mode sets bits 0 and 1 of the flags byte for EDR
 and 10 bits per component. On build 26C62 this changed
@@ -617,16 +617,29 @@ The [203-nit HDR television reference](https://www.itu.int/dms_pub/itu-r/opb/rep
 would put ordinary desktop white at 2.03× the viewer's SDR white.
 
 The [Metal test pattern](../../tools/vmapple/pvg/check-edr.js) compares
-extended linear Display P3 patches with 10-bit Display P3 PQ layers
-using HDR10 metadata. WindowServer applies the extended sRGB transfer
+linear Display P3 and sRGB patches with 10-bit Display P3 PQ and
+BT.2020 PQ layers using HDR10 metadata. The guest's ICC profile
+reported the advertised BT.2020 primaries. Comparing the same patches
+with the previous display profile confirmed that WindowServer converts
+tagged content into the display gamut. These are packed RGB PQ codes
+before HEVC encoding.
+
+| Metal input | Display P3 profile | BT.2020 profile |
+| --- | --- | --- |
+| BT.2020 PQ red (520, 0, 0) | 550, 0, 97 | 520, 0, 0 |
+| Linear Display P3 red (1, 0, 0) | 520, 0, 1 | 491, 247, 0 |
+| Linear sRGB red (1, 0, 0) | 500, 225, 183 | 473, 278, 181 |
+
+WindowServer applies the extended sRGB transfer
 curve to the half floats. C1 reverses it before encoding PQ, with a
 ceiling of 1,000 cd/m². On a 3840 × 2160 desktop, the 100-nit video
 patch matched linear white. The 10× patch survived capture even though
 `NSScreen` reported 5× headroom.
 
-The Apple streamer signals full-range 10-bit HEVC with Display P3
-primaries, PQ transfer and a BT.709 matrix. Both 4:4:4 and 4:2:0
-preserved these neutral codes in all four strips on macOS 27.3.
+The Apple streamer signals full-range 10-bit HEVC with BT.2020
+primaries, PQ transfer and the BT.2020 non-constant luminance matrix.
+Both 4:4:4 and 4:2:0 preserved these neutral codes in all four strips
+on macOS 27.3.
 
 | Metal patch | Guest PQ code | Decoded full-range luma |
 | --- | --- | --- |
@@ -637,24 +650,25 @@ preserved these neutral codes in all four strips on macOS 27.3.
 | Linear 5× white | 692 | 692 |
 | Linear 10× white | 769 | 769 |
 
-The streamer borrows packed [`P3Pq10` pixels](../../docs/bridge.md#scanouts)
+The streamer borrows packed [`Bt2020Pq10` pixels](../../docs/bridge.md#scanouts)
 directly from the lease. When an HDR controller shares the screen with
 an SDR reader, C1 compresses highlights above 75% of SDR white, converts
-P3 to sRGB and produces BGRA or 8-bit video. Native SDR bypasses that
+BT.2020 to sRGB and produces BGRA or 8-bit video. Native SDR bypasses that
 conversion. The SDR desktop test measures gray and white patches at
 sRGB 128 and 255. These decode to luma 128 and 255 in SDR and 372 and
 520 in HDR.
 With only previews attached, the bridge requests packed PQ. The mux
-samples at preview resolution. It preserves the 10-bit Display P3 values
+samples at preview resolution. It preserves the 10-bit BT.2020 values
 for HDR viewers and applies the same highlight compression as C1 for SDR
 viewers. The next controlling viewer can change the guest profile after
 negotiating its mode.
 
-To check SDR desktop conversion without a guest, run this test with
+To check SDR desktop levels and color conversion without a guest, run these tests with
 FFmpeg, ffprobe and a GPU with 10-bit HEVC 4:4:4 and 4:2:0 support.
 
 ```sh
 cargo test --locked -p vvv-vnc --lib sdr_desktop_levels_in_sdr_and_hdr_hevc -- --ignored --nocapture
+cargo test --locked -p vvv-vnc --lib bt2020_hevc_color_bars -- --ignored --nocapture
 ```
 
 To repeat the Metal test, log in to a 4K guest and disconnect other viewers.

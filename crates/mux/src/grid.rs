@@ -990,7 +990,7 @@ impl Renderer {
             && frames
                 .iter()
                 .flatten()
-                .any(|(_, f)| f.lease_format() == Some(Format::P3Pq10) || f.is_pq_canvas());
+                .any(|(_, f)| f.lease_format() == Some(Format::Bt2020Pq10) || f.is_pq_canvas());
         let gpu = frames.iter().flatten().any(|(_, f)| f.is_gpu());
         let buffer = if pq_grid && (gpu || PqCompositor::available()) {
             let tiles = frames.iter().enumerate().filter_map(|(i, frame)| {
@@ -1008,7 +1008,7 @@ impl Renderer {
                     draw_pq_tile(&mut pixels, w as usize, buf, rect)?;
                 }
             }
-            DmabufBuffer::from_p3_pq10(w, h, pixels)?
+            DmabufBuffer::from_bt2020_pq10(w, h, pixels)?
         } else if gpu {
             let (canvas, fresh) = self.pool.sdr.acquire(grid.size)?;
             if fresh {
@@ -1114,7 +1114,7 @@ impl Zoom {
                 *pixel = channel(0) | channel(10) << 10 | channel(20) << 20;
             }
             draw_pq_tile(&mut pixels, w as usize, &self.desktop, rect)?;
-            return DmabufBuffer::from_p3_pq10(w, h, pixels);
+            return DmabufBuffer::from_bt2020_pq10(w, h, pixels);
         }
         if self.background.is_gpu() {
             let (canvas, _) = pool.sdr.acquire(self.size())?;
@@ -1168,7 +1168,7 @@ fn draw_pq_tile(
     let n = sw * buffer.height as usize;
     let bar = from_bgrx(&[24, 19, 16, 255]);
     sample_tile(buffer, rect, dst, stride, bar, |format, bytes, i| {
-        if format == Format::P3Pq10 {
+        if format == Format::Bt2020Pq10 {
             u32::from_le_bytes(bytes.as_chunks::<4>().0[i])
         } else {
             let [b, g, r] = format.bgr(bytes, sw, n, i);
@@ -1281,8 +1281,8 @@ mod tests {
         let mut pool = LeasePool::default();
         let fd = pool.publish(&bytes)?.unwrap();
         // SAFETY: the backing stays leased while the preview is sampled.
-        let pixels = unsafe { Mapping::with_format(fd, 5, 1, Format::P3Pq10)? };
-        let buffer = DmabufBuffer::from_lease(5, 1, pixels, Format::P3Pq10, None)?;
+        let pixels = unsafe { Mapping::with_format(fd, 5, 1, Format::Bt2020Pq10)? };
+        let buffer = DmabufBuffer::from_lease(5, 1, pixels, Format::Bt2020Pq10, None)?;
         let tile = bitmap_tile(
             &buffer,
             Rect {
@@ -1294,10 +1294,10 @@ mod tests {
         )?;
         assert_eq!(&tile[..4], &[0, 0, 0, 255]);
         assert!(tile[4] < tile[8] && tile[8] < tile[12]);
-        // Half-intensity P3 red gains intensity in sRGB.
-        assert!(tile[16].abs_diff(205) <= 1);
+        // Half-intensity BT.2020 red gains intensity in sRGB.
+        assert!(tile[16].abs_diff(235) <= 1);
         assert_eq!(&tile[17..], &[0, 0, 255]);
-        assert_eq!(tile[4], Format::P3Pq10.to_bgra(&bytes, 5, 1)[4]);
+        assert_eq!(tile[4], Format::Bt2020Pq10.to_bgra(&bytes, 5, 1)[4]);
         Ok(())
     }
 
@@ -1308,12 +1308,13 @@ mod tests {
         let bytes: Vec<_> = codes.into_iter().flat_map(u32::to_le_bytes).collect();
         let fd = LeasePool::default().publish(&bytes)?.unwrap();
         // SAFETY: the published descriptor keeps the immutable backing alive.
-        let pixels = unsafe { Mapping::with_format(fd, 3, 1, Format::P3Pq10)? };
+        let pixels = unsafe { Mapping::with_format(fd, 3, 1, Format::Bt2020Pq10)? };
         let pref = Arc::new(Preference::default());
         pref.set(Format::Nv12);
-        let desktop = DmabufBuffer::from_lease(3, 1, pixels, Format::P3Pq10, Some(pref.clone()))?;
+        let desktop =
+            DmabufBuffer::from_lease(3, 1, pixels, Format::Bt2020Pq10, Some(pref.clone()))?;
         let zoom = Zoom {
-            background: DmabufBuffer::from_p3_pq10(120, 80, vec![codes[0]; 120 * 80])?,
+            background: DmabufBuffer::from_bt2020_pq10(120, 80, vec![codes[0]; 120 * 80])?,
             desktop: Arc::new(desktop),
             tile: Rect {
                 x: 8,
@@ -1325,7 +1326,7 @@ mod tests {
         let mut pool = Pools::default();
         for t in [0., 0.5, 1.] {
             let frame = zoom.frame(&mut pool, t)?;
-            let pixels = frame.p3_pq10()?;
+            let pixels = frame.bt2020_pq10()?;
             let (r, _) = zoom.geometry(t);
             let row = (r.y + r.height / 2) * 120 + r.x;
             assert_eq!(
@@ -1618,8 +1619,8 @@ mod tests {
             .unwrap();
         // SAFETY: the descriptor retains the published immutable pixel.
         let pixels =
-            unsafe { vvv_bridge_proto::shm::Mapping::with_format(fd, 1, 1, Format::P3Pq10)? };
-        let pq = DmabufBuffer::from_lease(1, 1, pixels, Format::P3Pq10, None)?;
+            unsafe { vvv_bridge_proto::shm::Mapping::with_format(fd, 1, 1, Format::Bt2020Pq10)? };
+        let pq = DmabufBuffer::from_lease(1, 1, pixels, Format::Bt2020Pq10, None)?;
         renderer.set_hdr(true);
         let mixed = renderer
             .render(

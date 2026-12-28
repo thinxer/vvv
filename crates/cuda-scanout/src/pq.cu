@@ -6,7 +6,7 @@ __device__ __forceinline__ unsigned short word(float code) {
     return (unsigned short)min(1023, max(0, (int)(code + 0.5f))) << 6;
 }
 
-// Each thread converts a 2x2 block of packed Display P3 PQ pixels. The NVENC
+// Each thread converts a 2x2 block of packed BT.2020 PQ pixels. The NVENC
 // destination is either planar 4:4:4 or P010 with interleaved, averaged CbCr.
 extern "C" __global__ void pq_to_yuv(const unsigned *rgb, unsigned short *dst,
                                      int width, int rows, int height, int src_stride, int stride,
@@ -26,9 +26,9 @@ extern "C" __global__ void pq_to_yuv(const unsigned *rgb, unsigned short *dst,
             float r = pixel & 1023;
             float g = (pixel >> 10) & 1023;
             float b = (pixel >> 20) & 1023;
-            float l = 0.2126f * r + 0.7152f * g + 0.0722f * b;
-            float u = 512.f + (b - l) * (1.f / 1.8556f);
-            float v = 512.f + (r - l) * (1.f / 1.5748f);
+            float l = 0.2627f * r + 0.6780f * g + 0.0593f * b;
+            float u = 512.f + (b - l) * (1.f / 1.8814f);
+            float v = 512.f + (r - l) * (1.f / 1.4746f);
             int pos = (y + dy) * stride + x + dx;
             dst[pos] = word(l);
             if (full_chroma) {
@@ -70,9 +70,9 @@ struct SdrSource {
 
     __device__ __forceinline__ unsigned pack(unsigned r8, unsigned g8, unsigned b8) const {
         double r = linear[r8], g = linear[g8], b = linear[b8];
-        return code(0.822462 * r + 0.177538 * g)
-             | code(0.033194 * r + 0.966806 * g) << 10
-             | code(0.017083 * r + 0.072397 * g + 0.910520 * b) << 20;
+        return code(0.627404 * r + 0.329283 * g + 0.043313 * b)
+             | code(0.069097 * r + 0.919540 * g + 0.011363 * b) << 10
+             | code(0.016391 * r + 0.088013 * g + 0.895596 * b) << 20;
     }
 };
 
@@ -104,7 +104,7 @@ struct CanvasParams {
 // Keep the sample positions and integer matrix of Format::bgr for leases.
 __device__ __forceinline__ unsigned preview_sample(const CanvasParams &p, int x, int y) {
     int i = y * p.src_stride + x;
-    if (p.format == 9) return reinterpret_cast<const unsigned *>(p.src)[i];
+    if (p.format == 11) return reinterpret_cast<const unsigned *>(p.src)[i];
     SdrSource lut = {};
     lut.linear = p.linear;
     lut.pq = p.pq;
@@ -171,16 +171,9 @@ extern "C" __global__ void pq_display(CanvasParams p) {
     g *= scale;
     b *= scale;
     reinterpret_cast<uchar4 *>(p.dst)[y * p.dst_stride + x] = make_uchar4(
-        srgb(encode, 1.22494f * r - 0.22494f * g),
-        srgb(encode, -0.042057f * r + 1.042057f * g),
-        srgb(encode, -0.019642f * r - 0.078655f * g + 1.098297f * b), 255);
-}
-
-// Input in units of 100 nits. Keep the existing absolute ST 2084 scale.
-__device__ __forceinline__ unsigned encode_pq(float v) {
-    float p = __powf(__saturatef(v * 0.01f), 2610.f / 16384.f);
-    float a = (3424.f / 4096.f + (2413.f / 128.f) * p) / (1.f + (2392.f / 128.f) * p);
-    return __float2uint_rn(1023.f * __powf(a, 2523.f / 32.f));
+        srgb(encode, 1.660491f * r - 0.587641f * g - 0.072850f * b),
+        srgb(encode, -0.124550f * r + 1.132900f * g - 0.008350f * b),
+        srgb(encode, -0.018151f * r - 0.100579f * g + 1.118730f * b), 255);
 }
 
 // format = ScanoutColor in bits 0..1, RGB10 in bit 2. A zero stride
@@ -206,14 +199,10 @@ extern "C" __global__ void linux_scanout(CanvasParams p) {
     }
     int pos = y * p.dst_stride + x;
     if (p.format & 2) {
-        // BT.2020 PQ -> linear light -> Display P3 PQ, clipping to P3.
-        auto lut = reinterpret_cast<const float *>(p.linear);
-        r = lut[__float2uint_rn(r * 1023.f)];
-        g = lut[__float2uint_rn(g * 1023.f)];
-        b = lut[__float2uint_rn(b * 1023.f)];
-        p.dst[pos] = encode_pq(1.343578f*r - 0.282180f*g - 0.061398f*b)
-                   | encode_pq(-0.065298f*r + 1.075788f*g - 0.010490f*b) << 10
-                   | encode_pq(0.002822f*r - 0.019598f*g + 1.016776f*b) << 20;
+        // Both scanout and encoder use BT.2020 PQ. Repack to red in the low bits.
+        p.dst[pos] = __float2uint_rn(r * 1023.f)
+                   | __float2uint_rn(g * 1023.f) << 10
+                   | __float2uint_rn(b * 1023.f) << 20;
         return;
     }
     if (p.format & 1) {

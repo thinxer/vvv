@@ -1,4 +1,4 @@
-//! Display P3, D65 white, full-range ST 2084 (PQ). One little-endian
+//! BT.2020, D65 white, full-range ST 2084 (PQ). One little-endian
 //! word per pixel with R in bits 0..9, G in 10..19 and B in 20..29.
 use std::sync::LazyLock;
 
@@ -48,7 +48,7 @@ pub fn sdr_tables() -> (&'static [f32; 1024], &'static [u8; 4096]) {
     (&PQ_LINEAR, &SRGB)
 }
 
-/// Convert linear P3 in units of SDR white to an SDR bitmap. Compress the
+/// Convert linear BT.2020 in units of SDR white to an SDR bitmap. Compress the
 /// brightest quarter smoothly, scaling all channels together to retain hue.
 /// Keep in sync with the C1 display shader's edr_to_srgb.
 pub fn sdr_bgr([r, g, b]: [f32; 3]) -> [u8; 3] {
@@ -58,13 +58,13 @@ pub fn sdr_bgr([r, g, b]: [f32; 3]) -> [u8; 3] {
     } else {
         1.
     };
-    // Apply the Display P3 to sRGB matrix in linear light.
+    // Apply the BT.2020 to sRGB matrix in linear light.
     let (r, g, b) = (r * scale, g * scale, b * scale);
     let channel = |v: f32| SRGB[(v.clamp(0., 1.) * 4095.).round() as usize];
     [
-        channel(-0.019642 * r - 0.078655 * g + 1.098297 * b),
-        channel(-0.042057 * r + 1.042057 * g),
-        channel(1.22494 * r - 0.22494 * g),
+        channel(-0.018151 * r - 0.100579 * g + 1.118730 * b),
+        channel(-0.124550 * r + 1.132900 * g - 0.008350 * b),
+        channel(1.660491 * r - 0.587641 * g - 0.072850 * b),
     ]
 }
 
@@ -75,6 +75,27 @@ pub fn bgr(pixel: u32) -> [u8; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bt2020_to_srgb_restores_srgb_primaries() {
+        // Linear sRGB primaries expressed in BT.2020. Stay below the
+        // highlight knee and check both channel order and the transfer.
+        for (rgb, channel) in [
+            ([0.627404, 0.069097, 0.016391], 2),
+            ([0.329283, 0.919540, 0.088013], 1),
+            ([0.043313, 0.011363, 0.895596], 0),
+        ] {
+            let mut expected = [0; 3];
+            expected[channel] = 137;
+            assert_eq!(sdr_bgr(rgb.map(|v| v * 0.25)), expected);
+            // The two nearest 12-bit LUT entries straddle the rounding
+            // boundary at half intensity (187.50 in 8-bit sRGB).
+            let mut half = sdr_bgr(rgb.map(|v| v * 0.5));
+            assert!(matches!(half[channel], 187 | 188));
+            half[channel] = 0;
+            assert_eq!(half, [0; 3]);
+        }
+    }
 
     #[test]
     fn pq_reference_levels_and_sdr_highlight_rolloff() {

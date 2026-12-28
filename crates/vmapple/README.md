@@ -376,7 +376,7 @@ Rebuild the C1 worker, bridge, launcher and streamers together. Start the
 guest normally and select HDR in an Apple High Performance viewer.
 Both direct connections and the VNC mux negotiate HDR automatically.
 The guest starts in sRGB. When the controlling viewer negotiates HDR, C1
-advertises Display P3 with 1,000-nit peak brightness and 100-nit SDR white.
+advertises BT.2020 primaries with 1,000-nit peak brightness and 100-nit SDR white.
 Switching to SDR or handing control to an SDR viewer restores sRGB.
 The guest keeps the last profile when the viewer disconnects and while
 a new viewer negotiates. Observers and previews cannot change it.
@@ -387,7 +387,7 @@ uses 4:4:4. If the HDR query fails or neither format is available, the
 streamer offers only SDR. SDR sessions use 8-bit HEVC. HDR sessions use
 10-bit HEVC even for SDR content, with the same adaptive bitrate limits.
 
-With a full-size HDR viewer, the capture log should show `format=P3Pq10`.
+With a full-size HDR viewer, the capture log should show `format=Bt2020Pq10`.
 Both HEVC 4:4:4 and 4:2:0 preserve highlights. During an HDR session,
 scaling, viewer badges, conflicting viewer requests and forced BGRA use a
 tone-mapped SDR image. [Grid and Observe](../../docs/mux-observe.md) preserve

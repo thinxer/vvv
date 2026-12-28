@@ -77,10 +77,11 @@ request after a pause replays the latest frame even on an idle guest.
 Subsequent requests wait for a change. The mux samples native YUV
 planes at tile resolution and leaves the encoder's format choice alone.
 
-Grid and Observe follow each viewer's negotiated range. When an Apple
-viewer negotiates HDR and the bridge supplies packed Display P3 PQ,
-the mux copies the selected 10-bit samples into the HDR canvas. It
-converts the controls and any SDR tiles to PQ at SDR brightness.
+Grid and Observe follow each viewer's negotiated range. For an Apple
+HDR viewer, the mux samples both macOS and Linux HDR desktops into a
+BT.2020 PQ canvas. The grid, zooms and full-screen guests share the
+same HEVC color tags. Native 10-bit samples keep their PQ codes. The
+mux converts controls and SDR tiles to BT.2020 PQ with 100-nit white.
 
 On CUDA hosts the HDR grid and zoom animations use packed 10-bit GPU
 canvases. The mux uploads the painted controls when a canvas needs a

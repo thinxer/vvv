@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Pitched, packed P3 PQ canvases for the picker and its zoom transitions.
+//! Pitched, packed BT.2020 PQ canvases for the picker and its zoom transitions.
 use super::{LINEAR, PQ, from_bgrx, kernels};
 use crate::{
     Frame,
@@ -119,7 +119,7 @@ impl CanvasParams {
         self.src_stride = (frame.pitch / 4) as u32;
         self.sw = frame.width.into();
         self.sh = frame.height.into();
-        self.format = Format::P3Pq10 as u32;
+        self.format = Format::Bt2020Pq10 as u32;
     }
 
     fn tile(mut self) -> Result<()> {
@@ -191,9 +191,6 @@ pub(crate) fn linux_scanout(
         GpuSourceData::Texture { tex } => p.src = tex,
     }
     p.format = color as u32 | (u32::from(rgb10) << 2);
-    if color == ScanoutColor::Bt2020Pq {
-        p.linear = display_tables()?.0;
-    }
     p.launch(kernels()?.linux)?;
     let frame = Arc::new(std::sync::Mutex::new(dst));
     Ok(if color == ScanoutColor::Bt2020Pq {
@@ -258,7 +255,7 @@ impl Staging {
             ensure!(words.len() == pixels, "invalid packed preview");
             self.last = Weak::new();
             self.upload.write(words)?;
-            Format::P3Pq10
+            Format::Bt2020Pq10
         } else {
             let (format, bytes) = raw.preview_planes().context("missing PQ preview planes")?;
             if self.last.as_ptr() != Arc::as_ptr(buffer) {
@@ -391,7 +388,7 @@ mod tests {
         assert!(pq.is_gpu() && pq.is_pq_canvas());
         for line in words(&pq)?.chunks_exact(6) {
             assert_eq!(&line[..5], &row[..5]);
-            assert!((line[5] & 1023) > 769 && (line[5] >> 10 & 1023) == 0);
+            assert_eq!(line[5], 769); // Repack red without changing its PQ code.
         }
         let sdr = linux_scanout(src.gpu_source(), true, ScanoutColor::Srgb)?;
         assert!(sdr.is_gpu() && !sdr.is_pq_canvas());
@@ -414,14 +411,14 @@ mod tests {
         let mut leases = LeasePool::default();
         let fd = leases.publish(&bytes)?.unwrap();
         // SAFETY: the immutable mapping remains leased for the life of the frame.
-        let pixels = unsafe { Mapping::with_format(fd, 3, 1, Format::P3Pq10)? };
+        let pixels = unsafe { Mapping::with_format(fd, 3, 1, Format::Bt2020Pq10)? };
         let pref = Arc::new(Preference::default());
         pref.set(Format::Nv12);
         let hdr = Arc::new(DmabufBuffer::from_lease(
             3,
             1,
             pixels,
-            Format::P3Pq10,
+            Format::Bt2020Pq10,
             Some(pref.clone()),
         )?);
         let mut red = Frame::allocate(3, 3)?;
@@ -448,7 +445,7 @@ mod tests {
             &[17, 38, 109, 255].repeat(16 * 8),
             [(&hdr, tile), (&sdr, side)],
         )?;
-        assert!(backdrop.p3_pq10().is_err());
+        assert!(backdrop.bt2020_pq10().is_err());
         let bg = from_bgrx(&[109, 38, 17, 255]);
         let bar = from_bgrx(&[24, 19, 16, 255]);
         let red = from_bgrx(&[0, 0, 255, 255]);

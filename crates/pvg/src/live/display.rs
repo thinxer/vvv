@@ -319,8 +319,8 @@ fn convert(
         "short mapped rows"
     );
     let lut = color.codes();
-    let output = if bpp == 8 && color.format(requested) == Format::P3Pq10 {
-        Format::P3Pq10
+    let output = if bpp == 8 && color.format(requested) == Format::Bt2020Pq10 {
+        Format::Bt2020Pq10
     } else {
         Format::Bgra
     };
@@ -344,7 +344,7 @@ fn convert(
                             };
                             let rgb = [0, 2, 4]
                                 .map(|n| u16::from_le_bytes([bytes[n], bytes[n + 1]]) as usize);
-                            *pixel = if output == Format::P3Pq10 {
+                            *pixel = if output == Format::Bt2020Pq10 {
                                 let [r, g, b] = rgb.map(|i| u32::from(lut[i]));
                                 (r | g << 10 | b << 20).to_le_bytes()
                             } else if color == Display::Edr {
@@ -406,8 +406,12 @@ mod tests {
         use std::os::unix::fs::FileExt;
         assert_eq!(Display::Srgb.mode_flags(), 0);
         assert_eq!(Display::Srgb.luminance(), [0.; 3]);
-        assert_eq!(Display::Srgb.format(Format::P3Pq10), Format::Bgra);
+        assert_eq!(Display::Srgb.format(Format::Bt2020Pq10), Format::Bgra);
         assert_eq!(Display::Edr.mode_flags(), 3);
+        assert_eq!(
+            Display::Edr.primaries(),
+            [0.708, 0.292, 0.170, 0.797, 0.131, 0.046, 0.3127, 0.3290]
+        );
         assert_eq!(Display::Edr.luminance(), [0.005, 1000., 100.]);
         let file = memory::ram(PAGE)?;
         // Extended sRGB half floats for white, 2x, 5x and the 10x peak.
@@ -420,10 +424,10 @@ mod tests {
         file.write_all_at(&line, 1)?;
         let view = View::map(&file, &[0])?;
         let mut pixels = [0; 16];
-        let mode = (Display::Edr, Format::P3Pq10);
+        let mode = (Display::Edr, Format::Bt2020Pq10);
         assert_eq!(
             convert(&view, 1, 32, 4, 0x52476841, mode, &mut pixels)?,
-            Format::P3Pq10
+            Format::Bt2020Pq10
         );
         assert_eq!(
             pixels
@@ -477,12 +481,12 @@ mod tests {
         file.write_all_at(&line, 48)?;
         let mut pixels = Pixels::default();
         for format in [
-            Format::P3Pq10,
+            Format::Bt2020Pq10,
             Format::Bgra,
             Format::Yuv444,
             Format::Nv12,
             Format::Nv12Avc,
-            Format::P3Pq10,
+            Format::Bt2020Pq10,
         ] {
             pixels = scanout.convert(&source, 8, 40, (4, 2), format, pixels)?;
             assert_eq!(pixels.format(), format);
@@ -496,7 +500,7 @@ mod tests {
                 (Display::Edr, format),
                 &mut cpu,
             )?;
-            if format == Format::P3Pq10 {
+            if format == Format::Bt2020Pq10 {
                 assert_eq!(cpu_format, format);
                 assert_eq!(&*pixels, cpu);
                 assert_eq!(&pixels[12..16], (769u32 | (692 << 10)).to_le_bytes());
@@ -515,12 +519,12 @@ mod tests {
         }
         // Reuse the same GPU resources, including the LUT, across both switches.
         scanout.set_color(Display::Srgb);
-        pixels = scanout.convert(&source, 8, 40, (4, 2), Format::P3Pq10, pixels)?;
+        pixels = scanout.convert(&source, 8, 40, (4, 2), Format::Bt2020Pq10, pixels)?;
         assert_eq!(pixels.format(), Format::Bgra);
         assert_eq!(&pixels[..12], &[255; 12]);
         scanout.set_color(Display::Edr);
-        pixels = scanout.convert(&source, 8, 40, (4, 2), Format::P3Pq10, pixels)?;
-        assert_eq!(pixels.format(), Format::P3Pq10);
+        pixels = scanout.convert(&source, 8, 40, (4, 2), Format::Bt2020Pq10, pixels)?;
+        assert_eq!(pixels.format(), Format::Bt2020Pq10);
         assert_eq!(&pixels[..4], &(520u32 * 0x100401).to_le_bytes());
         Ok(())
     }

@@ -1040,7 +1040,7 @@ mod tests {
         let fd = LeasePool::default().publish(&word.to_le_bytes())?.unwrap();
         protocol::send_msg_blocking(
             preview.as_fd(),
-            protocol::lease_with_format(3, 1, 1, 2, fd, Format::P3Pq10),
+            protocol::lease_with_format(3, 1, 1, 2, fd, Format::Bt2020Pq10),
         )?;
         sdr.activate()?;
 
@@ -1067,7 +1067,7 @@ mod tests {
                     let pixels = frame.buffer.pq_canvas()?;
                     assert_eq!(pixels[i], word);
                     assert!(matches!(
-                        frame.buffer.p3_pq10().unwrap(),
+                        frame.buffer.bt2020_pq10().unwrap(),
                         std::borrow::Cow::Borrowed(_)
                     ));
                     Some(())

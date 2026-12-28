@@ -119,9 +119,9 @@ fn check_hdr_tags(hevc: &[u8]) -> Result<()> {
     eprintln!("HDR HEVC tags: {tags}");
     for expected in [
         "color_range=pc",
-        "color_space=bt709",
+        "color_space=bt2020nc",
         "color_transfer=smpte2084",
-        "color_primaries=smpte432",
+        "color_primaries=bt2020",
     ] {
         ensure!(
             tags.lines().any(|line| line == expected),
@@ -298,6 +298,66 @@ fn sdr_desktop_levels_in_sdr_and_hdr_hevc() -> Result<()> {
 
 /// Start this reader first, then run tools/vmapple/pvg/check-edr.js in the guest.
 #[test]
+#[ignore = "requires 10-bit NVENC, CUDA and ffmpeg"]
+fn bt2020_hevc_color_bars() -> Result<()> {
+    // An SDR tile in an HDR grid needs both gamut and matrix conversion.
+    let mut canvas = cuda_scanout::Frame::allocate(640, 512)?;
+    let row: Vec<u8> = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255; 3], [0; 3]]
+        .into_iter()
+        .flat_map(|[r, g, b]| [r, g, b, 255].repeat(128))
+        .collect();
+    canvas.upload_rgba(
+        vvv_desktop::Rect {
+            x: 0,
+            y: 0,
+            width: 640,
+            height: 512,
+        },
+        &row.repeat(512),
+    )?;
+    let buffer = Arc::new(DmabufBuffer::from_fitted(Arc::new(std::sync::Mutex::new(
+        canvas,
+    ))));
+    let layout = TileLayout::new(640, 512);
+    for chroma in [Chroma::Yuv444, Chroma::Yuv420] {
+        let config = EncoderConfig::probe(chroma)?
+            .1
+            .context("10-bit HEVC unavailable")?;
+        assert_eq!(config.chroma, chroma);
+        let out = decode_tiles(buffer.clone(), config, &[])?;
+        let n = layout.tile_height as usize * 640;
+        let sub = if chroma == Chroma::Yuv444 { 1 } else { 2 };
+        let c = n / (sub * sub);
+        let stride = 2 * (n + 2 * c);
+        assert_eq!(out.len(), layout.tile_count * stride);
+        for tile in out.chunks_exact(stride) {
+            let sample = |i| u16::from_le_bytes([tile[2 * i], tile[2 * i + 1]]);
+            let bars = [64, 192, 320, 448, 576].map(|x| {
+                let y = layout.tile_height as usize / 2;
+                let uv = (y / sub) * (640 / sub) + x / sub;
+                [sample(y * 640 + x), sample(n + uv), sample(n + c + uv)]
+            });
+            eprintln!("{chroma:?} BT.2020 red, green, blue, white, black = {bars:?}");
+            let expected = [
+                [323, 436, 613],
+                [472, 418, 471],
+                [202, 674, 540],
+                [520, 512, 512],
+                [0, 512, 512],
+            ];
+            for (actual, want) in bars
+                .into_iter()
+                .flatten()
+                .zip(expected.into_iter().flatten())
+            {
+                assert!(actual.abs_diff(want) <= 5, "got {actual}, expected {want}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires a running macOS EDR guest, NVENC and ffmpeg"]
 fn live_edr_hevc() -> Result<()> {
     use vvv_bridge_proto::shm::Format;
@@ -332,17 +392,35 @@ fn live_edr_hevc() -> Result<()> {
         };
         seq = frame.seq;
         let buffer = &frame.buffer;
-        let Some(bytes) = buffer.video_planes(Format::P3Pq10) else {
+        let Some(bytes) = buffer.video_planes(Format::Bt2020Pq10) else {
             continue;
         };
         let (w, h) = (buffer.width as usize, buffer.height as usize);
         let sample = |i: usize| {
-            let pos = (h / 2 * w + w * (2 * i + 1) / 32) * 4;
+            let pos = (h / 2 * w + w * (2 * i + 1) / 64) * 4;
             u32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap())
         };
         let levels = PATCHES.map(sample);
-        if levels == PQ_CODES.map(|v| u32::from(v) * 0x100401) {
+        // Metal presents separate layers. Wait for the final 0.125 gray
+        // patch as well as the leading ramp before testing the color bars.
+        if levels == PQ_CODES.map(|v| u32::from(v) * 0x100401) && sample(31) == 325 * 0x100401 {
             eprintln!("EDR lease 10-bit PQ codes = {:?}", levels.map(|v| v & 1023));
+            // A P3 display also preserves the neutral ramp. Check how
+            // WindowServer maps a P3 primary and all three BT.2020 primaries.
+            for (index, expected) in [
+                (14, [491u32, 247, 0]),
+                (20, [520, 0, 0]),
+                (21, [0, 520, 0]),
+                (22, [0, 0, 520]),
+                (24, [473, 278, 181]),
+            ] {
+                let word = sample(index);
+                let rgb = [word & 1023, word >> 10 & 1023, word >> 20 & 1023];
+                eprintln!("EDR patch {index} BT.2020 PQ {rgb:?}");
+                for (code, want) in rgb.into_iter().zip(expected) {
+                    assert!(code.abs_diff(want) <= 3, "patch {index}: {code} vs {want}");
+                }
+            }
             break frame;
         }
     };
@@ -358,10 +436,30 @@ fn live_edr_hevc() -> Result<()> {
         assert_eq!(output.len(), size * layout.tile_count);
         for tile in output.chunks_exact(size) {
             let levels = PATCHES.map(|i| {
-                let off = (width as usize * (2 * i + 1) / 32) * 2;
+                let off = (width as usize * (2 * i + 1) / 64) * 2;
                 u16::from_le_bytes(tile[off..off + 2].try_into().unwrap())
             });
             eprintln!("{chroma:?} decoded 10-bit luma = {levels:?}");
+            // The crop contains two luma rows and either two or one
+            // chroma rows. Sample the centers, clear of color boundaries.
+            let sub = if chroma == Chroma::Yuv444 { 1 } else { 2 };
+            let c = row * 2 / (sub * sub);
+            for (i, expected) in [
+                (20, [137, 439, 772]),
+                (21, [353, 325, 273]),
+                (22, [31, 772, 491]),
+            ] {
+                let x = 2 * (width as usize * (2 * i + 1) / 64);
+                let uv = 2 * row + x / (2 * sub) * 2;
+                let yuv = [x, uv, uv + c]
+                    .map(|off| u16::from_le_bytes(tile[off..off + 2].try_into().unwrap()));
+                for (code, want) in yuv.into_iter().zip(expected) {
+                    assert!(
+                        code.abs_diff(want) <= 6,
+                        "BT.2020 patch {i}: {yuv:?} vs {expected:?}"
+                    );
+                }
+            }
             for (code, expected) in levels.into_iter().zip(PQ_CODES) {
                 assert!(code.abs_diff(expected) <= 6);
             }

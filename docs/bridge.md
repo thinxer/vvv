@@ -18,14 +18,18 @@ with the first byte using `SCM_RIGHTS`.
 | CPU or native video | `ShmFrame` with a read-only memfd and exactly 20 bytes for display ID, width, height and timestamp in ns | The last close of the shared file description releases the slot |
 
 The frame flags identify BGRA, NV12, NV12 for AVC, planar YUV444 or
-`P3Pq10` (9). Each `P3Pq10` pixel occupies one little-endian 32-bit word
+`Bt2020Pq10` (11). Each `Bt2020Pq10` pixel occupies one little-endian 32-bit word
 with red in bits 0–9, green in 10–19 and blue in 20–29. The top two bits
-are zero. The channels use Display P3 primaries, D65 and full-range PQ.
-Desktop white (EDR 1.0) is 100 cd/m², or code 520 in each channel.
+are zero. The channels use BT.2020 primaries, D65 and full-range PQ.
+C1 desktop white (EDR 1.0) is 100 cd/m², or code 520 in each channel.
 Bitmap readers tone-map these pixels to SDR on replay. [Grid and
 Observe](mux-observe.md) sample packed PQ at preview resolution and
 preserve the original codes for HDR output. Only SDR previews tone-map
 these samples to sRGB.
+
+Format 9 previously carried Display P3 PQ. Readers reject that code to
+avoid misinterpreting the primaries. Update C1, the macOS bridge and
+all its readers together, including muxes that only show SDR previews.
 
 The bridge validates the descriptor, forwards the same storage to
 readers, and retains one current frame per display for replay. It never

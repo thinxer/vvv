@@ -489,12 +489,12 @@ mod tests {
     fn display_starts_in_sdr_and_changes_only_on_explicit_range_requests() {
         let output = Output::default();
         assert!(!output.edr_requested());
-        output.request_video(shm::Format::P3Pq10, None);
+        output.request_video(shm::Format::Bt2020Pq10, None);
         assert!(!output.edr_requested());
         output.request_video(shm::Format::Bgra, Some(true));
         assert!(output.edr_requested());
         assert_eq!(output.format(4, 2), shm::Format::Bgra);
-        output.request_video(shm::Format::P3Pq10, None);
+        output.request_video(shm::Format::Bt2020Pq10, None);
         assert!(output.edr_requested());
         output.request_video(shm::Format::Bgra, None);
         assert!(output.edr_requested());
@@ -764,7 +764,7 @@ mod tests {
                 Format::Nv12,
                 Format::Nv12Avc,
                 Format::Yuv444,
-                Format::P3Pq10,
+                Format::Bt2020Pq10,
                 Format::Bgra,
             ]
             .into_iter()

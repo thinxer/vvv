@@ -1,4 +1,4 @@
-//! Full-range Display P3 (D65) RGB, SMPTE ST 2084, 10 bits per component.
+//! Full-range BT.2020 (D65) RGB, SMPTE ST 2084, 10 bits per component.
 //! Use Apple Screen Sharing's 100 cd/m² desktop white.
 pub(crate) mod canvas;
 pub use canvas::PqCompositor;
@@ -26,9 +26,9 @@ pub fn from_bgrx(px: &[u8]) -> u32 {
         LINEAR[px[0] as usize],
     );
     let code = |v: f64| PQ[(v.clamp(0., 1.) * 4095.).round() as usize];
-    code(0.822462 * r + 0.177538 * g)
-        | code(0.033194 * r + 0.966806 * g) << 10
-        | code(0.017083 * r + 0.072397 * g + 0.910520 * b) << 20
+    code(0.627404 * r + 0.329283 * g + 0.043313 * b)
+        | code(0.069097 * r + 0.919540 * g + 0.011363 * b) << 10
+        | code(0.016391 * r + 0.088013 * g + 0.895596 * b) << 20
 }
 
 /// Delay host conversion until a CPU fallback actually needs it. Cache it
@@ -53,7 +53,7 @@ impl<'a> PqFrame<'a> {
     pub fn packed_strip(&mut self, top: u32, rows: u32) -> Result<&[u32]> {
         let range = self.strip_range(top, rows)?;
         if self.packed.is_none() {
-            self.packed = Some(self.buffer.p3_pq10()?);
+            self.packed = Some(self.buffer.bt2020_pq10()?);
         }
         self.packed
             .as_deref()
@@ -480,12 +480,12 @@ pub(crate) mod tests {
             assert!(surface.convert(&pixels, 4).is_err());
             assert!(surface.convert(&pixels[..2], 1).is_err());
             surface.convert(&pixels, 2)?;
-            let mut expected = vec![0, 1023, 217, 74, 217, 74, 217, 74];
+            let mut expected = vec![0, 1023, 269, 61, 269, 61, 269, 61];
             if full {
-                expected.extend([512, 512, 395, 1023, 395, 1023, 395, 1023]); // U
-                expected.extend([512, 512, 1023, 465, 1023, 465, 1023, 465]); // V
+                expected.extend([512, 512, 369, 1023, 369, 1023, 369, 1023]); // U
+                expected.extend([512, 512, 1023, 471, 1023, 471, 1023, 471]); // V
             } else {
-                expected.extend([611, 628, 709, 744]); // UV averaged before quantization
+                expected.extend([604, 630, 696, 747]); // UV averaged before quantization
             }
             let mut actual = vec![0u16; expected.len()];
             let copy = Copy2D {

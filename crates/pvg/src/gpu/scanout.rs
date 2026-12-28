@@ -281,7 +281,7 @@ impl Scanout {
                 .to_ne_bytes(),
         );
         args[8..16].copy_from_slice(&output.buffer.gpu_address().to_ne_bytes());
-        let (pipeline, groups) = if matches!(format, Format::Bgra | Format::P3Pq10) {
+        let (pipeline, groups) = if matches!(format, Format::Bgra | Format::Bt2020Pq10) {
             args[16..24].copy_from_slice(&self.table.gpu_address().to_ne_bytes());
             (self.pipeline, height)
         } else {
@@ -294,7 +294,7 @@ impl Scanout {
         // 0 = SDR, 1 = EDR to SDR, 2 = EDR to packed PQ.
         let mode: u32 = match (self.color, format) {
             (Display::Srgb, _) => 0,
-            (Display::Edr, Format::P3Pq10) => 2,
+            (Display::Edr, Format::Bt2020Pq10) => 2,
             (Display::Edr, _) => 1,
         };
         args[32..].copy_from_slice(&mode.to_ne_bytes());

@@ -473,7 +473,7 @@ impl<F: Clone> BridgeCore<F> {
             // Retain native pixels for idle replay and previews. An sRGB
             // display automatically substitutes BGRA for a PQ request.
             return if self.edr_capable {
-                vvv_bridge_proto::shm::Format::P3Pq10
+                vvv_bridge_proto::shm::Format::Bt2020Pq10
             } else {
                 Default::default()
             };

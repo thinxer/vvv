@@ -232,13 +232,16 @@ impl Nvidia {
         vui.colourDescriptionPresentFlag = 1;
         vui.colourPrimaries = match cfg.color.primaries {
             super::Primaries::Bt709 => 1,
-            super::Primaries::DisplayP3 => 12,
+            super::Primaries::Bt2020 => NV_ENC_VUI_COLOR_PRIMARIES_BT2020,
         };
         vui.transferCharacteristics = match cfg.color.transfer {
             super::Transfer::Srgb => 13,
             super::Transfer::Pq => 16,
         };
-        vui.colourMatrix = NV_ENC_VUI_MATRIX_COEFFS_BT709;
+        vui.colourMatrix = match cfg.color.primaries {
+            super::Primaries::Bt709 => NV_ENC_VUI_MATRIX_COEFFS_BT709,
+            super::Primaries::Bt2020 => NV_ENC_VUI_MATRIX_COEFFS_BT2020_NCL,
+        };
         let params = NV_ENC_INITIALIZE_PARAMS {
             version: RUST_NV_ENC_INITIALIZE_PARAMS_VER,
             encodeGUID: guid::CODEC_HEVC,
@@ -277,7 +280,7 @@ impl Nvidia {
         let pq_input = if hdr {
             match PqInput::new(&driver, layout.width, layout.tile_height, format) {
                 Ok(input) => {
-                    tracing::info!(format, "Apple HEVC using CUDA HDR conversion");
+                    tracing::info!(format, ?cfg.color.primaries, "Apple HEVC using CUDA HDR conversion");
                     Some(input)
                 }
                 Err(e) => {
@@ -442,7 +445,7 @@ impl Nvidia {
         )
     }
 
-    /// Encode a PQ strip as 10-bit full-range YCbCr with a BT.709 matrix.
+    /// Encode a PQ strip as 10-bit full-range YCbCr with the BT.2020 NCL matrix.
     pub(super) fn encode_pq(
         &mut self,
         source: &mut PqFrame<'_>,
@@ -507,11 +510,11 @@ impl Nvidia {
                 let r = (pixel & 1023) as f32;
                 let g = ((pixel >> 10) & 1023) as f32;
                 let b = ((pixel >> 20) & 1023) as f32;
-                let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                let y = 0.2627 * r + 0.6780 * g + 0.0593 * b;
                 [
                     y,
-                    512. + (b - y) * (1. / 1.8556),
-                    512. + (r - y) * (1. / 1.5748),
+                    512. + (b - y) * (1. / 1.8814),
+                    512. + (r - y) * (1. / 1.4746),
                 ]
             };
             let word = |v: f32| (v.round().clamp(0., 1023.) as u16) << 6;
@@ -756,7 +759,7 @@ mod tests {
             .collect();
         let (w, h) = (layout.width, layout.height);
         let rgba: Vec<_> = pixels.iter().flat_map(|p| p.to_le_bytes()).collect();
-        let native = Arc::new(DmabufBuffer::from_p3_pq10(w, h, pixels)?);
+        let native = Arc::new(DmabufBuffer::from_bt2020_pq10(w, h, pixels)?);
         let grid = PqCompositor::default().grid(
             (w as u16, h as u16),
             &rgba,
@@ -787,7 +790,7 @@ mod tests {
             let cfg = EncoderConfig {
                 chroma,
                 color: ColorTags {
-                    primaries: Primaries::DisplayP3,
+                    primaries: Primaries::Bt2020,
                     transfer: Transfer::Pq,
                     full_range: true,
                 },

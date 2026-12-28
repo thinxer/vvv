@@ -1,4 +1,4 @@
-// WindowServer supplies extended Display P3 with the sRGB transfer curve.
+// WindowServer supplies extended BT.2020 with the sRGB transfer curve.
 // A white patch at 2x SDR is 1.3535 in the half-float surface.
 vec3 edr_linear(vec3 encoded) {
     vec3 c = max(encoded, 0.0);
@@ -11,8 +11,8 @@ vec3 edr_to_srgb(vec3 linear) {
     float peak = max(max(linear.r, linear.g), linear.b);
     if (peak > 0.75)
         linear *= (1.0 - 0.0625 / (peak - 0.5)) / peak;
-    vec3 c = clamp(mat3(1.22494, -0.042057, -0.019642,
-                       -0.22494,  1.042057, -0.078655,
-                        0.0,      0.0,       1.098297) * linear, 0.0, 1.0);
+    vec3 c = clamp(mat3( 1.660491, -0.124550, -0.018151,
+                       -0.587641,  1.132900, -0.100579,
+                       -0.072850, -0.008350,  1.118730) * linear, 0.0, 1.0);
     return mix(c * 12.92, 1.055 * pow(c, vec3(1.0/2.4)) - 0.055, greaterThan(c, vec3(0.0031308)));
 }

@@ -1334,7 +1334,7 @@ mod tests {
         core.feed_streamer_bytes(apple, &hdr(2, true), 2);
         core.feed_streamer_bytes(
             apple,
-            &protocol::request_format(vvv_bridge_proto::shm::Format::P3Pq10).bytes,
+            &protocol::request_format(vvv_bridge_proto::shm::Format::Bt2020Pq10).bytes,
             3,
         );
         core.edr_capable = true;
@@ -1509,13 +1509,13 @@ mod tests {
         core.feed_streamer_bytes(preview, &subscribe(Subscription::Preview).bytes, 0);
         assert_eq!(core.scanout_format(), Format::Bgra);
         core.edr_capable = true;
-        assert_eq!(core.scanout_format(), Format::P3Pq10);
+        assert_eq!(core.scanout_format(), Format::Bt2020Pq10);
         assert_eq!(core.primary_hdr(), None);
         let viewer = core.connect_viewer();
         core.feed_streamer_bytes(viewer, &protocol::request_format(Format::Nv12).bytes, 1);
         assert_eq!(core.scanout_format(), Format::Nv12);
         core.disconnect_streamer(viewer, 2);
-        assert_eq!(core.scanout_format(), Format::P3Pq10);
+        assert_eq!(core.scanout_format(), Format::Bt2020Pq10);
         assert_eq!(core.primary_hdr(), None);
     }
 

@@ -307,7 +307,7 @@ impl BridgeClient {
             && let Some((sender, wanted, sent)) = &mut self.video
         {
             let next = match wanted.get() {
-                Format::P3Pq10 if !self.edr_capable => Format::Bgra,
+                Format::Bt2020Pq10 if !self.edr_capable => Format::Bgra,
                 format => format,
             };
             if next != *sent {

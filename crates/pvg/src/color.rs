@@ -12,7 +12,7 @@ impl Display {
     pub fn primaries(self) -> [f32; 8] {
         match self {
             Self::Srgb => [0.64, 0.33, 0.30, 0.60, 0.15, 0.06, 0.3127, 0.3290],
-            Self::Edr => [0.68, 0.32, 0.265, 0.69, 0.15, 0.06, 0.3127, 0.3290],
+            Self::Edr => [0.708, 0.292, 0.170, 0.797, 0.131, 0.046, 0.3127, 0.3290],
         }
     }
 
@@ -32,7 +32,7 @@ impl Display {
     }
 
     pub fn format(self, requested: Format) -> Format {
-        if self == Self::Srgb && requested == Format::P3Pq10 {
+        if self == Self::Srgb && requested == Format::Bt2020Pq10 {
             Format::Bgra
         } else {
             requested
@@ -40,7 +40,7 @@ impl Display {
     }
 
     // WindowServer's half floats already include the sRGB transfer curve.
-    // Keep that curve for SDR, or undo it before applying PQ to Display P3.
+    // Keep that curve for SDR, or undo it before applying PQ to BT.2020.
     pub fn codes(self) -> &'static [u16] {
         static SDR: LazyLock<Vec<u16>> = LazyLock::new(|| {
             (0..=u16::MAX)

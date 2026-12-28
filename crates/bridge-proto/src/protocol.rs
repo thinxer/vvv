@@ -1369,9 +1369,17 @@ mod tests {
     }
 
     #[test]
+    fn bt2020_scanout_rejects_the_retired_p3_code() {
+        use crate::shm::Format;
+        assert_eq!(Format::decode(11), Some(Format::Bt2020Pq10));
+        assert_eq!(Format::decode(9), None);
+        assert_eq!(decode_scanout_request(9), None);
+    }
+
+    #[test]
     fn scanout_range_is_optional_and_only_sent_to_the_producer() {
         use crate::shm::Format;
-        for format in [Format::Bgra, Format::P3Pq10, Format::Yuv444] {
+        for format in [Format::Bgra, Format::Bt2020Pq10, Format::Yuv444] {
             for edr in [None, Some(true), Some(false)] {
                 let msg = request_scanout(format, edr);
                 assert_eq!(decode_scanout_request(msg.bytes[1]), Some((format, edr)));

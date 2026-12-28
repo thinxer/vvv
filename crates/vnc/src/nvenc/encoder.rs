@@ -190,8 +190,8 @@ impl NvencEncoder {
         );
         ensure!(
             cfg.color.transfer != Transfer::Pq
-                || (cfg.color.primaries == Primaries::DisplayP3 && cfg.color.full_range),
-            "PQ encoding requires P3-D65 primaries and full-range YCbCr"
+                || (cfg.color.primaries == Primaries::Bt2020 && cfg.color.full_range),
+            "PQ encoding requires BT.2020 primaries and full-range YCbCr"
         );
         let handle = Nvidia::open(layout, cfg)?;
         let ltr = LtrState::new(handle.ltr_enabled());

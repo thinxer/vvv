@@ -26,7 +26,7 @@ enum Storage {
         preference: Option<Arc<Preference>>,
     },
     Cpu(Arc<dyn AsRef<[u8]> + Send + Sync>),
-    P3Pq10(Arc<Vec<u32>>),
+    Bt2020Pq10(Arc<Vec<u32>>),
     Dmabuf(Arc<ImportedDmabuf>),
     Fitted(Arc<Mutex<crate::Frame>>),
     DevicePq(Arc<Mutex<crate::Frame>>),
@@ -49,17 +49,17 @@ impl DmabufBuffer {
     }
 
     /// A composed HDR canvas owns its samples independently of guest leases.
-    pub fn from_p3_pq10(width: u32, height: u32, pixels: Vec<u32>) -> Result<Self> {
+    pub fn from_bt2020_pq10(width: u32, height: u32, pixels: Vec<u32>) -> Result<Self> {
         ensure!(
             width > 0
                 && height > 0
                 && (width as usize).checked_mul(height as usize) == Some(pixels.len()),
-            "invalid P3 PQ frame"
+            "invalid BT.2020 PQ frame"
         );
         Ok(Self {
             width,
             height,
-            storage: Storage::P3Pq10(Arc::new(pixels)),
+            storage: Storage::Bt2020Pq10(Arc::new(pixels)),
             lease: None,
             badge: None,
         })
@@ -67,7 +67,7 @@ impl DmabufBuffer {
 
     pub fn pq_canvas(&self) -> Option<&[u32]> {
         match &self.storage {
-            Storage::P3Pq10(pixels) if self.badge.is_none() => Some(pixels),
+            Storage::Bt2020Pq10(pixels) if self.badge.is_none() => Some(pixels),
             _ => None,
         }
     }
@@ -198,7 +198,7 @@ impl DmabufBuffer {
                 format: Format::Bgra,
                 ..
             } => {
-                self.video_planes(Format::P3Pq10);
+                self.video_planes(Format::Bt2020Pq10);
                 pixels.as_ref().as_ref()
             }
             _ => return None,
@@ -208,7 +208,7 @@ impl DmabufBuffer {
 
     /// Borrow a native HDR frame for the lifetime of its read-only lease.
     /// During a format transition keep sending the SDR image in PQ.
-    pub fn p3_pq10(&self) -> Result<Cow<'_, [u32]>> {
+    pub fn bt2020_pq10(&self) -> Result<Cow<'_, [u32]>> {
         ensure!(
             self.device_pq().is_none(),
             "CUDA PQ canvas requires device conversion"
@@ -216,7 +216,7 @@ impl DmabufBuffer {
         if let Some(pixels) = self.pq_canvas() {
             return Ok(Cow::Borrowed(pixels));
         }
-        if let Some(bytes) = self.video_planes(Format::P3Pq10) {
+        if let Some(bytes) = self.video_planes(Format::Bt2020Pq10) {
             #[cfg(target_endian = "little")]
             {
                 // SAFETY: all u32 patterns are valid. The mapping starts at a
@@ -236,7 +236,7 @@ impl DmabufBuffer {
                     .collect(),
             ));
         }
-        self.read_bitmap(Format::P3Pq10, |guard| {
+        self.read_bitmap(Format::Bt2020Pq10, |guard| {
             Cow::Owned(
                 guard
                     .bytes()
@@ -312,7 +312,7 @@ impl DmabufBuffer {
     ) -> Option<Result<T>> {
         let badge = self.badge.as_deref();
         match &self.storage {
-            Storage::Cpu(_) | Storage::P3Pq10(_) | Storage::Leased { .. } => None,
+            Storage::Cpu(_) | Storage::Bt2020Pq10(_) | Storage::Leased { .. } => None,
             Storage::Dmabuf(dmabuf) => Some(f(dmabuf.gpu_source(), badge)),
             Storage::DevicePq(frame) => Some(
                 crate::hdr::canvas::display(&frame.lock().unwrap())
@@ -397,7 +397,7 @@ impl DmabufBuffer {
                     &data[..len]
                 }
             }
-            Storage::P3Pq10(words) => {
+            Storage::Bt2020Pq10(words) => {
                 // Standard RFB may read the last HDR canvas during fallback.
                 let mut bgra = Vec::with_capacity(len);
                 for &word in words.iter() {
@@ -457,13 +457,13 @@ mod tests {
         };
         let sdr = frame(Format::Bgra, &[255; 4])?;
         assert_eq!(sdr.bgra_for_pq().unwrap().0, &[255; 4]);
-        assert_eq!(preference.get(), Format::P3Pq10);
-        assert_eq!(sdr.p3_pq10()?.as_ref(), &[520 * 0x100401]);
-        assert_eq!(preference.get(), Format::P3Pq10);
-        let hdr = frame(Format::P3Pq10, &peak.to_le_bytes())?;
+        assert_eq!(preference.get(), Format::Bt2020Pq10);
+        assert_eq!(sdr.bt2020_pq10()?.as_ref(), &[520 * 0x100401]);
+        assert_eq!(preference.get(), Format::Bt2020Pq10);
+        let hdr = frame(Format::Bt2020Pq10, &peak.to_le_bytes())?;
         assert!(hdr.bgra_for_pq().is_none());
-        assert_eq!(hdr.p3_pq10()?.as_ref(), &[peak]);
-        assert_eq!(preference.get(), Format::P3Pq10);
+        assert_eq!(hdr.bt2020_pq10()?.as_ref(), &[peak]);
+        assert_eq!(preference.get(), Format::Bt2020Pq10);
         hdr.with_read(|reader| assert!(reader.bytes()[0] > 250))?;
         assert_eq!(preference.get(), Format::Bgra);
         Ok(())
