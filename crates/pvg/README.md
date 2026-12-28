@@ -2,7 +2,7 @@
 
 C1 boots a macOS desktop on the GB10. The [live worker](src/live.rs) owns
 Apple PVG and IOSurface emulation, imports guest pages, and submits GPU
-work through metal2vulkan with [compact compute lookup tables](../../tools/vmapple/pvg/experiments/constant-tables.patch),
+work through metal2vulkan with
 [two-plane texture copies](../../tools/vmapple/pvg/experiments/alpha-blit.patch),
 [GPU progress checks](#gb10-gpu-progress) and a [GB10 texture allocation fallback](#gb10-memory-compaction).
 The [VMM](../vmapple) talks to a single PVG implementation. The
@@ -1276,14 +1276,17 @@ There is no evidence it preceded the Xid.
 
 On Linux GB10, [C1](src/gpu.rs) sets the runtime's `progress_interval`
 to one second. The [completion thread](../../tools/vmapple/pvg/experiments/gpu-progress.patch)
-uses it to bound Vulkan waits while a submission is outstanding. An expired
-wait logs recent commits once for that progress value and rechecks
-the queue. Idle and event-only waits are unchanged.
+checks the interval in the runtime's existing 100 ms progress poll. It
+reports a stalled wait once. Upstream still checks for a loss after five
+seconds without progress. The reporting interval changes neither the
+Vulkan timeout nor the retirement rules.
 
 The `PVG submitted` lines distinguish submitted commands from recent
 commits. For up to 32 commands still awaiting retirement, C1 reads the
 availability of the existing start and end timestamp queries without
-waiting. For example, `Ok([true, false])` means only the start was
+waiting. When a copy ran before the first segment, the runtime includes
+its timestamp in the start check. The flight lock keeps the queries from
+being recycled during this read. For example, `Ok([true, false])` means only the start was
 available. A driver can publish query results late. These bits cannot
 identify a faulting instruction or authorize retirement. An explicit
 `VK_ERROR_DEVICE_LOST` from this check enters the usual loss path
@@ -2047,7 +2050,7 @@ negotiation, a fresh display socket, reset register state and a supervisor
 shutdown with the last guest still connected.
 
 The [wrapper](../../tools/vmapple/pvg/rt) fetches the three product crates
-from an [unmodified metal2vulkan revision](https://github.com/steelbrain/metal2vulkan/tree/b266d42e7b3719dac7ba86c977c4f1dde6066889)
+from an [unmodified metal2vulkan revision](https://github.com/steelbrain/metal2vulkan/tree/34f0d7c2c839b5e70de5c64ae2224ffb22ae036a)
 into `.cache/pvg-rt/sources/<revision>`. It also accepts a clean existing
 `.cache/pvg-rt/upstream` at the pinned commit. The wrapper copies that
 checkout to a directory keyed by revision and patch contents and applies
@@ -2173,6 +2176,12 @@ runtime orders whole encoders, covering all requested render stages.
 The [Metal regression test](../../tools/vmapple/pvg/check-render-state.js)
 checks both array indices and fill modes, then reads the pixels through
 a blit that waits for the render fence.
+
+At `34f0d7c`, an isolated macOS 27.3 (26C62) guest on GB10 passed the
+Metal check and [linear texture checks](../../tools/vmapple/pvg/check-linear-textures.js).
+Safari displayed GitHub before and after Maps and WebGPU. Reloading,
+scrolling and switching between 2752×2064 and 1984×1344 in SDR produced
+no PVG queue faults or WebKit Metal errors.
 
 ### WebGL in Safari
 
@@ -2324,11 +2333,11 @@ exposed two independent failures after both 3D uploads succeeded.
 
 1. At pipeline creation metal2vulkan refused the compute function with
    `PrivateMemory`. Its read-only tables used 21,744 bytes per thread,
-   above the 16,384-byte limit. The [translator patch](../../tools/vmapple/pvg/experiments/constant-tables.patch)
-   packs an oversized kernel table only if every 32-bit word can be
-   recovered exactly by sign-extending a byte. The 20,480-byte table
-   now needs 5,120 bytes. The total is 6,384 bytes with the original
-   logical offsets and access bounds.
+   above the 16,384-byte limit. At `34f0d7c`, upstream stores large
+   constants with the pipeline. C1 no longer needs its private packing
+   scheme. The [compute regression](../../tools/vmapple/pvg/experiments/constant-tables.patch)
+   reads signed entries at the end of a 5,123-word table on the GPU.
+   The WebGPU sample also rendered and rotated in the isolated guest.
 2. Once the pipeline compiled, C1 rejected compute opcode `0xc9`.
    C1 now validates the indirect buffer, offset, range and threadgroup
    dimensions. The GPU reads the three group counts at execution time.
@@ -2401,11 +2410,15 @@ change update the archive checksum in `tools/vmapple/pvg/conformance`
 and verify that the locked build still succeeds.
 
 The runtime tests use Vulkan validation and a fresh process per test.
+They run from the source checkout so the upstream helper finds its fixtures.
+Only these test builds apply a [closure type annotation](../../tools/vmapple/pvg/experiments/storage-alias-test.patch)
+needed by Rust 1.100 in an upstream test.
 The wrapper provisions the validation layer in the workspace unless
 `VK_LAYER_PATH` is set. `--resource-tests` covers texture rows, samplers,
 storage writes and argument buffers. `--import-tests` checks host and
 DMA-BUF imports, visibility and release. `--graphics-tests` exercises
-draw, compute, blit, two-plane targets and sampling. `--runtime-tests` runs the complete
+draw, compute, blit, two-plane targets and sampling. For the worker it
+also checks the idle allocation policy and stalled GPU waits. `--runtime-tests` runs the complete
 runtime library test binary built with `--cfg m2v_gpu`, including
 the three smaller groups. It leaves `m2v_gpu_hazards` off. Libtest's
 ignored subprocess helpers and timing reports are counted separately.
@@ -2420,41 +2433,27 @@ without the VM, PVG decoder or presentation path. The adapter keeps the
 runtime defaults for texture allocation, progress checks and idle memory.
 C1 selects the GB10 settings when it creates its device.
 
-`--candidate` applies the [experimental patches](../../tools/vmapple/pvg/experiments)
-to a separate copy of the pinned source. C1 shares the constant table
-and two-plane copy patches. GB10 texture allocation and GPU progress
-changes are specific to C1.
-The other candidate changes are isolated from the worker. The
-stock replay, Metal recordings and upstream list of known gaps stay unchanged.
-The patches cover the following areas.
+The worker and candidate include the signed-table test and XR alpha
+blits. Texture-to-texture copies on RGB10A8_2P_XR10 also move the R8
+alpha image across the same regions. Buffer blits transfer only the
+packed color words. The Apple `two-plane-heap-blits` recording shows
+writes to both planes, including 17-byte alpha rows for a 17-pixel
+subregion. GB10 still refuses that recording's heap placement.
 
-- Runtime getters for texture usage, dispatch type, device ownership,
-  function options, pipeline labels and properties of drawing states.
-- Stage function lists retain the library's linked functions and
-  support replacement and clearing. This tests descriptor readback
-  only. It does not compile additional functions into a binary archive.
-- The conformance adapter reads bindings from the pipeline descriptors
-  after creation, including nested argument types. It compares pipeline
-  creation on a worker thread against synchronous creation. Neither path
-  implements tile pipelines or compute indirect command buffers.
-- The adapter lowers whole texture and slice-range copies to one blit
-  per subresource after checking the ranges. Single-subresource textures
-  use the runtime's resource synchronization command.
-- Texture-to-texture blits on RGB10A8_2P_XR10 copy the separate R8
-  alpha image over the same region and propagate surface writes to
-  the backing buffer. Buffer blits still transfer only the packed color
-  words. The Apple `two-plane-heap-blits` recording shows writes to both
-  planes, including 17-byte alpha rows for a 17-pixel subregion.
-  GB10 still refuses that recording's heap placement.
-- The render adapter forwards single and plural resource declarations
-  to the encoder and checks barrier handles. The runtime orders all
-  render stages with a single barrier. This covers the same Metal
-  declaration forms that WebKit uses in the guest.
-- Dynamic vertex strides use the shader's bounds-checked byte reads.
-  This covers unaligned and static-stride binds on dynamic layouts
-  while keeping fixed layouts unchanged. Ten more recordings now
-  match exactly. The device test includes a four-byte attribute
-  read at a five-byte stride.
+At `34f0d7c`, upstream handles out-of-range and unaligned dynamic vertex
+strides through a shader variant. Stock matched all `vertex-stride-*`
+recordings on GB10. The replay adapter now has its own whole-texture
+and slice copies, resource declarations, reflection and stage function
+lists. The local overrides for those operations have been retired.
+
+`--candidate` applies the remaining [experimental patches](../../tools/vmapple/pvg/experiments)
+to a separate checkout. The worker, the stock replay, the Metal recordings
+and upstream's known gaps are independent of these experiments.
+
+- Runtime getters expose texture usage, dispatch type, device ownership,
+  function options, pipeline labels and drawing state properties.
+- The replay adapter creates a pipeline on a worker thread and compares
+  its result with synchronous creation using upstream's delivery logic.
 - On integrated GPUs where the optimal image cannot bind to the shared
   heap, try linear tiling for a single-level, single-sample 2D color
   target. Check the usage, all view formats, allocation size, alignment
@@ -2464,10 +2463,40 @@ The patches cover the following areas.
 - Where every memory type belongs to a single device-local heap, a
   single DMA-BUF import can use the first offered type if it is plain
   device memory, the buffer accepts it and the normal rule found a
-  coherent type on the same heap. The host still accesses the original
-  memory through its own mapping. The device-only
-  type does not guarantee host coherence. This experiment needs independent
-  verification on other drivers. C1 uses host pointer imports.
+  coherent type on the same heap. Keep the original Shared class for
+  caller-mapped pages so the runtime cannot zero them. An fd offered
+  only as device memory retains its Private class. The device-only
+  binding does not guarantee host coherence. This experiment needs
+  independent verification on other drivers. C1 uses host pointer imports.
+
+On GB10 at `34f0d7c`, the worker and stock agreed on every one of
+3,664 replay classifications. Both runs exited nonzero.
+
+| Replay classification | Stock and worker, each | Candidate |
+| --- | ---: | ---: |
+| Exact | 820 | 893 |
+| Announced differences | 1,783 | 1,796 |
+| Divergent | 381 | 378 |
+| Refused | 669 | 586 |
+| Missing feature | 8 | 8 |
+| Metal never returned | 3 | 3 |
+
+The worker passed 158 graphics tests with Vulkan validation. Libtest
+ignored one subprocess helper. These tests include copies of overlapping
+XR alpha regions, writeback to a buffer-backed surface and a large signed
+constant table. The candidate gained 86 exact or announced results over
+stock and lost none. It also passed all 16 import tests, including the
+checks that no zero fill changes the caller's DMA-BUF pages and that
+each side reads the other's writes.
+
+The two worker runs at `b266d42` and `34f0d7c` shared 1,559 recording
+names. Of the 1,513 with identical JSON apart from `times`, 109 gained
+an exact or announced result and 11 lost one. Ten `visible-tables-compute-*`
+cases now refuse function-handle metadata that upstream leaves to the
+consumer. In `render-then-sample-magnified-linear`, 30 unsigned byte
+samples differed by one. Stock gave the same results at the new pin.
+
+### Earlier conformance results
 
 On the GB10 at `2868a1c`, stock passed 28 of 29 resource tests and 13 of 14 import
 tests. Both failures were DMA-BUF allocations into type 3, including

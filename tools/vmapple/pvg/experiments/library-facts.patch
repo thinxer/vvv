@@ -1,9 +1,11 @@
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -79,6 +79,85 @@
+@@ -87,6 +87,85 @@
+ #[derive(Clone)]
+ pub struct Device {
      shared: Arc<Shared>,
- }
-
++}
++
 +/// A library associated with the Metal device which loaded it. Decoded
 +/// shader modules can still be shared by multiple devices.
 +pub struct DeviceLibrary {
@@ -81,34 +83,32 @@
 +    pub fn descriptor(&self) -> &crate::FunctionDescriptor {
 +        &self.descriptor
 +    }
-+}
-+
+ }
+
  /// What the device's handles share: the core and the runtime's threads, which hold the core but
- /// no handle.
- struct Shared {
 --- a/crates/metal2vulkan-runtime/src/lib.rs
 +++ b/crates/metal2vulkan-runtime/src/lib.rs
-@@ -92,7 +92,7 @@
+@@ -129,7 +129,7 @@
  #[cfg(windows)]
  pub use d3d11::D3d11Plane;
  pub use depth_stencil::DepthStencilState;
 -pub use device::{Device, DeviceOptions, RawDevice};
 +pub use device::{Device, DeviceFunction, DeviceLibrary, DeviceOptions, RawDevice};
+ pub use encoded::{CommandFactors, CommandPatches, IndirectRenderCommand};
+ pub use encoded_dispatch::IndirectComputeCommand;
  pub use encoder::{ComputeCommandEncoder, Dispatch, DispatchType, Resource, ResourceUsage};
- pub use error::{
-     AttachmentReadCause, BufferTextureClass, ChromaPairsGap, ChromaPairsRule, DrawInputCause,
 --- a/crates/metal2vulkan-conformance/src/rt_side.rs
 +++ b/crates/metal2vulkan-conformance/src/rt_side.rs
-@@ -440,7 +440,7 @@
- pub struct RtSide<'a> {
-     on: &'a RtDevice,
+@@ -545,7 +545,7 @@
      queue: Option<rt::CommandQueue>,
+     /// The queue [`Side::other_queue`] changes places with, once a case asked for one.
+     other_queue: Option<rt::CommandQueue>,
 -    libraries: Vec<rt::Library>,
 +    libraries: Vec<rt::DeviceLibrary>,
      pipelines: Vec<rt::ComputePipelineState>,
+     function_tables: Vec<rt::VisibleFunctionTable>,
      /// Each buffer, with the block it lies in, which it alone takes.
-     buffers: Vec<(rt::Buffer, rt::Block)>,
-@@ -605,6 +605,10 @@
+@@ -879,6 +879,10 @@
      }
 
      fn held_library(&self, handle: Handle) -> Answer<&rt::Library> {
@@ -119,7 +119,7 @@
          (self.libraries.get(handle.0 as usize))
              .ok_or_else(|| Failure::named("NoSuchHandle", format!("library {}", handle.0)))
      }
-@@ -804,6 +808,7 @@
+@@ -1099,6 +1103,7 @@
      fn library(&mut self, source: &ShaderSource<'_>) -> Answer<Handle> {
          let library = rt::Library::from_air(source.bitcode)
              .map_err(|error| self.on.translation_failure(&error))?;
@@ -129,7 +129,7 @@
 
 --- a/crates/metal2vulkan-conformance/src/rt_side/functions.rs
 +++ b/crates/metal2vulkan-conformance/src/rt_side/functions.rs
-@@ -1,16 +1,11 @@
+@@ -1,13 +1,8 @@
  //! The rt side's function and library facts: what an `MTLFunction` and an `MTLLibrary` answer of
  //! themselves.
  //!
@@ -144,47 +144,33 @@
 +//! Reflection and specialization use the function's pipeline descriptor.
 
  use super::RtSide;
--use crate::case::{Answer, Failure, Field, Handle};
-+use crate::case::{Answer, Handle};
- use crate::function_facts::{
-     attribute, constant_values, ConstantFacts, ConstantValue, FunctionFacts,
- };
-@@ -21,23 +16,14 @@
- use metal2vulkan_runtime as rt;
- use std::collections::BTreeMap;
-
--/// `device`: neither the runtime's library nor a function of it keeps a device.
--fn device() -> Field<bool> {
--    Err(Failure::unavailable("device"))
+ use crate::case::{Answer, Failure, Field, Handle};
+@@ -24,11 +19,6 @@
+ /// `device`: neither the runtime's library nor a function of it keeps a device.
+ pub(super) fn device() -> Field<bool> {
+     Err(Failure::unavailable("device"))
 -}
 -
 -/// `options`: a function of the runtime's library keeps no `MTLFunctionOptions`.
 -fn options() -> Field<FunctionOptions> {
 -    Err(Failure::unavailable("options"))
--}
--
- impl RtSide<'_> {
-     /// [`crate::case::Side::library_facts`]: the library's functions a program makes by name (a
-     /// Core Image kernel library's extern functions, which the translator lists with their own
+ }
+
+ /// What `library` answers of itself.
+@@ -50,7 +40,11 @@
      /// stage, are not among them, as Metal's `functionNames` leaves them out), its type and its
      /// install name.
      pub(super) fn library_facts_of(&self, library: Handle) -> Answer<LibraryFacts> {
--        let held: &rt::Library = self.held_library(library)?;
+-        Ok(facts_of(self.held_library(library)?))
 +        let bound = self.device_library(library)?;
-+        let held = bound.library();
-         Ok(LibraryFacts {
-             function_names: (held.functions())
-                 .filter(|info| info.stage != FunctionStage::Extern)
-@@ -45,7 +31,7 @@
-                 .collect(),
-             library_type: held.library_type(),
-             install_name: held.install_name().map(str::to_owned),
--            device_is_the_cases: device(),
++        Ok(LibraryFacts {
 +            device_is_the_cases: Ok(bound.device().same_device(self.on.device())),
-         })
++            ..facts_of(bound.library())
++        })
      }
 
-@@ -57,17 +43,26 @@
+     /// [`crate::case::Side::function_facts`]: the library's `entry`, made with `constants` where
+@@ -61,17 +55,26 @@
          entry: &str,
          constants: &[ConstantValue],
      ) -> Answer<FunctionFacts> {
@@ -214,7 +200,7 @@
                  Ok(BTreeMap::new()),
              )
          };
-@@ -91,19 +86,26 @@
+@@ -95,19 +98,26 @@
                      required: constant.is_required(),
                  })
                  .collect(),
@@ -246,3 +232,11 @@
 +        self.read_function(&bound)
      }
  }
+--- a/crates/metal2vulkan-conformance/src/rt_side/linked_runs.rs
++++ b/crates/metal2vulkan-conformance/src/rt_side/linked_runs.rs
+@@ -67,4 +67,5 @@
+         let library = rt::Library::parse(&stitched::library(&named))
+             .map_err(|error| self.on.translation_failure(&error))?;
++        let library = self.on.device().new_library(library);
+         Ok(super::keep(&mut self.libraries, library))
+     }

@@ -1,0 +1,11 @@
+--- a/crates/metal2vulkan-runtime/src/tests/storage_alias.rs
++++ b/crates/metal2vulkan-runtime/src/tests/storage_alias.rs
+@@ -400,7 +400,7 @@
+             }
+             PixelFormat::BGRA10XR | PixelFormat::BGRA10XRSRGB => {
+                 let form = ExtendedRange::Bgra10 { srgb: true };
+-                let c = |v, alpha| match format == PixelFormat::BGRA10XRSRGB && !alpha {
++                let c = |v, alpha: bool| match format == PixelFormat::BGRA10XRSRGB && !alpha {
+                     true => u64::from(form.write_code(v, false).expect("XR code")) << 6,
+                     false => xr(v, alpha) << 6,
+                 };

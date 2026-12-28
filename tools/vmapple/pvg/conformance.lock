@@ -254,6 +254,7 @@ dependencies = [
  "dispatch2",
  "libc",
  "metal2vulkan",
+ "metal2vulkan-air",
  "metal2vulkan-devtools",
  "metal2vulkan-runtime",
  "objc2",

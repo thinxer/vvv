@@ -133,7 +133,7 @@ impl Job {
             .new_render_pipeline_state(&self.desc, move |_| Ok(self.ids))
             .and_then(|object| {
                 object.finish_pipeline()?;
-                Ok(State::tagged(self.id, object, self.slots))
+                State::tagged(self.id, object, self.slots)
             });
         if crate::trace()
             && let Err(error) = &result

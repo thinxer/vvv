@@ -195,18 +195,21 @@ impl Gpu {
     }
 
     pub fn new() -> Result<Self> {
-        Self::create(false)
+        Self::create(false, texture_pages::from_env)
     }
 
     pub(crate) fn new_live() -> Result<Self> {
-        Self::create(true)
+        Self::create(true, texture_pages::from_env)
     }
 
     pub(crate) fn is_gb10(&self) -> bool {
         self.gb10
     }
 
-    fn create(live: bool) -> Result<Self> {
+    fn create(
+        live: bool,
+        pages: impl FnOnce() -> Option<Arc<dyn rt::TexturePages>>,
+    ) -> Result<Self> {
         #[cfg(test)]
         Self::wait_for_devices()?;
         let instance = INSTANCE
@@ -228,9 +231,9 @@ impl Gpu {
         let gb10 = (properties.vendor_id, properties.device_id) == (0x10de, 0x2e12);
         let mut options = rt::DeviceOptions::default();
         if cfg!(target_os = "linux") && gb10 {
-            // An infinite Vulkan wait can stay asleep after a GPU fault.
+            // Report a stalled submission before the runtime probes for device loss.
             options.progress_interval = std::time::Duration::from_secs(1);
-            options.texture_pages = texture_pages::from_env();
+            options.texture_pages = pages();
         }
         if live && gb10 {
             // GB10 can serialize queue submissions behind a Vulkan free.
@@ -1495,10 +1498,10 @@ impl Gpu {
                 p.import_bytes >> 20,
                 m.over_copies,
                 m.over_copy_bytes >> 20,
-                m.over_copy_bytes_linear >> 20,
-                m.over_copy_bytes_linear_features >> 20,
-                m.over_copy_bytes_render_reach >> 20,
-                m.over_copy_bytes_pitch >> 20,
+                m.over(rt::OverCause::Linear).bytes >> 20,
+                m.over(rt::OverCause::LinearFeatures).bytes >> 20,
+                m.over(rt::OverCause::RenderReach).bytes >> 20,
+                m.over(rt::OverCause::Pitch).bytes >> 20,
                 m.consumer_allocation_nanos / 1000,
                 m.blocks_made,
                 m.block_bytes_made >> 20,

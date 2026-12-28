@@ -1,42 +1,37 @@
 --- a/crates/metal2vulkan-runtime/src/queue.rs
 +++ b/crates/metal2vulkan-runtime/src/queue.rs
-@@ -128,10 +128,26 @@
-         let kept = live.objects.pop().unwrap_or_default();
-         drop(live);
--        core.counters.rise(Gauge::CommandBuffers);
--        Ok(CommandBuffer::new(
--            Arc::clone(&self.inner),
--            self.device.clone(),
--            kept,
--        ))
-+        Ok(self.make_command_buffer(kept))
-+    }
-+
-+    fn make_command_buffer(&self, kept: Objects) -> CommandBuffer {
-+        self.device.core().counters.rise(Gauge::CommandBuffers);
-+        CommandBuffer::new(Arc::clone(&self.inner), self.device.clone(), kept)
-+    }
-+
-+    // Reserve both slots together. A full queue (or a one-slot queue) can
-+    // always take the ordinary recording path without holding a slot open.
+@@ -197,6 +197,27 @@
+         ))
+     }
+
++    // Reserve both slots together without holding one open on a full queue.
 +    pub(crate) fn try_pair(&self) -> Result<Option<[CommandBuffer; 2]>, Error> {
++        let core = self.device.core();
 +        let mut live = lock(&self.inner.live);
-+        if self.device.core().closed() {
++        if core.closed() {
 +            return Err(Error::Quiesced);
 +        }
 +        if self.inner.max - live.count < 2 {
 +            return Ok(None);
 +        }
 +        live.count += 2;
-+        let kept = std::array::from_fn(|_| live.objects.pop().unwrap_or_default());
++        let records = std::array::from_fn(|_| {
++            (live.records.pop()).map_or_else(Box::default, |record| record.0)
++        });
 +        drop(live);
-+        Ok(Some(kept.map(|objects| self.make_command_buffer(objects))))
-     }
-
++        Ok(Some(records.map(|record| {
++            core.counters.rise(Gauge::CommandBuffers);
++            CommandBuffer::new(Arc::clone(&self.inner), self.device.clone(), record, true)
++        })))
++    }
++
+     /// No Metal counterpart: ends every command buffer of the queue the submit thread holds at an
+     /// event wait or has not yet scheduled with
+     /// [`CommandBufferError::NotRun`](crate::CommandBufferError::NotRun), and runs their handlers,
 --- a/crates/metal2vulkan-runtime/src/blit.rs
 +++ b/crates/metal2vulkan-runtime/src/blit.rs
-@@ -184,4 +184,48 @@
-             fills: None,
+@@ -299,4 +299,48 @@
+             run: None,
          })
 +    }
 +}

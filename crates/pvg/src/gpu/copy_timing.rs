@@ -118,8 +118,8 @@ impl Gpu {
             m.over_copies,
             m.over_copy_bytes,
             m.submissions,
-            m.over_copies_host_memory_restore,
-            m.over_copy_bytes_host_memory_restore,
+            m.over(rt::OverCause::HostMemoryRestore).copies,
+            m.over(rt::OverCause::HostMemoryRestore).bytes,
             m.attachment_read_copies,
             m.attachment_read_copy_bytes
         );

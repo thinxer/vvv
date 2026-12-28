@@ -9,7 +9,7 @@ mkdir -p "$base"
 if [[ ! -d $src ]]; then
     tmp=$(mktemp -d "$base/source.XXXXXXXX")
     curl -fsSL "https://codeload.github.com/steelbrain/metal2vulkan/tar.gz/$rev" -o "$tmp/source.tar.gz"
-    echo "f551c335bf2c8621e1abf1421a431a6be39c5dffbf38219738b877266be29920  $tmp/source.tar.gz" | sha256sum --check
+    echo "fa06f655b536276ea87b38977f767e6b9afb3c4465d359ace129303efbd715b6  $tmp/source.tar.gz" | sha256sum --check
     tar -xzf "$tmp/source.tar.gz" -C "$tmp"
     # The upstream source archive excludes the workspace lockfile.
     cp "$(dirname "$0")/conformance.lock" "$tmp/metal2vulkan-$rev/Cargo.lock"
@@ -50,6 +50,7 @@ fi
 export CARGO_TARGET_DIR="$base/target"
 variant=stock
 source "$(dirname "$0")/series.sh"
+changes=()
 extra=()
 case ${1:-} in
     --worker)
@@ -61,21 +62,22 @@ case ${1:-} in
         variant=candidate
         changes=(
             "${shared[@]}"
-            "$patches/vertex-stride.patch"
             "$patches/metal-getters.patch"
             "$patches/library-facts.patch"
             "$patches/pipeline-facts.patch"
-            "$patches/metal-reflection.patch"
             "$patches/pipeline-handlers.patch"
             "$patches/uma-import.patch"
-            "$patches/metal-blit.patch"
-            "$patches/render-residency.patch"
             "$patches/shared-heap.patch"
-            "$patches/function-lists.patch"
         )
         shift ;;
 esac
-if [[ $variant != stock ]]; then
+# rustc 1.100 needs the type of the negated closure argument in this
+# upstream GPU test. Keep the stock replay and worker sources pristine.
+case ${1:-} in
+    --runtime-tests|--resource-tests|--import-tests|--graphics-tests)
+        changes+=("$patches/storage-alias-test.patch") ;;
+esac
+if (( ${#changes[@]} )); then
     key=$(series_key)
     patched="$base/$rev-${key%% *}"
     if [[ ! -d $patched ]]; then
@@ -103,7 +105,8 @@ case ${1:-} in
         filters=(tests::import::) ;;
     --graphics-tests)
         filters=(tests::compute:: tests::draw:: tests::blit:: tests::sampling:: tests::vertex_strides::
-                 tests::two_plane_targets::) ;;
+                 tests::two_plane_targets:: tests::fault::on_device::c1_
+                 memory::private_idle_age_only_) ;;
 esac
 if (( ${#filters[@]} )); then
     if [[ $# != 1 ]]; then
@@ -143,6 +146,8 @@ import json, sys
 binary, = [row["executable"] for row in map(json.loads, sys.stdin)
            if row.get("executable") and row["profile"]["test"]]
 print(binary)')
+    # The upstream test helpers locate their fixtures relative to the checkout.
+    cd "$src"
     # Libtest lists helper processes too. Run them only through their
     # parent, which supplies the device and the measurement channel.
     tests=$("$binary" --list "${filters[@]}" | sed -n 's/: test$//p')

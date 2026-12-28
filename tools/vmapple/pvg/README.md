@@ -9,12 +9,12 @@ after upgrading. C1 is the only PVG renderer. See the
 ## Renderer
 
 The [runtime wrapper](rt) fetches the product crates at
-[metal2vulkan b266d42](https://github.com/steelbrain/metal2vulkan/tree/b266d42e7b3719dac7ba86c977c4f1dde6066889).
+[metal2vulkan 34f0d7c](https://github.com/steelbrain/metal2vulkan/tree/34f0d7c2c839b5e70de5c64ae2224ffb22ae036a).
 Each new pin gets its own checkout in `.cache/pvg-rt/sources/<revision>`.
 The wrapper can reuse a clean `.cache/pvg-rt/upstream` at the same commit.
 It builds a separate copy keyed by revision and patch contents using
 [the worker lockfile](../../../crates/pvg/Cargo.lock). The [standard series](series.sh) applies
-patches for [constant tables](experiments/constant-tables.patch),
+a [large constant table test](experiments/constant-tables.patch) and patches for
 [two-plane copies](experiments/alpha-blit.patch), [texture memory](experiments/texture-pages.patch),
 [deferred sample uploads](experiments/host-sampling.patch),
 [overlapping restores](experiments/early-restore.patch),

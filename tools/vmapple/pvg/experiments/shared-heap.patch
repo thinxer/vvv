@@ -1,8 +1,8 @@
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -2052,9 +2052,9 @@
-     /// rounded up to, and the alignment raised to, the device's buffer-image granularity, so that
-     /// a buffer placed by the same answers never shares a granularity page with the texture.
+@@ -2922,9 +2922,9 @@
+     /// one line of it, so what the CPU writes into one stays while the GPU writes the other (the
+     /// crate's README, the known gaps of memory blocks).
      ///
 -    /// The answer is the same for every storage mode. On a device with unified memory
 -    /// ([`Device::has_unified_memory`]), a texture whose image does not take the Shared memory type
@@ -10,10 +10,10 @@
 +    /// Shared color targets may need a different size and alignment for linear tiling.
 +    /// On a device with unified memory ([`Device::has_unified_memory`]), a texture whose image
 +    /// still cannot take the Shared memory type is refused at placement. Elsewhere a Shared heap's
-     /// texture is an image of its own, placed in the heap by these answers
-     /// ([`Device::new_heap_texture`]).
+     /// texture is an image of its own, placed in the heap by these answers, as a `Stencil8` one of
+     /// any heap is ([`Device::new_heap_texture`]).
      ///
-@@ -2094,6 +2094,9 @@
+@@ -2964,6 +2964,9 @@
          // A texture with a second plane lies in the heap with it, after its own image
          // ([`plane_offset`]).
          let Some(second) = plan.second_of(descriptor) else {
@@ -23,7 +23,7 @@
              return Ok((own, dedicated));
          };
          let (plane, apart) = image_requirements(core, descriptor, &shape, &second);
-@@ -2779,6 +2782,7 @@
+@@ -3764,6 +3767,7 @@
                          let at = plane_offset(&own, &planed);
                          planed_end = Some(at.saturating_add(planed.size));
                          Bind::Heap {
@@ -31,10 +31,10 @@
                              memory: block.memory.device_memory(),
                              class: block.memory.class,
                              base: block.memory.base(),
-@@ -2872,7 +2876,15 @@
-                 // Its writes change the block's bytes unseen by the copies over buffers
-                 // (`crate::over::PrivateOvers`).
-                 block.unseen_writers.store(true, Ordering::Relaxed);
+@@ -3874,7 +3878,15 @@
+         let (bind, mut block) = match (source, laid.zip(found.as_ref())) {
+             (Source::Plain | Source::Passing(..) | Source::Fed, _) => (Bind::Pooled, None),
+             (Source::Heap(block, heap, offset), _) => {
 +                let linear = block.memory.class == MemoryClass::Shared && {
 +                    let (optimal, dedicated) = image_requirements(core, &d, &shape, &plan);
 +                    shared_target(core, &d, &shape, &plan, optimal, dedicated).is_some()
@@ -47,16 +47,18 @@
                      memory: block.memory.device_memory(),
                      class: block.memory.class,
                      base: block.memory.base(),
-@@ -3009,7 +3021,7 @@
+@@ -4000,7 +4012,9 @@
          // (`plan`).
          let looped = match laid_over {
              true => plan.linear_loop,
--            false => core.feedback_loop,
-+            false => core.feedback_loop && !matches!(bind, Bind::Heap { linear: true, .. }),
+-            false => core.capabilities.feedback_loop,
++            false => {
++                core.capabilities.feedback_loop && !matches!(bind, Bind::Heap { linear: true, .. })
++            }
          };
          let attachment_reads =
              plan.attachment_reads && (looped || !laid_over || plan.shadow_offered(core, &shape));
-@@ -6600,6 +6612,7 @@
+@@ -7819,6 +7833,7 @@
      /// `offset` in `heap`, whose block of `block_len` bytes and of the memory class `class` lies
      /// at `base` in the allocation `memory`.
      Heap {
@@ -64,7 +66,7 @@
          memory: vk::DeviceMemory,
          class: MemoryClass,
          base: u64,
-@@ -6675,10 +6688,80 @@
+@@ -7896,10 +7911,80 @@
  ) -> (vk::MemoryRequirements, bool) {
      let mut list = plan.format_list();
      let info = image_info(d, shape, plan, &mut list);
@@ -147,7 +149,7 @@
      unsafe { (core.device).get_device_image_memory_requirements(&query, &mut needs) };
      let requirements = needs.memory_requirements;
      (
-@@ -6757,6 +6840,7 @@
+@@ -7995,6 +8080,7 @@
                  dma_buf: Some(_), ..
              } => explicit_info(info, plan, &planes, &mut external, &mut explicit),
              Bind::InPlace { handle, .. } => linear_info(info, plan, handle, &mut external),
@@ -155,7 +157,7 @@
              Bind::Pooled | Bind::Transient | Bind::Heap { .. } => info,
          };
          let started = crate::host_time();
-@@ -6820,6 +6904,7 @@
+@@ -8095,6 +8181,7 @@
              }
              (Backing::InBlock, memory, base + at)
          } else if let Bind::Heap {

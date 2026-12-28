@@ -1,6 +1,6 @@
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -685,6 +685,11 @@
+@@ -551,6 +551,11 @@
      /// goes out, and its unmap before the allocation is freed. `None` where the consumer keeps no
      /// mapping of its own.
      pub block_mappings: Option<Arc<dyn BlockMappings>>,
@@ -12,30 +12,19 @@
      /// Device extensions the consumer uses beyond the floor's, each enabled where the device
      /// offers it and the features the consumer needs ([`Device::extensions`]).
      pub extensions: Vec<DeviceExtension>,
-@@ -1239,7 +1244,8 @@
-             counters.clone(),
+@@ -1098,7 +1103,8 @@
              granularity,
              alignment,
--        );
-+        )
+         )
+-        .apart(buffer_memory.is_some());
++        .apart(buffer_memory.is_some())
 +        .with_private_idle_age(options.private_idle_age);
-         let submit_calls = Arc::new(SubmitCalls::new(counters.clone()));
-         let reaper = Reaper::new(counters.clone());
-         let live = instance.teardowns().live();
+         #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
+         if options.idle_clock_held {
+             pool.hold_idle_clock_from_making();
 --- a/crates/metal2vulkan-runtime/src/memory.rs
 +++ b/crates/metal2vulkan-runtime/src/memory.rs
-@@ -58,8 +58,8 @@
- /// block's first byte is placed at one from the allocation's.
- const BASE_ALIGN: u64 = 2 << 20;
-
--/// The idle age, in nanoseconds of [`host_time`](crate::host_time): 250 ms, one value for every
--/// device, the least time what the device keeps idle stays before the idle rule weighs it
-+/// The default idle age in nanoseconds of [`host_time`](crate::host_time). A consumer
-+/// may extend it for Private pools via [`crate::DeviceOptions::private_idle_age`]
- /// ([`idle_due`]). An allocation is idle once it holds no live block: its idle time starts when
- /// its last live block comes back, and only a take that lands in it again ends it. The free waits
- /// only for the work committed before the allocation went idle ([`Wait`]). The block-maker thread
-@@ -223,7 +223,11 @@
+@@ -232,7 +232,11 @@
  /// at `since` and stayed idle is due at `now` once both [`IDLE_AGE_NANOS`] of host time and
  /// [`IDLE_EVENTS`] of the device's events have passed since.
  pub(crate) fn idle_due(since: Stamp, now: Stamp) -> Due {
@@ -48,23 +37,23 @@
      let events = since.events.saturating_add(IDLE_EVENTS);
      if now.at < at {
          Due::At(at)
-@@ -1001,6 +1005,7 @@
- /// thread to ([`Pool::free_idle_now`]).
+@@ -1395,6 +1399,7 @@
+ /// or the block-maker thread's own ([`allocate_spilling`]), and a submission or a recording of the
+ /// submit thread's ([`free_ahead_of_retry`]).
  pub(crate) struct Pool {
-     state: Mutex<State>,
 +    private_idle_age: u64,
-     /// Signalled whenever the state changes, for the block-maker thread and for takers waiting
-     /// on it.
-     changed: Condvar,
-@@ -1526,6 +1531,7 @@
+     state: Mutex<State>,
+     /// Whether the Private blocks taken for buffers alone are kept apart ([`Pool::apart`]).
+     apart: bool,
+@@ -2044,6 +2049,7 @@
          alignment: u64,
      ) -> Pool {
          Pool {
 +            private_idle_age: IDLE_AGE_NANOS,
+             apart: false,
              state: Mutex::new(State {
-                 allocations: [Vec::new(), Vec::new()],
-                 owned: VecDeque::new(),
-@@ -1608,6 +1614,13 @@
+                 counters: counters.clone(),
+@@ -2116,6 +2122,13 @@
          }
      }
 
@@ -78,7 +67,7 @@
      fn lock(&self) -> MutexGuard<'_, State> {
          lock(&self.state)
      }
-@@ -2545,6 +2558,17 @@
+@@ -3085,6 +3098,17 @@
          }
      }
 
@@ -93,25 +82,32 @@
 +        }
 +    }
 +
-     /// The idle rule for `class` in `pass`: its next allocation to free is a retiring one, a
+     /// The idle rule for `store` in `pass`: its next allocation to free is a retiring one, a
      /// spilled one that emptied, so the next allocation tries device-local memory again; else,
      /// while the device is in use, the oldest idle long allocation but the newest where the
-@@ -2563,7 +2587,10 @@
+@@ -3103,7 +3127,17 @@
          match pass {
              Pass::Short => Rule::Free(memory, Cause::Short),
              Pass::Quiet => Rule::Free(memory, Cause::Quiet),
--            Pass::At(now) => match (state.over_bound(class), idle_due(since, now)) {
+-            Pass::At(now) => match (state.over_bound(store), idle_due(since, now)) {
 +            Pass::At(now) => match (
-+                state.over_bound(class),
-+                self.active_due(class, state.shares[class.index()].idle, since, now),
++                state.over_bound(store),
++                self.active_due(
++                    store.class(),
++                    self.of(store.class())
++                        .map(|s| state.shares[s.index()].idle)
++                        .sum(),
++                    since,
++                    now,
++                ),
 +            ) {
                  (Some(long), _) => Rule::Free(long, Cause::OverBound),
                  (None, Due::Now) => Rule::Free(memory, Cause::PassedOver),
                  (None, due) => Rule::KeepUntil(Wake::of(due)),
-@@ -4861,3 +4888,24 @@
- #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
- #[path = "tests/retirement.rs"]
- mod retirement_tests;
+@@ -5949,3 +5983,24 @@
+         free_allocation(core, allocation);
+     }
+ }
 +
 +#[test]
 +fn private_idle_age_only_extends_bounded_active_private_memory() {

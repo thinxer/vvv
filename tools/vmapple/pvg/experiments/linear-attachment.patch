@@ -1,6 +1,6 @@
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -139,6 +139,9 @@
+@@ -157,6 +157,9 @@
      pub usage: TextureUsage,
      /// `storageMode`.
      pub storage_mode: StorageMode,
@@ -10,7 +10,7 @@
      /// `swizzle`: each channel's source as shaders read it.
      pub swizzle: TextureSwizzleChannels,
  }
-@@ -164,6 +167,7 @@
+@@ -183,6 +186,7 @@
              array_length: 1,
              usage: TextureUsage::SHADER_READ,
              storage_mode: StorageMode::Shared,
@@ -18,19 +18,19 @@
              swizzle: TextureSwizzleChannels::DEFAULT,
          }
      }
-@@ -3081,7 +3085,10 @@
+@@ -4071,7 +4075,10 @@
+             usage: made_usage,
              view_formats: plan.view_formats.clone(),
-             made_usage,
              cube: plan.cube,
 -            stand_ins: None,
 +            stand_ins: (laid_over
 +                && d.allow_host_linear_attachment
 +                && laid.is_some_and(|kind| host_linear_attachment(core, kind, &plan)))
-+                .then(Box::default),
++            .then(Box::default),
+             depth_resolved: OnceLock::new(),
              first,
              imported,
-             // Unmoved, it owes the uploads no move (`crate::alias`).
-@@ -3913,9 +3920,16 @@
+@@ -4898,9 +4905,16 @@
      // in its image's own tiling, Vulkan's "Image View Format Features").
      let held = |plan: &Plan, laid: Laid| {
          let extent = fits(laid_extent(core, shape, plan, laid));
@@ -48,16 +48,23 @@
          )
      };
      // The in-place image `plan` takes over the buffer's memory `base`, and its answers (`held`).
-@@ -4091,6 +4105,26 @@
-     Ok(texel)
- }
-
+@@ -5096,6 +5110,31 @@
+         }));
+     }
+     Ok(())
++}
++
 +// An imported host pointer can support linear color attachments under the
 +// same restricted pass rules as an exported plane. Require the feature on
 +// the image and every listed view. Other feature and layout checks still apply.
 +fn host_linear_attachment(core: &Core, laid: Laid, plan: &Plan) -> bool {
-+    if !core.linear_attachments
-+        || !matches!(laid, Laid::HostMemory { .. })
++    if core
++        .capabilities
++        .features
++        .linear_attachment
++        .linear_color_attachment
++        != vk::TRUE
++        || !matches!(laid, Laid::HostMemory)
 +        || !plan.usage.contains(vk::ImageUsageFlags::COLOR_ATTACHMENT)
 +    {
 +        return false;
@@ -70,25 +77,23 @@
 +            .view_formats
 +            .iter()
 +            .all(|&format| core.format_features(format).0.contains(nv))
-+}
-+
- /// Whether a linear image of `plan` keeps, in each format it lists for its views (its own where
- /// it lists none), every feature that format's optimal tiling has of those the image's usage is
- /// used by in a view of that format ([`kept_features`]). A view of a linear image has its own
---- a/crates/metal2vulkan-runtime/src/render.rs
-+++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -149,6 +149,14 @@
-     pub(crate) inner: Arc<RenderInner>,
  }
 
+ /// Whether a linear image of `plan` keeps, in each format it lists for its views (its own where
+--- a/crates/metal2vulkan-runtime/src/render.rs
++++ b/crates/metal2vulkan-runtime/src/render.rs
+@@ -112,6 +112,14 @@
+ #[derive(Clone)]
+ pub struct RenderPipelineState {
+     pub(crate) inner: Arc<RenderInner>,
++}
++
 +impl RenderPipelineState {
 +    /// Whether the compiled fragment function fetches a color attachment
 +    /// through `[[color(n)]]`. Check explicit texture bindings separately.
 +    pub fn fetches_color(&self) -> bool {
 +        !self.inner.compiled.draws.fetched.is_empty()
 +    }
-+}
-+
+ }
+
  #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
- impl RenderPipelineState {
-     /// For the tests: the vertex function and the fragment function the state keeps, none for a

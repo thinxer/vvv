@@ -1,17 +1,19 @@
 --- a/crates/metal2vulkan-runtime/src/lib.rs
 +++ b/crates/metal2vulkan-runtime/src/lib.rs
-@@ -22,4 +22,5 @@
+@@ -31,6 +31,7 @@
  mod complete;
+ mod constants;
  mod copy_out;
 +pub mod copy_probe;
  mod counters;
  #[cfg(windows)]
+ mod d3d11;
 --- /dev/null
 +++ b/crates/metal2vulkan-runtime/src/copy_probe.rs
-@@ -0,0 +1,128 @@
+@@ -0,0 +1,139 @@
 +//! C1 diagnostic only. Pairs belong to the device and are reused after
 +//! the consumer has retired every command buffer at a display boundary.
-+use crate::{Device, texture::OverCopy, times};
++use crate::{texture::OverCopy, times, Device};
 +use ash::vk;
 +use std::collections::HashSet;
 +
@@ -69,7 +71,11 @@
 +                repeated: !self.seen.insert((into, c.image)),
 +            })
 +            .collect();
-+        self.push(if into { Transfers::Restore(copies) } else { Transfers::Write(copies) })
++        self.push(if into {
++            Transfers::Restore(copies)
++        } else {
++            Transfers::Write(copies)
++        })
 +    }
 +
 +    pub(crate) fn fetch(&mut self, count: u64, bytes: u64) -> Option<times::Pair> {
@@ -81,10 +87,15 @@
 +
 +    fn push(&mut self, transfers: Transfers) -> Option<times::Pair> {
 +        let first = self.batches.len() as u32 * 2;
-+        self.batches.push(Batch { transfers, ns: None });
++        self.batches.push(Batch {
++            transfers,
++            ns: None,
++        });
 +        Some(times::Pair {
 +            pool: self.pool,
 +            first,
++            ahead: false,
++            at_loss: false,
 +        })
 +    }
 +
@@ -122,6 +133,8 @@
 +                let pair = times::Pair {
 +                    pool,
 +                    first: i as u32 * 2,
++                    ahead: false,
++                    at_loss: false,
 +                };
 +                // SAFETY: the caller drained submissions. No waiting for
 +                // queries of command buffers discarded before commit.
@@ -139,35 +152,48 @@
 +}
 --- a/crates/metal2vulkan-runtime/src/counters.rs
 +++ b/crates/metal2vulkan-runtime/src/counters.rs
-@@ -1052,4 +1052,5 @@
+@@ -781,6 +781,7 @@
+ /// command buffer commits, or drops uncommitted, all at once.
  #[derive(Clone)]
  pub struct Counters {
 +    pub(crate) copy_probe: Arc<Mutex<crate::copy_probe::CopyProbe>>,
      atomics: Arc<Atomics>,
  }
-@@ -1512,4 +1513,5 @@
+
+@@ -885,6 +886,7 @@
+     pub(crate) fn new() -> Counters {
          Counters {
              atomics: Arc::default(),
 +            copy_probe: Arc::default(),
          }
      }
+
 --- a/crates/metal2vulkan-runtime/src/device.rs
 +++ b/crates/metal2vulkan-runtime/src/device.rs
-@@ -2566,4 +2566,5 @@
-         #[cfg(unix)]
+@@ -2947,6 +2947,11 @@
          self.imports.destroy(&self.device);
-+        self.counters.copy_probe.lock().unwrap().destroy(&self.device);
+         self.settle.destroy(&self.device);
+         self.turns.destroy(&self.device);
++        self.counters
++            .copy_probe
++            .lock()
++            .unwrap()
++            .destroy(&self.device);
          self.stamps.destroy(&self.device, &self.counters);
          self.occlusion.destroy(&self.device, &self.counters);
+         self.buffer_sets.destroy(&self.device, &self.counters);
 --- a/crates/metal2vulkan-runtime/src/over.rs
 +++ b/crates/metal2vulkan-runtime/src/over.rs
-@@ -538,4 +538,5 @@
+@@ -849,6 +849,7 @@
+         return 0;
      }
      counters.count(Metric::OverCopyBatches);
 +    let timing = counters.copy_probe.lock().unwrap().reserve(into, copies);
      let access = match into {
          true => A::TRANSFER_WRITE,
-@@ -597,4 +598,9 @@
+         false => A::TRANSFER_READ,
+@@ -904,6 +905,11 @@
+     // SAFETY: the caller's contract; each region lies in its buffer and image, checked at the
      // texture's creation.
      unsafe {
 +        // Both stamps use ALL_COMMANDS. The opening barrier already
@@ -177,7 +203,9 @@
 +        }
          device.cmd_pipeline_barrier2(
              command,
-@@ -637,4 +643,7 @@
+             &vk::DependencyInfo::default()
+@@ -935,6 +941,9 @@
+                 .memory_barriers(&later[usize::from(into)..])
                  .image_memory_barriers(&back),
          );
 +        if let Some(pair) = timing {
@@ -185,12 +213,19 @@
 +        }
      }
      counters.count(cause);
+     counters.count(cause);
 --- a/crates/metal2vulkan-runtime/src/render_encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/render_encoder.rs
-@@ -3509,5 +3509,10 @@
-             // a colour level and layer of its shadow, in the transfer destination layout, which
-             // no region of the copies reaches.
-+            let timing = core.counters.copy_probe.lock().unwrap().fetch(count, copied_bytes.bytes());
+@@ -5543,7 +5543,17 @@
+             // the image and the shadow at home; each region lies in both images, in their transfer
+             // layouts between the barriers; each cleared range is a colour level and layer of its
+             // shadow, in the transfer destination layout, which no region of the copies reaches.
++            let timing = core
++                .counters
++                .copy_probe
++                .lock()
++                .unwrap()
++                .fetch(count, copied_bytes.own_pixel + copied_bytes.whole_texture);
 +            let stage = vk::PipelineStageFlags2::ALL_COMMANDS;
              unsafe {
 +                if let Some(pair) = timing {
@@ -198,7 +233,8 @@
 +                }
                  device.cmd_pipeline_barrier2(
                      command,
-@@ -3525,6 +3530,9 @@
+                     &vk::DependencyInfo::default()
+@@ -5560,6 +5570,9 @@
                      command,
                      &vk::DependencyInfo::default().image_memory_barriers(&back),
                  );

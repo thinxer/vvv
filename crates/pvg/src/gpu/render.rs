@@ -78,17 +78,21 @@ impl Targets {
 }
 
 impl State<rt::RenderPipelineState> {
-    pub(super) fn tagged(id: u32, object: rt::RenderPipelineState, slots: Vec<IndexLease>) -> Self {
+    pub(super) fn tagged(
+        id: u32,
+        object: rt::RenderPipelineState,
+        slots: Vec<IndexLease>,
+    ) -> Result<Self, rt::Error> {
         // Guest IDs are reused across tasks and boots. Include a prefix of
         // the already computed pipeline digest in the fault history so a
         // replay can be compared with the original draw, even after teardown.
-        let [a, b, c, d, ..] = object.content_digest();
+        let [a, b, c, d, ..] = object.content_digest()?;
         let prefix = u32::from_be_bytes([a, b, c, d]);
         object.set_tag((u64::from(prefix) << 32) | u64::from(id));
-        Self {
+        Ok(Self {
             object,
             _slots: slots,
-        }
+        })
     }
 }
 
@@ -102,7 +106,7 @@ impl Gpu {
         let object = self
             .device
             .new_render_pipeline_state(desc, |s| self.sampler_ids(&mut slots, s.len()))?;
-        Ok(State::tagged(id, object, slots))
+        Ok(State::tagged(id, object, slots)?)
     }
 
     fn bind_pipeline(

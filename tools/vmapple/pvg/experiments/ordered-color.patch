@@ -1,17 +1,24 @@
 --- a/crates/metal2vulkan/src/pipeline/mod.rs
 +++ b/crates/metal2vulkan/src/pipeline/mod.rs
-@@ -113,7 +113,7 @@
+@@ -105,10 +105,11 @@
+ };
  pub use descriptor::{
      ColorAttachmentDescriptor, ComputePipelineDescriptor, DynamicLibraries, FunctionDescriptor,
-     LinkedFunction, LinkedFunctions, LinkedList, MeshPipelineDescriptor, PrivateRenderState,
+-    LinkedFunction, LinkedFunctions, LinkedList, MeshPipelineDescriptor, PrivateRenderState,
 -    RenderPipelineDescriptor, StageInputAttributeDescriptor, StageInputDescriptor,
-+    OrderedColor, RenderPipelineDescriptor, StageInputAttributeDescriptor, StageInputDescriptor,
-     StageInputLayoutDescriptor, StageSource, TessellationDescriptor, TileRenderPipelineDescriptor,
-     VertexAttributeDescriptor, VertexBufferLayoutDescriptor, VertexDescriptor,
+-    StageInputLayoutDescriptor, StageSource, TessellationDescriptor, TileRenderPipelineDescriptor,
+-    VertexAttributeDescriptor, VertexBufferLayoutDescriptor, VertexDescriptor,
++    LinkedFunction, LinkedFunctions, LinkedList, MeshPipelineDescriptor, OrderedColor,
++    PrivateRenderState, RenderPipelineDescriptor, StageInputAttributeDescriptor,
++    StageInputDescriptor, StageInputLayoutDescriptor, StageSource, TessellationDescriptor,
++    TileRenderPipelineDescriptor, VertexAttributeDescriptor, VertexBufferLayoutDescriptor,
++    VertexDescriptor,
  };
+ pub use graphics::{BlendState, ColorAttachmentState, GraphicsState, TessellationState};
+ pub use indirect_dispatches::IndirectDispatchLayout;
 --- a/crates/metal2vulkan/src/pipeline/descriptor.rs
 +++ b/crates/metal2vulkan/src/pipeline/descriptor.rs
-@@ -380,10 +380,26 @@
+@@ -381,10 +381,26 @@
      Compiled(CompiledFunction),
  }
 
@@ -38,7 +45,7 @@
      pub vertex: StageSource,
      /// The fragment function, `None` where none is set. Taken with rasterization disabled too:
      /// Metal links it either way, so its refusals see it (a texture with indirect command buffers,
-@@ -597,6 +613,7 @@
+@@ -598,6 +614,7 @@
      /// A descriptor with Metal's defaults: one sample, rasterization on, no attachments.
      pub fn new(vertex: StageSource) -> RenderPipelineDescriptor {
          RenderPipelineDescriptor {
@@ -48,7 +55,7 @@
              vertex_descriptor: None,
 --- a/crates/metal2vulkan/src/pipeline/compile.rs
 +++ b/crates/metal2vulkan/src/pipeline/compile.rs
-@@ -146,6 +146,7 @@
+@@ -148,6 +148,7 @@
  /// default, 1).
  #[derive(Clone, Copy, Debug)]
  pub struct FragmentPass<'a> {
@@ -56,7 +63,7 @@
      pub(crate) color_attachments: &'a [Option<ColorAttachmentDescriptor>; 8],
      pub(crate) raster_sample_count: u32,
      pub(crate) rasterization_enabled: bool,
-@@ -181,6 +182,7 @@
+@@ -186,6 +187,7 @@
              texture_write_rounding_mode: d.texture_write_rounding_mode,
              sample_mask: None,
              // Refused at the pipeline's creation where the test is not built.
@@ -64,7 +71,7 @@
              alpha_test: crate::pipeline::private_state::alpha_test(&d.private)
                  .ok()
                  .flatten(),
-@@ -201,6 +203,7 @@
+@@ -207,6 +209,7 @@
              max_call_stack_depth: 1,
              texture_write_rounding_mode: d.texture_write_rounding_mode,
              sample_mask: None,
@@ -72,7 +79,7 @@
              alpha_test: None,
              depth_compare_clamp_mask: 0,
              push_base: crate::lower::push::MESH_END,
-@@ -269,7 +272,7 @@
+@@ -279,7 +282,7 @@
              .color_attachments
              .get(color as usize)
              .is_some_and(Option::is_some);
@@ -81,9 +88,9 @@
              return Err(Error::InvalidDescriptor(DescriptorError::ColorAttachment {
                  index: color,
                  metal: MetalAnswer::NilWithError,
-@@ -2750,6 +2753,7 @@
-     out.rotated_factors = crate::pipeline::color_writes::rotated_factors(d.color_attachments, p);
-     out.rotated_blends = crate::pipeline::color_writes::rotated_blends(d.color_attachments, p);
+@@ -2615,6 +2618,7 @@
+         out.tile_image_attachments = v.tile_image_attachments;
+     }
      out.sample_mask = d.sample_mask;
 +    out.ordered_color = d.ordered_color;
      out.alpha_test = d.alpha_test;
@@ -91,7 +98,7 @@
      out.texture_write_rounding = d.texture_write_rounding_mode;
 --- a/crates/metal2vulkan/src/pipeline/lower_inputs.rs
 +++ b/crates/metal2vulkan/src/pipeline/lower_inputs.rs
-@@ -25,6 +25,9 @@
+@@ -93,6 +93,9 @@
  #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
  #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
  pub struct LoweringInputs {
@@ -103,17 +110,7 @@
      /// The representation chosen for each storage texture slot whose format is a variant. A slot
 --- a/crates/metal2vulkan/src/pipeline/compile/key.rs
 +++ b/crates/metal2vulkan/src/pipeline/compile/key.rs
-@@ -474,6 +474,9 @@
-         h.bytes(b"input-attachments")
-             .bytes(format!("{:?}", inputs.input_attachments).as_bytes());
-     }
-+    if let Some(mode) = inputs.ordered_color {
-+        h.bytes(b"ordered-rgba16f-v1").bytes(&[mode as u8]);
-+    }
-     if inputs.tile_image_attachments {
-         h.bytes(b"tile-image-attachments");
-     }
-@@ -546,6 +549,7 @@
+@@ -285,6 +285,7 @@
      stage: impl Fn(&StageSource) -> (u64, Hash256),
  ) -> PipelineKey {
      let RenderPipelineDescriptor {
@@ -121,7 +118,7 @@
          vertex,
          fragment,
          vertex_descriptor,
-@@ -592,6 +596,9 @@
+@@ -331,6 +332,9 @@
      } = private;
      let mut h = KeyHasher::new(b"metal2vulkan/queried-render-descriptor-key/v1");
      h.bytes(profile);
@@ -133,15 +130,15 @@
      match fragment {
 --- a/crates/metal2vulkan/src/lower/fragment/mod.rs
 +++ b/crates/metal2vulkan/src/lower/fragment/mod.rs
-@@ -41,6 +41,7 @@
- //!   every overload, `float2` and `uint2`, to the rate map's decoder (`air::canon::rate_map`).
-
- mod color;
+@@ -53,6 +53,7 @@
+ pub(crate) mod input;
+ mod interpolate;
+ mod logic;
 +pub(crate) mod ordered;
- mod coverage;
- mod discard;
- pub(crate) mod fetch;
-@@ -85,7 +86,7 @@
+ mod rog;
+
+ pub(crate) use color::{input_texel, plan_fetch, texture_decl};
+@@ -90,7 +91,7 @@
  pub(crate) use fetch::half_float_format;
  pub(crate) use logic::vulkan_differs as logic_vulkan_differs;
 
@@ -150,7 +147,7 @@
      Unsupported::not_implemented(Feature::Lowering(LowerFamily::Fragment)).into()
  }
 
-@@ -149,6 +150,7 @@
+@@ -163,6 +164,7 @@
  /// The fragment family's part of the per-function plan (`select::FamilyPlans`).
  #[derive(Clone, Debug, Default, PartialEq, Eq)]
  pub struct FragmentPlan {
@@ -158,9 +155,9 @@
      /// Each discard site's form, by instruction; filled by [`finish`].
      pub discards: BTreeMap<InstId, DiscardForm>,
      /// The non-quad subgroup operations before which a quad whose every invocation is discarded
-@@ -281,7 +283,11 @@
-         cx.precision.insert(PrecisionNote::QuadsSplitByClipping);
+@@ -322,7 +324,11 @@
      }
+     color::note_reads(cx);
      coverage::finish(cx)?;
 -    let interlock = if rog::declared(cx) {
 +    // Even a replacing draw needs ordered writes for overlapping primitives.
@@ -173,7 +170,7 @@
          None
 --- a/crates/metal2vulkan/src/lower/fragment/color.rs
 +++ b/crates/metal2vulkan/src/lower/fragment/color.rs
-@@ -240,6 +240,13 @@
+@@ -255,6 +255,13 @@
      form: Form,
      plane: Option<AlphaPlane>,
  ) -> Result<(), Error> {
@@ -187,7 +184,7 @@
      if !cx.families.fragment.texture_fetches.contains_key(&color) {
          let class = texture_class(cx, color, form);
          cx.families.fragment.texture_fetches.insert(color, class);
-@@ -464,8 +471,16 @@
+@@ -508,8 +515,16 @@
          arrayed: class.arrayed,
          multisampled: class.multisampled,
          depth: false,
@@ -206,7 +203,7 @@
          texel: match class.sampled_type {
              SampledType::Float => TexelClass::Float,
              SampledType::Sint => TexelClass::Sint,
-@@ -574,6 +589,11 @@
+@@ -620,6 +635,11 @@
      else {
          return Err(cx.fail(format!("fetched color {color} is not planned")));
      };
@@ -220,7 +217,7 @@
      };
 --- a/crates/metal2vulkan/src/lower/stage_io/plan.rs
 +++ b/crates/metal2vulkan/src/lower/stage_io/plan.rs
-@@ -2091,6 +2091,23 @@
+@@ -1703,6 +1703,31 @@
                  OutputRole::RenderTargetArrayIndex | OutputRole::ViewportArrayIndex
              )
              && super::returns_undefined(cx.entry, o.field);
@@ -228,7 +225,11 @@
 +            // Fragment tests, coverage masks and dual-source outputs can
 +            // discard a fixed-function write after our shader would store.
 +            match o.role {
-+                OutputRole::RenderTarget { attachment: AbiInt::Const(0), index: 0, .. } => {
++                OutputRole::RenderTarget {
++                    attachment: AbiInt::Const(0),
++                    index: 0,
++                    ..
++                } => {
 +                    let f = io_form(cx, ty)?;
 +                    if !f.is_float() || f.lanes != 4 || cx.families.stage_io.ordered.is_some() {
 +                        return Err(crate::lower::fragment::not_lowered());
@@ -237,7 +238,11 @@
 +                    cx.families.stage_io.ordered = Some((o.field, half));
 +                    continue;
 +                }
-+                OutputRole::RenderTarget { attachment: AbiInt::Const(1), index: 0, .. } => {}
++                OutputRole::RenderTarget {
++                    attachment: AbiInt::Const(1),
++                    index: 0,
++                    ..
++                } => {}
 +                _ => return Err(crate::lower::fragment::not_lowered()),
 +            }
 +        }
@@ -246,16 +251,16 @@
          if let (Stage::Fragment, Some(function)) = (cx.stage, cx.inputs.alpha_test) {
 --- a/crates/metal2vulkan/src/lower/stage_io/mod.rs
 +++ b/crates/metal2vulkan/src/lower/stage_io/mod.rs
-@@ -378,6 +378,8 @@
-     /// varying, or drawn one amplification at a time in a pass of one layer the raw varying
-     /// alone.
-     pub outputs: Vec<PlannedOutput>,
+@@ -412,6 +412,8 @@
+     /// (`LoweringInputs::sample_mask`), which each return ANDs into the function's own
+     /// `[[sample_mask]]` output or stores as it.
+     pub private_mask: Option<PrivateMask>,
 +    /// Return field and whether its source already holds binary16 values.
 +    pub ordered: Option<(u32, bool)>,
-     /// The outputs a vertex function compiled under `LoweringInputs::amplification_draws` stores
-     /// beyond its own: `Layer` and `ViewportIndex` from the amplification's offsets where it
-     /// writes no such index.
-@@ -1931,6 +1933,14 @@
+     /// The function's returns store the `SampleMask` output: its own mask, or the private one. False
+     /// where the output is the loop's over the covered samples alone (`fragment::coverage`).
+     pub stores_sample_mask: bool,
+@@ -1985,6 +1987,14 @@
      // where this return stores one, else stored as that output.
      let private_mask = plan.private_mask;
      let mut masked = false;
@@ -272,7 +277,7 @@
          let x = cx.operand(fb, v)?;
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -3929,6 +3929,26 @@
+@@ -5314,6 +5314,32 @@
          notes
      }
 
@@ -283,13 +288,19 @@
 +    pub fn ordered_color_access(&self) -> Option<bool> {
 +        let d = &self.inner.compiled.draws;
 +        let slot = metal2vulkan::pipeline::OrderedColor::SLOT;
-+        if d.reads_unbound || d.writes_unbound || d.reaches_unbound
++        if d.reads_unbound
++            || d.writes_unbound
++            || d.reaches_unbound
 +            || d.buffers.iter().any(|x| x.2.writes())
 +            || d.fetched.iter().any(|&color| color != 0)
-+            || !d.in_place_colors.is_empty() || !d.planes_fetched.is_empty()
-+            || d.textures.iter().any(|&(t, i, _)| t == FRAGMENT && i == slot)
-+            || d.fields.iter().any(|f| f.1 == FRAGMENT &&
-+                matches!(f.2, FieldValue::TextureId(i) if i == slot))
++            || !d.in_place_colors.is_empty()
++            || !d.planes_fetched.is_empty()
++            || d.textures
++                .iter()
++                .any(|&(t, i, _)| t == FRAGMENT && i == slot)
++            || d.fields
++                .iter()
++                .any(|f| f.1 == FRAGMENT && matches!(f.2, FieldValue::TextureId(i) if i == slot))
 +        {
 +            return None;
 +        }

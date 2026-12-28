@@ -1,263 +1,16 @@
---- a/crates/metal2vulkan/src/memory/blob.rs
-+++ b/crates/metal2vulkan/src/memory/blob.rs
-@@ -7,7 +7,9 @@
- //!
- //! The blob is the **module's**: a `Private` array of `u32` words whose initializer is the bytes,
- //! zero-padded to 16 bytes ([`module_bytes`]); a function binds no descriptor for it, and the
--//! artifact carries none. A blob past [`MODULE_BYTES`] is refused, naming the constant data.
-+//! artifact carries none. A large kernel table whose words are all sign-extended bytes
-+//! can store four per word. The offsets and bounds stay in the original byte layout.
-+//! A blob past [`MODULE_BYTES`] is refused, naming the constant data.
- //!
- //! A pointer into the blob is its `u32` byte offset from the blob's start: a constant global's
- //! address is its blob offset, and GEPs, casts, and `select` are integer operations (the arena
-@@ -16,16 +18,17 @@
-
- use std::sync::Arc;
-
--use crate::memory::leaf::WordMem;
-+use crate::memory::leaf::{k32, u32_op, WordMem};
- use crate::spirv::builder::{FunctionBuilder, ModuleBuilder};
- use crate::spirv::error::{BResult, BuildError, Dangling};
- use crate::spirv::ids::{GlobalId, Value};
--use crate::spirv::ir::{ConstBits, Constant, MemAccess, StorageClass, Type};
-+use crate::spirv::ir::{BinOp, ConstBits, Constant, MemAccess, StorageClass, Type};
-
- /// The blob a function reads: its bytes, which the module holds.
- #[derive(Clone, Debug, PartialEq, Eq)]
- pub struct BlobUse {
-     pub bytes: Arc<[u8]>,
-+    pub packed: bool,
- }
-
- /// The most bytes a blob the module holds may have:
-@@ -39,30 +42,47 @@
-     len.div_ceil(16).saturating_mul(16)
- }
-
--/// The module's words of a blob: a `Private` array of `words` `u32`s.
-+/// Every logical word must be recoverable by signed bit-field extraction.
-+pub(super) fn fits_signed_bytes(bytes: &[u8]) -> bool {
-+    bytes.len().is_multiple_of(4)
-+        && bytes
-+            .chunks_exact(4)
-+            .all(|word| i32::from(word[0] as i8).to_le_bytes() == word)
-+}
-+
-+/// Physical storage, shared by the private memory budget and the SPIR-V array declaration.
-+/// Logical padding to 16 bytes always fills the last packed word.
-+pub(super) fn storage_bytes(len: u64, packed: bool) -> u64 {
-+    module_bytes(len) / if packed { 4 } else { 1 }
-+}
-+
-+/// A `Private` array and its logical length in words.
- #[derive(Clone, Copy, Debug, PartialEq, Eq)]
- pub struct ModuleWords {
-     pub global: GlobalId,
-     pub words: u32,
-+    packed: bool,
- }
-
- /// Declare blob `blob`: the module's words.
- pub fn declare(mb: &mut ModuleBuilder, blob: &BlobUse) -> BResult<ModuleWords> {
--    declare_module(mb, &blob.bytes)
-+    declare_module(mb, &blob.bytes, blob.packed)
- }
-
- /// The module's words of `bytes`: a `Private` `u32` array initialized with the bytes'
- /// little-endian words, zero-padded to [`module_bytes`].
--fn declare_module(mb: &mut ModuleBuilder, bytes: &[u8]) -> BResult<ModuleWords> {
--    let len = module_bytes(bytes.len() as u64) / 4;
--    let words = u32::try_from(len).map_err(|_| BuildError::IdSpaceExhausted)?;
-+fn declare_module(mb: &mut ModuleBuilder, bytes: &[u8], packed: bool) -> BResult<ModuleWords> {
-+    let logical = module_bytes(bytes.len() as u64) / 4;
-+    let words = u32::try_from(logical).map_err(|_| BuildError::IdSpaceExhausted)?;
-+    let len = storage_bytes(bytes.len() as u64, packed) / 4;
-+    let stride = if packed { 4 } else { 1 };
-     let u32_ty = mb.ty(Type::Int {
-         width: 32,
-         signed: false,
-     })?;
-     let count = mb.constant(Constant::Scalar {
-         ty: u32_ty,
--        bits: ConstBits(u64::from(words)),
-+        bits: ConstBits(len),
-     })?;
-     let ty = mb.ty(Type::Array {
-         elem: u32_ty,
-@@ -73,7 +93,7 @@
-     for at in 0..len as usize {
-         let mut word = [0u8; 4];
-         for (i, b) in word.iter_mut().enumerate() {
--            *b = bytes.get(at * 4 + i).copied().unwrap_or(0);
-+            *b = bytes.get((at * 4 + i) * stride).copied().unwrap_or(0);
-         }
-         parts.push(mb.constant(Constant::Scalar {
-             ty: u32_ty,
-@@ -85,15 +105,30 @@
-         parts: parts.into(),
-     })?;
-     let global = mb.plain_global(StorageClass::Private, ty, Some(init))?;
--    Ok(ModuleWords { global, words })
-+    Ok(ModuleWords {
-+        global,
-+        words,
-+        packed,
-+    })
- }
-
- /// The module's words are constant: they are read, never written.
- impl WordMem for ModuleWords {
-     fn read(&mut self, fb: &mut FunctionBuilder<'_>, word: Value) -> BResult<Value> {
-         let base = fb.module().global_value(self.global)?;
--        let p = fb.access_chain(base, &[word])?;
--        fb.load(p, MemAccess::default())
-+        if !self.packed {
-+            let p = fb.access_chain(base, &[word])?;
-+            return fb.load(p, MemAccess::default());
-+        }
-+        let two = k32(fb, 2)?;
-+        let three = k32(fb, 3)?;
-+        let eight = k32(fb, 8)?;
-+        let at = u32_op(fb, BinOp::ShiftRightLogical, word, two)?;
-+        let lane = u32_op(fb, BinOp::BitwiseAnd, word, three)?;
-+        let offset = u32_op(fb, BinOp::IMul, lane, eight)?;
-+        let p = fb.access_chain(base, &[at])?;
-+        let value = fb.load(p, MemAccess::default())?;
-+        fb.bit_field_extract(true, value, offset, eight)
-     }
-
-     fn write(&mut self, _: &mut FunctionBuilder<'_>, _: Value, _: Value) -> BResult<()> {
-@@ -110,3 +145,22 @@
-         Err(BuildError::Dangling(Dangling::Global(self.global)))
-     }
- }
-+
-+#[cfg(test)]
-+mod tests {
-+    use super::{fits_signed_bytes, storage_bytes};
-+
-+    #[test]
-+    fn signed_byte_packing_preserves_whole_words_and_rounds_up() {
-+        for n in [-128i32, -1, 0, 127] {
-+            assert!(fits_signed_bytes(&n.to_le_bytes()));
-+        }
-+        for n in [-129i32, 128, 255, 256, i32::MIN, i32::MAX] {
-+            assert!(!fits_signed_bytes(&n.to_le_bytes()));
-+        }
-+        assert!(!fits_signed_bytes(&[1, 0, 0]));
-+        assert_eq!(storage_bytes(20480, true), 5120);
-+        assert_eq!(storage_bytes(20484, true), 5124);
-+        assert_eq!(storage_bytes(20484, false), 20496);
-+    }
-+}
---- a/crates/metal2vulkan/src/memory/plan.rs
-+++ b/crates/metal2vulkan/src/memory/plan.rs
-@@ -319,6 +319,8 @@
- #[derive(Clone, Debug, Default, PartialEq, Eq)]
- pub struct ConstantBlob {
-     pub bytes: Arc<[u8]>,
-+    /// The module holds four sign-extended words per physical word.
-+    pub packed: bool,
- }
-
- /// The memory plan of one entry.
-@@ -909,7 +911,7 @@
-         let in_blob = |c: &&ConstGlobalPlan| matches!(c.form, ConstGlobalForm::Blob { .. });
-         if let Some(blob) = blob {
-             if consts.iter().filter(in_blob).any(run_time) {
--                let size = super::blob::module_bytes(blob.bytes.len() as u64);
-+                let size = super::blob::storage_bytes(blob.bytes.len() as u64, blob.packed);
-                 bytes = bytes.saturating_add(size);
-             }
-         }
-@@ -1144,7 +1146,16 @@
-         for &(init, ty, at) in &placed {
-             self.serialize(init, ty, blob, at, m)?;
-         }
--        Ok((out, Some(ConstantBlob { bytes })))
-+        let packed = if super::static_root::stage_of(self.e) == crate::pipeline::sym::Stage::Kernel
-+            && len as u64 > crate::device::function_storage::FLOOR
-+            && len as u64 <= super::blob::MODULE_BYTES
-+        {
-+            m.tick(u32::try_from(len / 4).unwrap_or(u32::MAX))?;
-+            super::blob::fits_signed_bytes(&bytes)
-+        } else {
-+            false
-+        };
-+        Ok((out, Some(ConstantBlob { bytes, packed })))
-     }
-
-     /// Decide the form of each program-scope constant into `out`, and place each blob-form one
-@@ -1196,8 +1207,23 @@
-                 let closed = !u.merged && !u.escapes && !u.stored && !u.cross_compare && !shared;
-                 // A type no typed object holds stays `Private`: selection refuses it, as before,
-                 // which only sends a typed object past the room to the blob.
--                let private =
--                    closed && u.typed && self.fit(global.value_ty, room, m)? != Fit::OverRoom;
-+                // A dynamically indexed table larger than the kernel's entire private
-+                // budget cannot fit as a typed variable. Try the read-only blob, where
-+                // its serialized words may admit a smaller lossless representation.
-+                let oversized = !global.thread_local
-+                    && u.indexed
-+                    && super::static_root::stage_of(self.e) == crate::pipeline::sym::Stage::Kernel
-+                    && self
-+                        .layouts
-+                        .alloc_size(global.value_ty)
-+                        .is_some_and(|size| {
-+                            size > self.p.fields().function_storage.bytes()
-+                                && size <= super::blob::MODULE_BYTES
-+                        });
-+                let private = closed
-+                    && u.typed
-+                    && !oversized
-+                    && self.fit(global.value_ty, room, m)? != Fit::OverRoom;
-                 let form = if private {
-                     ConstGlobalForm::Private
-                 } else if global.thread_local {
---- a/crates/metal2vulkan/src/lower/access/blob.rs
-+++ b/crates/metal2vulkan/src/lower/access/blob.rs
-@@ -151,8 +151,8 @@
-     if cx.families.access.blob.is_some() {
-         return Ok(());
-     }
--    let bytes = match &cx.memory.blob {
--        Some(b) => Arc::clone(&b.bytes),
-+    let (bytes, packed) = match &cx.memory.blob {
-+        Some(b) => (Arc::clone(&b.bytes), b.packed),
-         None => return Err(cx.invariant("a blob pointer without a blob")),
-     };
-     let len = bytes.len() as u64;
-@@ -162,7 +162,7 @@
-             .naming(DiagName::new(form))
-             .into());
-     }
--    cx.families.access.blob = Some(BlobUse { bytes });
-+    cx.families.access.blob = Some(BlobUse { bytes, packed });
-     Ok(())
- }
-
---- a/crates/metal2vulkan-runtime/src/tests/labels.rs
-+++ b/crates/metal2vulkan-runtime/src/tests/labels.rs
-@@ -263,6 +263,7 @@
-     ComputeBarriers = "compute_barriers",
-     ComputeBothFlags = "compute_both_flags",
-     ComputeBound = "compute_bound",
-+    ComputeConstantTable = "compute_constant_table",
-     ComputeBytesTail = "compute_bytes_tail",
-     ComputeBytesTailAddresses = "compute_bytes_tail_addresses",
-     ComputeBytesTailUniform = "compute_bytes_tail_uniform",
 --- a/crates/metal2vulkan-runtime/src/tests/compute.rs
 +++ b/crates/metal2vulkan-runtime/src/tests/compute.rs
-@@ -215,6 +215,76 @@
+@@ -263,6 +263,69 @@
+             (encoder.set_buffer(Some(buffer), 0, slot as u32)).expect("a buffer");
+         }
          (encoder.dispatch_threadgroups([4, 1, 1], [16, 1, 1])).expect("a dispatch");
-     }
-
-+    /// Read every lane of a large signed lookup table, including the partial last word.
++    }
++
++    /// Read signed entries at the end of a table larger than 16 KiB.
 +    #[test]
 +    fn large_constant_table_preserves_signed_values() {
 +        use crate::{ComputePipelineDescriptor, FunctionDescriptor, Library, StageSource};
-+        use metal2vulkan_devtools::{llvm_assemble_text, AssembleError};
++        use metal2vulkan_devtools::llvm_assemble_text;
 +
 +        const N: usize = 5123;
 +        let value = |i: usize| [-128i32, 127, -1, 0, 7, 11, -18][i % 7];
@@ -286,15 +39,8 @@
 +!4 = !{{i32 1, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"gid"}}
 +"#
 +        );
-+        let library = match llvm_assemble_text(&ir) {
-+            Ok(bitcode) => Library::from_air(&bitcode).expect("the library"),
-+            Err(AssembleError::Missing(why)) => {
-+                eprintln!("SKIPPED: {why}");
-+                return;
-+            }
-+            Err(error) => panic!("lookup: {error:?}"),
-+        };
-+        each_device(Label::ComputeConstantTable, |name, _, device| {
++        let library = Library::from_air(&llvm_assemble_text(&ir)).expect("the library");
++        each_device(|name, _, device| {
 +            let mut arena = Arena::new(&device);
 +            let out = arena.buffer();
 +            write_words(&out, |_| 0x5a5a_5a5a);
@@ -316,13 +62,11 @@
 +                .dispatch_threadgroups([1, 1, 1], [WORDS as u32, 1, 1])
 +                .expect("a dispatch");
 +            encoder.end_encoding();
-+            run(name, &buffer);
++            crate::tests::command::on_device::ran(name, &buffer);
 +            for (i, word) in words(&out).iter().enumerate() {
 +                assert_eq!(*word, value(start + i) as u32, "{name}: word {i}");
 +            }
 +        });
-+    }
-+
+     }
+
      /// A dispatch reads bound buffers and `set_bytes` data by address and writes a bound buffer.
-     #[test]
-     fn every_device_dispatches_over_bound_buffers_and_set_bytes() {

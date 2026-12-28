@@ -1,11 +1,9 @@
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -7899,6 +7899,23 @@
-     /// ID written into bytes.
-     pub fn gpu_resource_id(&self) -> ResourceId {
+@@ -10769,6 +10769,26 @@
          TextureObject::gpu_resource_id(self)
-+    }
-+
+     }
+
 +    /// `MTLTexture.usage` for the created texture. Resolve `Unknown` before
 +    /// removing descriptor-only bits. A request of 0x8 answers zero, while
 +    /// a request of zero answers the four ordinary usages. The recorded
@@ -20,13 +18,18 @@
 +        if descriptor.usage.is_empty() {
 +            return usage_taken(descriptor);
 +        }
-+        descriptor.usage.without_dropped().difference(TextureUsage::SHADER_ATOMIC)
-     }
-
++        descriptor
++            .usage
++            .without_dropped()
++            .difference(TextureUsage::SHADER_ATOMIC)
++    }
++
      /// `textureType`, `pixelFormat`, `width` and the rest, as made. A view's `usage` is its base
+     /// texture's, which is what the view may be used with, where Metal's `usage` answers only
+     /// `ShaderRead` and `PixelFormatView` of a base of those, `ShaderWrite` and `RenderTarget`,
 --- a/crates/metal2vulkan-conformance/src/rt_side.rs
 +++ b/crates/metal2vulkan-conformance/src/rt_side.rs
-@@ -739,7 +739,7 @@
+@@ -1034,7 +1034,7 @@
      d
  }
 
@@ -35,7 +38,7 @@
  /// getter the runtime's descriptor states, and at `cpuCacheMode`, `hazardTrackingMode` and
  /// `allowGPUOptimizedContents`, which it does not, the consumer's own.
  fn texture_facts(texture: &rt::Texture) -> crate::buffer_texture::BufferTextureFacts {
-@@ -761,7 +761,7 @@
+@@ -1056,7 +1056,7 @@
          mipmap_level_count: d.mipmap_level_count.into(),
          array_length: d.array_length.into(),
          sample_count: d.sample_count.into(),
@@ -44,7 +47,7 @@
          storage_mode: storage_mode(d.storage_mode),
          cpu_cache_mode: consumers(),
          hazard_tracking_mode: consumers(),
-@@ -2082,9 +2082,7 @@
+@@ -2980,9 +2980,7 @@
      }
 
      fn texture_usage(&mut self, texture: Handle) -> Answer<u64> {
@@ -57,18 +60,22 @@
      /// The bytes of the buffer a texture over a surface's planes lies over, whole: where the
 --- a/crates/metal2vulkan-runtime/src/encoder.rs
 +++ b/crates/metal2vulkan-runtime/src/encoder.rs
-@@ -580,6 +580,11 @@
- }
-
- impl ComputeCommandEncoder {
-+    /// `MTLComputeCommandEncoder.dispatchType`, from the state used to order dispatches.
-+    pub fn dispatch_type(&self) -> DispatchType {
-+        if self.serial { DispatchType::Serial } else { DispatchType::Concurrent }
+@@ -733,6 +733,15 @@
+             over: false,
+             facts: DispatchFacts::default(),
+             stage_in_region: StageIn::Words(Region::default()),
++        }
 +    }
 +
-     fn building(&mut self) -> &mut Building {
-         recording(&mut self.building)
++    /// `MTLComputeCommandEncoder.dispatchType`, from the state used to order dispatches.
++    pub fn dispatch_type(&self) -> DispatchType {
++        if self.serial {
++            DispatchType::Serial
++        } else {
++            DispatchType::Concurrent
+         }
      }
+
 --- a/crates/metal2vulkan-conformance/src/rt_side/compute.rs
 +++ b/crates/metal2vulkan-conformance/src/rt_side/compute.rs
 @@ -4,9 +4,7 @@
@@ -81,8 +88,15 @@
 +//! barrier forms are the runtime's one barrier (`memory_barrier`).
 
  use super::{waited_for, RtSide, WAIT};
- use crate::case::{Answer, Failure, Handle};
-@@ -237,6 +235,10 @@
+ use crate::case::{Answer, Failure, Handle, Side};
+@@ -277,12 +275,16 @@
+         &mut self,
+         command_buffer: &rt::CommandBuffer,
+         pass: &ComputePass<'_>,
+-    ) -> Answer<Vec<Option<Failure>>> {
++    ) -> Answer<(Vec<Option<Failure>>, Value)> {
+         let mut encoder = (command_buffer.compute_command_encoder(match pass.dispatching {
+             Dispatching::Serial => rt::DispatchType::Serial,
              Dispatching::Concurrent => rt::DispatchType::Concurrent,
          }))
          .map_err(of_rt)?;
@@ -90,11 +104,29 @@
 +            rt::DispatchType::Serial => "Serial",
 +            rt::DispatchType::Concurrent => "Concurrent",
 +        });
-         let mut refused = Vec::with_capacity(pass.steps.len());
-         let mut set = Vec::new();
-         for step in pass.steps {
-@@ -249,12 +251,6 @@
+         let refused = (pass.steps.iter())
+             .map(|step| match step {
+                 ComputeStep::NewTexture { spec, texture } => (self.target(spec))
+@@ -292,7 +294,7 @@
+             })
+             .collect();
          encoder.end_encoding();
+-        Ok(refused)
++        Ok((refused, dispatch_type))
+     }
+
+     /// One compute pass of `pass`'s steps in one command buffer, committed and waited for within
+@@ -302,7 +304,7 @@
+         pass: &ComputePass<'_>,
+     ) -> Answer<ComputePassOutcome> {
+         let command_buffer = self.queue()?.command_buffer().map_err(of_rt)?;
+-        let refused = self.encode_compute_pass(&command_buffer, pass)?;
++        let (refused, dispatch_type) = self.encode_compute_pass(&command_buffer, pass)?;
+         let set: Vec<usize> = std::iter::zip(pass.steps, &refused)
+             .filter_map(|(step, refused)| match (step, refused) {
+                 (ComputeStep::Pipeline(state), None) => Some(state.0 as usize),
+@@ -311,12 +313,6 @@
+             .collect();
          command_buffer.commit().map_err(of_rt)?;
          self.dispatched.extend(set);
 -        let dispatch_type = Failure::named(
@@ -106,3 +138,14 @@
          let Some(word) = waited_for(&command_buffer, WAIT) else {
              return Ok(ComputePassOutcome {
                  refused,
+--- a/crates/metal2vulkan-conformance/src/rt_side/render.rs
++++ b/crates/metal2vulkan-conformance/src/rt_side/render.rs
+@@ -971,7 +971,7 @@
+                         dispatching: *dispatching,
+                         steps,
+                     };
+-                    (self.encode_compute_pass(command_buffer, &pass)).and_then(|refused| {
++                    (self.encode_compute_pass(command_buffer, &pass)).and_then(|(refused, _)| {
+                         refused.into_iter().flatten().next().map_or(Ok(()), Err)
+                     })
+                 }

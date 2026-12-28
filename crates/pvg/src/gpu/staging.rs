@@ -608,9 +608,28 @@ mod tests {
     #[test]
     #[ignore = "requires Vulkan and 4K color attachments"]
     fn retired_4k_float_target_can_be_cleared_again() -> Result<()> {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicU64, Ordering::Relaxed},
+        };
         use std::time::{Duration, Instant};
+
+        // Unified-memory devices also charge ordinary private allocations
+        // to host_bytes. Only the import callback identifies external backing.
+        #[derive(Default)]
+        struct Pages(AtomicU64);
+        impl rt::TexturePages for Pages {
+            fn requested(&self) -> bool {
+                true
+            }
+            fn imported(&self, bytes: u64) {
+                self.0.fetch_max(bytes, Relaxed);
+            }
+        }
+
         let _device = crate::gpu::TEST_DEVICE.lock().unwrap();
-        let mut gpu = Gpu::new()?;
+        let pages = Arc::new(Pages::default());
+        let mut gpu = Gpu::create(false, || Some(pages.clone()))?;
         let spec = Texture2D {
             samples: 1,
             width: 3840,
@@ -622,7 +641,6 @@ mod tests {
         };
         let mut pooled = 0;
         let mut retained = None;
-        let host = gpu.device.counters().gauges().host_bytes;
         let before = gpu.device.counters().metrics().private_long_reuses;
         for (color, expected) in [
             ([0.5, 0.25, 1.0, 0.0], [0x3800u16, 0x3400, 0x3c00, 0]),
@@ -661,7 +679,7 @@ mod tests {
             let counters = gpu.device.counters();
             let reuses = counters.metrics().private_long_reuses;
             assert!(reuses > before);
-            if counters.gauges().host_bytes >= host + pooled {
+            if pages.0.load(Relaxed) >= pooled {
                 // A private texture backed by system pages must not become
                 // a heap for images created without the external handle.
                 let heap = gpu.device.take_block(rt::MemoryClass::Private, pooled)?;

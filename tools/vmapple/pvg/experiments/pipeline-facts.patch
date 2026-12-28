@@ -1,6 +1,6 @@
 --- a/crates/metal2vulkan-runtime/src/pipeline.rs
 +++ b/crates/metal2vulkan-runtime/src/pipeline.rs
-@@ -111,6 +111,18 @@
+@@ -120,6 +120,18 @@
      pub(crate) inner: Arc<PipelineInner>,
  }
 
@@ -19,21 +19,18 @@
  /// No Metal counterpart: the `VkPipeline` a dispatch of a compute state runs, as a key for a
  /// consumer's pre-pass beside [`ComputePipelineState::prepare_dispatch`]
  /// ([`ComputePipelineState::dispatch_variant`]). Two keys are equal exactly when their
-@@ -189,6 +201,7 @@
- static CONTENTS: AtomicU64 = AtomicU64::new(0);
+@@ -192,6 +204,7 @@
+ pub(crate) static CONTENTS: AtomicU64 = AtomicU64::new(0);
 
  pub(crate) struct PipelineInner {
 +    label: Option<Box<str>>,
+     /// The list that keeps it (`crate::kept`).
+     kept_by: crate::kept::KeptBy,
      /// What the state's content compiles to, shared with every state of that content.
-     pub(crate) compiled: Arc<Compiled>,
-     /// Its tag ([`ComputePipelineState::set_tag`]), read as an encoder sets the state.
-@@ -1265,7 +1278,18 @@
-         descriptor: &ComputePipelineDescriptor,
-         sampler_ids: impl FnOnce(&[NumberedSampler]) -> Result<Vec<u32>, Error>,
+@@ -1517,6 +1530,20 @@
      ) -> Result<ComputePipelineState, Error> {
--        (self.compute_pipeline_state(descriptor, sampler_ids))
-+        self.new_compute_pipeline_state_with_label(descriptor, None, sampler_ids)
-+    }
+         compute_pipeline_state(self.core(), descriptor, sampler_ids)
+     }
 +
 +    /// As [`Self::new_compute_pipeline_state`], preserving the descriptor's
 +    /// label on the individual state without changing pipeline cache keys.
@@ -43,37 +40,33 @@
 +        label: Option<&str>,
 +        sampler_ids: impl FnOnce(&[NumberedSampler]) -> Result<Vec<u32>, Error>,
 +    ) -> Result<ComputePipelineState, Error> {
-+        (self.compute_pipeline_state(label, descriptor, sampler_ids))
-             .map_err(|error| error.of_stages([&descriptor.kernel]))
-     }
++        let mut state = self.new_compute_pipeline_state(descriptor, sampler_ids)?;
++        // Construction returns a fresh state around the shared compiled content.
++        Arc::get_mut(&mut state.inner).expect("new state").label = label.map(Into::into);
++        Ok(state)
++    }
+ }
 
-@@ -1273,6 +1297,7 @@
-     /// naming no function.
-     fn compute_pipeline_state(
-         &self,
-+        label: Option<&str>,
-         descriptor: &ComputePipelineDescriptor,
-         sampler_ids: impl FnOnce(&[NumberedSampler]) -> Result<Vec<u32>, Error>,
-     ) -> Result<ComputePipelineState, Error> {
-@@ -1299,6 +1324,7 @@
-             .then(|| (descriptor.clone(), key));
-         Ok(ComputePipelineState {
-             inner: Arc::new(PipelineInner {
-+                label: label.map(Into::into),
-                 compiled,
-                 tag: AtomicU64::new(0),
-                 numbered,
-@@ -2840,6 +2866,7 @@
-         let compiled = Compiled::new(core, whole, form, None, (Vec::new(), answers));
+ /// [`Device::new_compute_pipeline_state`](crate::Device::new_compute_pipeline_state) of `core`'s
+@@ -1561,6 +1588,7 @@
+         matches!(descriptor.kernel, StageSource::Function(_)).then(|| (descriptor.clone(), key));
+     let state = ComputePipelineState {
+         inner: Arc::new(PipelineInner {
++            label: None,
+             kept_by: crate::kept::KeptBy::default(),
+             compiled,
+             tag: AtomicU64::new(0),
+@@ -3204,6 +3232,7 @@
+         let compiled = Compiled::new(core, whole, Form::Sized, (Vec::new(), answers));
          Ok(ComputePipelineState {
              inner: Arc::new(PipelineInner {
 +                label: None,
+                 kept_by: crate::kept::KeptBy::default(),
                  compiled: Arc::new(compiled),
                  tag: AtomicU64::new(0),
-                 numbered: Numbered::default(),
 --- a/crates/metal2vulkan-runtime/src/render.rs
 +++ b/crates/metal2vulkan-runtime/src/render.rs
-@@ -149,6 +149,33 @@
+@@ -114,6 +114,33 @@
      pub(crate) inner: Arc<RenderInner>,
  }
 
@@ -107,21 +100,18 @@
  #[cfg(all(test, any(m2v_gpu, m2v_cpu_icd)))]
  impl RenderPipelineState {
      /// For the tests: the vertex function and the fragment function the state keeps, none for a
-@@ -182,6 +209,7 @@
+@@ -147,6 +174,7 @@
  }
 
  pub(crate) struct RenderInner {
 +    label: Option<Box<str>>,
+     /// The list that keeps it (`crate::kept`).
+     kept_by: crate::kept::KeptBy,
      /// What the state's content compiles to, shared with every state of that content.
-     pub(crate) compiled: Arc<RenderCompiled>,
-     /// Its tag ([`RenderPipelineState::set_tag`]), read as an encoder sets the state.
-@@ -1317,8 +1345,20 @@
-         descriptor: &RenderPipelineDescriptor,
-         sampler_ids: impl FnOnce(&[NumberedSampler]) -> Result<Vec<u32>, Error>,
-     ) -> Result<RenderPipelineState, Error> {
-+        self.new_render_pipeline_state_with_label(descriptor, None, sampler_ids)
-+    }
-+
+@@ -2072,6 +2100,20 @@
+         render_state_of(self.core(), descriptor, sampler_ids)
+     }
+
 +    /// As [`Self::new_render_pipeline_state`], preserving the descriptor's
 +    /// label on the individual state without changing pipeline cache keys.
 +    pub fn new_render_pipeline_state_with_label(
@@ -130,63 +120,26 @@
 +        label: Option<&str>,
 +        sampler_ids: impl FnOnce(&[NumberedSampler]) -> Result<Vec<u32>, Error>,
 +    ) -> Result<RenderPipelineState, Error> {
-         let stages = std::iter::once(&descriptor.vertex).chain(&descriptor.fragment);
-         (self.render_pipeline_state(
-+            label,
-             descriptor,
-             (0, 0, &Aliases::default(), Chroma::default(), false),
-             sampler_ids,
-@@ -1409,6 +1449,7 @@
-                 tag: AtomicU64::new(0),
-                 numbered,
-                 descriptor: None,
-+                label: None,
-                 folded: OnceLock::new(),
-                 taken: Mutex::default(),
-             }),
-@@ -1437,6 +1478,7 @@
-     /// in [`Metrics::two_plane_contents`](crate::Metrics).
-     fn render_pipeline_state(
-         &self,
-+        label: Option<&str>,
-         descriptor: &RenderPipelineDescriptor,
-         (arrays, words, aliases, chroma, encode): (u8, u64, &Aliases, Chroma, bool),
-         sampler_ids: impl FnOnce(&[NumberedSampler]) -> Result<Vec<u32>, Error>,
-@@ -1531,6 +1573,7 @@
-                 tag: AtomicU64::new(0),
-                 numbered,
-                 descriptor: Some(descriptor.clone()),
-+                label: label.map(Into::into),
-                 folded: OnceLock::new(),
-                 taken: Mutex::default(),
-             }),
-@@ -3617,6 +3660,7 @@
-                 }
-                 let numbered = (&self.inner.compiled.numbered, &self.inner.numbered.ids);
-                 let state = device.render_pipeline_state(
-+                    self.label(),
-                     &descriptor,
-                     (arrays, 0, &Aliases::default(), Chroma::default(), true),
-                     |samplers| match samplers == numbered.0.as_slice() {
-@@ -3682,6 +3726,7 @@
-         )?;
-         let state = RenderPipelineState {
-             inner: Arc::new(RenderInner {
-+                label: self.inner.label.clone(),
-                 compiled: twin,
-                 tag: AtomicU64::new(0),
-                 numbered,
-@@ -3772,6 +3817,7 @@
-             return Ok(state);
-         }
-         let state = device.render_pipeline_state(
-+            self.label(),
-             descriptor,
-             (arrays, words, aliases, chroma, true),
-             |samplers| match samplers == numbered.0.as_slice() {
++        let mut state = self.new_render_pipeline_state(descriptor, sampler_ids)?;
++        // Construction returns a fresh state around the shared compiled content.
++        Arc::get_mut(&mut state.inner).expect("new state").label = label.map(Into::into);
++        Ok(state)
++    }
++
+     /// `newRenderPipelineStateWithMeshDescriptor:options:reflection:error:`, without reflection.
+     ///
+     /// The translator compiles the descriptor's content on the calling thread, which waits for
+@@ -2299,6 +2341,7 @@
+     )?;
+     Ok(RenderPipelineState {
+         inner: Arc::new(RenderInner {
++            label: None,
+             kept_by: crate::kept::KeptBy::default(),
+             compiled,
+             tag: AtomicU64::new(0),
 --- a/crates/metal2vulkan-conformance/src/rt_side/state_facts.rs
 +++ b/crates/metal2vulkan-conformance/src/rt_side/state_facts.rs
-@@ -1,33 +1,13 @@
+@@ -1,32 +1,12 @@
  //! The rt side's pipeline state facts: what a compute and a drawing state the runtime made answer
  //! of themselves.
  //!
@@ -202,7 +155,7 @@
 +use crate::case::{Answer, Failure, Handle};
  use crate::pipeline_facts::{ComputeStateFacts, RenderStateFacts};
  use metal2vulkan_runtime as rt;
-
+-
 -/// `label`: the runtime keeps none on a state.
 -fn label() -> Field<Option<String>> {
 -    Err(Failure::unavailable("label"))
@@ -218,10 +171,9 @@
 -fn tile<T>(call: &str) -> Field<T> {
 -    Err(Failure::unavailable(call))
 -}
--
+
  impl RtSide<'_> {
      /// [`crate::case::Side::compute_pipeline_facts`].
-     pub(super) fn compute_state_facts(
 @@ -37,8 +17,8 @@
      ) -> Answer<ComputeStateFacts> {
          let held = self.held_pipeline(state)?;
@@ -261,7 +213,7 @@
  }
 --- a/crates/metal2vulkan-conformance/src/rt_side/mesh.rs
 +++ b/crates/metal2vulkan-conformance/src/rt_side/mesh.rs
-@@ -7,7 +7,7 @@
+@@ -6,7 +6,7 @@
  //! The runtime takes Metal's mesh descriptor as the translator's
  //! ([`rt::MeshPipelineDescriptor`]), so a descriptor is stated and read through the walk both
  //! sides share ([`crate::descriptor_reads`]). The runtime keeps no label and takes no binary
@@ -270,20 +222,20 @@
 
  use super::states::refuses_as_metal;
  use super::{keep, waited_for, RtSide, WAIT};
-@@ -35,12 +35,6 @@
+@@ -33,12 +33,6 @@
+ /// `binaryArchives`: the runtime takes no binary archive.
+ fn binary_archives() -> Field<u64> {
      Err(Failure::unavailable("binaryArchives"))
- }
-
+-}
+-
 -/// `maxTotalThreadsPerThreadgroup`, a tile threadgroup's: the runtime makes no tile render state,
 -/// so a drawing state has no such getter.
 -fn tile_threads() -> Field<u64> {
 -    Err(Failure::unavailable("maxTotalThreadsPerThreadgroup"))
--}
--
- /// The mesh family's colour format, [`crate::case::TARGET_FORMAT`].
- const TARGET: rt::PixelFormat = rt::PixelFormat::RGBA32Uint;
+ }
 
-@@ -238,7 +232,9 @@
+ /// The mesh family's colour format, [`crate::case::TARGET_FORMAT`].
+@@ -395,7 +389,9 @@
              required_threads_per_mesh_threadgroup: state
                  .required_threads_per_mesh_threadgroup()
                  .map(u64::from),
@@ -296,8 +248,8 @@
 
 --- a/crates/metal2vulkan-conformance/src/rt_side/render.rs
 +++ b/crates/metal2vulkan-conformance/src/rt_side/render.rs
-@@ -193,8 +193,7 @@
-         Ok(self.keep_texture(texture))
+@@ -536,8 +536,7 @@
+         done.map_err(|error| Failure::of_rt(&error))
      }
 
 -    /// `newRenderPipelineStateWithDescriptor:error:` of the descriptor the spec states, but for the
@@ -306,8 +258,8 @@
      pub(super) fn make_render_pipeline(
          &mut self,
          library: Handle,
-@@ -224,7 +223,9 @@
-         descriptor.input_primitive_topology = apart.input_primitive_topology;
+@@ -546,7 +545,9 @@
+         let descriptor = self.descriptor_of(library, spec)?;
          let on = self.on;
          let state = (on.device)
 -            .new_render_pipeline_state(&descriptor, |samplers| Ok(on.sampler_ids(samplers)))
@@ -319,7 +271,7 @@
      }
 --- a/crates/metal2vulkan-conformance/src/rt_side/states.rs
 +++ b/crates/metal2vulkan-conformance/src/rt_side/states.rs
-@@ -85,7 +85,6 @@
+@@ -95,7 +95,6 @@
 
      /// [`crate::case::Side::compute_pipeline_with_descriptor`]: the runtime's state of the
      /// descriptor's kernel, `supportIndirectCommandBuffers` and `requiredThreadsPerThreadgroup`.
@@ -327,7 +279,7 @@
      pub(super) fn described_compute(
          &mut self,
          library: Handle,
-@@ -96,7 +95,9 @@
+@@ -116,7 +115,9 @@
          descriptor.required_threads_per_threadgroup = spec.required_threads_per_threadgroup;
          let on = self.on;
          let state = (on.device)

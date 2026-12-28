@@ -1,6 +1,7 @@
 --- a/crates/metal2vulkan-runtime/src/texture.rs
 +++ b/crates/metal2vulkan-runtime/src/texture.rs
-@@ -123,4 +123,7 @@
+@@ -137,6 +137,9 @@
+     pub height: u32,
      /// `depth`, in texels; 1 for a texture that is not 3D.
      pub depth: u32,
 +    /// Over an imported host pointer, defer the upload to the texture's
@@ -8,26 +9,20 @@
 +    pub prefer_host_copy: bool,
      /// `mipmapLevelCount`.
      pub mipmap_level_count: u32,
-@@ -160,4 +163,5 @@
+     /// `sampleCount`.
+@@ -174,6 +177,7 @@
+             width,
              height,
              depth: 1,
 +            prefer_host_copy: false,
              mipmap_level_count: 1,
              sample_count: 1,
-@@ -3901,5 +3905,5 @@
-                 memory_type,
-             }),
--        ) if core.unified_memory() => Laid::HostMemory { memory_type },
-+        ) if core.unified_memory() && !d.prefer_host_copy => Laid::HostMemory { memory_type },
-         (None, Some(own)) => return Ok(Err(memory_cause(own))),
+             array_length: 1,
+@@ -4880,6 +4884,7 @@
+ ) -> Result<Result<Laid, OverCause>, Error> {
+     over_rows(d, plan, ground, rows)?;
+     let base = match ground.kind {
++        Ok(Laid::HostMemory) if d.prefer_host_copy => return Ok(Err(OverCause::HostMemory)),
+         Ok(laid) => laid,
+         Err(cause) => return Ok(Err(cause)),
      };
---- a/crates/metal2vulkan-runtime/src/counters.rs
-+++ b/crates/metal2vulkan-runtime/src/counters.rs
-@@ -910,5 +910,6 @@
- #[derive(Clone, Copy, Debug, PartialEq, Eq)]
- pub enum OverCause {
--    /// The buffer's bytes are in host memory's import, and the device is discrete or virtual
-+    /// The buffer's bytes are in host memory's import, and the consumer prefers
-+    /// a copy at use, the device is discrete or virtual
-     /// ([`Device::has_unified_memory`](crate::Device::has_unified_memory) false) or its external
-     /// image query offers no linear image of the texture's format and usage for its handle: the
