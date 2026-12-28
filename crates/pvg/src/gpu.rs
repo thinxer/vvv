@@ -146,6 +146,7 @@ pub struct Gpu {
     spare_placements: Vec<Rc<Texture>>,
     pipelines: BTreeMap<u32, arguments::Kernel>,
     tests: BTreeMap<u32, rt::DepthStencilState>,
+    fences: BTreeMap<u32, rt::Fence>,
     graphics: BTreeMap<u32, render::Graphics>,
     samplers: BTreeMap<u32, State<rt::SamplerState>>,
     sampler_indices: IndexPool,
@@ -248,6 +249,7 @@ impl Gpu {
             device,
             queue,
             tests: BTreeMap::new(),
+            fences: BTreeMap::new(),
             graphics: BTreeMap::new(),
             samplers: BTreeMap::new(),
             sampler_indices: Arc::default(),
@@ -278,6 +280,7 @@ impl Gpu {
             spare_placements: Vec::new(),
             pipelines: BTreeMap::new(),
             tests: BTreeMap::new(),
+            fences: BTreeMap::new(),
             graphics: BTreeMap::new(),
             samplers: BTreeMap::new(),
             pending: Vec::new(),
@@ -295,6 +298,7 @@ impl Gpu {
             || self.textures.contains_key(&id)
             || self.pipelines.contains_key(&id)
             || self.tests.contains_key(&id)
+            || self.fences.contains_key(&id)
             || self.graphics.contains_key(&id)
             || self.samplers.contains_key(&id)
     }
@@ -362,6 +366,9 @@ impl Gpu {
             }
             1007 => {
                 self.graphics.remove(&id);
+            }
+            1009 => {
+                self.fences.remove(&id);
             }
             _ => {}
         }
@@ -1072,6 +1079,16 @@ impl Gpu {
         Ok(())
     }
 
+    pub fn new_fence(&mut self, id: u32) {
+        self.fences.insert(id, self.device.new_fence());
+    }
+
+    fn fence(&self, id: u32) -> Result<&rt::Fence> {
+        self.fences
+            .get(&id)
+            .with_context(|| format!("missing fence {id}"))
+    }
+
     fn encode(&self, cb: &rt::CommandBuffer, segment: &Segment) -> Result<()> {
         match segment.encoder {
             Encoder::Render { width, height } => self.render(cb, width, height, &segment.ops)?,
@@ -1141,6 +1158,8 @@ impl Gpu {
                             )?
                         }
                         Op::Barrier => encoder.memory_barrier(),
+                        Op::UpdateFence(id) => encoder.update_fence(self.fence(id)?)?,
+                        Op::WaitForFence(id) => encoder.wait_for_fence(self.fence(id)?)?,
                         _ => {
                             bail!("non-compute operation")
                         }
@@ -1152,6 +1171,8 @@ impl Gpu {
                 let mut encoder = cb.blit_command_encoder()?;
                 for op in &segment.ops {
                     match *op {
+                        Op::UpdateFence(id) => encoder.update_fence(self.fence(id)?)?,
+                        Op::WaitForFence(id) => encoder.wait_for_fence(self.fence(id)?)?,
                         Op::CopyLevels {
                             src,
                             dst,

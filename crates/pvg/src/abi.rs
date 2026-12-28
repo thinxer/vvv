@@ -37,6 +37,8 @@ pub enum Side {
 #[derive(Debug, PartialEq)]
 pub enum Op {
     Render(render::Cmd),
+    UpdateFence(u32),
+    WaitForFence(u32),
     Pipeline(u32),
     // Only live resolution can produce this immutable table.
     Arguments {
@@ -283,6 +285,22 @@ impl Decoder {
             let at = bytes.len() - input.0.len();
             let (code, mut r) = input.record()?;
             match (&encoder, code) {
+                (Encoder::Render { .. }, 0x18 | 0x19)
+                | (Encoder::Compute, 0xd4 | 0xd5)
+                | (Encoder::Blit, 316 | 317) => {
+                    let id = r.word()?;
+                    ensure!(id != 0, "null fence");
+                    if matches!(encoder, Encoder::Render { .. }) {
+                        // afterStages for updates, beforeStages for waits.
+                        // The runtime orders the entire encoder in both cases.
+                        ensure!(r.word()? & !31 == 0, "unknown fence stages");
+                    }
+                    ops.push(if matches!(code, 0x18 | 0xd4 | 316) {
+                        Op::UpdateFence(id)
+                    } else {
+                        Op::WaitForFence(id)
+                    });
+                }
                 (Encoder::Render { .. }, _) => render::command(code, &mut r, &mut ops, &mut bound)
                     .with_context(|| format!("render command {code:#x} at byte {at}"))?,
                 (Encoder::Compute, 0x87) => render::command(code, &mut r, &mut ops, &mut bound)?,
@@ -556,6 +574,32 @@ mod tests {
             Op::Render(render::Cmd::BlendColor([0., 0., 0., 1.]))
         ]));
         assert!(decode(&words(&[20, 1, 0xdb, 12, 0]))?.ops.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn fence_operations_use_encoder_specific_records() -> Result<()> {
+        for (kind, update, wait) in [(1, 0xd4, 0xd5), (2, 316, 317)] {
+            let ops = decode(&words(&[32, kind, update, 12, 7, wait, 12, 8]))?.ops;
+            assert_eq!(ops, [Op::UpdateFence(7), Op::WaitForFence(8)]);
+            assert!(decode(&words(&[20, kind, wait, 12, 0])).is_err());
+            assert!(decode(&words(&[24, kind, update, 16, 1, 2])).is_err());
+        }
+        let render = |cmd: &[u32]| {
+            let mut data = crate::check::draw::segment(8, 4, [0, 0, 8, 4], true, false);
+            data.extend(words(cmd));
+            let len = data.len() as u32;
+            data[..4].copy_from_slice(&len.to_le_bytes());
+            decode(&data)
+        };
+        let pass = render(&[0x19, 16, 7, 1, 0x18, 16, 8, 2])?;
+        assert!(
+            pass.ops
+                .ends_with(&[Op::WaitForFence(7), Op::UpdateFence(8)])
+        );
+        assert!(render(&[0x19, 16, 0, 1]).is_err());
+        assert!(render(&[0x18, 16, 7, 32]).is_err());
+        assert!(render(&[0x18, 12, 7]).is_err());
         Ok(())
     }
 

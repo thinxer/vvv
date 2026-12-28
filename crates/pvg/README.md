@@ -2154,6 +2154,26 @@ checks for a retry while idle, preservation of a reused stamp slot,
 and cancellation on acknowledgement and root teardown. The earlier
 WindowServer hang had no interrupt trace to confirm a missed edge.
 
+### Maps and Safari on macOS 27.3
+
+On build 26C62, open github.com in Safari in SDR, launch Maps, zoom the
+map and return to Safari. Reload, scroll in both directions and resize
+the window. Check the page body as well as the toolbar. Check the worker
+for queue faults and the guest log for `kIOGPUCommandBufferCallbackErrorHang`.
+When Maps faulted repeatedly, WebKit.GPU also began dropping commands.
+
+Maps can set one viewport (`0x83`, 60 bytes) and one scissor rectangle
+(`0x76`, 48 bytes) after the depth bias at byte 680. If both setters
+are absent, a 16-byte cull command at byte 700 leads directly to the
+triangle fill mode (`0x7c`) at byte 716. The 2332-byte pass ends with
+a render fence update (`0x18`) at byte 2316.
+
+Render, compute and blit encoders share task-local Metal fences. The
+runtime orders whole encoders, covering all requested render stages.
+The [Metal regression test](../../tools/vmapple/pvg/check-render-state.js)
+checks both array indices and fill modes, then reads the pixels through
+a blit that waits for the render fence.
+
 ### WebGL in Safari
 
 Open [check-webgl.html](../../tools/vmapple/pvg/check-webgl.html) in guest

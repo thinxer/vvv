@@ -43,6 +43,7 @@ desc.colorAttachments.objectAtIndexedSubscript(0).pixelFormat = rgba8
 const pipeline = device.newRenderPipelineStateWithDescriptorError(desc, error)
 if (!pipeline || pipeline.isNil()) throw Error(ObjC.unwrap(error[0].localizedDescription))
 const queue = device.newCommandQueue
+const fence = device.newFence
 const target = $.MTLTextureDescriptor.texture2DDescriptorWithPixelFormatWidthHeightMipmapped(
     rgba8, 64, 64, false)
 target.storageMode = 2
@@ -68,8 +69,10 @@ for (const mode of [0, 1, 0]) {
     $.objc_msgSend(encoder, $.NSSelectorFromString("setScissorRects:count:"), rects.bytes, 2)
     encoder.setTriangleFillMode(mode)
     encoder.drawPrimitivesVertexStartVertexCountInstanceCount(3, 0, 3, 2)
+    encoder.updateFenceAfterStages(fence, 2) // MTLRenderStageFragment
     encoder.endEncoding
     const blit = command.blitCommandEncoder
+    blit.waitForFence(fence)
     blit.copyFromTextureToTexture(color.texture, readback)
     blit.endEncoding
     command.commit

@@ -444,6 +444,8 @@ impl Gpu {
                     )?;
                 }
                 Op::Pipeline(id) => self.bind_pipeline(&mut encoder, id, &pass)?,
+                Op::UpdateFence(id) => encoder.update_fence(self.fence(id)?)?,
+                Op::WaitForFence(id) => encoder.wait_for_fence(self.fence(id)?)?,
                 Op::UseResources { ref ids, usage, .. } => {
                     let access = super::resource_usage(usage)?;
                     for &id in ids {

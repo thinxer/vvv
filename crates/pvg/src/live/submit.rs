@@ -197,6 +197,8 @@ fn visit_bindings<E>(
                 }
             }
             Op::Mipmaps(id)
+            | Op::UpdateFence(id)
+            | Op::WaitForFence(id)
             | Op::DispatchIndirect { id, .. }
             | Op::Fill { id, .. }
             | Op::Pipeline(id)
@@ -516,6 +518,13 @@ impl Task {
                         let spec = state::compute_descriptor(id, d)?;
                         let f = self.function(ram, spec.function)?;
                         self.gpu.compute_pipeline(id, &f, &spec)?;
+                    }
+                    13 => {
+                        ensure!(
+                            d.len() == 12 && word(d, 4)? == 12 && word(d, 8)? == id,
+                            "invalid fence record"
+                        );
+                        self.gpu.new_fence(id);
                     }
                     14 => {
                         let p = state::pipeline(id, d)?;
@@ -1324,6 +1333,44 @@ mod tests {
             ram.put(page(3) + rec + 8, pn)?;
         }
         Ok((ram, task))
+    }
+
+    #[test]
+    #[ignore = "requires Vulkan"]
+    fn encoder_fences_are_task_local_and_retired_by_delete() -> Result<()> {
+        use crate::memory;
+        let _device = crate::gpu::TEST_DEVICE.lock().unwrap();
+        let (ram, mut task) = test_buffers()?;
+        let surfaces = Mapper::new(memory::ram(memory::PAGE)?.into());
+        let slot = page(3) + 4 * 12;
+        ram.put(slot, 7 | (12 << 8))?;
+        ram.write(slot + 4, &512u64.to_le_bytes())?;
+        let record = page(3) + 512;
+        ram.put(record, 13)?;
+        ram.put(record + 4, 12)?;
+        ram.put(record + 8, 5)?;
+        assert!(task.ensure_object(&ram, &surfaces, 4, 0).is_err());
+        ram.put(record + 8, 4)?;
+        let segments = [
+            abi::Segment {
+                encoder: abi::Encoder::Blit,
+                ops: vec![Op::UpdateFence(4)],
+            },
+            abi::Segment {
+                encoder: abi::Encoder::Compute,
+                ops: vec![Op::WaitForFence(4)],
+            },
+        ];
+        assert!(task.gpu.record(&segments).is_err());
+        for segment in &segments {
+            bindings(segment, |id| task.ensure_object(&ram, &surfaces, id, 0))?;
+        }
+        task.gpu.run(&segments)?;
+        assert!(!task.gpu.task().contains(4));
+        task.delete_object(1009, 4);
+        assert!(!task.gpu.contains(4));
+        assert!(task.gpu.record(&segments).is_err());
+        Ok(())
     }
 
     #[test]
