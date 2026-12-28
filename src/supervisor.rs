@@ -453,6 +453,7 @@ async fn spawn_console_vu_process(
     crosvm_bin: &Path,
     session_dir: &Path,
     console_vu_sock: &Path,
+    linux: bool,
     logs_dir: &Path,
     sink: &LogSink,
 ) -> Result<Child> {
@@ -465,7 +466,14 @@ async fn spawn_console_vu_process(
         .arg(format!(
             "type=unix-stream,name=com.redhat.spice.0,path={},input-unix-stream",
             session_dir.join("vdagent.sock").display()
-        ))
+        ));
+    if linux {
+        console_vu_std.arg("--port").arg(format!(
+            "type=unix-stream,name=org.vvv.display.0,path={},input-unix-stream",
+            session_dir.join("display-control.sock").display()
+        ));
+    }
+    console_vu_std
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -771,6 +779,7 @@ async fn respawn_guest_stack(
             ctx.crosvm_bin,
             ctx.session_dir,
             ctx.console_vu_sock,
+            ctx.spec.vmapple.is_none(),
             ctx.logs_dir,
             ctx.sink,
         )
@@ -962,12 +971,12 @@ async fn run_supervisor_inner(
         spawn_gpu_process(&gpu_bin, session_dir, &spec, &logs_dir, &sink).await?,
     );
 
-    // 2b. `crosvm device console` multiport vhost-user backend for `com.redhat.spice.0`
+    // 2b. `crosvm device console` multiport vhost-user backend for clipboard and Linux display control
     // (`--serial hardware=virtio-console` in crosvm only creates an unnamed single-port `/dev/hvc0`
     // console, which triggers guest `serial-getty@hvc0`; multiport vhost-user console exposes
     // `/dev/virtio-ports/com.redhat.spice.0` cleanly without an HVC TTY).
     let mut console_vu_slot = Some(
-        spawn_console_vu_process(&crosvm_bin, session_dir, &console_vu_sock, &logs_dir, &sink)
+        spawn_console_vu_process(&crosvm_bin, session_dir, &console_vu_sock, !apple, &logs_dir, &sink)
             .await?,
     );
 

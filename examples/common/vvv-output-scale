@@ -1,0 +1,325 @@
+#!/usr/bin/python3
+"""Manage the virtual display in the active GNOME or Plasma session."""
+import json
+import os
+from pathlib import Path
+import select
+import subprocess
+import sys
+import time
+
+PORT = "/dev/virtio-ports/org.vvv.display.0"
+MUTTER = "org.gnome.Mutter.DisplayConfig"
+
+
+def desired_mode_and_scale(connector):
+    edid = (connector / "edid").read_bytes()
+    if len(edid) < 256 or edid[128] != 0x70:
+        return None
+    width = 1 + int.from_bytes(edid[140:142], "little")
+    height = 1 + int.from_bytes(edid[148:150], "little")
+    mm = edid[66] + ((edid[68] >> 4) << 8)
+    if not mm and edid[21]:
+        mm = edid[21] * 10
+    if not mm:
+        scale = 1.0
+    else:
+        scale = width * 25.4 / (mm + 0.5) / 96.0
+        scale = max(1.0, min(4.0, round(scale * 8) / 8))
+    return width, height, scale
+
+
+def nominal_white(info, brightness, previous=0):
+    """Return nominal PQ white, None for SDR or zero for unknown metadata."""
+    # The output description includes target_luminances too. Only the
+    # luminances event contains the compositor's reference white.
+    lines = [line.strip() for line in info.splitlines()]
+    transfers = [line.split()[-1] for line in lines if line.startswith("tf_named:")]
+    refs = [line.split()[-1] for line in lines
+            if line.startswith("luminances (") and " reference " in line]
+    if transfers == ["srgb"] and len(refs) == 1:
+        return None
+    if transfers != ["st2084_pq"] or len(refs) != 1 or not refs[0].isdigit() or brightness <= 0:
+        return 0
+    # The compositor rounds reference white to a whole nit. Keep an existing
+    # calibration if it still explains the reading at the new slider position.
+    reference = int(refs[0])
+    if previous and abs(previous * brightness / 100 - reference) <= 0.5:
+        return previous
+    nits = round(reference * 100 / brightness)
+    return nits if 1 <= nits <= 10000 else 0
+
+
+class Gnome:
+    def __init__(self):
+        import dbus
+        self.dbus = dbus
+        bus = dbus.SessionBus()
+        proxy = bus.get_object(MUTTER, "/org/gnome/Mutter/DisplayConfig")
+        self.iface = dbus.Interface(proxy, MUTTER)
+        self.props = dbus.Interface(proxy, "org.freedesktop.DBus.Properties")
+        self.bus = bus
+
+    def reconcile(self, name, target, request):
+        dbus = self.dbus
+        target_w, target_h, target_scale = target
+        serial, monitors, logical_monitors, _props = self.iface.GetCurrentState()
+
+        mon = None
+        for m in monitors:
+            if str(m[0][0]) == name:
+                mon = m
+                break
+        if mon is None:
+            return False
+
+        modes = mon[1]
+        # Prefer a matching preferred mode, then the highest refresh rate.
+        candidates = [m for m in modes if int(m[1]) == target_w and int(m[2]) == target_h]
+        if not candidates:
+            # Mutter may not have finished re-probing DRM modes yet.
+            return False
+        candidates.sort(key=lambda m: (bool(m[6].get("is-preferred", False)), float(m[3])), reverse=True)
+        best_mode = candidates[0]
+        best_mode_id = str(best_mode[0])
+        supported_scales = [float(s) for s in best_mode[5]]
+        if supported_scales:
+            chosen_scale = min(supported_scales, key=lambda s: abs(s - target_scale))
+        else:
+            chosen_scale = float(round(target_scale))
+
+        current_mode_id = None
+        for m in modes:
+            if bool(m[6].get("is-current", False)):
+                current_mode_id = str(m[0])
+                break
+
+        current_scale = None
+        current_transform = 0
+        for lm in logical_monitors:
+            for attached in lm[5]:
+                if str(attached[0]) == name:
+                    current_scale = float(lm[2])
+                    current_transform = int(lm[3])
+                    break
+
+        # Mutter resets the color mode on a modeset if omitted. Preserve the
+        # current mode for manual HDR and only request BT.2100 when advertised.
+        current_color = mon[2].get("color-mode")
+        color = current_color
+        if current_color is not None and 1 in mon[2].get("supported-color-modes", []):
+            if request == "2":
+                color = 1  # BT.2100
+            elif request == "1" and current_color == 1:
+                color = 0  # Default SDR
+        monitor_props = dbus.Dictionary({}, signature="sv")
+        if color is not None:
+            monitor_props["color-mode"] = dbus.UInt32(color)
+
+        if (current_mode_id == best_mode_id and current_scale is not None
+                and abs(current_scale - chosen_scale) < 0.01 and color == current_color):
+            return True
+
+        logical_cfg = dbus.Array([
+            (0, 0, chosen_scale, current_transform, True, [(name, best_mode_id, monitor_props)])
+        ], signature="(iiduba(ssa{sv}))")
+
+        # method=1 (temporary) applies immediately without persisting stale monitors.xml.
+        self.iface.ApplyMonitorsConfig(
+            dbus.UInt32(serial),
+            dbus.UInt32(1),
+            logical_cfg,
+            dbus.Dictionary({}, signature="sv"),
+        )
+        return False  # Confirm Mutter applied the change.
+
+    def brightness(self, name):
+        try:
+            _, lights = self.props.Get(MUTTER, "Backlight")
+        except self.dbus.DBusException:
+            lights = []
+        if not lights:
+            # Older Mutter exposes a percentage per connector and color mode.
+            entries = self.props.Get(MUTTER, "Luminance")
+            values = [entry["luminance"] for entry in entries
+                      if entry["connector"] == name and entry["color-mode"] == 1]
+            return float(values[0]) if len(values) == 1 else 0
+        active = [light for light in lights if light.get("active")]
+        if len(active) != 1 or active[0]["connector"] != name:
+            return 0
+        return int(active[0]["value"])
+
+    def white(self, name, previous=0):
+        # Mutter dims the Wayland reference without changing Backlight.
+        idle = self.bus.get_object("org.gnome.Mutter.IdleMonitor",
+                                   "/org/gnome/Mutter/IdleMonitor/Core")
+        if idle.GetIdletime(dbus_interface="org.gnome.Mutter.IdleMonitor") >= 8000:
+            return None
+        brightness = self.brightness(name)
+        if brightness <= 0:
+            return 0
+        info = subprocess.check_output(["wayland-info"], text=True, timeout=3,
+                                       env={**os.environ, "LC_ALL": "C.UTF-8"})
+        return nominal_white(info, brightness, previous)
+
+
+class Plasma:
+    @staticmethod
+    def output(name):
+        data = subprocess.check_output(["kscreen-doctor", "-j"], timeout=4)
+        outputs = json.loads(data)["outputs"]
+        return next((o for o in outputs if o["name"] == name and o["enabled"]), None)
+
+    def reconcile(self, name, target, request):
+        output = self.output(name)
+        if output is None:
+            return False
+        # KWin follows the preferred mode on hotplug.
+        scale = target[2]
+        changes = []
+        if abs(output["scale"] - scale) >= 0.01:
+            changes.append(f"output.{name}.scale.{scale:g}")
+        if request in ("1", "2") and "hdr" in output and "wcg" in output:
+            enabled = request == "2"
+            action = "enable" if enabled else "disable"
+            if output["hdr"] != enabled or output["wcg"] != enabled:
+                changes.extend([f"output.{name}.hdr.{action}", f"output.{name}.wcg.{action}"])
+        if not changes:
+            return True
+        subprocess.run(["kscreen-doctor", *changes], check=True, timeout=4)
+        return False
+
+    def white(self, name, previous=0):
+        output = self.output(name)
+        if not output or "hdr" not in output:
+            return 0
+        if not output["hdr"]:
+            return None
+        nits = output.get("sdr-brightness", 0)
+        return round(nits) if 1 <= nits <= 10000 else 0
+
+
+def virtual_output():
+    # Mutter replaces the whole layout. Never drop another connected output.
+    active = [status.parent for status in Path("/sys/class/drm").glob("card*-*/status")
+              if status.read_text().strip() == "connected"]
+    if len(active) != 1:
+        return None
+    name = active[0].name.split("-", 1)[1]
+    if name.startswith("Virtual-") and (target := desired_mode_and_scale(active[0])):
+        return name, target
+
+
+class Calibration:
+    def __init__(self, name=None):
+        self.name = name
+        self.previous = None
+        self.white = 0
+
+    def sample(self, nits):
+        # Two matching active samples filter mode switches and wake transitions.
+        # Idle and SDR break the streak but preserve the last PQ calibration.
+        if nits is not None and nits == self.previous:
+            self.white = nits
+        self.previous = nits
+
+    def update(self, backend, request):
+        # The bridge only applies this value to PQ frames. Keep it ready for
+        # the first HDR frame even if the viewer switches back during idle.
+        nits = None
+        if self.name and request in ("0", "2"):
+            try:
+                nits = backend.white(self.name, self.white)
+            except Exception:
+                # Missing Wayland metadata must never disable mode switching.
+                nits = 0
+        self.sample(nits)
+        return 1 if nits is not None and nits != self.white else 3
+
+
+def run(desktop, monitor):
+    backend = port = request = None
+    calibration = Calibration()
+    next_mode = next_report = next_open = 0
+    while monitor.poll() is None:
+        now = time.monotonic()
+        if port is None and now >= next_open:
+            next_open = now + 3
+            try:
+                port = os.open(PORT, os.O_RDWR | os.O_NONBLOCK | os.O_CLOEXEC)
+                calibration = Calibration()
+                next_mode = next_report = 0
+            except OSError:
+                pass  # EDID scaling also works on a host without display control.
+        if now >= next_mode:
+            next_mode = now + 0.5
+            try:
+                output = virtual_output()
+            except OSError:
+                output = None  # Connector disappeared while reading sysfs.
+            name = output[0] if output else None
+            if name != calibration.name:
+                calibration = Calibration(name)
+                next_report = 0
+            if output:
+                try:
+                    if backend is None:
+                        backend = desktop()
+                    if backend.reconcile(*output, request):
+                        next_mode = float("inf")
+                        next_report = 0
+                except Exception as error:
+                    print(error, file=sys.stderr, flush=True)
+        if port is not None and now >= next_report:
+            # A pending modeset can still expose the previous color state.
+            interval = calibration.update(backend, request if next_mode == float("inf") else None)
+            try:
+                report = f"{calibration.white}\n".encode()
+                if os.write(port, report) != len(report):
+                    raise OSError("short display report")
+            except BlockingIOError:
+                pass
+            except OSError:
+                os.close(port)
+                port = request = None
+                next_open = time.monotonic() + 1
+            next_report = time.monotonic() + interval
+
+        inputs = [monitor.stdout] if port is None else [monitor.stdout, port]
+        deadline = min(next_mode, next_open if port is None else next_report)
+        ready, _, _ = select.select(inputs, [], [], max(0, deadline - time.monotonic()))
+        if monitor.stdout in ready:
+            if not os.read(monitor.stdout.fileno(), 65536):
+                break
+            next_mode = time.monotonic() + 0.1
+        if port in ready:
+            try:
+                data = os.read(port, 256)
+            except BlockingIOError:
+                continue
+            except OSError:
+                data = b""
+            if not data:
+                os.close(port)
+                port = request = None
+                next_open = time.monotonic() + 1
+            elif data[-1:] in (b"0", b"1", b"2") and data[-1:].decode() != request:
+                request = data[-1:].decode()
+                next_mode = next_report = 0
+
+
+def main():
+    desktops = os.environ.get("XDG_CURRENT_DESKTOP", "").upper().split(":")
+    if "GNOME" in desktops:
+        desktop = Gnome
+    elif "KDE" in desktops:
+        desktop = Plasma
+    else:
+        sys.exit("unsupported desktop")
+    with subprocess.Popen(["udevadm", "monitor", "--udev", "--subsystem-match=drm"],
+                          stdout=subprocess.PIPE) as monitor:
+        run(desktop, monitor)
+
+
+if __name__ == "__main__":
+    main()

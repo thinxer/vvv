@@ -118,8 +118,6 @@ pub struct VirtioGpuConfig {
     pub num_scanouts: u32,
     pub num_capsets: u32,
     pub blob_alignment: u32,
-    /// Private config word at offset 20. 0 = manual, 1 = SDR, 2 = HDR.
-    pub viewer_range: u32,
 }
 
 #[derive(Copy, Clone, Debug, Default)]
@@ -469,7 +467,7 @@ impl_pod!(
 );
 
 const _: () = {
-    assert!(size_of::<VirtioGpuConfig>() == 24);
+    assert!(size_of::<VirtioGpuConfig>() == 20);
     assert!(size_of::<VirtioGpuCtrlHdr>() == 24);
     assert!(size_of::<VirtioGpuUpdateCursor>() == 56);
     assert!(size_of::<VirtioGpuTransferToHost2d>() == 56);

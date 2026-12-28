@@ -67,7 +67,8 @@ struct LiveDmabuf<F> {
 
 /// One latest descriptor per display, shared by push viewers and pull previews.
 struct LiveScanout<F> {
-    buf_id: Option<u64>,
+    // Buffer ID and original presentation time, retained for white updates.
+    dma_present: Option<(u64, u64)>,
     size: (u32, u32),
     frame: Outbound<F>,
 }
@@ -290,6 +291,7 @@ pub(crate) struct BridgeCore<F> {
     trackpad_connected: bool,
     pub(crate) vmapple: bool,
     pub(crate) edr_capable: bool,
+    linux_white_nits: u16,
     seat_members: Vec<SeatMemberWire>,
     pub(crate) seat_promoting: Option<(u32, u32, u64)>,
     primary_pointer: Option<(i32, i32)>,
@@ -317,6 +319,7 @@ impl<F: Clone> BridgeCore<F> {
             trackpad_connected: false,
             vmapple: false,
             edr_capable: false,
+            linux_white_nits: 0,
             seat_members: Vec::new(),
             seat_promoting: None,
             primary_pointer: None,
@@ -657,6 +660,33 @@ impl<F: Clone> BridgeCore<F> {
         self.enqueue_control_all(self.display_message().cast_no_fd())
     }
 
+    pub(crate) fn set_linux_white(&mut self, nits: u16) {
+        let nits = if self.edr_capable && !self.vmapple {
+            nits
+        } else {
+            0
+        };
+        if self.linux_white_nits == nits {
+            return;
+        }
+        self.linux_white_nits = nits;
+        // Re-publish static PQ desktops too. Keep the current lease, any
+        // in-flight packets and preview pull semantics intact.
+        for (&display, live) in &mut self.live_scanouts {
+            let Some((id, timestamp)) = live.dma_present else {
+                continue;
+            };
+            if self.live_dmabufs[&id].info.color != vvv_bridge_proto::ScanoutColor::Bt2020Pq {
+                continue;
+            }
+            live.frame.bytes =
+                Arc::new(protocol::encode_present_with_white(display, id, timestamp, nits).bytes);
+            for conn in self.streamers.values_mut().filter(|c| c.role.is_some()) {
+                conn.dirty.insert(display);
+            }
+        }
+    }
+
     pub(crate) fn import_dmabuf(&mut self, id: u64, dmabuf: &Dmabuf, fd: F) -> Vec<VirtioWrite> {
         let writes = if !self.streamers.is_empty() {
             self.enqueue_control_all(protocol::encode_import_dmabuf_with_fd(
@@ -697,16 +727,22 @@ impl<F: Clone> BridgeCore<F> {
             ));
         };
         let (w, h) = (live.info.width, live.info.height);
-        let mut msg = protocol::encode_present(display, id, timestamp_ns).cast_no_fd();
+        let nits = if live.info.color == vvv_bridge_proto::ScanoutColor::Bt2020Pq {
+            self.linux_white_nits
+        } else {
+            0
+        };
+        let mut msg =
+            protocol::encode_present_with_white(display, id, timestamp_ns, nits).cast_no_fd();
         msg.fd = lease;
-        Ok(self.publish(display, (w, h), Some(id), msg))
+        Ok(self.publish(display, (w, h), Some((id, timestamp_ns)), msg))
     }
 
     pub(crate) fn publish(
         &mut self,
         display: u32,
         size: (u32, u32),
-        buf_id: Option<u64>,
+        dma_present: Option<(u64, u64)>,
         msg: OutMsg<F>,
     ) -> Vec<VirtioWrite> {
         self.last_removal = None;
@@ -714,7 +750,7 @@ impl<F: Clone> BridgeCore<F> {
             display,
             LiveScanout {
                 size,
-                buf_id,
+                dma_present,
                 frame: msg.into(),
             },
         );
@@ -796,7 +832,8 @@ impl<F: Clone> BridgeCore<F> {
 
     pub(crate) fn begin_destroy_dmabuf(&mut self, id: u64) -> Option<OutMsg<F>> {
         self.live_dmabufs.remove(&id);
-        self.live_scanouts.retain(|_, s| s.buf_id != Some(id));
+        self.live_scanouts
+            .retain(|_, s| !matches!(s.dma_present, Some((buf_id, _)) if buf_id == id));
         if matches!(
             self.live_cursor,
             Some(LiveCursor::Dmabuf { buf_id, .. }) if buf_id == id

@@ -1,6 +1,7 @@
 mod audio;
 mod core;
 mod daemon;
+mod display;
 mod scanout;
 mod trackpad;
 mod virtio;

@@ -301,10 +301,8 @@ fn color_scanout_requires_negotiation_and_reimports_on_color_change() {
     assert_eq!(sink.destroyed, [sink.imports[0].0]);
     assert_ne!(sink.imports[0].0, sink.imports[1].0);
     assert!(sink.shm_frames.is_empty());
-    dev.viewer_hdr = Some(true);
     dev.reset_device(None, &mut sink);
     assert!(!dev.color_negotiated);
-    assert_eq!(dev.viewer_hdr, None);
 }
 
 #[test]

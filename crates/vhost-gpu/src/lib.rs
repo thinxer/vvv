@@ -40,17 +40,6 @@ impl<B: VenusBackend> VhostGpuServer<B> {
         self.device.color_negotiated
     }
 
-    pub fn set_viewer_hdr(&mut self, enabled: bool) -> io::Result<()> {
-        if self.color_negotiated() && self.device.viewer_hdr != Some(enabled) {
-            self.device.viewer_hdr = Some(enabled);
-            // Trigger the driver sysfs notification without a DRM hotplug.
-            if let Some(req) = self.server.conn.as_ref().and_then(VhostState::backend_req) {
-                req.config_change()?;
-            }
-        }
-        Ok(())
-    }
-
     pub fn display_config(&self) -> (u32, u32, u32, u32) {
         self.device.display_config()
     }
@@ -316,9 +305,6 @@ mod tests {
         assert!(!server.color_negotiated());
         ack_features(&mut client1, &mut server, &mut sink, feats1);
         assert!(server.color_negotiated());
-        assert_eq!(server.device.viewer_hdr, None);
-        server.set_viewer_hdr(true).unwrap();
-        assert_eq!(server.device.viewer_hdr, Some(true));
 
         server.resize(1920, 1080, 192, 120).unwrap();
         assert_eq!(server.display_config(), (1920, 1080, 192, 120));
@@ -340,8 +326,6 @@ mod tests {
         // An unpatched driver can reuse the daemon without inheriting HDR.
         ack_features(&mut client2, &mut server, &mut sink, feats2 & !color);
         assert!(!server.color_negotiated());
-        server.set_viewer_hdr(true).unwrap();
-        assert_eq!(server.device.viewer_hdr, None);
 
         // Replacing an active connection resets the device and flags guest_disconnected.
         let mut client3 = UnixStream::connect(&sock_path).unwrap();

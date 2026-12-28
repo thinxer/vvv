@@ -42,21 +42,38 @@ boot there is no viewer preference, so the guest can restore its own
 display settings. A guest without a display helper can use its normal
 desktop controls throughout the session.
 
-The bundled helpers apply requests from the controlling viewer. Apple
-High Performance can request SDR or HDR, and RDP requests SDR. KDE sets
-desktop white to 100 nits in HDR. GNOME keeps its brightness setting.
-A pending negotiation or disconnect preserves the last request. Switching
-range does not change the EDID or require a hotplug. Rebuild the GPU
-daemon, bridge and clients together.
+The KDE and Debian profiles install one [display helper](../examples/common/vvv-output-scale)
+and start it in the desktop session. It selects Plasma or GNOME from
+`XDG_CURRENT_DESKTOP`. It watches DRM hotplug events for EDID changes
+and reads viewer requests from `/dev/virtio-ports/org.vvv.display.0`.
+Apple High Performance can request SDR or HDR, and RDP requests SDR.
+Only the controlling viewer sets the preference. A pending negotiation
+or disconnect leaves the current range alone. Range switches keep the
+same EDID and require no hotplug. Without the port, EDID scaling still works.
+The helper manages a single connected virtual output. It pauses when
+another output appears so that a modeset cannot remove other monitors.
+
+Rebuild the supervisor, bridge, GPU worker and all streamers together,
+including the mux. Restart the guest with the updated initramfs. The
+display port is independent of the clipboard agent and its portal grants.
 
 ## Arch GNOME
 
-Custom Arch images need the matching patched kernel and modules.
-For viewer control, run the [GNOME display helper](../examples/debian/vvv-output-scale)
-in the logged-in user's session. The Debian profile bundles the same
-helper. It uses Mutter's temporary `ApplyMonitorsConfig` method and
-preserves the selected color mode across resizes when the viewer has
-no preference.
+Custom Arch images need the patched kernel and modules for HDR.
+Install the same three files as the bundled profiles. From
+[`examples/common`](../examples/common), run these commands as root
+inside the guest before starting the desktop session.
+
+```sh
+install -Dm755 vvv-output-scale /usr/local/bin/vvv-output-scale
+install -Dm644 vvv-output-scale.desktop /etc/xdg/autostart/vvv-output-scale.desktop
+install -Dm644 70-vvv-display.rules /etc/udev/rules.d/70-vvv-display.rules
+```
+
+The udev rule grants the active desktop user access to the display port.
+GNOME requires Python 3 with D-Bus bindings. The helper uses Mutter's
+temporary `ApplyMonitorsConfig` method and preserves manual HDR across
+resizes when the viewer has no preference.
 
 Check `vulkaninfo --summary` and `eglinfo -B` in the desktop session.
 The tested combination was GNOME 51.2, Mutter 51.2-2 and Mesa 26.3.3
@@ -87,6 +104,59 @@ from desktop white. Mutter reported a 10,000-nit target even with the
 virtual display's roughly 1,000-nit EDID peak. Check actual decoded
 levels before drawing conclusions from the metadata.
 
+## Desktop white
+
+Each Linux session reports its own nominal SDR white to the bridge.
+The standalone streamer, mux and previews use the same value. Missing
+or expired reports preserve the native signal. No SSH pipe or extra
+streamer option is needed.
+
+- Plasma reports `sdr-brightness` from `kscreen-doctor -j` while HDR is
+  active. The helper leaves that setting and the brightness slider alone.
+- GNOME needs a version of `wayland-info` that shows `tf_named: st2084_pq`
+  and `luminances` with a reference value. The helper divides this
+  reference by the user's brightness fraction. It uses the active
+  virtual output's Backlight value, falling back to the per-mode
+  [Luminance percentage](https://github.com/GNOME/mutter/blob/gnome-48/data/dbus-interfaces/org.gnome.Mutter.DisplayConfig.xml)
+  on older Mutter. These percentages alone cannot establish a nit value.
+  The Debian 13 template used for testing lacked the utility. It could
+  still switch ranges and preserved native PQ until the utility was present.
+
+The helper requires two matching samples. GNOME samples only within
+eight seconds of input. An idle or SDR interval interrupts sampling and
+retains the confirmed nominal white for that output. This lets the first
+PQ frame after a range switch use the same calibration, even without
+fresh input. SDR frames never carry the calibration. Losing the virtual
+output or reopening the port clears it.
+
+Idle dimming and manual brightness adjustments remain visible.
+For example, a 203-nit desktop at 49% brightness reports a rounded
+reference of 99 nits. Its calibrated white is about 49 nits. The
+[display protocol](bridge.md) expires stale reports after 12 seconds
+and refreshes a static HDR frame when calibration changes.
+
+CUDA uses the existing scanout pass and a 1,024-entry lookup table.
+It decodes PQ, multiplies linear RGB by `100 / nominal_nits` and
+encodes PQ. Unknown or 100-nit white bypasses the lookup. SDR is
+unaffected. This linear gain also scales highlights. A 1,000-nit
+highlight becomes about 493 nits for a 203-nit reference. Physical
+display brightness still depends on the viewer.
+
+Run `python3 examples/common/test_output_scale.py` to check both
+desktop backends, EDID parsing, idle behavior and port handling.
+Run `cargo test --locked --release -p cuda-scanout linux_white_scales_in_linear_light -- --ignored`
+to check the GPU conversion.
+
+On an isolated, unlocked desktop with white reporting and no other
+controller, the following test moves the pointer, enters SDR for ten
+seconds and checks the very first HDR frame after switching back without
+input. It leaves the guest in HDR.
+
+```sh
+VVV_BENCH_SCANOUT="$PWD/.local/sessions/arch-gnome/streamer.sock" \
+    cargo test --locked --release -p vvv-bridge-client --lib live_linux_hdr_white_after_idle_sdr -- --ignored --nocapture
+```
+
 ## What changes
 
 - **Standard guest interfaces.** The virtual display keeps its DisplayID
@@ -103,19 +173,16 @@ levels before drawing conclusions from the metadata.
   is important for KWin on Zink. The host ignores the two alpha bits.
   XR24 can carry color state at reduced precision. The driver rejects
   unsupported HDR transfer functions. These identifiers are experimental.
-- **Viewer preference.** The [bridge](bridge.md) sends the primary
-  viewer's requested range. A private config word at byte 20 is exposed
-  through `/sys/bus/virtio/devices/virtio*/vvv_hdr`. Both helpers wait
-  for `POLLPRI`. They leave the desktop setting alone for 0 and apply
-  1 (SDR) or 2 (HDR) through `kscreen-doctor` or Mutter's DisplayConfig
-  API. Only the committed KMS state determines pixel decoding.
+- **Viewer preference.** The [bridge](bridge.md) sends the controlling
+  viewer's range over a named virtio-console port. The desktop helper
+  uses `kscreen-doctor` or Mutter's DisplayConfig API. Only the committed
+  KMS state determines pixel decoding.
 - **GPU processing.** A color change on the same allocation gets a new
   bridge buffer ID. CUDA samples the packed linear or optimal image,
-  then repacks the BT.2020 PQ channels for the mux and encoder. This
-  extra GPU pass preserves the 10-bit codes, including colors outside
-  Display P3 and the compositor's chosen white level. HEVC uses full-range
-  BT.2020 non-constant luminance YCbCr. The prototype does not transport
-  per-title mastering metadata or dynamic metadata.
+  applies any white calibration and repacks the BT.2020 PQ channels for
+  the mux and encoder. HEVC uses full-range BT.2020 non-constant luminance
+  YCbCr. The prototype does not transport per-title mastering metadata
+  or dynamic metadata.
 
 ## Verify highlights
 
@@ -138,8 +205,10 @@ podman run --rm -v "$PWD/tools/smoke/linux-hdr.c:/src/pattern.c:ro" \
 ```
 
 Copy `.local/hdr-pattern/linux-hdr` to the guest and run it from the
-Wayland session at 1280×720 with desktop white near 100 nits. For SSH transfer use a networked
-test session with a forwarded SSH port. Leave the pattern fullscreen
+Wayland session at 1280×720 and 100% brightness. Wake the desktop and
+allow a few seconds for calibration. The test expects 100 nits after
+calibration. For SSH transfer use a networked test session with a
+forwarded SSH port. Leave the pattern fullscreen
 and disconnect other controllers. Run the following on the host with
 CUDA, 10-bit NVENC and FFmpeg available.
 

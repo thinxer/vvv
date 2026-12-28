@@ -27,6 +27,7 @@ use vvv_bridge_proto::{
 
 use crate::audio::{AudioChannel, MAX_AUDIO_QUEUE, ThreadedAudioSink};
 use crate::core::{BridgeCore, VirtioWrite};
+use crate::display::DisplayControl;
 use crate::scanout::ScanoutServer;
 use crate::trackpad::Trackpad;
 use crate::virtio::{VirtioStream, accept_latest, build_power_button_packet, write_virtio};
@@ -625,6 +626,7 @@ pub fn run_with_options(
     let touch_path = dir.join("touch.sock");
     let keyboard_path = dir.join("keyboard.sock");
     let vdagent_path = dir.join("vdagent.sock");
+    let display_path = dir.join("display-control.sock");
     let streamer_path = dir.join("streamer.sock");
     let _cleanup = SocketCleanup(vec![
         scanout_path,
@@ -637,6 +639,7 @@ pub fn run_with_options(
         touch_path.clone(),
         keyboard_path.clone(),
         vdagent_path.clone(),
+        display_path.clone(),
         streamer_path.clone(),
     ]);
 
@@ -663,6 +666,11 @@ pub fn run_with_options(
     let touch_listener = bind_unix(&touch_path)?;
     let keyboard_listener = bind_unix(&keyboard_path)?;
     let vdagent_listener = bind_unix(&vdagent_path)?;
+    let mut display = if vmapple {
+        None
+    } else {
+        Some(DisplayControl::new(bind_unix(&display_path)?))
+    };
     // Bind streamer.sock last so startup probes and `--ready-fd` see all sockets ready.
     let streamer_listener = bind_unix(&streamer_path)?;
 
@@ -702,6 +710,9 @@ pub fn run_with_options(
             let st = state.borrow();
             let mut fds = Vec::with_capacity(22 + st.streamer_streams.len());
             scanout.push_poll_fds(&mut fds);
+            if let Some(display) = &display {
+                display.push_poll_fds(&mut fds);
+            }
             fds.push(PollFd::new(audio_channel.wake_fd(), PollFlags::IN));
             fds.push(PollFd::new(&tablet_listener, PollFlags::IN));
             fds.push(PollFd::new(&mouse_listener, PollFlags::IN));
@@ -823,6 +834,11 @@ pub fn run_with_options(
 
         let gpu_t0 = (stall_thresh > 0).then(Instant::now);
         scanout.poll_once(&mut state.borrow_mut())?;
+        if let Some(display) = &mut display {
+            let mut st = state.borrow_mut();
+            let nits = display.poll_once(st.core.primary_hdr())?;
+            st.core.set_linux_white(nits);
+        }
         if let Some(t0) = gpu_t0 {
             let ms = t0.elapsed().as_secs_f64() * 1e3;
             if ms >= stall_thresh as f64 {
@@ -1212,6 +1228,74 @@ mod tests {
             out.push(msg);
         }
         out
+    }
+
+    #[test]
+    fn linux_white_replays_only_pq_and_preserves_reader_leases() {
+        use protocol::{PreviewRequest, Subscription, next_frame, subscribe};
+        let mut core = BridgeCore::<u32>::new();
+        let mut info = Dmabuf {
+            width: 1280,
+            height: 720,
+            fourcc: u32::from_le_bytes(*b"XR30"),
+            stride: 5120,
+            offset: 0,
+            modifier: 0,
+            color: vvv_bridge_proto::ScanoutColor::Bt2020Pq,
+            opaque_size: None,
+        };
+        core.import_dmabuf(7, &info, 42);
+        core.present_with_lease(0, 7, 99, Some(8)).unwrap();
+        core.set_linux_white(203); // No negotiated color support yet.
+        let viewer = core.connect_viewer();
+        let original = drain_core(&mut core, viewer).pop().unwrap();
+        let raw = protocol::encode_present(0, 7, 99).bytes;
+        assert_eq!(*original.bytes, raw);
+
+        let preview = core.connect_streamer();
+        core.feed_streamer_bytes(preview, &subscribe(Subscription::Preview).bytes, 0);
+        drain_core(&mut core, preview);
+        core.edr_capable = true;
+        core.set_linux_white(203);
+        assert!(!core.has_pending_output(preview));
+        core.feed_streamer_bytes(preview, &next_frame(PreviewRequest::Next).bytes, 1);
+        let late = core.connect_viewer();
+        for id in [viewer, preview, late] {
+            let calibrated = drain_core(&mut core, id).pop().unwrap();
+            assert_eq!(
+                *calibrated.bytes,
+                protocol::encode_present_with_white(0, 7, 99, 203).bytes
+            );
+            assert_eq!(calibrated.fd, Some(8));
+        }
+        assert_eq!(*original.bytes, raw);
+        core.set_linux_white(203);
+        assert!(!core.has_pending_output(viewer));
+        core.set_linux_white(0);
+        assert_eq!(*core.next_outbound(viewer).unwrap().bytes, raw);
+
+        info.color = vvv_bridge_proto::ScanoutColor::Srgb;
+        core.import_dmabuf(8, &info, 43);
+        core.frame_dmabuf(0, 8, 100).unwrap();
+        drain_core(&mut core, viewer);
+        core.set_linux_white(220);
+        assert!(!core.has_pending_output(viewer));
+        core.frame_dmabuf(0, 8, 101).unwrap();
+        assert_eq!(
+            *core.next_outbound(viewer).unwrap().bytes,
+            protocol::encode_present(0, 8, 101).bytes
+        );
+        core.frame_dmabuf(0, 7, 102).unwrap();
+        assert_eq!(
+            *core.next_outbound(viewer).unwrap().bytes,
+            protocol::encode_present_with_white(0, 7, 102, 220).bytes
+        );
+        core.vmapple = true;
+        core.set_linux_white(220);
+        assert_eq!(
+            *core.next_outbound(viewer).unwrap().bytes,
+            protocol::encode_present(0, 7, 102).bytes
+        );
     }
 
     #[test]

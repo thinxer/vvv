@@ -232,8 +232,7 @@ pub fn prepare_session(
         (dir.join("ambrosia.bin"), dir.join("disk"), None, Vec::new())
     } else {
         match spec.profile {
-            Some(ProfileKind::Kde) => prepare_kde(workspace, session_dir, spec)?,
-            Some(ProfileKind::Debian) => prepare_debian(workspace, session_dir, spec)?,
+            Some(profile) => prepare_linux(workspace, session_dir, spec, profile)?,
             None => {
                 let kernel = spec
                     .kernel
@@ -282,83 +281,31 @@ pub fn prepare_session(
     })
 }
 
-fn prepare_kde(
+fn prepare_linux(
     workspace: &Path,
     session_dir: &Path,
     spec: &SessionSpec,
+    profile: ProfileKind,
 ) -> Result<(PathBuf, PathBuf, Option<PathBuf>, Vec<DiskSpec>)> {
+    let name = profile.as_str();
     let kernel = spec
         .kernel
         .clone()
         .unwrap_or_else(|| workspace.join("guest/vmlinux-virt.elf"));
     ensure!(
         kernel.is_file(),
-        "missing KDE guest kernel: {}",
+        "missing {name} guest kernel: {}",
         kernel.display()
     );
-
-    let disk = session_dir.join("kde.img");
+    let disk = session_dir.join(format!("{name}.img"));
     if !disk.exists() {
-        let src = workspace.join("guest/arch-kde-arm64.img");
-        ensure!(src.is_file(), "missing KDE disk template: {}", src.display());
-        clone_or_sparse_copy(&src, &disk)?;
-    }
-
-    let base_initrd = spec
-        .initrd
-        .clone()
-        .unwrap_or_else(|| workspace.join("guest/initramfs-arm64.img"));
-    ensure!(
-        base_initrd.is_file(),
-        "missing KDE base initramfs: {}",
-        base_initrd.display()
-    );
-    let target_initrd = session_dir.join("kde-initramfs.img");
-    clone_or_sparse_copy(&base_initrd, &target_initrd)?;
-
-    let common = workspace.join("examples/common");
-    let ex = workspace.join("examples/kde");
-    let entries = vec![
-        CpioEntry::file_from_disk("init", &common.join("initramfs-init"), 0o755)?,
-        CpioEntry::file_from_disk("drirc", &common.join("drirc"), 0o644)?,
-        CpioEntry::file_from_disk("vvv-output-scale", &ex.join("vvv-output-scale"), 0o755)?,
-        CpioEntry::file_from_disk(
-            "vvv-output-scale.desktop",
-            &common.join("vvv-output-scale.desktop"),
-            0o644,
-        )?,
-        CpioEntry::file_from_disk("vvv-powerkey.conf", &common.join("vvv-powerkey.conf"), 0o644)?,
-        CpioEntry::file_from_disk(
-            "50-vvv-powerkey.rules",
-            &common.join("50-vvv-powerkey.rules"),
-            0o644,
-        )?,
-    ];
-    append_newc_overlay(&target_initrd, &entries)?;
-    Ok((kernel, disk, Some(target_initrd), Vec::new()))
-}
-
-fn prepare_debian(
-    workspace: &Path,
-    session_dir: &Path,
-    spec: &SessionSpec,
-) -> Result<(PathBuf, PathBuf, Option<PathBuf>, Vec<DiskSpec>)> {
-    let kernel = spec
-        .kernel
-        .clone()
-        .unwrap_or_else(|| workspace.join("guest/vmlinux-virt.elf"));
-    ensure!(
-        kernel.is_file(),
-        "missing Debian guest kernel: {}",
-        kernel.display()
-    );
-
-    let disk = session_dir.join("debian.img");
-    if !disk.exists() {
-        let src = workspace.join("guest/debian-gnome-arm64.img");
+        let src = workspace.join(match profile {
+            ProfileKind::Kde => "guest/arch-kde-arm64.img",
+            ProfileKind::Debian => "guest/debian-gnome-arm64.img",
+        });
         ensure!(
             src.is_file(),
-            "missing Debian disk template: {}",
+            "missing {name} disk template: {}",
             src.display()
         );
         clone_or_sparse_copy(&src, &disk)?;
@@ -370,48 +317,41 @@ fn prepare_debian(
         .unwrap_or_else(|| workspace.join("guest/initramfs-arm64.img"));
     ensure!(
         base_initrd.is_file(),
-        "missing Debian base initramfs: {}",
+        "missing {name} base initramfs: {}",
         base_initrd.display()
     );
-    let target_initrd = session_dir.join("debian-initramfs.img");
+    let target_initrd = session_dir.join(format!("{name}-initramfs.img"));
     clone_or_sparse_copy(&base_initrd, &target_initrd)?;
 
     let common = workspace.join("examples/common");
-    let ex = workspace.join("examples/debian");
     let mut entries = vec![
         CpioEntry::file_from_disk("init", &common.join("initramfs-init"), 0o755)?,
-        CpioEntry::file_from_disk("drirc", &common.join("drirc"), 0o644)?,
-        CpioEntry::file_from_disk("vvv-output-scale", &ex.join("vvv-output-scale"), 0o755)?,
-        CpioEntry::file_from_disk(
-            "vvv-output-scale.desktop",
-            &common.join("vvv-output-scale.desktop"),
-            0o644,
-        )?,
-        CpioEntry::file_from_disk("vvv-powerkey.conf", &common.join("vvv-powerkey.conf"), 0o644)?,
-        CpioEntry::file_from_disk(
-            "50-vvv-powerkey.rules",
-            &common.join("50-vvv-powerkey.rules"),
-            0o644,
-        )?,
-        CpioEntry::file_from_disk(
-            "99-vvv-virtio-rtc.rules",
-            &ex.join("99-vvv-virtio-rtc.rules"),
-            0o644,
-        )?,
-        CpioEntry::file_from_disk("vvv-virtio-rtc.conf", &ex.join("vvv-virtio-rtc.conf"), 0o644)?,
-        CpioEntry::file_from_disk(
-            "70-vvv-vdagent.rules",
-            &common.join("70-vvv-vdagent.rules"),
-            0o644,
-        )?,
-        CpioEntry::file_from_disk(
-            "io.vvv.Vdagent.desktop",
-            &common.join("io.vvv.Vdagent.desktop"),
-            0o644,
-        )?,
+        CpioEntry::file_from_disk("vvv-output-scale", &common.join("vvv-output-scale"), 0o755)?,
     ];
-    if let Ok(vdagent_bin) = find_vdagent(workspace) {
-        entries.push(CpioEntry::file_from_disk("vvv-vdagent", &vdagent_bin, 0o755)?);
+    for file in [
+        "drirc",
+        "vvv-output-scale.desktop",
+        "70-vvv-display.rules",
+        "vvv-powerkey.conf",
+        "50-vvv-powerkey.rules",
+    ] {
+        entries.push(CpioEntry::file_from_disk(file, &common.join(file), 0o644)?);
+    }
+    if profile == ProfileKind::Debian {
+        let debian = workspace.join("examples/debian");
+        for file in ["99-vvv-virtio-rtc.rules", "vvv-virtio-rtc.conf"] {
+            entries.push(CpioEntry::file_from_disk(file, &debian.join(file), 0o644)?);
+        }
+        for file in ["70-vvv-vdagent.rules", "io.vvv.Vdagent.desktop"] {
+            entries.push(CpioEntry::file_from_disk(file, &common.join(file), 0o644)?);
+        }
+        if let Ok(vdagent_bin) = find_vdagent(workspace) {
+            entries.push(CpioEntry::file_from_disk(
+                "vvv-vdagent",
+                &vdagent_bin,
+                0o755,
+            )?);
+        }
     }
     append_newc_overlay(&target_initrd, &entries)?;
     Ok((kernel, disk, Some(target_initrd), Vec::new()))

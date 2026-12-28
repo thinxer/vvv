@@ -362,7 +362,7 @@ impl ScanoutServer {
         let Some(conn) = &mut self.conn else {
             return Ok(());
         };
-        if (conn.video || st.core.edr_capable) && conn.pending_out.is_none() {
+        if (conn.video || (st.core.vmapple && st.core.edr_capable)) && conn.pending_out.is_none() {
             let format = if conn.video {
                 st.core.scanout_format()
             } else {
@@ -637,7 +637,7 @@ mod tests {
     }
 
     #[test]
-    fn dma_buf_producer_follows_viewer_range_without_video_leases() -> io::Result<()> {
+    fn linux_dma_buf_producer_only_receives_resize_commands() -> io::Result<()> {
         let dir = env::temp_dir().join(format!("vvv-hdr-{}", std::process::id()));
         fs::create_dir_all(&dir)?;
         let path = dir.join("scanout.sock");
@@ -667,14 +667,8 @@ mod tests {
             st.core
                 .feed_streamer_bytes(id, &wire::encode_seat_hdr(1, hdr).bytes, 3);
             server.poll_once(&mut st)?;
-            server.poll_once(&mut st)?;
-            let packets = drain_available(&producer)?;
-            assert_eq!(packets.len(), 1);
-            assert_eq!(packets[0].0, wire::TAG_SCANOUT_FORMAT);
-            assert_eq!(
-                wire::decode_scanout_request(packets[0].1),
-                Some((Format::Bgra, Some(hdr)))
-            );
+            assert_eq!(st.core.primary_hdr(), Some(hdr));
+            assert!(drain_available(&producer)?.is_empty());
         }
         fs::remove_dir_all(dir)?;
         Ok(())

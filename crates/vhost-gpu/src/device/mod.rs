@@ -298,7 +298,6 @@ pub struct VirtioGpuDevice<B: VenusBackend> {
     pub backend: B,
     scanout_mode: ScanoutMode,
     pub(crate) color_negotiated: bool,
-    pub(crate) viewer_hdr: Option<bool>,
     pub(super) width: u32,
     pub(super) height: u32,
     pub(super) dpi: u32,
@@ -321,7 +320,6 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
             backend,
             scanout_mode,
             color_negotiated: false,
-            viewer_hdr: None,
             width: 1280,
             height: 720,
             dpi: 96,
@@ -346,9 +344,6 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
             | (1 << VIRTIO_GPU_F_RESOURCE_BLOB);
         self.color_negotiated =
             self.scanout_mode == ScanoutMode::DmaBuf && features & REQUIRED == REQUIRED;
-        if !self.color_negotiated {
-            self.viewer_hdr = None;
-        }
     }
 
     fn edid(&self) -> Vec<u8> {
@@ -414,7 +409,6 @@ impl<B: VenusBackend> VirtioGpuDevice<B> {
         }
         self.events_read = 0;
         self.color_negotiated = false;
-        self.viewer_hdr = None;
         self.backend.reset();
     }
 
@@ -911,11 +905,6 @@ impl<B: VenusBackend, S: DisplaySink> VhostHandler for VhostDeviceAdapter<'_, B,
             num_scanouts: 1,
             num_capsets: 1,
             blob_alignment: 0,
-            viewer_range: if self.dev.color_negotiated {
-                self.dev.viewer_hdr.map_or(0, |hdr| 1 + u32::from(hdr))
-            } else {
-                0
-            },
         };
         vhost_core::pod::read_pod_slice(&cfg, offset, dst);
     }

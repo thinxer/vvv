@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=Virtual display scaling
+Name=Virtual display settings
 Exec=/usr/local/bin/vvv-output-scale
 OnlyShowIn=GNOME;KDE;
 NoDisplay=true

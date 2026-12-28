@@ -207,9 +207,9 @@ both bits are clear and C1 keeps its current profile. A new boot starts in SDR.
 
 The [Linux HDR prototype](linux-hdr.md) also advertises
 `DISPLAY_FLAG_EDR` once the guest driver negotiates color scanout.
-It leaves `DISPLAY_FLAG_VIDEO` clear and ignores the requested lease
-format. The guest may apply the viewer preference or choose a range
-independently. The committed scanout determines how to interpret pixels.
+It leaves `DISPLAY_FLAG_VIDEO` clear. Range requests go to the desktop
+helper over a separate Linux virtio-console port. The guest can choose
+its own range. The committed scanout determines how to interpret pixels.
 For Linux `ImportDmabuf`, flag bit 0 still selects optimal storage.
 Bit 1 denotes BT.2020 RGB and bit 2 adds PQ. A change of color
 interpretation requires a new buffer ID.
@@ -218,6 +218,28 @@ For C1 the low bits select the shared lease format independently. With only
 previews attached the bridge requests packed PQ on capable displays.
 An sRGB display substitutes BGRA. A mixed group of viewers can still
 require BGRA without changing the guest display profile.
+
+On the Linux producer link, `Present` always has the original 20-byte
+payload. On the streamer link only, the bridge can append a little-endian
+`u16` nominal SDR white in nits (1–10,000) to a BT.2020 PQ DMA-BUF
+present. A 20-byte present means passthrough. A calibration change makes
+the current PQ frame available again, including for pull previews. It
+keeps the original presentation time and release descriptor. Upgrade
+all readers together before using this 22-byte form.
+
+The Linux console backend connects `org.vvv.display.0` to
+`display-control.sock` in the session directory. The desktop sends
+one to five ASCII decimal digits followed by LF. Zero requests native
+levels. The helper reports on open, on change and every three seconds.
+The bridge drops malformed reports and clears calibration on disconnect
+or after 12 seconds without a report. This also covers logout while
+the console backend stays connected.
+
+The bridge replies to each report and sends changes immediately.
+Each ASCII byte is an independent command. `0` leaves the current
+range alone, `1` requests SDR and `2` requests HDR. The bridge sends
+`0` while color scanout is unavailable, a viewer is negotiating or
+the seat has no controller. The clipboard port is independent.
 
 Each preview has at most one outstanding request. The bridge tracks
 changed display IDs per connection, so a queued update always uses the

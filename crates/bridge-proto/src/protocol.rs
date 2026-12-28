@@ -296,10 +296,24 @@ pub fn encode_destroy_dmabuf(buf_id: u64) -> OutMsg {
 }
 
 pub fn encode_present(scanout_id: u32, buf_id: u64, timestamp_ns: u64) -> OutMsg {
-    let mut msg = OutMsg::new(TAG_PRESENT, 0, 20, None);
+    encode_present_with_white(scanout_id, buf_id, timestamp_ns, 0)
+}
+
+/// Only the bridge appends a guest's nominal SDR white to a Linux PQ present.
+/// Zero retains the original 20-byte message and native luminance.
+pub fn encode_present_with_white(
+    scanout_id: u32,
+    buf_id: u64,
+    timestamp_ns: u64,
+    white_nits: u16,
+) -> OutMsg {
+    let mut msg = OutMsg::new(TAG_PRESENT, 0, if white_nits == 0 { 20 } else { 22 }, None);
     msg.bytes.extend_from_slice(&scanout_id.to_le_bytes());
     msg.bytes.extend_from_slice(&buf_id.to_le_bytes());
     msg.bytes.extend_from_slice(&timestamp_ns.to_le_bytes());
+    if white_nits != 0 {
+        msg.bytes.extend_from_slice(&white_nits.to_le_bytes());
+    }
     msg
 }
 

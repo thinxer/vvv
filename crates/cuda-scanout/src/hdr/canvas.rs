@@ -168,12 +168,34 @@ impl CanvasParams {
     }
 }
 
+/// Optional per-output PQ remap. Build a 4 KiB table only on calibration
+/// changes. The existing scanout kernel applies it before composition.
+pub struct LinuxPqScale(Upload);
+
+impl LinuxPqScale {
+    pub fn new(white_nits: u16) -> Result<Option<Self>> {
+        use vvv_bridge_proto::hdr::{SDR_NITS, pq10, sdr_tables};
+        if white_nits == 0 || f64::from(white_nits) == SDR_NITS {
+            return Ok(None);
+        }
+        ensure!(white_nits <= 10_000, "invalid Linux HDR reference white");
+        let gain = SDR_NITS / f64::from(white_nits);
+        let codes = sdr_tables()
+            .0
+            .map(|linear| pq10(f64::from(linear) * SDR_NITS * gain));
+        let mut table = Upload::default();
+        table.write(&codes)?;
+        Ok(Some(Self(table)))
+    }
+}
+
 /// Resolve packed Linux scanouts on the GPU before sharing the frame with
 /// encoders and previews. XR30 and AR30 can also be an ordinary SDR desktop.
 pub(crate) fn linux_scanout(
     src: crate::GpuSource,
     rgb10: bool,
     color: vvv_bridge_proto::ScanoutColor,
+    scale: Option<&LinuxPqScale>,
 ) -> Result<DmabufBuffer> {
     use crate::GpuSourceData;
     use vvv_bridge_proto::ScanoutColor;
@@ -191,6 +213,11 @@ pub(crate) fn linux_scanout(
         GpuSourceData::Texture { tex } => p.src = tex,
     }
     p.format = color as u32 | (u32::from(rgb10) << 2);
+    if color == ScanoutColor::Bt2020Pq
+        && let Some(scale) = scale
+    {
+        p.pq = scale.0.ptr;
+    }
     p.launch(kernels()?.linux)?;
     let frame = Arc::new(std::sync::Mutex::new(dst));
     Ok(if color == ScanoutColor::Bt2020Pq {
@@ -373,6 +400,51 @@ mod tests {
 
     #[test]
     #[ignore = "requires an NVIDIA GPU and driver"]
+    fn linux_white_scales_in_linear_light() -> Result<()> {
+        use vvv_bridge_proto::{ScanoutColor, hdr::pq10};
+        let mut src = Frame::allocate(8, 2)?;
+        let codes = [0u32, 520, 555, 594, 692, 769, 1023];
+        let mut pixels = codes.map(|v| v * 0x100401).to_vec();
+        pixels.push((594 << 20) | (520 << 10) | 769);
+        let bytes = pixels
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect::<Vec<_>>();
+        src.upload_rgba(whole(&src), &bytes.repeat(2))?;
+        for white in [0, 100, 203, 186] {
+            let scale = LinuxPqScale::new(white)?;
+            assert_eq!(scale.is_none(), white == 0 || white == 100);
+            let frame = linux_scanout(
+                src.gpu_source(),
+                true,
+                ScanoutColor::Bt2020Pq,
+                scale.as_ref(),
+            )?;
+            for row in words(&frame)?.chunks_exact(8) {
+                if white == 0 || white == 100 {
+                    assert_eq!(&row[..7], &pixels[..7]);
+                    continue;
+                }
+                let expected = [0., 100., 140., 203., 500., 1000., 10000.]
+                    .map(|v| pq10(v * 100. / f64::from(white)));
+                for (pixel, want) in row.iter().zip(expected) {
+                    for shift in [0, 10, 20] {
+                        assert!(
+                            ((pixel >> shift) & 1023u32).abs_diff(want) <= 1,
+                            "{white} {row:?} {expected:?}"
+                        );
+                    }
+                }
+                assert_eq!(row[7] & 1023, row[3] & 1023);
+                assert_eq!((row[7] >> 10) & 1023, row[1] & 1023);
+                assert_eq!(row[7] >> 20, row[5] & 1023);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires an NVIDIA GPU and driver"]
     fn linux_xr30_sdr_and_bt2020_pq() -> Result<()> {
         use vvv_bridge_proto::ScanoutColor;
         let mut src = Frame::allocate(6, 2)?;
@@ -384,13 +456,14 @@ mod tests {
             .flat_map(|v| (v | 0xc0000000).to_le_bytes())
             .collect();
         src.upload_rgba(whole(&src), &bytes.repeat(2))?;
-        let pq = linux_scanout(src.gpu_source(), true, ScanoutColor::Bt2020Pq)?;
+        let pq = linux_scanout(src.gpu_source(), true, ScanoutColor::Bt2020Pq, None)?;
         assert!(pq.is_gpu() && pq.is_pq_canvas());
         for line in words(&pq)?.chunks_exact(6) {
             assert_eq!(&line[..5], &row[..5]);
             assert_eq!(line[5], 769); // Repack red without changing its PQ code.
         }
-        let sdr = linux_scanout(src.gpu_source(), true, ScanoutColor::Srgb)?;
+        let scale = LinuxPqScale::new(203)?;
+        let sdr = linux_scanout(src.gpu_source(), true, ScanoutColor::Srgb, scale.as_ref())?;
         assert!(sdr.is_gpu() && !sdr.is_pq_canvas());
         sdr.with_read(|p| {
             assert_eq!(&p.bytes()[4..8], &[130, 130, 130, 255]);

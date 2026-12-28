@@ -200,9 +200,16 @@ extern "C" __global__ void linux_scanout(CanvasParams p) {
     int pos = y * p.dst_stride + x;
     if (p.format & 2) {
         // Both scanout and encoder use BT.2020 PQ. Repack to red in the low bits.
-        p.dst[pos] = __float2uint_rn(r * 1023.f)
-                   | __float2uint_rn(g * 1023.f) << 10
-                   | __float2uint_rn(b * 1023.f) << 20;
+        unsigned cr = __float2uint_rn(r * 1023.f);
+        unsigned cg = __float2uint_rn(g * 1023.f);
+        unsigned cb = __float2uint_rn(b * 1023.f);
+        // Optional lookup implements PQ(EOTF(code) * 100 / reference_white).
+        if (p.pq) {
+            cr = p.pq[cr];
+            cg = p.pq[cg];
+            cb = p.pq[cb];
+        }
+        p.dst[pos] = cr | cg << 10 | cb << 20;
         return;
     }
     if (p.format & 1) {

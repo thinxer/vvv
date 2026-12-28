@@ -48,6 +48,7 @@ pub enum BridgeEvent {
         scanout_id: u32,
         buf_id: u64,
         timestamp_ns: u64,
+        white_nits: u16,
     },
     ScanoutRemoved {
         scanout_id: u32,
@@ -349,10 +350,16 @@ fn decode_event(
             })
         }
         TAG_PRESENT => {
-            if payload.len() != 20 {
-                return Err(invalid("bad Present payload size"));
+            let white_nits = match payload.len() {
+                20 => 0,
+                22 => decode_u16(&payload[20..22]),
+                _ => return Err(invalid("bad Present payload size")),
+            };
+            if white_nits > 10_000 {
+                return Err(invalid("bad Present nominal white"));
             }
             Ok(BridgeEvent::Present {
+                white_nits,
                 lease: fd,
                 scanout_id: decode_u32(&payload[0..4]),
                 buf_id: decode_u64(&payload[4..12]),
@@ -571,6 +578,88 @@ fn decode_event(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires a single isolated Linux desktop with white reporting and an idle seat"]
+    fn live_linux_hdr_white_after_idle_sdr() -> anyhow::Result<()> {
+        use std::{
+            collections::HashMap,
+            time::{Duration, Instant},
+        };
+        use vvv_bridge_proto::{
+            ScanoutColor, VirtioInputEvent,
+            input::{REL_X, encode_report},
+        };
+
+        let socket = std::env::var("VVV_BENCH_SCANOUT")?;
+        let mut client = BridgeClient::connect(Path::new(&socket))?;
+        let input = InputSender::new();
+        input.attach(client.try_clone_stream()?);
+        input.seat_join(1, SeatProtocol::Apple)?;
+        let mut colors = HashMap::new();
+        let mut reference = 0;
+        for (hdr, movement) in [(true, 16), (false, -16), (true, 0)] {
+            input.seat_hdr(1, hdr)?;
+            if movement != 0 {
+                input.send(
+                    InputDevice::Mouse,
+                    &encode_report(&[VirtioInputEvent::rel(REL_X, movement)]),
+                )?;
+            }
+            let start = Instant::now();
+            let mut sdr_seen = false;
+            loop {
+                // Drain SDR frames for longer than Mutter's eight-second
+                // sampling window, then return to HDR without waking it.
+                if sdr_seen && start.elapsed() >= Duration::from_secs(10) {
+                    break;
+                }
+                anyhow::ensure!(
+                    start.elapsed() < Duration::from_secs(15),
+                    "missing calibrated display state for HDR={hdr}"
+                );
+                match client.recv_timeout(100)? {
+                    Some(BridgeEvent::ImportDmabuf { buf_id, dmabuf, .. }) => {
+                        colors.insert(buf_id, dmabuf.color);
+                    }
+                    Some(BridgeEvent::DestroyDmabuf { buf_id }) => {
+                        colors.remove(&buf_id);
+                    }
+                    Some(BridgeEvent::Present {
+                        buf_id, white_nits, ..
+                    }) => {
+                        if colors[&buf_id] != ScanoutColor::Bt2020Pq {
+                            assert_eq!(white_nits, 0);
+                            sdr_seen = !hdr;
+                        } else if hdr && reference != 0 {
+                            assert_eq!(white_nits, reference, "first PQ frame after SDR");
+                            break;
+                        } else if hdr && white_nits != 0 {
+                            reference = white_nits;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn present_accepts_only_bounded_optional_white() {
+        for nits in [0, 203, 10_000] {
+            let msg = protocol::encode_present_with_white(1, 2, 3, nits);
+            let payload = msg.bytes[protocol::HEADER_LEN..].to_vec();
+            assert!(matches!(
+                decode_event(TAG_PRESENT, 0, payload, None).unwrap(),
+                BridgeEvent::Present { scanout_id: 1, buf_id: 2, timestamp_ns: 3, white_nits, .. } if white_nits == nits
+            ));
+        }
+        for len in [19, 21, 22, 23] {
+            assert!(decode_event(TAG_PRESENT, 0, vec![0xff; len], None).is_err());
+        }
+    }
 
     #[test]
     fn preview_accepts_native_video_without_a_format_preference() -> io::Result<()> {

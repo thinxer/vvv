@@ -506,7 +506,7 @@ fn live_linux_hdr_switch() -> Result<()> {
 }
 
 #[test]
-#[ignore = "requires tools/smoke/linux-hdr.c, 100 nit desktop white, CUDA, NVENC and ffmpeg"]
+#[ignore = "requires tools/smoke/linux-hdr.c, calibrated 100 nit white, CUDA, NVENC and ffmpeg"]
 fn live_linux_hdr_hevc() -> Result<()> {
     let socket = std::env::var_os("VVV_BENCH_SCANOUT").context("set VVV_BENCH_SCANOUT")?;
     let screen = Arc::new(Screen::default());
@@ -536,8 +536,8 @@ fn live_linux_hdr_hevc() -> Result<()> {
             break frame;
         }
     };
-    // KWin and Mutter map the HDR10 reference (203 nits) to the desktop
-    // reference (100 nits). Full-range luma preserves the neutral PQ codes.
+    // The compositor maps the 203-nit HDR10 reference to desktop white.
+    // After calibration that white is 100 nits at full desktop brightness.
     let expected = [0., 100., 200., 500., 1000.]
         .map(|nits| vvv_bridge_proto::hdr::pq10(nits * 100. / 203.) as u16);
     let width = frame.buffer.width as usize;

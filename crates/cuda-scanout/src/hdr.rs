@@ -1,7 +1,7 @@
 //! Full-range BT.2020 (D65) RGB, SMPTE ST 2084, 10 bits per component.
 //! Use Apple Screen Sharing's 100 cd/m² desktop white.
 pub(crate) mod canvas;
-pub use canvas::PqCompositor;
+pub use canvas::{LinuxPqScale, PqCompositor};
 
 use crate::{
     GpuSource, GpuSourceData,

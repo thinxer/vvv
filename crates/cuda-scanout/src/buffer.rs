@@ -250,11 +250,19 @@ impl DmabufBuffer {
     }
 
     pub fn from_dmabuf(dmabuf: Arc<ImportedDmabuf>) -> Result<Self> {
+        Self::from_dmabuf_with_scale(dmabuf, None)
+    }
+
+    pub fn from_dmabuf_with_scale(
+        dmabuf: Arc<ImportedDmabuf>,
+        scale: Option<&crate::hdr::LinuxPqScale>,
+    ) -> Result<Self> {
         if dmabuf.is_rgb10() || dmabuf.color != vvv_bridge_proto::ScanoutColor::Srgb {
             return crate::hdr::canvas::linux_scanout(
                 dmabuf.gpu_source(),
                 dmabuf.is_rgb10(),
                 dmabuf.color,
+                scale,
             );
         }
         Ok(Self {

@@ -38,53 +38,7 @@ A color-only commit must refresh the primary even with no pixel damage.
  	bool has_resource_blob;
 --- a/drivers/gpu/drm/virtio/virtgpu_drv.c
 +++ b/drivers/gpu/drm/virtio/virtgpu_drv.c
-@@ -71,6 +71,25 @@
- 	return 0;
- }
- 
-+/* One extra config word at offset 20. The current connector state is
-+ * owned by userspace; this is only a viewer preference for the helper.
-+ */
-+struct vvv_gpu_config {
-+	struct virtio_gpu_config base;
-+	__le32 hdr;
-+};
-+
-+static ssize_t vvv_hdr_show(struct device *dev, struct device_attribute *attr,
-+			    char *buf)
-+{
-+	struct virtio_device *vdev = container_of(dev, struct virtio_device, dev);
-+	u32 hdr;
-+
-+	virtio_cread_le(vdev, struct vvv_gpu_config, hdr, &hdr);
-+	return sysfs_emit(buf, "%u\n", hdr);
-+}
-+static DEVICE_ATTR_RO(vvv_hdr);
-+
- static int virtio_gpu_probe(struct virtio_device *vdev)
- {
- 	struct drm_device *dev;
-@@ -108,6 +127,10 @@
- 	if (ret)
- 		goto err_deinit;
- 
-+	if (((struct virtio_gpu_device *)dev->dev_private)->has_color_scanout &&
-+	    device_create_file(&vdev->dev, &dev_attr_vvv_hdr))
-+		drm_warn(dev, "viewer HDR control unavailable\n");
-+
- 	drm_client_setup(vdev->priv, NULL);
- 
- 	return 0;
-@@ -135,6 +158,8 @@
- static void virtio_gpu_remove(struct virtio_device *vdev)
- {
- 	struct drm_device *dev = vdev->priv;
-+
-+	device_remove_file(&vdev->dev, &dev_attr_vvv_hdr);
- 
- 	virtio_gpu_release_vqs(dev);
- 	drm_dev_unplug(dev);
-@@ -182,6 +207,7 @@
+@@ -182,6 +182,7 @@
  	VIRTIO_GPU_F_RESOURCE_BLOB,
  	VIRTIO_GPU_F_CONTEXT_INIT,
  	VIRTIO_GPU_F_BLOB_ALIGNMENT,
@@ -94,18 +48,7 @@ A color-only commit must refresh the primary even with no pixel damage.
  #ifdef CONFIG_PM_SLEEP
 --- a/drivers/gpu/drm/virtio/virtgpu_kms.c
 +++ b/drivers/gpu/drm/virtio/virtgpu_kms.c
-@@ -41,6 +41,10 @@
- 			     config_changed_work);
- 	u32 events_read, events_clear = 0;
- 
-+	/* A preference update need not change the EDID or trigger hotplug. */
-+	if (vgdev->has_color_scanout)
-+		sysfs_notify(&vgdev->vdev->dev.kobj, NULL, "vvv_hdr");
-+
- 	/* read the config space */
- 	virtio_cread_le(vgdev->vdev, struct virtio_gpu_config,
- 			events_read, &events_read);
-@@ -219,6 +223,9 @@
+@@ -219,6 +219,9 @@
  	if (virtio_has_feature(vgdev->vdev, VIRTIO_GPU_F_RESOURCE_BLOB))
  		vgdev->has_resource_blob = true;
  

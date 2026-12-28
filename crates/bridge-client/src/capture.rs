@@ -1,7 +1,7 @@
 use crate::session::{RemoteMember, SeatRemote, ViewerSeat};
 use crate::{BridgeClient, BridgeEvent, ClipboardEvent, InputSender, Screen, cursor};
 use anyhow::{Context, Result};
-use cuda_scanout::{buffer::DmabufBuffer, dmabuf::DmabufImporter};
+use cuda_scanout::{buffer::DmabufBuffer, dmabuf::DmabufImporter, hdr::LinuxPqScale};
 use std::{
     collections::HashMap,
     fs::File,
@@ -124,6 +124,8 @@ struct GuestCapture {
     explicit_hotspots_seen: bool,
     dmabuf: Option<DmabufImporter>,
     dmabuf_logged: bool,
+    white_nits: u16,
+    pq_scale: Option<LinuxPqScale>,
     last_shm: Option<(u32, u32, Format)>,
     screen: Arc<Screen>,
     seat: Arc<ViewerSeat>,
@@ -145,6 +147,8 @@ impl GuestCapture {
             explicit_hotspots_seen: false,
             dmabuf,
             dmabuf_logged: false,
+            white_nits: 0,
+            pq_scale: None,
             last_shm: None,
             screen,
             seat,
@@ -286,6 +290,7 @@ impl GuestCapture {
                 scanout_id,
                 buf_id,
                 timestamp_ns,
+                white_nits: nits,
             } => {
                 let importer = self
                     .dmabuf
@@ -294,11 +299,16 @@ impl GuestCapture {
                 let imported = importer.get(buf_id).context("unknown DMA-BUF present")?;
                 imported.wait_ready();
                 self.last_shm = None;
-                self.commit(
-                    scanout_id,
-                    DmabufBuffer::from_dmabuf(imported)?.with_lease(lease),
-                    timestamp_ns,
-                );
+                if nits != self.white_nits {
+                    self.pq_scale = LinuxPqScale::new(nits).unwrap_or_else(|error| {
+                        tracing::warn!(%error, nits, "using native Linux PQ levels");
+                        None
+                    });
+                    self.white_nits = nits;
+                }
+                let buffer =
+                    DmabufBuffer::from_dmabuf_with_scale(imported, self.pq_scale.as_ref())?;
+                self.commit(scanout_id, buffer.with_lease(lease), timestamp_ns);
             }
             BridgeEvent::ScanoutRemoved { scanout_id } => {
                 self.screen
@@ -699,6 +709,8 @@ mod tests {
             explicit_hotspots_seen: false,
             dmabuf: None,
             dmabuf_logged: false,
+            white_nits: 0,
+            pq_scale: None,
             last_shm: None,
             screen: Arc::default(),
             seat: Arc::default(),

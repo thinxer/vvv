@@ -28,6 +28,11 @@ if [ -f /vvv-output-scale ]; then
     /bin/busybox chmod 755 /newroot/usr/local/bin/vvv-output-scale
     /bin/busybox cp /vvv-output-scale.desktop /newroot/etc/xdg/autostart/vvv-output-scale.desktop
 fi
+if [ -f /70-vvv-display.rules ]; then
+    /bin/busybox mkdir -p /newroot/etc/udev/rules.d
+    /bin/busybox cp /70-vvv-display.rules /newroot/etc/udev/rules.d/70-vvv-display.rules
+    /bin/busybox chmod 644 /newroot/etc/udev/rules.d/70-vvv-display.rules
+fi
 if [ -f /drirc ] && [ ! -f /newroot/etc/drirc ]; then
     /bin/busybox mkdir -p /newroot/etc
     /bin/busybox cp /drirc /newroot/etc/drirc
