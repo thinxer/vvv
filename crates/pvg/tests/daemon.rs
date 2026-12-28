@@ -65,6 +65,13 @@ impl Daemon {
         Ok(daemon)
     }
 
+    fn connect(&self, name: &str) -> io::Result<UnixStream> {
+        // A linked worktree can put TMPDIR beyond the Unix socket path limit.
+        // Keep the directory open for the lookup without changing the test's cwd.
+        let dir = File::open(&self.dir)?;
+        UnixStream::connect(format!("/proc/self/fd/{}/{name}", dir.as_raw_fd()))
+    }
+
     fn stop(mut self) -> io::Result<()> {
         // SAFETY: the child belongs to this test and has not been reaped.
         assert_eq!(
@@ -119,7 +126,7 @@ fn consecutive_boots_have_fresh_devices_and_capture_sockets() -> io::Result<()> 
         (false, false, false),
         (true, false, true),
     ] {
-        let stream = UnixStream::connect(daemon.dir.join("pvg.sock"))?;
+        let stream = daemon.connect("pvg.sock")?;
         stream.set_read_timeout(Some(TIMEOUT))?;
         let (mmio, fd) = MmioShm::create()?;
         let init = PvgInit {
@@ -142,7 +149,7 @@ fn consecutive_boots_have_fresh_devices_and_capture_sockets() -> io::Result<()> 
             fd.as_fd(),
         )?;
         assert_eq!(daemon.dir.join("gmem.sock").exists(), init.bridged);
-        let _capture = UnixStream::connect(daemon.dir.join("display.sock"))?;
+        let _capture = daemon.connect("display.sock")?;
         // Bound a stalled MMIO read even if the worker exits before replying.
         thread::scope(|scope| -> io::Result<()> {
             let (done, wait) = mpsc::channel::<()>();
