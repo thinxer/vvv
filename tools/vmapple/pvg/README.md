@@ -56,6 +56,11 @@ The [Metal check](check-linear-textures.js) expects the PVG device to
 advertise 16-byte linear texture alignment and verifies texels and
 padding for four formats at 16-, 64- and 256-byte row pitches.
 
+Run `osascript -l JavaScript check-render-state.js` to check triangle fill
+and the viewport and scissor arrays. Two instances select different
+viewport indices. The check compares all 64 × 64 pixels after each draw
+in fill, line and fill modes.
+
 Use Safari to open [the WebGL 2 check](check-webgl.html) and
 [the WebGPU check](check-webgpu.html) from a secure origin such as
 localhost in the guest. WebGL checks readback with antialiasing requested

@@ -16,7 +16,7 @@ pub enum Stage {
     Fragment,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
     Depth {
         id: u32,
@@ -53,6 +53,7 @@ pub enum Cmd {
     Cull(u32),
     DepthBias(f32, f32, f32),
     DepthClip(u32),
+    TriangleFill(u32),
     Winding(u32),
     Reference(u32, u32),
     Color {
@@ -64,7 +65,9 @@ pub enum Cmd {
         resolve: Option<u32>,
     },
     Viewport([f64; 6]),
+    Viewports(Box<[[f64; 6]]>),
     Scissor([u64; 4]),
+    Scissors(Box<[[u64; 4]]>),
     Buffer {
         stage: Stage,
         slot: u32,
@@ -119,6 +122,10 @@ impl Reader<'_> {
 
     fn half(&mut self) -> Result<u16> {
         Ok(u16::from_le_bytes(self.take(2)?.try_into().unwrap()))
+    }
+
+    fn scissor(&mut self) -> Result<[u64; 4]> {
+        Ok([self.wide()?, self.wide()?, self.wide()?, self.wide()?])
     }
 
     fn floats<const N: usize>(&mut self) -> Result<[f64; N]> {
@@ -334,7 +341,7 @@ pub(super) fn command(
             emit(Cmd::BlendColor(color));
         }
         0x68 => emit(Cmd::Tests(r.word()?)),
-        0x6b | 0x6d | 0x73 => {
+        0x6b | 0x6d | 0x73 | 0x7c => {
             let mode = u32::try_from(r.wide()?)?;
             ensure!(
                 mode <= if code == 0x6b { 2 } else { 1 },
@@ -343,7 +350,8 @@ pub(super) fn command(
             emit(match code {
                 0x6b => Cmd::Cull(mode),
                 0x6d => Cmd::DepthClip(mode),
-                _ => Cmd::Winding(mode),
+                0x73 => Cmd::Winding(mode),
+                _ => Cmd::TriangleFill(mode),
             });
         }
         0x6c => {
@@ -361,8 +369,29 @@ pub(super) fn command(
             ops.push(Op::Pipeline(id));
             *bound = true;
         }
-        0x82 => emit(Cmd::Viewport(r.floats()?)),
-        0x75 => emit(Cmd::Scissor([r.wide()?, r.wide()?, r.wide()?, r.wide()?])),
+        // Array setters replace the whole state, including when count is
+        // one. Keep that common case inline like the scalar setters.
+        0x82 | 0x83 => {
+            let count = if code == 0x83 { r.word()? } else { 1 };
+            ensure!((1..=16).contains(&count), "bad viewport count {count}");
+            if count == 1 {
+                emit(Cmd::Viewport(r.floats()?));
+            } else {
+                let views = (0..count).map(|_| r.floats()).collect::<Result<_>>()?;
+                emit(Cmd::Viewports(views));
+            }
+        }
+        0x75 | 0x76 => {
+            // Unlike setViewports, setScissorRects uses a 64-bit count.
+            let count = if code == 0x76 { r.wide()? } else { 1 };
+            ensure!((1..=16).contains(&count), "bad scissor count {count}");
+            if count == 1 {
+                emit(Cmd::Scissor(r.scissor()?));
+            } else {
+                let rects = (0..count).map(|_| r.scissor()).collect::<Result<_>>()?;
+                emit(Cmd::Scissors(rects));
+            }
+        }
         0x6e | 0x7d => {
             let stage = if code == 0x7d {
                 Stage::Vertex
@@ -622,6 +651,12 @@ mod tests {
         assert_eq!(draw(0x73, &[1, 0])?, Op::Render(Cmd::Winding(1)));
         assert_eq!(draw(0x6b, &[2, 0])?, Op::Render(Cmd::Cull(2)));
         assert_eq!(draw(0x6d, &[0, 0])?, Op::Render(Cmd::DepthClip(0)));
+        for mode in [0, 1] {
+            assert_eq!(draw(0x7c, &[mode, 0])?, Op::Render(Cmd::TriangleFill(mode)));
+        }
+        assert!(draw(0x7c, &[2, 0]).is_err());
+        assert!(draw(0x7c, &[0, 1]).is_err());
+        assert!(draw(0x7c, &[1]).is_err());
         assert_eq!(
             draw(0x6c, &[0, 1f32.to_bits(), 0])?,
             Op::Render(Cmd::DepthBias(0., 1., 0.))
@@ -629,6 +664,98 @@ mod tests {
         assert!(draw(0x73, &[2, 0]).is_err());
         assert!(draw(0x6b, &[0, 1]).is_err());
         assert!(draw(0x6c, &[0, f32::NAN.to_bits(), 0]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn maps_passes_keep_the_record_boundaries_at_700_and_716() -> Result<()> {
+        // The three prefixes seen on 26C62 differ only in which array
+        // setters precede the second cull command. Keep the following draw.
+        let pass = segment(2048, 1536, [0, 0, 2048, 1536], true, false);
+        for arrays in 0..=2 {
+            let mut bytes = pass[..600].to_vec();
+            let mut state = vec![
+                0x73u32, 16, 0, 0, 0x6b, 16, 0, 0, 0x65, 24, 0, 0, 0, 0, 0x74, 12, 9, 0x68, 12, 0,
+                0x6c, 20, 0, 0, 0,
+            ];
+            assert_eq!(bytes.len() + 4 * state.len(), 700);
+            if arrays == 2 {
+                state.extend([
+                    0x83, 60, 1, 0, 0, 0, 0, 0, 0x40a00000, 0, 0x40980000, 0, 0, 0, 0x3ff00000,
+                ]);
+            }
+            if arrays >= 1 {
+                state.extend([0x76, 48, 1, 0, 0, 0, 0, 0, 2048, 0, 1536, 0]);
+            }
+            state.extend([0x6b, 16, 0, 0, 0x7c, 16, 0, 0, 0x6d, 16, 0, 0]);
+            bytes.extend(state.into_iter().flat_map(u32::to_le_bytes));
+            bytes.extend_from_slice(&pass[708..]);
+            let len = bytes.len() as u32;
+            bytes[..4].copy_from_slice(&len.to_le_bytes());
+            let ops = decode(&bytes)?.ops;
+            assert_eq!(ops[8 + arrays], Op::Render(Cmd::TriangleFill(0)));
+            assert_eq!(ops[9 + arrays], Op::Render(Cmd::DepthClip(0)));
+            assert!(matches!(ops.last(), Some(Op::Render(Cmd::Draw { .. }))));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn viewport_and_scissor_arrays_are_single_ordered_commands() -> Result<()> {
+        let views: [[f64; 6]; 2] = [[0., 0., 32., 64., 0., 1.], [32., 0., 32., 64., 0., 1.]];
+        let rects: [[u64; 4]; 2] = [[1, 2, 30, 57], [34, 3, 29, 55]];
+        let mut pass = segment(64, 64, [0, 0, 64, 64], true, false);
+        // Insert state between the scalar setters and the vertex binding.
+        let mut state = [0x7c, 16, 1, 0, 0x83, 108, 2]
+            .map(u32::to_le_bytes)
+            .concat();
+        state.extend(views.into_iter().flatten().flat_map(f64::to_le_bytes));
+        state.extend([0x76, 80, 2, 0].into_iter().flat_map(u32::to_le_bytes));
+        state.extend(rects.into_iter().flatten().flat_map(u64::to_le_bytes));
+        pass.splice(708..708, state);
+        let len = pass.len() as u32;
+        pass[..4].copy_from_slice(&len.to_le_bytes());
+        let ops = decode(&pass)?.ops;
+        assert_eq!(ops[4], Op::Render(Cmd::TriangleFill(1)));
+        assert_eq!(ops[5], Op::Render(Cmd::Viewports(Box::new(views))));
+        assert_eq!(ops[6], Op::Render(Cmd::Scissors(Box::new(rects))));
+        assert!(matches!(ops.last(), Some(Op::Render(Cmd::Draw { .. }))));
+        Ok(())
+    }
+
+    #[test]
+    fn raster_arrays_validate_counts_lengths_and_every_viewport() -> Result<()> {
+        for (code, header, entry) in [(0x83, 1, 12), (0x76, 2, 8)] {
+            let mut words = vec![0; header + entry];
+            words[0] = 1;
+            let scalar = if code == 0x83 {
+                Cmd::Viewport([0.; 6])
+            } else {
+                Cmd::Scissor([0; 4])
+            };
+            assert_eq!(draw(code, &words)?, Op::Render(scalar));
+            if code == 0x76 {
+                words[1] = 1;
+                assert!(draw(code, &words).is_err());
+                words[1] = 0;
+            }
+            for count in [2, u32::MAX] {
+                words[0] = count;
+                assert!(draw(code, &words).is_err());
+            }
+            words[0] = 0;
+            assert!(draw(code, &words[..header]).is_err());
+            words[0] = 17;
+            words.resize(header + 17 * entry, 0);
+            assert!(draw(code, &words).is_err());
+            words[0] = 16;
+            words.resize(header + 16 * entry, 0);
+            draw(code, &words)?;
+            if code == 0x83 {
+                *words.last_mut().unwrap() = 0x7ff8_0000;
+                assert!(draw(code, &words).is_err());
+            }
+        }
         Ok(())
     }
 

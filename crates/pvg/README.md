@@ -2748,7 +2748,8 @@ not defer completion until the end of a frame.
 - [`abi.rs`](src/abi.rs) decodes the Apple wire format into guest object IDs,
   offsets and typed commands. [Render decoding](src/abi/render.rs) covers
   color, depth and stencil attachments, color resolves, rasterizer state,
-  viewport, scissor, bindings, direct and indexed draws. [State decoding](src/abi/state.rs)
+  triangle fill mode, scalar and array viewport and scissor setters, bindings,
+  direct and indexed draws. [State decoding](src/abi/state.rs)
   handles the vertex layouts, color descriptors and samplers in this subset.
   The [legacy decoder](https://github.com/steelbrain/reims-vgpu/tree/f3cbad7fa3203cce9ae4d66a3e9887ad3c52573c/crates/reims-vgpu-core/src/deserializer)
   provides a reference for the record layouts.

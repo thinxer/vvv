@@ -8,6 +8,26 @@ use crate::abi::{
 use anyhow::{Context, Result, bail, ensure};
 use metal2vulkan::pipeline::{VertexAttributeDescriptor, VertexBufferLayoutDescriptor};
 
+fn viewport([origin_x, origin_y, width, height, znear, zfar]: [f64; 6]) -> rt::Viewport {
+    rt::Viewport {
+        origin_x,
+        origin_y,
+        width,
+        height,
+        znear,
+        zfar,
+    }
+}
+
+fn scissor([x, y, width, height]: [u64; 4]) -> rt::ScissorRect {
+    rt::ScissorRect {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
 pub(super) struct Graphics {
     state: RenderState,
     pub(super) ordered: Option<ordered::Variant>,
@@ -445,7 +465,7 @@ impl Gpu {
                     Stage::Vertex => encoder.set_vertex_bytes(bytes, slot)?,
                     Stage::Fragment => encoder.set_fragment_bytes(bytes, slot)?,
                 },
-                Op::Render(cmd) => self
+                Op::Render(ref cmd) => self
                     .render_command(&mut encoder, cmd, attachments, &pass)
                     .with_context(|| format!("render command {cmd:?}"))?,
                 _ => bail!("non-render operation"),
@@ -481,11 +501,11 @@ impl Gpu {
     fn render_command(
         &self,
         encoder: &mut rt::RenderCommandEncoder,
-        cmd: Cmd,
+        cmd: &Cmd,
         attachments: &[Op],
         pass: &rt::RenderPassDescriptor,
     ) -> Result<()> {
-        match cmd {
+        match *cmd {
             Cmd::RasterSamples(_) | Cmd::VisibilityBuffer(_) => bail!("late render pass state"),
             Cmd::Visibility { mode, offset } => {
                 let mode = match mode {
@@ -537,6 +557,7 @@ impl Gpu {
             Cmd::Cull(mode) => encoder.set_cull_mode(mode.try_into()?),
             Cmd::DepthBias(bias, slope, clamp) => encoder.set_depth_bias(bias, slope, clamp),
             Cmd::DepthClip(mode) => encoder.set_depth_clip_mode(mode.try_into()?)?,
+            Cmd::TriangleFill(mode) => encoder.set_triangle_fill_mode(mode.try_into()?)?,
             Cmd::Winding(mode) => encoder.set_front_facing_winding(mode.try_into()?),
             Cmd::Tests(id) => encoder.set_depth_stencil_state(if id == 0 {
                 None
@@ -548,21 +569,16 @@ impl Gpu {
             }
             Cmd::Execute { .. } => bail!("unresolved indirect commands"),
             Cmd::Depth { .. } | Cmd::Stencil { .. } | Cmd::Color { .. } => bail!("late attachment"),
-            Cmd::Viewport([origin_x, origin_y, width, height, znear, zfar]) => encoder
-                .set_viewport(rt::Viewport {
-                    origin_x,
-                    origin_y,
-                    width,
-                    height,
-                    znear,
-                    zfar,
-                })?,
-            Cmd::Scissor([x, y, width, height]) => encoder.set_scissor_rect(rt::ScissorRect {
-                x,
-                y,
-                width,
-                height,
-            }),
+            Cmd::Viewport(view) => encoder.set_viewport(viewport(view))?,
+            Cmd::Viewports(ref views) => {
+                let views: Vec<_> = views.iter().copied().map(viewport).collect();
+                encoder.set_viewports(&views)?;
+            }
+            Cmd::Scissor(rect) => encoder.set_scissor_rect(scissor(rect)),
+            Cmd::Scissors(ref rects) => {
+                let rects: Vec<_> = rects.iter().copied().map(scissor).collect();
+                encoder.set_scissor_rects(&rects)?;
+            }
             Cmd::Buffer {
                 stage,
                 slot,
