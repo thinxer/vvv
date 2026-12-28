@@ -15,6 +15,7 @@ worker=(
     "$patches/inline-submit.patch"
     "$patches/ordered-color.patch"
     "$patches/private-idle.patch"
+    "$patches/heap-linear.patch"
 )
 
 series_key() {

@@ -16,6 +16,7 @@ It builds a separate copy keyed by revision and patch contents using
 [the worker lockfile](../../../crates/pvg/Cargo.lock). The [standard series](series.sh) applies
 a [large constant table test](experiments/constant-tables.patch) and patches for
 [two-plane copies](experiments/alpha-blit.patch), [texture memory](experiments/texture-pages.patch),
+[linear textures over GB10 heap buffers](experiments/heap-linear.patch),
 [deferred sample uploads](experiments/host-sampling.patch),
 [overlapping restores](experiments/early-restore.patch),
 [caller-assisted submission](experiments/inline-submit.patch),

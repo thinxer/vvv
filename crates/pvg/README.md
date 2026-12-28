@@ -2390,6 +2390,7 @@ GPU against the Apple hardware recordings from the same revision as C1.
 ```sh
 tools/vmapple/pvg/rt conformance
 tools/vmapple/pvg/rt conformance --worker
+tools/vmapple/pvg/rt conformance --worker --alias-tests
 tools/vmapple/pvg/rt conformance depthstencil-faces buffer-depth-samples-s8-54-4
 tools/vmapple/pvg/rt conformance --resource-tests
 tools/vmapple/pvg/rt conformance --import-tests
@@ -2416,11 +2417,13 @@ needed by Rust 1.100 in an upstream test.
 The wrapper provisions the validation layer in the workspace unless
 `VK_LAYER_PATH` is set. `--resource-tests` covers texture rows, samplers,
 storage writes and argument buffers. `--import-tests` checks host and
-DMA-BUF imports, visibility and release. `--graphics-tests` exercises
-draw, compute, blit, two-plane targets and sampling. For the worker it
-also checks the idle allocation policy and stalled GPU waits. `--runtime-tests` runs the complete
+DMA-BUF imports, visibility and release. `--alias-tests` checks mixed
+heaps, overlapping buffer and texture placements and ordering after
+attachment reads. `--graphics-tests` exercises draw, compute, blit,
+two-plane targets and sampling. For the worker it also checks the idle
+allocation policy and stalled GPU waits. `--runtime-tests` runs the complete
 runtime library test binary built with `--cfg m2v_gpu`, including
-the three smaller groups. It leaves `m2v_gpu_hazards` off. Libtest's
+the four smaller groups. It leaves `m2v_gpu_hazards` off. Libtest's
 ignored subprocess helpers and timing reports are counted separately.
 The runner stops on a signal or the upstream GPU hang exit code (86).
 Use `--suite-tests` to run the conformance crate's own tests, including
@@ -2432,6 +2435,24 @@ source as the production worker. It still runs the host replay adapter,
 without the VM, PVG decoder or presentation path. The adapter keeps the
 runtime defaults for texture allocation, progress checks and idle memory.
 C1 selects the GB10 settings when it creates its device.
+
+On GB10 with NVIDIA 620.73.04, a 64×64 RGBA32Float texture and a buffer
+at offset zero in the same private heap can disagree after a shader
+writes through a linear texture over the buffer. In 8 of 16 fresh
+processes on stock `34f0d7c`, a subsequent blit read incorrect words
+despite the barrier between the two writes. The buffer-only pool cannot
+hold a heap that also needs optimal images.
+
+For GB10 heap buffers flagged by the runtime for possible alias
+compression, [C1](../../tools/vmapple/pvg/experiments/heap-linear.patch)
+reports `OverCause::ImageMemory` and uses the runtime's separate image
+and GPU copies. This can add transfers for those placements. Guest
+imports and buffer-only allocations keep their existing paths. The
+[worker alias test](../../tools/vmapple/pvg/experiments/heap-linear-test.patch)
+checks both the placement query and the actual copy. It expects a
+takeover barrier when the shader writes the heap bytes directly and
+checks the resulting words in either case. The worker returned every
+word correctly in all 16 fresh processes, each with four repetitions.
 
 The worker and candidate include the signed-table test and XR alpha
 blits. Texture-to-texture copies on RGB10A8_2P_XR10 also move the R8

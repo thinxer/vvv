@@ -74,8 +74,11 @@ esac
 # rustc 1.100 needs the type of the negated closure argument in this
 # upstream GPU test. Keep the stock replay and worker sources pristine.
 case ${1:-} in
-    --runtime-tests|--resource-tests|--import-tests|--graphics-tests)
-        changes+=("$patches/storage-alias-test.patch") ;;
+    --runtime-tests|--resource-tests|--import-tests|--alias-tests|--graphics-tests)
+        changes+=("$patches/storage-alias-test.patch")
+        if [[ $variant == worker ]]; then
+            changes+=("$patches/heap-linear-test.patch")
+        fi ;;
 esac
 if (( ${#changes[@]} )); then
     key=$(series_key)
@@ -103,6 +106,10 @@ case ${1:-} in
         filters=(tests::texture_rows:: tests::sampler:: tests::storage_element:: tests::argument_tier::) ;;
     --import-tests)
         filters=(tests::import::) ;;
+    --alias-tests)
+        filters=(tests::alias:: tests::heap_alias:: tests::buffer_blocks:: tests::storage_alias::
+                 tests::attachment_after_reads:: tests::target_barriers:: tests::in_place_reads::
+                 tests::vertex_attachment_reads:: tests::disjoint_overs::) ;;
     --graphics-tests)
         filters=(tests::compute:: tests::draw:: tests::blit:: tests::sampling:: tests::vertex_strides::
                  tests::two_plane_targets:: tests::fault::on_device::c1_

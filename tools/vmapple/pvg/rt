@@ -7,7 +7,7 @@ out="$root/.cache/pvg-rt"
 rev=34f0d7c2c839b5e70de5c64ae2224ffb22ae036a
 case "${1:-}" in
     build|build-linear|build-timing|build-linear-timing|test|conformance|serve|check|check-linear|jump-flood|inspect|blur|render|render-linear) action=$1; shift ;;
-    *) echo "usage: $0 build | build-linear | build-timing | build-linear-timing | test | conformance [--worker | --candidate] [--suite-tests | --runtime-tests | --resource-tests | --import-tests | --graphics-tests | CASE ...] | serve SOCKET | (check|check-linear) [--bench-clear|--bench-draw] | jump-flood DIR [--edges] | inspect DIR [render] | (blur|render|render-linear) DIR [ITERATIONS] [--batch]" >&2; exit 2 ;;
+    *) echo "usage: $0 build | build-linear | build-timing | build-linear-timing | test | conformance [--worker | --candidate] [--suite-tests | --runtime-tests | --resource-tests | --import-tests | --alias-tests | --graphics-tests | CASE ...] | serve SOCKET | (check|check-linear) [--bench-clear|--bench-draw] | jump-flood DIR [--edges] | inspect DIR [render] | (blur|render|render-linear) DIR [ITERATIONS] [--batch]" >&2; exit 2 ;;
 esac
 if [[ ("$action" == check || "$action" == check-linear) && $# != 0 ]]; then
     if [[ $# != 1 || ("$1" != --bench-clear && "$1" != --bench-draw) ]]; then

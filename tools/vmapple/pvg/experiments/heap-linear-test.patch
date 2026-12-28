@@ -1,0 +1,41 @@
+--- a/crates/metal2vulkan-runtime/src/tests/alias.rs
++++ b/crates/metal2vulkan-runtime/src/tests/alias.rs
+@@ -1969,6 +1969,7 @@
+             let mut linear = TextureDescriptor::new(TextureType::Type2D, F32, 64, 64);
+             linear.usage = TextureUsage::SHADER_WRITE;
+             linear.storage_mode = StorageMode::Private;
++            let mut copied_through = 0;
+             let mut lines = Vec::new();
+             for how in [
+                 Over::MadeAfter,
+@@ -2029,8 +2030,20 @@
+                         }
+                         Over::Through => {
+                             let b = place_b();
++                            let core = device.core();
++                            let copied = core.copy_heap_rows
++                                && core.buffer_memory.is_some()
++                                && !b.held().0.memory.spilled();
++                            if copied {
++                                let cause = b.texture_copy_cause(&linear, 0, 64 * 16).unwrap();
++                                assert_eq!(cause, Some(crate::OverCause::ImageMemory), "{name}");
++                            }
+                             let linear = (b.new_texture(&linear, Some(FIRST + 4), 0, 64 * 16))
+                                 .unwrap_or_else(|error| panic!("{name}: {error}"));
++                            if copied {
++                                assert!(linear.copied_over().is_some(), "{name}: expected GPU copy");
++                                copied_through += 1;
++                            }
+                             write_t(&mut e, &t);
+                             done(name, e.set_texture(Some(&linear), 0));
+                             done(name, e.set_buffer(Some(&source_in), 0, 0));
+@@ -2084,6 +2097,9 @@
+             for (how, took, wrong) in lines {
+                 let runs = match how {
+                     Over::CommandBuffers | Over::Queues => 0,
++                    // A shader writing a separate image takes over no heap bytes.
++                    // The later GPU copy must still produce every expected word.
++                    Over::Through => RUNS as u64 - copied_through,
+                     _ => RUNS as u64,
+                 };
+                 assert_eq!(wrong, [0; RUNS], "{name}: {how:?}: B's wrong words");

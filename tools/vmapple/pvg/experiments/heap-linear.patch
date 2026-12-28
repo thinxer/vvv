@@ -1,0 +1,37 @@
+--- a/crates/metal2vulkan-runtime/src/device.rs
++++ b/crates/metal2vulkan-runtime/src/device.rs
+@@ -314,6 +314,8 @@
+     /// memory of the Private type under one of a buffer and a linear image over it and not under
+     /// the other ([`floor::uncompressed`]); `None` where they are Private memory as any other.
+     pub(crate) buffer_memory: Option<u32>,
++    /// GB10 can read stale words through a buffer after a linear image wrote its heap bytes.
++    pub(crate) copy_heap_rows: bool,
+     /// The flushes and invalidates of Shared memory where its type is not host-coherent: the
+     /// device's atom, and the command buffers in flight that may write Shared memory
+     /// (`crate::coherence`). `None` where the Shared type is host-coherent, decided at the make:
+@@ -1139,6 +1141,7 @@
+             queue,
+             memory_types,
+             buffer_memory,
++            copy_heap_rows: (properties.vendor_id, properties.device_id) == (0x10de, 0x2e12),
+             coherence: crate::coherence::Coherence::of(&capabilities.memory, memory_types, atom),
+             device_local,
+             lazily_allocated,
+--- a/crates/metal2vulkan-runtime/src/texture.rs
++++ b/crates/metal2vulkan-runtime/src/texture.rs
+@@ -4883,6 +4883,15 @@
+     rows: (u64, u64),
+ ) -> Result<Result<Laid, OverCause>, Error> {
+     over_rows(d, plan, ground, rows)?;
++    // A heap can hold optimal images too, so its buffers cannot use the
++    // uncompressed buffer-only pool. On GB10 a linear image in those bytes
++    // can disagree with the buffer even after the takeover barrier. Keep
++    // the normal GPU copy path for that placement in both query and creation.
++    if core.copy_heap_rows
++        && matches!(ground.compressible, Some(Metric::TexturesOverCompressibleHeap))
++    {
++        return Ok(Err(OverCause::ImageMemory));
++    }
+     let base = match ground.kind {
+         Ok(Laid::HostMemory) if d.prefer_host_copy => return Ok(Err(OverCause::HostMemory)),
+         Ok(laid) => laid,
