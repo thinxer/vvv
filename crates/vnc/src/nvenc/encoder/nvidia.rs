@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Single, synchronous HEVC picture sequence. CUDA and NVENC are loaded only on use.
 use anyhow::{Context, Result, ensure};
-use cuda_scanout::hdr::{PqFrame, PqSurface};
+use cuda_scanout::hdr::{PqFrame, PqSurface, ScrollHints};
 use std::time::{Duration, Instant};
 use vvv_nvenc_driver::{
     BitstreamBuffer, EncodeInput, HevcLtrParams, InputBuffer, MappedResource, PictureParams,
@@ -94,6 +94,7 @@ struct Slot {
 struct PqInput {
     registered: RegisteredResource,
     surface: PqSurface,
+    scroll: Option<ScrollHints>,
 }
 
 impl PqInput {
@@ -114,6 +115,7 @@ impl PqInput {
         Ok(Self {
             registered,
             surface,
+            scroll: None,
         })
     }
 
@@ -123,8 +125,16 @@ impl PqInput {
         source: &mut PqFrame<'_>,
         top: u32,
         rows: u32,
+        pic: &super::TilePic,
     ) -> Result<MappedResource> {
         self.surface.convert_frame(source, top, rows)?;
+        if let Some(scroll) = &mut self.scroll {
+            // LTR recovery references an older picture. Start a new history.
+            scroll.update(
+                &self.surface,
+                pic.kind == super::PicKind::Inter && pic.ltr_use_slot.is_none(),
+            )?;
+        }
         driver.map_input_resource(&self.registered)
     }
 }
@@ -134,6 +144,7 @@ pub(super) struct Nvidia {
     inputs: [Option<InputBuffer>; apple_screen_sharing::encode::TILE_COUNT],
     slots: [Slot; apple_screen_sharing::encode::TILE_COUNT],
     pq_input: Option<PqInput>,
+    inactive_hints: Vec<u32>,
     tile_count: u32,
     ltr_enabled: bool,
     ltr_pts: [Option<u64>; 2],
@@ -146,6 +157,28 @@ pub(super) struct Nvidia {
 
 impl Nvidia {
     pub(super) fn open(layout: super::TileLayout, cfg: &super::EncoderConfig) -> Result<Self> {
+        // External hints must be enabled at session creation, before the
+        // network controller knows the eventual bitrate. They reference the
+        // preceding picture, which in strip mode belongs to a different tile.
+        let rate =
+            u64::from(layout.width) * u64::from(layout.height) * u64::from(cfg.fps.clamp(1, 240));
+        if cfg.color.transfer == super::Transfer::Pq
+            && layout.tile_count == 1
+            && rate <= HIGH_RATE_PIXELS_PER_SEC
+        {
+            match Self::open_session(layout, cfg, true) {
+                Ok(session) => return Ok(session),
+                Err(error) => tracing::warn!(%error, "retrying HDR without external motion hints"),
+            }
+        }
+        Self::open_session(layout, cfg, false)
+    }
+
+    fn open_session(
+        layout: super::TileLayout,
+        cfg: &super::EncoderConfig,
+        scroll: bool,
+    ) -> Result<Self> {
         let full_chroma = cfg.chroma == super::Chroma::Yuv444;
         let tile_count = u32::try_from(layout.tile_count)?;
         let fps = cfg.fps.clamp(1, 240);
@@ -173,6 +206,7 @@ impl Nvidia {
                 "LOW_LATENCY"
             },
             multipass = "DISABLED",
+            scroll_hints = scroll,
             chroma = if full_chroma { "444" } else { "420" },
             min_qp_i = MIN_QP_INTRA,
             min_qp_p = min_qp,
@@ -242,7 +276,7 @@ impl Nvidia {
             super::Primaries::Bt709 => NV_ENC_VUI_MATRIX_COEFFS_BT709,
             super::Primaries::Bt2020 => NV_ENC_VUI_MATRIX_COEFFS_BT2020_NCL,
         };
-        let params = NV_ENC_INITIALIZE_PARAMS {
+        let mut params = NV_ENC_INITIALIZE_PARAMS {
             version: RUST_NV_ENC_INITIALIZE_PARAMS_VER,
             encodeGUID: guid::CODEC_HEVC,
             presetGUID: preset,
@@ -256,6 +290,10 @@ impl Nvidia {
             enablePTD: 1,
             ..Default::default()
         };
+        if scroll {
+            params.set_enableExternalMEHints(1);
+            params.maxMEHintCountsPerBlock[0].set_numCandsPerBlk16x16(1);
+        }
         driver.initialize_encoder(&params, &mut c)?;
         let mut slots = Vec::with_capacity(apple_screen_sharing::encode::TILE_COUNT);
         for _ in 0..apple_screen_sharing::encode::TILE_COUNT {
@@ -279,10 +317,14 @@ impl Nvidia {
         };
         let pq_input = if hdr {
             match PqInput::new(&driver, layout.width, layout.tile_height, format) {
-                Ok(input) => {
+                Ok(mut input) => {
+                    if scroll {
+                        input.scroll = Some(ScrollHints::new(&input.surface)?);
+                    }
                     tracing::info!(format, ?cfg.color.primaries, "Apple HEVC using CUDA HDR conversion");
                     Some(input)
                 }
+                Err(e) if scroll => return Err(e),
                 Err(e) => {
                     tracing::warn!("CUDA HDR input unavailable, using CPU conversion: {e:#}");
                     None
@@ -294,6 +336,7 @@ impl Nvidia {
         Ok(Self {
             format,
             pq_input,
+            inactive_hints: Vec::new(),
             driver,
             inputs: std::array::from_fn(|_| None),
             slots,
@@ -441,6 +484,7 @@ impl Nvidia {
             &mut self.slots[index],
             EncodeInput::Cpu(input),
             0,
+            &[],
             pic,
         )
     }
@@ -462,11 +506,20 @@ impl Nvidia {
         // Fall back only before submission. A submitted picture must be
         // drained exactly once, including when the bitstream read fails.
         let mapped = match &mut self.pq_input {
-            Some(input) => match input.prepare(&self.driver, source, top, rows) {
+            Some(input) => match input.prepare(&self.driver, source, top, rows, pic) {
                 Ok(mapped) => Some((mapped, input.surface.pitch())),
                 Err(e) if source.requires_cuda() => return Err(e),
                 Err(e) => {
                     tracing::warn!("CUDA HDR input failed, switching to CPU conversion: {e:#}");
+                    // Even the existing fallback must supply a table on
+                    // every P picture once hints are enabled. refidx 31
+                    // denotes an invalid candidate, with both end bits set.
+                    if input.scroll.is_some() {
+                        let blocks = self.params.encodeWidth.div_ceil(16)
+                            * self.params.encodeHeight.div_ceil(16);
+                        self.inactive_hints
+                            .resize(blocks as usize, (3 << 30) | (31 << 22));
+                    }
                     self.pq_input = None;
                     None
                 }
@@ -480,6 +533,14 @@ impl Nvidia {
             (EncodeInput::Cpu(self.inputs[0].as_ref().unwrap()), 0)
         };
         let converted = start.elapsed();
+        let hints = if pic.kind == super::PicKind::Inter {
+            self.pq_input
+                .as_ref()
+                .and_then(|input| input.scroll.as_ref())
+                .map_or(self.inactive_hints.as_slice(), ScrollHints::words)
+        } else {
+            &[]
+        };
         Self::encode_slot(
             &self.driver,
             &self.params,
@@ -489,6 +550,7 @@ impl Nvidia {
             &mut self.slots[0],
             input,
             pitch,
+            hints,
             pic,
         )?;
         self.slots[0].mapped = mapped.map(|(resource, _)| resource);
@@ -619,6 +681,7 @@ impl Nvidia {
             slot,
             EncodeInput::Mapped(&mapped),
             pitch,
+            &[],
             pic,
         )?;
         slot.mapped = Some(mapped);
@@ -635,6 +698,7 @@ impl Nvidia {
         slot: &mut Slot,
         input: EncodeInput<'_>,
         pitch: u32,
+        hints: &[u32],
         pic: &super::TilePic,
     ) -> Result<()> {
         if pic.kind == super::PicKind::Idr {
@@ -656,7 +720,7 @@ impl Nvidia {
             mark_frame_idx: pic.ltr_mark_slot.map(u32::from),
             use_frame_bitmap: pic.ltr_use_slot.map(|s| 1u32 << s),
         };
-        driver.encode_picture_with_hevc_ltr(
+        driver.encode_hevc_picture(
             input,
             &slot.output,
             PictureParams {
@@ -672,6 +736,7 @@ impl Nvidia {
                 timestamp: ts,
             },
             ltr,
+            hints,
         )?;
         if let Some(mark_slot) = pic.ltr_mark_slot
             && let Some(entry) = ltr_pts.get_mut(usize::from(mark_slot))
@@ -711,6 +776,63 @@ mod tests {
     use crate::nvenc::EncoderConfig;
     use crate::nvenc::encoder::{PicKind, TilePic};
     use apple_screen_sharing::encode::TileLayout;
+
+    #[test]
+    #[ignore = "requires NVENC HEVC 10-bit and external motion hints"]
+    fn pq_scroll_survives_rate_changes_refresh_and_fallback() -> anyhow::Result<()> {
+        use super::PqFrame;
+        use crate::nvenc::{Chroma, ColorTags, Primaries, Transfer};
+        use cuda_scanout::buffer::DmabufBuffer;
+        let (w, h) = (258, 258);
+        for chroma in [Chroma::Yuv444, Chroma::Yuv420] {
+            let cfg = EncoderConfig {
+                chroma,
+                color: ColorTags {
+                    primaries: Primaries::Bt2020,
+                    transfer: Transfer::Pq,
+                    full_range: true,
+                },
+                ..Default::default()
+            };
+            let mut nv = Nvidia::open(TileLayout::single(w, h), &cfg)?;
+            assert_eq!(nv.params.enableExternalMEHints(), 1);
+            let ltr = nv.ltr_enabled();
+            for i in 0..8 {
+                match i {
+                    1 => nv.rate(8_000_000)?,
+                    2 => nv.set_fps(30)?,
+                    4 => nv.rate(20_000_000)?,
+                    6 => {
+                        // An incompatible surface exercises the existing pre-submit fallback.
+                        let mut incompatible =
+                            super::PqInput::new(&nv.driver, w + 2, h, nv.format)?;
+                        incompatible.scroll = nv.pq_input.as_mut().unwrap().scroll.take();
+                        nv.pq_input = Some(incompatible);
+                    }
+                    _ => {}
+                }
+                let pixels = (0..w * h)
+                    .map(|p| ((p / w + 23 * i) % 512) * 0x100401)
+                    .collect();
+                let buffer = DmabufBuffer::from_bt2020_pq10(w, h, pixels)?;
+                let pic = TilePic {
+                    tile: 0,
+                    kind: if i == 0 || i == 5 {
+                        PicKind::Idr
+                    } else {
+                        PicKind::Inter
+                    },
+                    ltr_mark_slot: (i == 0 && ltr).then_some(0),
+                    ltr_use_slot: (i == 3 && ltr).then_some(0),
+                };
+                let (data, _) = nv.encode_pq(&mut PqFrame::new(&buffer), 0, h, &pic)?;
+                assert!(!data.is_empty());
+                assert_eq!(nv.pq_input.is_some(), i < 6);
+                assert_eq!(nv.pts, u64::from(i + 1));
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn constrained_inter_quality_is_limited_to_low_rate_single_picture_streams() {

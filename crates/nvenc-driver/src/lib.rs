@@ -681,6 +681,19 @@ impl Session {
         params: PictureParams,
         ltr: HevcLtrParams,
     ) -> Result<()> {
+        self.encode_hevc_picture(input, output, params, ltr, &[])
+    }
+
+    /// HEVC supports one packed NVENC_EXTERNAL_ME_HINT per 16x16 block.
+    /// When enabled at initialization a table is required on every P picture.
+    pub fn encode_hevc_picture(
+        &self,
+        input: EncodeInput<'_>,
+        output: &BitstreamBuffer,
+        params: PictureParams,
+        ltr: HevcLtrParams,
+        hints: &[u32],
+    ) -> Result<()> {
         let mut pic = NV_ENC_PIC_PARAMS {
             version: RUST_NV_ENC_PIC_PARAMS_VER,
             inputWidth: params.width,
@@ -694,6 +707,18 @@ impl Session {
             inputTimeStamp: params.timestamp,
             ..Default::default()
         };
+        if !hints.is_empty() {
+            const _: () = assert!(
+                size_of::<NVENC_EXTERNAL_ME_HINT>() == size_of::<u32>()
+                    && align_of::<NVENC_EXTERNAL_ME_HINT>() == align_of::<u32>()
+            );
+            let blocks = params.width.div_ceil(16) as usize * params.height.div_ceil(16) as usize;
+            ensure!(hints.len() == blocks, "incorrect HEVC motion hint count");
+            pic.meHintCountsPerBlock[0].set_numCandsPerBlk16x16(1);
+            // NVENC's input-only field uses a mutable pointer in the C ABI.
+            pic.meExternalHints = hints.as_ptr().cast_mut().cast();
+            pic.meHintRefPicDist[0] = 1;
+        }
         if ltr.mark_frame_idx.is_some() || ltr.use_frame_bitmap.is_some() {
             let hevc = unsafe { &mut pic.codecPicParams.hevcPicParams };
             if let Some(idx) = ltr.mark_frame_idx {

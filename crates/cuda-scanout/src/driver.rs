@@ -168,6 +168,8 @@ macro_rules! driver {
 driver! {
     push:"cuCtxPushCurrent_v2"(usize), pop:"cuCtxPopCurrent_v2"(*mut usize),
     alloc:"cuMemAlloc_v2"(*mut u64,usize), free:"cuMemFree_v2"(u64),
+    host_alloc:"cuMemHostAlloc"(*mut usize,usize,u32), host_free:"cuMemFreeHost"(usize),
+    host_alias:"cuMemHostGetDevicePointer_v2"(*mut u64,usize,u32),
     htod:"cuMemcpyHtoD_v2"(u64,*const c_void,usize),
     sync:"cuCtxSynchronize"(),
     import_ext_mem:"cuImportExternalMemory"(*mut usize,*const ExternalMemoryHandleDesc),

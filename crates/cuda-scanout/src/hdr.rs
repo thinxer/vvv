@@ -1,7 +1,9 @@
 //! Full-range BT.2020 (D65) RGB, SMPTE ST 2084, 10 bits per component.
 //! Use Apple Screen Sharing's 100 cd/m² desktop white.
 pub(crate) mod canvas;
+mod scroll;
 pub use canvas::{GridCompositor, LinuxPqScale};
+pub use scroll::ScrollHints;
 
 use crate::{
     GpuSource, GpuSourceData,
@@ -98,6 +100,8 @@ struct Kernels {
     fade: usize,
     display: usize,
     linux: usize,
+    scroll_rows: usize,
+    scroll_hints: usize,
 }
 
 fn kernels() -> Result<Kernels> {
@@ -120,6 +124,8 @@ fn load_kernels() -> Result<Kernels> {
         fade: 0,
         display: 0,
         linux: 0,
+        scroll_rows: 0,
+        scroll_hints: 0,
     };
     unsafe {
         ok(
@@ -133,6 +139,8 @@ fn load_kernels() -> Result<Kernels> {
             (&mut kernels.fade, c"pq_fade"),
             (&mut kernels.display, c"pq_display"),
             (&mut kernels.linux, c"linux_scanout"),
+            (&mut kernels.scroll_rows, c"scroll_rows"),
+            (&mut kernels.scroll_hints, c"scroll_hints"),
         ] {
             ok(
                 (d.function)(function, module, name.as_ptr().cast()),

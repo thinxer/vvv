@@ -326,3 +326,62 @@ extern "C" __global__ void linux_scanout(CanvasParams p) {
     reinterpret_cast<uchar4 *>(p.dst)[pos] = make_uchar4(
         __float2uint_rn(r*255.f), __float2uint_rn(g*255.f), __float2uint_rn(b*255.f), 255);
 }
+
+// One warp fingerprints a 64-pixel row. Store rows of the same stripe
+// consecutively so neighboring lanes can search neighboring displacements.
+extern "C" __global__ void scroll_rows(const unsigned short *luma, int stride,
+                                       int width, int height, unsigned *rows) {
+    int y = blockIdx.y * blockDim.y + threadIdx.y;
+    if (y >= height) return;
+    int lane = threadIdx.x;
+    int x = 64 * blockIdx.x + 2 * lane;
+    unsigned v = 0;
+    if (x < width) {
+        // PQ surfaces have even widths and 10 significant bits per sample.
+        v = (luma[y * stride + x] >> 6) | (luma[y * stride + x + 1] << 4);
+    }
+    v = (v ^ (lane * 0x9e3779b9u)) * 0x85ebca6bu;
+    v = (v ^ (v >> 16)) * 0xc2b2ae35u;
+    for (int i = 16; i; i >>= 1)
+        v ^= __shfl_xor_sync(0xffffffff, v, i);
+    if (!lane) rows[blockIdx.x * height + y] = v;
+}
+
+// A warp matches a 64x16 strip against the last submitted picture. Require
+// a unique match and leave static UI, repeated patterns and newly exposed
+// regions to the encoder's own motion search.
+extern "C" __global__ void scroll_hints(const unsigned *cur, const unsigned *prev,
+                                        int width, int height, unsigned *out) {
+    int lane = threadIdx.x;
+    int y = 16 * (blockIdx.y * blockDim.y + threadIdx.y);
+    if (y >= height) return;
+    cur += blockIdx.x * height + y;
+    // NVENC_EXTERNAL_ME_HINT: one L0 16x16 candidate, last of part and MB.
+    // refidx=31 marks an invalid candidate. mvy is signed integer pixels.
+    unsigned hint = (3u << 30) | (31u << 22);
+    if (prev && y + 16 <= height) {
+        prev += blockIdx.x * height + y;
+        unsigned changed = __ballot_sync(0xffffffff, lane < 16 && cur[lane] != prev[lane]);
+        if (changed) {
+            int anchor = __ffs(changed) - 1;
+            int found = 0, dy = 0;
+            for (int d = max(-511, -y) + lane; d <= min(511, height - 16 - y); d += 32) {
+                if (prev[d + anchor] != cur[anchor]) continue;
+                int i = 0;
+                while (i < 16 && prev[d + i] == cur[i]) ++i;
+                if (i == 16) {
+                    dy = d;
+                    ++found;
+                }
+            }
+            for (int i = 16; i; i >>= 1) {
+                found += __shfl_xor_sync(0xffffffff, found, i);
+                dy += __shfl_xor_sync(0xffffffff, dy, i);
+            }
+            if (found == 1) hint = (3u << 30) | ((dy & 1023u) << 12);
+        }
+    }
+    int mb = blockIdx.x * 4 + lane;
+    int cols = (width + 15) / 16;
+    if (lane < 4 && mb < cols) out[y / 16 * cols + mb] = hint;
+}
