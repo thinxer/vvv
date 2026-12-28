@@ -98,19 +98,21 @@ struct CanvasParams {
     int sw, sh, src_stride, dst_stride;
     int w, h, left, top, fw, fh;
     int format, fade;
-    unsigned bar;
+    unsigned bar, output_pq;
 };
 
-// Keep the sample positions and integer matrix of Format::bgr for leases.
-__device__ __forceinline__ unsigned preview_sample(const CanvasParams &p, int x, int y) {
+// Read leases using the same channel order, chroma positions and integer
+// matrix as Format::bgr. Only RGB and packed PQ can be pitched.
+__device__ __forceinline__ float3 preview_sample(const CanvasParams &p, int x, int y) {
     int i = y * p.src_stride + x;
-    if (p.format == 11) return reinterpret_cast<const unsigned *>(p.src)[i];
-    SdrSource lut = {};
-    lut.linear = p.linear;
-    lut.pq = p.pq;
+    if (p.format == 11) {
+        unsigned pix = reinterpret_cast<const unsigned *>(p.src)[i];
+        const float *decode = reinterpret_cast<const float *>(p.linear);
+        return make_float3(decode[pix & 1023], decode[(pix >> 10) & 1023], decode[(pix >> 20) & 1023]);
+    }
     if (p.format == 0 || p.format == 1) {
         uchar4 c = reinterpret_cast<const uchar4 *>(p.src)[i];
-        return p.format == 0 ? lut.pack(c.x, c.y, c.z) : lut.pack(c.z, c.y, c.x);
+        return p.format == 0 ? make_float3(c.x, c.y, c.z) : make_float3(c.z, c.y, c.x);
     }
     int n = p.sw * p.sh;
     int uv = n + (y / 2) * p.sw + (x & ~1);
@@ -121,19 +123,114 @@ __device__ __forceinline__ unsigned preview_sample(const CanvasParams &p, int x,
     int r = l + (avc ? 409 : 403) * v;
     int g = l - (avc ? 100 : 48) * u - (avc ? 208 : 120) * v;
     int b = l + (avc ? 516 : 475) * u;
-    return lut.pack(min(255, max(0, (r + 128) >> 8)),
-                    min(255, max(0, (g + 128) >> 8)),
-                    min(255, max(0, (b + 128) >> 8)));
+    return make_float3(min(255, max(0, (r + 128) >> 8)),
+                       min(255, max(0, (g + 128) >> 8)),
+                       min(255, max(0, (b + 128) >> 8)));
 }
 
-extern "C" __global__ void pq_tile(CanvasParams p) {
+// A unit-width box at the pixel center gives bilinear interpolation. For
+// reductions, integrate the entire source footprint, including partial edges.
+struct Footprint {
+    float lo, hi;
+
+    __device__ Footprint(int i, int src, int dst) {
+        float scale = float(src) / dst;
+        if (scale <= 1.f) {
+            lo = fminf(src - 1.f, fmaxf(0.f, (i + 0.5f) * scale - 0.5f));
+            hi = lo + 1.f;
+        } else {
+            lo = i * scale;
+            hi = fminf(float(src), (i + 1) * scale);
+        }
+    }
+
+    __device__ float weight(int i) const {
+        return fminf(hi, i + 1.f) - fmaxf(lo, float(i));
+    }
+};
+
+// For CUDA arrays one hardware bilinear fetch combines up to four
+// neighboring taps. Move its center according to the two overlap weights.
+template<bool texture>
+__device__ __forceinline__ float2 tap(const Footprint &f, int i) {
+    float a = f.weight(i);
+    if (!texture) return make_float2(0.f, a);
+    float b = fmaxf(0.f, f.weight(i + 1));
+    return make_float2(i + 0.5f + b / (a + b), a + b);
+}
+
+template<bool texture>
+__device__ __forceinline__ float3 filtered(const CanvasParams &p, int x, int y) {
+    if (!texture && p.fw == p.sw && p.fh == p.sh) return preview_sample(p, x, y);
+    Footprint u(x, p.sw, p.fw), v(y, p.sh, p.fh);
+    float3 sum = {};
+    constexpr int step = texture ? 2 : 1;
+    for (int j = int(v.lo); j < v.hi; j += step) {
+        float2 ty = tap<texture>(v, j);
+        for (int i = int(u.lo); i < u.hi; i += step) {
+            float2 tx = tap<texture>(u, i);
+            float weight = tx.y * ty.y;
+            float3 c;
+            if (texture) {
+                float4 t = tex2D<float4>(reinterpret_cast<cudaTextureObject_t>(p.src), tx.x, ty.x);
+                c = p.format == 0 ? make_float3(t.x, t.y, t.z) : make_float3(t.z, t.y, t.x);
+            } else {
+                c = preview_sample(p, i, j);
+            }
+            sum.x += weight * c.x;
+            sum.y += weight * c.y;
+            sum.z += weight * c.z;
+        }
+    }
+    float inv = (texture ? 255.f : 1.f) / ((u.hi - u.lo) * (v.hi - v.lo));
+    return make_float3(sum.x * inv, sum.y * inv, sum.z * inv);
+}
+
+// Invert the PQ decode table after averaging in linear light (100-nit units).
+__device__ __forceinline__ unsigned pq10(float linear) {
+    float v = __powf(linear * 0.01f, 2610.f / 16384.f);
+    float code = __powf((3424.f + 2413.f * 32.f * v) / (4096.f + 2392.f * 32.f * v), 2523.f / 32.f);
+    return min(1023u, __float2uint_rn(code * 1023.f));
+}
+
+__device__ __forceinline__ uchar4 display_rgb(const unsigned char *encode, float r, float g, float b);
+
+extern "C" __global__ void grid_tile(CanvasParams p) {
     int x = blockIdx.x * blockDim.x + threadIdx.x;
     int y = blockIdx.y * blockDim.y + threadIdx.y;
     if (x >= p.w || y >= p.h) return;
-    unsigned pixel = p.bar;
-    if (x >= p.left && x < p.left + p.fw && y >= p.top && y < p.top + p.fh)
-        pixel = preview_sample(p, (x - p.left) * p.sw / p.fw, (y - p.top) * p.sh / p.fh);
-    p.dst[y * p.dst_stride + x] = pixel;
+    int pos = y * p.dst_stride + x;
+    x -= p.left;
+    y -= p.top;
+    if (unsigned(x) >= unsigned(p.fw) || unsigned(y) >= unsigned(p.fh)) {
+        p.dst[pos] = p.bar;
+        return;
+    }
+    if (p.format == 11 && p.output_pq && p.fw == p.sw && p.fh == p.sh) {
+        p.dst[pos] = reinterpret_cast<const unsigned *>(p.src)[y * p.src_stride + x];
+        return;
+    }
+    float3 c = p.src_stride ? filtered<false>(p, x, y) : filtered<true>(p, x, y);
+    uchar4 *rgba = reinterpret_cast<uchar4 *>(p.dst);
+    if (p.format == 11) {
+        if (p.output_pq) {
+            p.dst[pos] = pq10(c.x) | pq10(c.y) << 10 | pq10(c.z) << 20;
+        } else {
+            rgba[pos] = display_rgb(reinterpret_cast<const unsigned char *>(p.pq), c.x, c.y, c.z);
+        }
+    } else {
+        unsigned r = min(255u, __float2uint_rn(c.x));
+        unsigned g = min(255u, __float2uint_rn(c.y));
+        unsigned b = min(255u, __float2uint_rn(c.z));
+        if (p.output_pq) {
+            SdrSource lut = {};
+            lut.linear = p.linear;
+            lut.pq = p.pq;
+            p.dst[pos] = lut.pack(r, g, b);
+        } else {
+            rgba[pos] = make_uchar4(r, g, b, 255);
+        }
+    }
 }
 
 extern "C" __global__ void pq_fade(CanvasParams p) {
@@ -151,10 +248,21 @@ extern "C" __global__ void pq_fade(CanvasParams p) {
     p.dst[y * p.dst_stride + x] = pixel;
 }
 
-// Only used by an SDR reader during a range change or standard RFB replay.
 // Keep in sync with bridge-proto::hdr::sdr_bgr.
 __device__ __forceinline__ unsigned char srgb(const unsigned char *table, float v) {
     return table[(unsigned)(fminf(1.f, fmaxf(0.f, v)) * 4095.f + 0.5f)];
+}
+
+__device__ __forceinline__ uchar4 display_rgb(const unsigned char *encode, float r, float g, float b) {
+    float peak = fmaxf(r, fmaxf(g, b));
+    float scale = peak > 0.75f ? (1.f - 0.0625f / (peak - 0.5f)) / peak : 1.f;
+    r *= scale;
+    g *= scale;
+    b *= scale;
+    return make_uchar4(
+        srgb(encode, 1.660491f * r - 0.587641f * g - 0.072850f * b),
+        srgb(encode, -0.124550f * r + 1.132900f * g - 0.008350f * b),
+        srgb(encode, -0.018151f * r - 0.100579f * g + 1.118730f * b), 255);
 }
 
 extern "C" __global__ void pq_display(CanvasParams p) {
@@ -165,15 +273,7 @@ extern "C" __global__ void pq_display(CanvasParams p) {
     const float *decode = reinterpret_cast<const float *>(p.linear);
     const unsigned char *encode = reinterpret_cast<const unsigned char *>(p.pq);
     float r = decode[pix & 1023], g = decode[(pix >> 10) & 1023], b = decode[(pix >> 20) & 1023];
-    float peak = fmaxf(r, fmaxf(g, b));
-    float scale = peak > 0.75f ? (1.f - 0.0625f / (peak - 0.5f)) / peak : 1.f;
-    r *= scale;
-    g *= scale;
-    b *= scale;
-    reinterpret_cast<uchar4 *>(p.dst)[y * p.dst_stride + x] = make_uchar4(
-        srgb(encode, 1.660491f * r - 0.587641f * g - 0.072850f * b),
-        srgb(encode, -0.124550f * r + 1.132900f * g - 0.008350f * b),
-        srgb(encode, -0.018151f * r - 0.100579f * g + 1.118730f * b), 255);
+    reinterpret_cast<uchar4 *>(p.dst)[y * p.dst_stride + x] = display_rgb(encode, r, g, b);
 }
 
 // format = ScanoutColor in bits 0..1, RGB10 in bit 2. A zero stride

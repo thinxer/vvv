@@ -448,6 +448,9 @@ impl CanvasPool {
 
 /// Persistent reusable GPU canvas for observer composition (zero per-frame CUDA allocation).
 pub struct ObserverCanvas {
+    // The grid may recycle a different canvas on each render. Remember
+    // exactly which immutable frames are painted here without holding leases.
+    pub(crate) grid_tiles: Vec<(vvv_desktop::Rect, std::sync::Weak<crate::buffer::DmabufBuffer>)>,
     frame: Arc<Mutex<Frame>>,
     cursor_ptr: u64,
     cursor_cap: usize,
@@ -457,6 +460,7 @@ pub struct ObserverCanvas {
 impl ObserverCanvas {
     pub fn new(w: u16, h: u16) -> Result<Self> {
         Ok(Self {
+            grid_tiles: Vec::new(),
             frame: Arc::new(Mutex::new(Frame::allocate(w.into(), h.into())?)),
             cursor_ptr: 0,
             cursor_cap: 0,

@@ -558,6 +558,7 @@ mod tests {
             )?
         };
         let tex_src = GpuSource::texture(tex, w, h, true);
+        crate::hdr::canvas::tests::check_grid_texture(array, &frame)?;
 
         let badge = Stamp::status("Apple", 2);
         crate::hdr::tests::check_sdr_sources([linear_src, tex_src], &bgra, &badge)?;

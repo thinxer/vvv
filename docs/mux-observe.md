@@ -74,21 +74,28 @@ buffer lifecycle changes.
 The grid requests updates at up to 10 Hz. Observe uses the lower of
 the viewer refresh rate and the guest's frame rate limit. The first
 request after a pause replays the latest frame even on an idle guest.
-Subsequent requests wait for a change. The mux samples native YUV
-planes at tile resolution and leaves the encoder's format choice alone.
+Subsequent requests wait for a change. The mux accepts native YUV
+planes and leaves the encoder's format choice alone.
 
 Grid and Observe follow each viewer's negotiated range. For an Apple
 HDR viewer, the mux samples both macOS and Linux HDR desktops into a
 BT.2020 PQ canvas. The grid, zooms and full-screen guests share the
-same HEVC color tags. Native 10-bit samples keep their PQ codes. The
-mux converts controls and SDR tiles to BT.2020 PQ with 100-nit white.
+same HEVC color tags. The mux converts controls and SDR tiles to BT.2020
+PQ with 100-nit white.
 
-On CUDA hosts the HDR grid and zoom animations use packed 10-bit GPU
-canvases. The mux uploads the painted controls when a canvas needs a
-new background and uploads shared-memory previews in their native
-format. CUDA scales the tiles and fades the backdrop. GPU previews
-stay on the device through conversion to NVENC input. The encoder can
-read the canvas while the mux draws the next frame on a separate one.
+On CUDA hosts, Grid, Observe and zooms use the same GPU filter. When
+shrinking a desktop, each output pixel averages the source pixels it
+covers, weighting partial pixels by area. Enlargements use bilinear
+interpolation. Native HDR previews are filtered in linear light and
+retain their exact 10-bit PQ codes at 1:1. Imported 8-bit CUDA arrays
+use hardware bilinear sampling to combine up to four taps per lookup.
+Pitched pixels and uploaded native planes are read directly. Without
+CUDA the existing bitmap renderer still uses point sampling.
+
+The mux uploads the painted controls when a canvas needs a new background.
+It skips unchanged tiles already on that canvas without holding a guest
+lease. GPU previews stay on the device through conversion to NVENC input.
+The encoder can read one canvas while the mux draws on another.
 
 SDR viewers get tone-mapped highlights from the same preview capture.
 A range change repaints even a static preview before streaming resumes.

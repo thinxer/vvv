@@ -23,9 +23,9 @@ with red in bits 0–9, green in 10–19 and blue in 20–29. The top two bits
 are zero. The channels use BT.2020 primaries, D65 and full-range PQ.
 C1 desktop white (EDR 1.0) is 100 cd/m², or code 520 in each channel.
 Bitmap readers tone-map these pixels to SDR on replay. [Grid and
-Observe](mux-observe.md) sample packed PQ at preview resolution and
-preserve the original codes for HDR output. Only SDR previews tone-map
-these samples to sRGB.
+Observe](mux-observe.md) preserve the original PQ codes at native size.
+CUDA filters scaled HDR previews in linear light. Only SDR previews
+tone-map these samples to sRGB.
 
 Format 9 previously carried Display P3 PQ. Readers reject that code to
 avoid misinterpreting the primaries. Update C1, the macOS bridge and

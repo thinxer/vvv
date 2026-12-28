@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Pitched, packed BT.2020 PQ canvases for the picker and its zoom transitions.
+//! Pitched RGBA and packed BT.2020 PQ canvases for the picker and its zoom transitions.
 use super::{LINEAR, PQ, from_bgrx, kernels};
 use crate::{
     Frame,
@@ -32,7 +32,7 @@ impl Upload {
         unsafe {
             ok(
                 (d.htod)(self.ptr, data.as_ptr().cast(), bytes),
-                "upload PQ data",
+                "upload canvas data",
             )
         }
     }
@@ -88,7 +88,7 @@ struct CanvasParams {
     format: u32,
     fade: u32,
     bar: u32,
-    _pad: u32,
+    output_pq: u32,
 }
 const _: () = assert!(size_of::<CanvasParams>() == 88);
 
@@ -122,7 +122,7 @@ impl CanvasParams {
         self.format = Format::Bt2020Pq10 as u32;
     }
 
-    fn tile(mut self) -> Result<()> {
+    fn tile(&mut self, pq: bool) -> Result<()> {
         let (x, y, w, h) = viewport(
             self.sw as usize,
             self.sh as usize,
@@ -130,7 +130,15 @@ impl CanvasParams {
             self.h as usize,
         );
         (self.left, self.top, self.fw, self.fh) = (x as u32, y as u32, w as u32, h as u32);
-        (self.linear, self.pq) = encode_tables()?;
+        self.output_pq = u32::from(pq);
+        if !pq {
+            self.bar = u32::from_le_bytes([16, 19, 24, 255]);
+        }
+        if self.format == Format::Bt2020Pq10 as u32 {
+            (self.linear, self.pq) = display_tables()?;
+        } else if pq {
+            (self.linear, self.pq) = encode_tables()?;
+        }
         self.launch(kernels()?.tile)
     }
 
@@ -139,13 +147,13 @@ impl CanvasParams {
         self.src = self.dst;
         self.src_stride = self.dst_stride;
         (self.sw, self.sh) = (self.w, self.h);
-        self.tile()
+        self.tile(true)
     }
 
-    fn launch(mut self, kernel: usize) -> Result<()> {
+    fn launch(&mut self, kernel: usize) -> Result<()> {
         let d = driver()?;
         let _ctx = d.enter()?;
-        let mut args = [(&raw mut self).cast()];
+        let mut args = [std::ptr::from_mut(self).cast()];
         unsafe {
             ok(
                 (d.launch)(
@@ -161,9 +169,9 @@ impl CanvasParams {
                     args.as_mut_ptr(),
                     std::ptr::null_mut(),
                 ),
-                "launch PQ canvas kernel",
+                "launch canvas kernel",
             )?;
-            ok((d.sync)(), "finish PQ canvas kernel")
+            ok((d.sync)(), "finish canvas kernel")
         }
     }
 }
@@ -259,23 +267,34 @@ impl Staging {
         canvas: &mut ObserverCanvas,
         buffer: &Arc<DmabufBuffer>,
         rect: Rect,
+        pq: bool,
     ) -> Result<()> {
-        if let Some(pq) = buffer.device_pq() {
-            let src = pq.lock().unwrap();
-            let mut p = CanvasParams::target(&canvas.frame().lock().unwrap(), rect)?;
-            p.source(&src);
-            return p.tile();
-        }
-        if let Some(result) = buffer.with_gpu_source(|gpu, _| canvas.preview(gpu, rect)) {
-            result?;
-            return CanvasParams::target(&canvas.frame().lock().unwrap(), rect)?.pack_rgba();
-        }
         let mut p = CanvasParams::target(&canvas.frame().lock().unwrap(), rect)?;
+        if let Some(device) = buffer.device_pq() {
+            let src = device.lock().unwrap();
+            p.source(&src);
+            return p.tile(pq);
+        }
+        if let Some(result) = buffer.with_gpu_source(|gpu, _| {
+            (p.sw, p.sh) = (gpu.width, gpu.height);
+            p.format = u32::from(gpu.bgra);
+            match gpu.data {
+                crate::GpuSourceData::Linear { ptr, pitch } => {
+                    ensure!(pitch % 4 == 0 && ptr % 4 == 0, "unaligned RGB preview");
+                    p.src = ptr;
+                    p.src_stride = pitch / 4;
+                }
+                crate::GpuSourceData::Texture { .. } => p.src = buffer.grid_texture()?,
+            }
+            p.tile(pq)
+        }) {
+            return result;
+        }
         let raw = buffer.without_badge();
         (p.sw, p.sh, p.src_stride) = (raw.width, raw.height, raw.width);
         ensure!(
             (1..=8192).contains(&p.sw) && (1..=8192).contains(&p.sh),
-            "invalid PQ preview size"
+            "invalid preview size"
         );
         let pixels = p.sw as usize * p.sh as usize;
         let format = if let Some(words) = raw.pq_canvas() {
@@ -284,7 +303,7 @@ impl Staging {
             self.upload.write(words)?;
             Format::Bt2020Pq10
         } else {
-            let (format, bytes) = raw.preview_planes().context("missing PQ preview planes")?;
+            let (format, bytes) = raw.preview_planes().context("missing preview planes")?;
             if self.last.as_ptr() != Arc::as_ptr(buffer) {
                 let len = if format == Format::Bgra {
                     Some(pixels * 4)
@@ -302,19 +321,20 @@ impl Staging {
         };
         p.src = self.upload.ptr;
         p.format = format as u32;
-        p.tile()
+        p.tile(pq)
     }
 }
 
 /// Use separate pools for the static grid and zoom output. An outstanding
 /// frame keeps its own allocation alive until the last encoder lets go.
 #[derive(Default)]
-pub struct PqCompositor {
+pub struct GridCompositor {
     pool: CanvasPool,
     staging: Staging,
+    grid_pq: Option<bool>,
 }
 
-impl PqCompositor {
+impl GridCompositor {
     pub fn available() -> bool {
         driver().is_ok()
     }
@@ -324,19 +344,28 @@ impl PqCompositor {
         self.pool.clear();
     }
 
+    /// Tiles are disjoint. Call clear when the background or layout changes.
     pub fn grid<'a>(
         &mut self,
+        pq: bool,
         size: (u16, u16),
         rgba: &[u8],
         tiles: impl IntoIterator<Item = (&'a Arc<DmabufBuffer>, Rect)>,
     ) -> Result<DmabufBuffer> {
+        if self.grid_pq != Some(pq) {
+            self.pool.clear();
+            self.grid_pq = Some(pq);
+        }
         let (canvas, fresh) = self.pool.acquire(size)?;
         if fresh {
             let prepare = || -> Result<()> {
                 let mut frame = canvas.frame().lock().unwrap();
                 let rect = whole(&frame);
                 frame.upload_rgba(rect, rgba)?;
-                CanvasParams::target(&frame, rect)?.pack_rgba()
+                if pq {
+                    CanvasParams::target(&frame, rect)?.pack_rgba()?;
+                }
+                Ok(())
             };
             if let Err(e) = prepare() {
                 // An uninitialized canvas must never be reused as a cached grid.
@@ -344,10 +373,26 @@ impl PqCompositor {
                 return Err(e);
             }
         }
-        for (buffer, rect) in tiles {
-            self.staging.draw(canvas, buffer, rect)?;
+        for (i, (buffer, rect)) in tiles.into_iter().enumerate() {
+            if canvas
+                .grid_tiles
+                .get(i)
+                .is_some_and(|(r, old)| *r == rect && old.as_ptr() == Arc::as_ptr(buffer))
+            {
+                continue;
+            }
+            if let Err(err) = self.staging.draw(canvas, buffer, rect, pq) {
+                canvas.grid_tiles.clear();
+                return Err(err);
+            }
+            let entry = (rect, Arc::downgrade(buffer));
+            if let Some(old) = canvas.grid_tiles.get_mut(i) {
+                *old = entry;
+            } else {
+                canvas.grid_tiles.push(entry);
+            }
         }
-        Ok(DmabufBuffer::from_device_pq(canvas.frame().clone()))
+        Ok(Self::output(canvas, pq))
     }
 
     pub fn zoom(
@@ -357,31 +402,38 @@ impl PqCompositor {
         rect: Rect,
         fade: u16,
     ) -> Result<DmabufBuffer> {
-        ensure!(fade <= 256, "invalid PQ fade");
-        let source = background
-            .device_pq()
-            .context("expected a CUDA PQ backdrop")?;
-        let size = {
-            let src = source.lock().unwrap();
-            (src.width, src.height)
-        };
+        ensure!(fade <= 256, "invalid grid fade");
+        self.grid_pq = None;
+        let size = (background.width as u16, background.height as u16);
         let (canvas, _) = self.pool.acquire(size)?;
-        let src = source.lock().unwrap();
-        {
+        let pq = background.is_pq_canvas();
+        if let Some(source) = background.device_pq() {
+            let src = source.lock().unwrap();
             let frame = canvas.frame().lock().unwrap();
             let mut p = CanvasParams::target(&frame, whole(&frame))?;
             p.source(&src);
             p.fade = fade.into();
             p.launch(kernels()?.fade)?;
+        } else {
+            background
+                .with_gpu_source(|gpu, _| canvas.fade_grid(gpu, fade))
+                .context("expected a CUDA backdrop")??;
         }
-        drop(src);
-        self.staging.draw(canvas, desktop, rect)?;
-        Ok(DmabufBuffer::from_device_pq(canvas.frame().clone()))
+        self.staging.draw(canvas, desktop, rect, pq)?;
+        Ok(Self::output(canvas, pq))
+    }
+
+    fn output(canvas: &ObserverCanvas, pq: bool) -> DmabufBuffer {
+        if pq {
+            DmabufBuffer::from_device_pq(canvas.frame().clone())
+        } else {
+            DmabufBuffer::from_fitted(canvas.frame().clone())
+        }
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use vvv_bridge_proto::shm::{LeasePool, Mapping, Preference};
 
@@ -396,6 +448,119 @@ mod tests {
             .copied()
             .map(u32::from_le_bytes)
             .collect())
+    }
+
+    // Reuse the CUDA array in the encoder's texture test, including its BGRA
+    // swizzle. The texture unit rounds subpixel coordinates to 8 fractional bits.
+    pub(crate) fn check_grid_texture(array: usize, linear: &Frame) -> Result<()> {
+        let d = driver()?;
+        let texture = crate::dmabuf::grid_texture(d, array)?;
+        // At a 255 -> 0 discontinuity, rounding both interpolation
+        // coordinates and the resulting channel can cost two codes.
+        for (w, h, tolerance) in [(49, 35, 1), (160, 100, 1), (320, 200, 0), (481, 301, 2)] {
+            let out = Frame::allocate(w, h)?;
+            let mut p = CanvasParams::target(&out, whole(&out))?;
+            p.sw = linear.width.into();
+            p.sh = linear.height.into();
+            p.format = Format::Bgra as u32;
+            p.src = linear.device_ptr();
+            p.src_stride = (linear.pitch / 4) as u32;
+            p.tile(false)?;
+            let expected = out.read_pixels()?;
+            p.src = texture;
+            p.src_stride = 0;
+            p.tile(false)?;
+            let actual = out.read_pixels()?;
+            let delta = expected
+                .iter()
+                .zip(actual)
+                .map(|(a, b)| a.abs_diff(b))
+                .max()
+                .unwrap();
+            assert!(delta <= tolerance, "{w}x{h} max delta {delta}");
+        }
+        unsafe { ok((d.tex_destroy)(texture), "destroy grid test texture") }
+    }
+
+    #[test]
+    #[ignore = "requires an NVIDIA GPU and driver"]
+    fn grid_weights_fractional_edges_and_preserves_thin_lines() -> Result<()> {
+        let mut grid = GridCompositor::default();
+        let rect = Rect {
+            x: 1,
+            y: 1,
+            width: 2,
+            height: 2,
+        };
+        // Each of the four 2.5 x 2.5 footprints gets half the central
+        // column and half the central row. Only the upper left gets blue.
+        let pixels: Vec<_> = (0..25)
+            .flat_map(|i| {
+                [
+                    if i == 0 { 250 } else { 0 },
+                    if i / 5 == 2 { 100 } else { 0 },
+                    if i % 5 == 2 { 200 } else { 0 },
+                    0,
+                ]
+            })
+            .collect();
+        let src = Arc::new(DmabufBuffer::from_bgrx(5, 5, pixels)?);
+        let frame = grid.grid(false, (4, 4), &[17; 64], [(&src, rect)])?;
+        frame.with_read(|guard| {
+            let px = guard.bytes().as_chunks::<4>().0;
+            assert_eq!(&px[5][..3], &[40, 20, 40]);
+            for i in [6, 9, 10] {
+                assert_eq!(&px[i][..3], &[0, 20, 40]);
+            }
+            assert_eq!(&px[4][..3], &[17; 3]);
+        })?;
+        drop(frame);
+
+        // At 6:1 the line must cover 1/6 of every output pixel at any
+        // phase, even if it misses all four taps of a bilinear sampler.
+        for phase in 0..6 {
+            let mut src = Frame::allocate(12, 12)?;
+            let pixels: Vec<_> = (0..144)
+                .flat_map(|i| [if i % 6 == phase { 240 } else { 0 }, 0, 0, 255])
+                .collect();
+            src.upload_rgba(whole(&src), &pixels)?;
+            let src = Arc::new(DmabufBuffer::from_fitted(Arc::new(std::sync::Mutex::new(
+                src,
+            ))));
+            let frame = grid.grid(false, (4, 4), &[17; 64], [(&src, rect)])?;
+            frame.with_read(|guard| {
+                for i in [5, 6, 9, 10] {
+                    assert_eq!(&guard.bytes()[4 * i..4 * i + 3], &[0, 0, 40]);
+                }
+            })?;
+            assert_eq!(Arc::strong_count(&src), 1);
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires an NVIDIA GPU and driver"]
+    fn grid_filters_hdr_in_linear_light_before_tone_mapping() -> Result<()> {
+        use vvv_bridge_proto::hdr::{pq10, sdr_bgr, sdr_tables};
+        let white = pq10(100.);
+        let src = Arc::new(DmabufBuffer::from_bt2020_pq10(
+            6,
+            6,
+            [white * 0x100401, 0].repeat(18),
+        )?);
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 1,
+        };
+        let mut grid = GridCompositor::default();
+        let gray = sdr_tables().0[white as usize] / 2.;
+        let hdr = grid.grid(true, (1, 1), &[0; 4], [(&src, rect)])?;
+        assert_eq!(words(&hdr)?, [pq10(f64::from(gray) * 100.) * 0x100401]);
+        let sdr = grid.grid(false, (1, 1), &[0; 4], [(&src, rect)])?;
+        sdr.with_read(|g| assert_eq!(&g.bytes()[..3], &sdr_bgr([gray; 3])))?;
+        Ok(())
     }
 
     #[test]
@@ -500,7 +665,7 @@ mod tests {
         let sdr = Arc::new(DmabufBuffer::from_fitted(Arc::new(std::sync::Mutex::new(
             red,
         ))));
-        let mut grid = PqCompositor::default();
+        let mut grid = GridCompositor::default();
         let tile = Rect {
             x: 1,
             y: 1,
@@ -514,6 +679,7 @@ mod tests {
             height: 3,
         };
         let backdrop = grid.grid(
+            true,
             (16, 8),
             &[17, 38, 109, 255].repeat(16 * 8),
             [(&hdr, tile), (&sdr, side)],
@@ -527,10 +693,13 @@ mod tests {
         assert_eq!(pixels[16 + 1], bar);
         assert_eq!(pixels[5 * 16 + 9], bar);
         assert_eq!(pixels[2 * 16 + 11], red);
-        for (x, code) in codes.iter().enumerate() {
-            assert_eq!(&pixels[2 * 16 + 1 + x * 3..2 * 16 + 4 + x * 3], &[*code; 3]);
-        }
-        let mut zoom = PqCompositor::default();
+        // Upscaling interpolates between texel centers in linear light.
+        let row = &pixels[2 * 16 + 1..2 * 16 + 10];
+        assert_eq!([row[1], row[4], row[7]], codes);
+        assert_eq!(row[0], codes[0]);
+        assert_eq!(row[8], codes[2]);
+        assert!(row[1..8].windows(2).all(|v| v[0] < v[1]));
+        let mut zoom = GridCompositor::default();
         let mut held = vec![];
         for fade in [0, 128, 256, 55] {
             let frame = zoom.zoom(&backdrop, &hdr, tile, fade)?;
@@ -557,7 +726,7 @@ mod tests {
     #[test]
     #[ignore = "requires an NVIDIA GPU and driver"]
     fn canvas_samples_all_sdr_leases_and_tone_maps_on_device() -> Result<()> {
-        let mut grid = PqCompositor::default();
+        let mut grid = GridCompositor::default();
         let mut leases = LeasePool::default();
         for format in [Format::Bgra, Format::Yuv444, Format::Nv12, Format::Nv12Avc] {
             let bytes: Vec<_> = (0..format.len(8, 4).unwrap())
@@ -573,11 +742,33 @@ mod tests {
                 width: 8,
                 height: 4,
             };
-            let frame = grid.grid((8, 4), &[0; 128], [(&src, rect)])?;
+            let frame = grid.grid(true, (8, 4), &[0; 128], [(&src, rect)])?;
             let expected: Vec<_> = (0..32)
                 .map(|i| from_bgrx(&format.bgr(&bytes, 8, 32, i)))
                 .collect();
             assert_eq!(words(&frame)?, expected, "{format:?}");
+            // Downscale the same planes for an SDR viewer. Each 4x4 block
+            // contributes all 16 RGB samples, including shared NV12 chroma.
+            let small = Rect {
+                width: 2,
+                height: 1,
+                ..rect
+            };
+            let thumb = grid.grid(false, (2, 1), &[0; 8], [(&src, small)])?;
+            thumb.with_read(|guard| {
+                for x in 0..2 {
+                    let mut sum = [0u32; 3];
+                    for i in 0..16 {
+                        let index = (i / 4) * 8 + x * 4 + i % 4;
+                        let bgr = format.bgr(&bytes, 8, 32, index);
+                        for c in 0..3 {
+                            sum[c] += u32::from(bgr[c]);
+                        }
+                    }
+                    let expected = sum.map(|v| (v as f32 / 16.).round_ties_even() as u8);
+                    assert_eq!(guard.bytes()[4 * x..4 * x + 3], expected, "{format:?}");
+                }
+            })?;
             frame.with_read(|g| {
                 for (pixel, word) in g.bytes().as_chunks::<4>().0.iter().zip(&expected) {
                     assert_eq!(pixel[..3], vvv_bridge_proto::hdr::bgr(*word));

@@ -17,8 +17,8 @@ pub fn notify_listening(listen: std::net::SocketAddr) {
 }
 
 use anyhow::Result;
-use cuda_scanout::buffer::DmabufBuffer;
-use grid::{Grid, Pools, Renderer, Zoom};
+use cuda_scanout::{buffer::DmabufBuffer, hdr::GridCompositor};
+use grid::{Grid, Renderer, Zoom};
 use input::View;
 pub use input::{Controls, TouchUpdate, TrackpadMotion, TrackpadPhase};
 use std::{
@@ -197,7 +197,7 @@ impl Worker {
     }
 
     fn zoom(&self, zoom: &Zoom, opening: bool) {
-        let mut pool = Pools::default();
+        let mut pool = GridCompositor::default();
         self.animate(zoom.size(), opening, |t| zoom.frame(&mut pool, t).map(Some));
     }
 

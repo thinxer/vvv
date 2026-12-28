@@ -746,7 +746,7 @@ mod tests {
     #[ignore = "requires an NVIDIA GPU with 10-bit HEVC support"]
     fn pq_cuda_matches_cpu_and_falls_back_before_submission() -> anyhow::Result<()> {
         use crate::nvenc::{Chroma, ColorTags, Primaries, Transfer};
-        use cuda_scanout::{Frame, buffer::DmabufBuffer, hdr::PqCompositor, overlay::Stamp};
+        use cuda_scanout::{Frame, buffer::DmabufBuffer, hdr::GridCompositor, overlay::Stamp};
         use std::sync::{Arc, Mutex};
         // Unaligned byte pitch, four strips and a padded final strip.
         let layout = TileLayout::new(258, 500);
@@ -760,7 +760,8 @@ mod tests {
         let (w, h) = (layout.width, layout.height);
         let rgba: Vec<_> = pixels.iter().flat_map(|p| p.to_le_bytes()).collect();
         let native = Arc::new(DmabufBuffer::from_bt2020_pq10(w, h, pixels)?);
-        let grid = PqCompositor::default().grid(
+        let grid = GridCompositor::default().grid(
+            true,
             (w as u16, h as u16),
             &rgba,
             [(

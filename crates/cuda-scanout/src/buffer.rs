@@ -314,6 +314,13 @@ impl DmabufBuffer {
         )
     }
 
+    pub(crate) fn grid_texture(&self) -> Result<u64> {
+        match &self.storage {
+            Storage::Dmabuf(buffer) => buffer.grid_texture(),
+            _ => anyhow::bail!("expected an imported texture"),
+        }
+    }
+
     pub fn with_gpu_source<T>(
         &self,
         f: impl FnOnce(GpuSource, Option<&Stamp>) -> Result<T>,

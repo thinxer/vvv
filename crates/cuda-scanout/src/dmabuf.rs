@@ -8,7 +8,7 @@ use std::{
     io::{Seek, SeekFrom},
     os::fd::{AsRawFd, RawFd},
     ptr,
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 use vvv_bridge_proto::ScanoutColor;
 
@@ -106,6 +106,7 @@ enum ImportedBacking {
         mip_array: usize,
         array: usize,
         tex: u64,
+        grid: OnceLock<Result<u64, String>>,
     },
 }
 
@@ -147,6 +148,18 @@ impl ImportedDmabuf {
                 GpuSource::texture(*tex, self.width, self.height, self.is_bgra())
             }
         }
+    }
+
+    /// The encoder reads integer texels. Give the grid a separate, lazily
+    /// created normalized texture so its bilinear taps cannot affect encoding.
+    pub(crate) fn grid_texture(&self) -> Result<u64> {
+        let ImportedBacking::OpaqueOptimal { array, grid, .. } = &self.backing else {
+            bail!("expected a CUDA array");
+        };
+        grid.get_or_init(|| grid_texture(self.cuda, *array).map_err(|e| e.to_string()))
+            .as_ref()
+            .copied()
+            .map_err(|e| anyhow::anyhow!("{e}"))
     }
 
     /// Direct 1-copy readback from the imported CUDA buffer/array into tightly packed BGRA host memory.
@@ -211,7 +224,15 @@ impl Drop for ImportedDmabuf {
                         // Mapped external buffers use cuMemFree_v2 directly without affecting alloc_stats().
                         (self.cuda.free)(*base_ptr);
                     }
-                    ImportedBacking::OpaqueOptimal { mip_array, tex, .. } => {
+                    ImportedBacking::OpaqueOptimal {
+                        mip_array,
+                        tex,
+                        grid,
+                        ..
+                    } => {
+                        if let Some(Ok(filtered)) = grid.get() {
+                            (self.cuda.tex_destroy)(*filtered);
+                        }
                         (self.cuda.tex_destroy)(*tex);
                         (self.cuda.mip_array_destroy)(*mip_array);
                     }
@@ -220,6 +241,33 @@ impl Drop for ImportedDmabuf {
             }
         }
     }
+}
+
+pub(crate) fn grid_texture(cuda: &Driver, array: usize) -> Result<u64> {
+    let _ctx = cuda.enter()?;
+    array_texture(cuda, array, CU_TR_FILTER_MODE_LINEAR, 0)
+}
+
+fn array_texture(cuda: &Driver, array: usize, filter_mode: u32, flags: u32) -> Result<u64> {
+    let resource = ResourceDesc {
+        res_type: CU_RESOURCE_TYPE_ARRAY,
+        array,
+        ..Default::default()
+    };
+    let desc = TextureDesc {
+        address_mode: [CU_TR_ADDRESS_MODE_CLAMP; 3],
+        filter_mode,
+        flags,
+        ..Default::default()
+    };
+    let mut tex = 0;
+    unsafe {
+        ok(
+            (cuda.tex_create)(&mut tex, &resource, &desc, ptr::null()),
+            "create CUDA texture object for optimal scanout",
+        )?;
+    }
+    Ok(tex)
 }
 
 fn import_opaque_cuda(
@@ -295,30 +343,17 @@ fn import_opaque_cuda(
         return Err(err);
     }
 
-    let rdesc = ResourceDesc {
-        res_type: CU_RESOURCE_TYPE_ARRAY,
-        array,
-        ..Default::default()
-    };
-    let tdesc = TextureDesc {
-        address_mode: [CU_TR_ADDRESS_MODE_CLAMP; 3],
-        filter_mode: CU_TR_FILTER_MODE_POINT,
-        flags: if rgb10 { 0 } else { CU_TRSF_READ_AS_INTEGER },
-        ..Default::default()
-    };
-    let mut tex = 0u64;
-    if let Err(err) = unsafe {
-        ok(
-            (cuda.tex_create)(&mut tex, &rdesc, &tdesc, ptr::null()),
-            "create CUDA texture object for optimal scanout",
-        )
-    } {
-        unsafe {
-            (cuda.mip_array_destroy)(mip_array);
-            (cuda.destroy_ext_mem)(ext_mem);
+    let flags = if rgb10 { 0 } else { CU_TRSF_READ_AS_INTEGER };
+    let tex = match array_texture(cuda, array, CU_TR_FILTER_MODE_POINT, flags) {
+        Ok(tex) => tex,
+        Err(err) => {
+            unsafe {
+                (cuda.mip_array_destroy)(mip_array);
+                (cuda.destroy_ext_mem)(ext_mem);
+            }
+            return Err(err);
         }
-        return Err(err);
-    }
+    };
     Ok((ext_mem, mip_array, array, tex))
 }
 
@@ -471,6 +506,7 @@ impl DmabufImporter {
                 mip_array,
                 array,
                 tex,
+                grid: OnceLock::new(),
             },
             width,
             height,

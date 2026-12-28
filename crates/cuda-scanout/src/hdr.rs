@@ -1,7 +1,7 @@
 //! Full-range BT.2020 (D65) RGB, SMPTE ST 2084, 10 bits per component.
 //! Use Apple Screen Sharing's 100 cd/m² desktop white.
 pub(crate) mod canvas;
-pub use canvas::{LinuxPqScale, PqCompositor};
+pub use canvas::{GridCompositor, LinuxPqScale};
 
 use crate::{
     GpuSource, GpuSourceData,
@@ -129,7 +129,7 @@ fn load_kernels() -> Result<Kernels> {
         for (function, name) in [
             (&mut kernels.yuv, c"pq_to_yuv"),
             (&mut kernels.sdr, c"sdr_to_pq"),
-            (&mut kernels.tile, c"pq_tile"),
+            (&mut kernels.tile, c"grid_tile"),
             (&mut kernels.fade, c"pq_fade"),
             (&mut kernels.display, c"pq_display"),
             (&mut kernels.linux, c"linux_scanout"),

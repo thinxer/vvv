@@ -20,6 +20,7 @@ pub const CU_MEMORYTYPE_ARRAY: u32 = 3;
 pub const CU_RESOURCE_TYPE_ARRAY: u32 = 0;
 pub const CU_TR_ADDRESS_MODE_CLAMP: u32 = 1;
 pub const CU_TR_FILTER_MODE_POINT: u32 = 0;
+pub const CU_TR_FILTER_MODE_LINEAR: u32 = 1;
 pub const CU_TRSF_READ_AS_INTEGER: u32 = 1;
 
 #[repr(C)]

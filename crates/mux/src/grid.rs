@@ -3,8 +3,8 @@ use crate::{Guest, memory::Memory};
 use anyhow::{Result, ensure};
 use cuda_scanout::{
     buffer::{DmabufBuffer, Format},
-    hdr::{PqCompositor, from_bgrx},
-    overlay::{CanvasPool, ObserverCanvas, glyph, viewport},
+    hdr::{GridCompositor, from_bgrx},
+    overlay::{glyph, viewport},
 };
 use fontdue::Font;
 use std::{
@@ -906,13 +906,7 @@ pub struct Renderer {
     background: Option<Background>,
     last: Vec<u64>,
     memory: Vec<Memory>,
-    pool: Pools,
-}
-
-#[derive(Default)]
-pub struct Pools {
-    sdr: CanvasPool,
-    pq: PqCompositor,
+    pool: GridCompositor,
 }
 
 type Preview = Option<(u64, Arc<DmabufBuffer>)>;
@@ -922,9 +916,6 @@ impl Renderer {
     pub fn set_hdr(&mut self, hdr: bool) {
         if self.hdr != hdr {
             self.hdr = hdr;
-            if !hdr {
-                self.pool.pq = PqCompositor::default();
-            }
             self.invalidate();
         }
     }
@@ -982,8 +973,7 @@ impl Renderer {
                 paint_memory(image, rect, grid.scale, sample, grid.expanded);
             }
             self.memory = memory.to_vec();
-            self.pool.sdr.clear();
-            self.pool.pq.clear();
+            self.pool.clear();
         }
         let (w, h) = (image.width(), image.height());
         let pq_grid = self.hdr
@@ -992,12 +982,12 @@ impl Renderer {
                 .flatten()
                 .any(|(_, f)| f.lease_format() == Some(Format::Bt2020Pq10) || f.is_pq_canvas());
         let gpu = frames.iter().flatten().any(|(_, f)| f.is_gpu());
-        let buffer = if pq_grid && (gpu || PqCompositor::available()) {
+        let buffer = if gpu || (frames.iter().any(Option::is_some) && GridCompositor::available()) {
             let tiles = frames.iter().enumerate().filter_map(|(i, frame)| {
                 let (_, buf) = frame.as_ref()?;
                 Some((buf, grid.visual_rect(i, grid.previews[i])))
             });
-            self.pool.pq.grid(grid.size, image.data(), tiles)?
+            self.pool.grid(pq_grid, grid.size, image.data(), tiles)?
         } else if pq_grid {
             // Convert static sRGB chrome once. Only scaled tile samples need
             // updating, and the result holds no references to guest surfaces.
@@ -1009,25 +999,6 @@ impl Renderer {
                 }
             }
             DmabufBuffer::from_bt2020_pq10(w, h, pixels)?
-        } else if gpu {
-            let (canvas, fresh) = self.pool.sdr.acquire(grid.size)?;
-            if fresh {
-                canvas.frame().lock().unwrap().upload_rgba(
-                    Rect {
-                        x: 0,
-                        y: 0,
-                        width: w,
-                        height: h,
-                    },
-                    image.data(),
-                )?;
-            }
-            for (i, frame) in frames.iter().enumerate() {
-                if let Some((_, buf)) = frame {
-                    draw_tile(canvas, buf, grid.visual_rect(i, grid.previews[i]))?;
-                }
-            }
-            DmabufBuffer::from_fitted(canvas.frame().clone())
         } else {
             let mut rgba = image.data().to_vec();
             for (i, frame) in frames.iter().enumerate() {
@@ -1047,15 +1018,6 @@ impl Renderer {
         };
         self.last = seq;
         Ok(Some(buffer))
-    }
-}
-
-fn draw_tile(canvas: &mut ObserverCanvas, buffer: &DmabufBuffer, rect: Rect) -> Result<()> {
-    if let Some(result) = buffer.with_gpu_source(|src, _| canvas.preview(src, rect)) {
-        result
-    } else {
-        let tile = bitmap_tile(buffer, rect)?;
-        canvas.frame().lock().unwrap().upload_rgba(rect, &tile)
     }
 }
 
@@ -1095,11 +1057,11 @@ impl Zoom {
         )
     }
 
-    pub fn frame(&self, pool: &mut Pools, t: f32) -> Result<DmabufBuffer> {
+    pub fn frame(&self, pool: &mut GridCompositor, t: f32) -> Result<DmabufBuffer> {
         let (rect, fade) = self.geometry(t);
         let (w, h) = (self.background.width, self.background.height);
-        if self.background.is_gpu() && self.background.is_pq_canvas() {
-            return pool.pq.zoom(&self.background, &self.desktop, rect, fade);
+        if self.background.is_gpu() {
+            return pool.zoom(&self.background, &self.desktop, rect, fade);
         }
         if let Some(pq) = self.background.pq_canvas() {
             let bg = from_bgrx(&[24, 19, 16, 255]);
@@ -1115,14 +1077,6 @@ impl Zoom {
             }
             draw_pq_tile(&mut pixels, w as usize, &self.desktop, rect)?;
             return DmabufBuffer::from_bt2020_pq10(w, h, pixels);
-        }
-        if self.background.is_gpu() {
-            let (canvas, _) = pool.sdr.acquire(self.size())?;
-            self.background
-                .with_gpu_source(|gpu, _| canvas.fade_grid(gpu, fade))
-                .unwrap()?;
-            draw_tile(canvas, &self.desktop, rect)?;
-            return Ok(DmabufBuffer::from_fitted(canvas.frame().clone()));
         }
         let mut pixels = self.background.with_read(|p| p.bytes().to_vec())?;
         for px in pixels.as_chunks_mut::<4>().0 {
@@ -1323,7 +1277,7 @@ mod tests {
                 height: 30,
             },
         };
-        let mut pool = Pools::default();
+        let mut pool = GridCompositor::default();
         for t in [0., 0.5, 1.] {
             let frame = zoom.frame(&mut pool, t)?;
             let pixels = frame.bt2020_pq10()?;
@@ -1491,7 +1445,7 @@ mod tests {
                 256
             )
         );
-        let mut pool = Pools::default();
+        let mut pool = GridCompositor::default();
         for (t, color) in [(0., [24, 39, 56]), (0.5, [24, 29, 36]), (1., [24, 19, 16])] {
             let frame = zoom.frame(&mut pool, t)?;
             frame.with_read(|p| {
@@ -1641,7 +1595,7 @@ mod tests {
             desktop: gpu([255, 0, 0, 255])?,
             tile: grid.previews[1],
         };
-        let mut pool = Pools::default();
+        let mut pool = GridCompositor::default();
         let start = hdr_zoom.frame(&mut pool, 0.)?;
         let end = hdr_zoom.frame(&mut pool, 1.)?;
         assert!(end.is_gpu() && end.is_pq_canvas());
@@ -1659,7 +1613,7 @@ mod tests {
             desktop: gpu([255, 0, 0, 255])?,
             tile: grid.previews[0],
         };
-        let mut pool = Pools::default();
+        let mut pool = GridCompositor::default();
         let mid = zoom.frame(&mut pool, 0.5)?;
         let end = zoom.frame(&mut pool, 1.)?;
         let sample = |frame: &DmabufBuffer, x: usize, y: usize| {
@@ -1698,3 +1652,6 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod bench;
