@@ -1,8 +1,8 @@
-//! Run with cargo test --release -p vvv-mux bench_grid -- --ignored --nocapture
+//! Run with cargo test --release -p vvv-mux bench_grid -- --ignored --nocapture --test-threads=1
 use super::*;
 use cuda_scanout::Frame;
 use std::{os::fd::OwnedFd, sync::Mutex, time::Instant};
-use vvv_bridge_proto::shm::{LeasePool, Mapping};
+use vvv_bridge_proto::shm::{LeasePool, Mapping, MappingCache};
 
 enum Source {
     Device(Arc<DmabufBuffer>),
@@ -11,11 +11,25 @@ enum Source {
 
 impl Source {
     fn frame(&self, w: u32, h: u32) -> Result<Arc<DmabufBuffer>> {
+        self.publish(w, h, None)
+    }
+
+    fn publish(
+        &self,
+        w: u32,
+        h: u32,
+        cache: Option<&mut MappingCache>,
+    ) -> Result<Arc<DmabufBuffer>> {
         match self {
             Self::Device(frame) => Ok(Arc::new((**frame).clone())),
             Self::Lease(fd, format) => {
                 // SAFETY: the published descriptor holds the immutable frame.
-                let mapping = unsafe { Mapping::with_format(fd.try_clone()?, w, h, *format)? };
+                let mapping = unsafe {
+                    match cache {
+                        Some(cache) => cache.map(fd.try_clone()?, w, h, *format)?,
+                        None => Mapping::with_format(fd.try_clone()?, w, h, *format)?,
+                    }
+                };
                 Ok(Arc::new(DmabufBuffer::from_lease(
                     w, h, mapping, *format, None,
                 )?))
@@ -80,39 +94,56 @@ fn bench_grid() -> Result<()> {
             Some(Format::Nv12),
             Some(Format::Bt2020Pq10),
         ] {
-            let mut renderer = Renderer::default();
-            renderer.set_hdr(format == Some(Format::Bt2020Pq10));
-            // Rotate distinct source buffers and keep the last published canvas alive.
-            let frames = (0..2 * count)
-                .map(|i| source(w, h, format, i as u8))
-                .collect::<Result<Vec<_>>>()?;
-            let mut current = frames[..count]
-                .iter()
-                .map(|src| Ok(Some((0, src.frame(w, h)?))))
-                .collect::<Result<Vec<_>>>()?;
-            let mut previous = None;
-            let mut times = Vec::new();
-            for seq in 1..=110 {
-                let offset = (seq as usize % 2) * count;
-                // Each present carries a new mapping. Include the cost of first access.
-                for (i, slot) in current.iter_mut().take(active).enumerate() {
-                    *slot = Some((seq, frames[offset + i].frame(w, h)?));
+            for cached in [false, true] {
+                if format.is_none() && cached {
+                    continue;
                 }
-                let start = Instant::now();
-                let next = renderer
-                    .render(&grid, &guests, 0, &current, &memory)?
-                    .unwrap();
-                let ms = start.elapsed().as_secs_f64() * 1000.;
-                std::hint::black_box(previous.replace(next));
-                if seq > 10 {
-                    times.push(ms);
+                let mut caches = (0..count)
+                    .map(|_| MappingCache::default())
+                    .collect::<Vec<_>>();
+                let mut renderer = Renderer::default();
+                renderer.set_hdr(format == Some(Format::Bt2020Pq10));
+                // Rotate distinct source buffers and keep the last published canvas alive.
+                let frames = (0..2 * count)
+                    .map(|i| source(w, h, format, i as u8))
+                    .collect::<Result<Vec<_>>>()?;
+                let mut current = frames[..count]
+                    .iter()
+                    .map(|src| Ok(Some((0, src.frame(w, h)?))))
+                    .collect::<Result<Vec<_>>>()?;
+                let mut previous = None;
+                let mut times = Vec::new();
+                let mut total = Vec::new();
+                for seq in 1..=110 {
+                    let offset = (seq as usize % 2) * count;
+                    let begin = Instant::now();
+                    // Each present carries a new lease, alternating two backings per guest.
+                    for (i, slot) in current.iter_mut().take(active).enumerate() {
+                        *slot = Some((
+                            seq,
+                            frames[offset + i].publish(w, h, cached.then_some(&mut caches[i]))?,
+                        ));
+                    }
+                    let start = Instant::now();
+                    let next = renderer
+                        .render(&grid, &guests, 0, &current, &memory)?
+                        .unwrap();
+                    let ms = start.elapsed().as_secs_f64() * 1000.;
+                    std::hint::black_box(previous.replace(next));
+                    let elapsed = begin.elapsed().as_secs_f64() * 1000.;
+                    if seq > 10 {
+                        total.push(elapsed);
+                        times.push(ms);
+                    }
                 }
+                times.sort_by(f64::total_cmp);
+                total.sort_by(f64::total_cmp);
+                println!(
+                    "{active}/{count} {w}x{h} -> {fw}x{fh} {format:?} cached={cached} \
+                     median={:.3}ms p95={:.3}ms total={:.3}ms total_p95={:.3}ms",
+                    times[49], times[94], total[49], total[94]
+                );
             }
-            times.sort_by(f64::total_cmp);
-            println!(
-                "{active}/{count} {w}x{h} -> {fw}x{fh} {format:?} median={:.3}ms p95={:.3}ms",
-                times[49], times[94]
-            );
         }
     }
     Ok(())

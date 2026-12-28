@@ -17,7 +17,7 @@ use std::{
 use vvv_bridge_proto::{
     SeatLayoutWire, SeatProtocol,
     protocol::{self, PreviewRequest, Subscription},
-    shm::Format,
+    shm::{Format, Mapping, MappingCache},
 };
 use vvv_desktop::DisplayLayout;
 
@@ -35,6 +35,7 @@ struct Demand {
     pending: bool,
     // Ignore replies to canceled requests until their ordered Pause echoes arrive.
     pauses: usize,
+    mappings: MappingCache,
 }
 
 impl Demand {
@@ -80,6 +81,9 @@ impl Drop for PreviewInterest {
                 d.pending = false;
             }
             d.screen.release_preview();
+            let mappings = std::mem::take(&mut d.mappings);
+            drop(d);
+            drop(mappings);
         }
     }
 }
@@ -183,7 +187,7 @@ impl GuestCapture {
         self.screen.reset_scanouts();
     }
 
-    fn commit(&self, id: u32, buffer: DmabufBuffer, timestamp_ns: u64) {
+    fn commit(&self, id: u32, buffer: DmabufBuffer, timestamp_ns: u64, mappings: MappingCache) {
         // Only publication is serialized with visibility. A GPU fence or an
         // mmap must never delay the mux from hiding this guest.
         let mut demand = self.preview.as_ref().map(|d| d.lock().unwrap());
@@ -192,19 +196,24 @@ impl GuestCapture {
                 return;
             }
             d.pending = false;
+            d.mappings = mappings;
         }
         self.screen
             .commit(id, buffer, Duration::from_nanos(timestamp_ns));
     }
 
     fn handle(&mut self, event: BridgeEvent) -> Result<()> {
+        let mut mappings = MappingCache::default();
         if let Some(preview) = &self.preview {
             match event {
                 BridgeEvent::Present { .. } | BridgeEvent::LeasedFrame { .. } => {
-                    let d = preview.lock().unwrap();
+                    let mut d = preview.lock().unwrap();
                     if !d.expects_frame() {
                         return Ok(());
                     }
+                    // Map outside the visibility lock. Commit returns the
+                    // cache only if the request is still current.
+                    mappings = std::mem::take(&mut d.mappings);
                 }
                 BridgeEvent::ImportDmabuf { .. }
                 | BridgeEvent::DestroyDmabuf { .. }
@@ -308,9 +317,18 @@ impl GuestCapture {
                 }
                 let buffer =
                     DmabufBuffer::from_dmabuf_with_scale(imported, self.pq_scale.as_ref())?;
-                self.commit(scanout_id, buffer.with_lease(lease), timestamp_ns);
+                self.commit(
+                    scanout_id,
+                    buffer.with_lease(lease),
+                    timestamp_ns,
+                    MappingCache::default(),
+                );
             }
             BridgeEvent::ScanoutRemoved { scanout_id } => {
+                if let Some(preview) = &self.preview {
+                    let retired = std::mem::take(&mut preview.lock().unwrap().mappings);
+                    drop(retired);
+                }
                 self.screen
                     .remove_scanout(scanout_id, self.preview.is_some())?;
             }
@@ -358,7 +376,11 @@ impl GuestCapture {
                 // SAFETY: the local bridge forwards the producer's shared lock.
                 // The mapping owns it until the last screen or encoder clone drops.
                 let pixels = unsafe {
-                    vvv_bridge_proto::shm::Mapping::with_format(lease, width, height, format)?
+                    if self.preview.is_some() {
+                        mappings.map(lease, width, height, format)?
+                    } else {
+                        Mapping::with_format(lease, width, height, format)?
+                    }
                 };
                 let buffer = DmabufBuffer::from_lease(width, height, pixels, format, preference)?;
                 if self.last_shm != Some((width, height, format)) {
@@ -371,7 +393,7 @@ impl GuestCapture {
                     );
                     self.last_shm = Some((width, height, format));
                 }
-                self.commit(scanout_id, buffer, timestamp_ns);
+                self.commit(scanout_id, buffer, timestamp_ns, mappings);
             }
             BridgeEvent::DisplayConfig {
                 gestures,
@@ -565,6 +587,7 @@ impl Capture {
                 visible: 0,
                 pending: false,
                 pauses: 0,
+                mappings: MappingCache::default(),
             })))
         } else {
             None

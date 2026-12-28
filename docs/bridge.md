@@ -53,6 +53,14 @@ If all slots are leased, the producer retries the latest image and skips
 intermediate updates. A slow reader can delay new frames until a slot
 is released. Disconnecting releases unread descriptors too.
 
+While a preview is visible, its capture can reuse up to four read-only
+mappings of sealed buffers. The mux validates each incoming descriptor
+and matches the device, inode and visible byte length. A cached mapping
+uses a separately opened file description so it holds no reader lock.
+Only a live frame lease allows access to its pixels. Hiding the last
+view of that preview discards the cache. A frame already in use retains
+its mapping and lease until the last reader finishes.
+
 ## Precision scrolling
 
 A streamer marks a continuous scroll by prefixing a tablet input report

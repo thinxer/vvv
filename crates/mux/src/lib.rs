@@ -799,6 +799,51 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn visible_preview_reuses_slots_without_replaying_old_pixels() -> Result<()> {
+        use vvv_bridge_proto::shm::{Format, LeasePool};
+
+        let bridge = Bridge::new("reuse")?;
+        let mux = Mux::new(|| Ok(Vec::new()));
+        let preview = mux.preview(&bridge.guest)?;
+        let interest = preview.capture.watch();
+        interest.request()?;
+        let mut stream = bridge.connect([0; 4], false)?;
+        let mut seq = preview
+            .screen
+            .next_frame(0, Duration::from_secs(2))
+            .unwrap()
+            .seq;
+        let mut pool = LeasePool::default();
+        for n in 1..=12 {
+            interest.request()?;
+            expect_request(&mut stream, protocol::PreviewRequest::Next)?;
+            let format = if n % 4 < 2 {
+                Format::Bgra
+            } else {
+                Format::Bt2020Pq10
+            };
+            let bytes = [n as u8; 64 * 64 * 4];
+            let fd = pool.publish(&bytes)?.expect("a released preview slot");
+            protocol::send_msg_blocking(
+                stream.as_fd(),
+                protocol::lease_with_format(3, 64, 64, n, fd, format),
+            )?;
+            let frame = preview
+                .screen
+                .next_frame(seq, Duration::from_secs(2))
+                .unwrap();
+            seq = frame.seq;
+            let (received, pixels) = frame.buffer.preview_planes().unwrap();
+            assert_eq!(received, format);
+            assert_eq!(pixels, bytes);
+            // The screen holds only the latest lease while the producer
+            // writes the next. Cached mappings must not exhaust the pool.
+            assert!(pool.allocated_bytes() <= 2 * bytes.len());
+        }
+        Ok(())
+    }
+
     fn live_c1_guest() -> Result<Guest> {
         let socket = std::env::var_os("VVV_BENCH_SCANOUT")
             .ok_or_else(|| anyhow::anyhow!("set VVV_BENCH_SCANOUT to a live C1 streamer.sock"))?;

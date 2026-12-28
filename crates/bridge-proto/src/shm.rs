@@ -2,12 +2,15 @@
 //! SCM_RIGHTS copy shares its flock. The last close releases the frame,
 //! including on disconnect or when the kernel drops an unread message.
 use std::{
-    fs::File,
+    fs::{File, Metadata},
     io,
     os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd},
+    os::unix::fs::MetadataExt,
     ptr::{self, NonNull},
+    sync::Arc,
 };
 
+const MAX_SLOTS: usize = 4;
 const SEALS: libc::c_int = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc::F_SEAL_FUTURE_WRITE;
 
 /// The frame header identifies the layout of the read-only lease.
@@ -197,7 +200,6 @@ impl LeasePool {
         stride: usize,
         row_bytes: usize,
     ) -> io::Result<Option<OwnedFd>> {
-        const MAX_SLOTS: usize = 4;
         if row_bytes == 0
             || stride < row_bytes
             || pixels.is_empty()
@@ -282,6 +284,15 @@ pub fn validate_format(
     height: u32,
     format: Format,
 ) -> io::Result<usize> {
+    validate_lease(fd, width, height, format).map(|(len, _)| len)
+}
+
+fn validate_lease(
+    fd: BorrowedFd<'_>,
+    width: u32,
+    height: u32,
+    format: Format,
+) -> io::Result<(usize, Metadata)> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid SHM lease");
     let len = format.len(width, height).ok_or_else(invalid)?;
     // SAFETY: both fcntl commands operate on a live borrowed descriptor.
@@ -295,20 +306,68 @@ pub fn validate_format(
     if !metadata.is_file() || metadata.len() < len as u64 || metadata.len() - len as u64 >= 65536 {
         return Err(invalid());
     }
-    Ok(len)
+    Ok((len, metadata))
 }
+
+// A region can outlive any one frame. Only Mapping, with its live lease,
+// can turn the address into a readable slice.
+#[derive(Debug)]
+struct Region {
+    address: NonNull<u8>,
+    len: usize,
+}
+
+// SAFETY: the address and length never change. Access requires the lease
+// protecting the bytes and the last Arc owns the unmap.
+unsafe impl Send for Region {}
+unsafe impl Sync for Region {}
 
 #[derive(Debug)]
 pub struct Mapping {
-    address: NonNull<u8>,
-    len: usize,
+    region: Arc<Region>,
     _lease: OwnedFd,
 }
 
-// SAFETY: the mapping is read-only. The originating producer promises not
-// to reuse its writable mapping until the last copy of the lease closes.
-unsafe impl Send for Mapping {}
-unsafe impl Sync for Mapping {}
+/// A preview receives successive leases on a small pool of sealed memfds.
+/// Reuse the read-only VMAs and their page tables, never a frame's flock.
+#[derive(Default)]
+pub struct MappingCache {
+    regions: Vec<((u64, u64), Arc<Region>)>,
+}
+
+impl MappingCache {
+    /// # Safety
+    /// As for [Mapping::new]. Each publication needs its own live lease.
+    pub unsafe fn map(
+        &mut self,
+        fd: OwnedFd,
+        width: u32,
+        height: u32,
+        format: Format,
+    ) -> io::Result<Mapping> {
+        let (len, metadata) = validate_lease(fd.as_fd(), width, height, format)?;
+        // MAP_SHARED pins the inode, preventing reuse of this identity until
+        // the region is gone. Drop other sizes when the guest changes mode.
+        let key = (metadata.dev(), metadata.ino());
+        self.regions.retain(|(_, region)| region.len == len);
+        let region = if let Some(i) = self.regions.iter().position(|(id, _)| *id == key) {
+            self.regions.remove(i).1
+        } else {
+            // mmap holds its own reference to the open file description.
+            // A dup of the lease would keep its shared flock indefinitely.
+            let Ok(backing) = File::open(format!("/proc/self/fd/{}", fd.as_raw_fd())) else {
+                return Mapping::uncached(fd, len);
+            };
+            let region = Arc::new(Region::map(backing.as_fd(), len)?);
+            if self.regions.len() == MAX_SLOTS {
+                self.regions.remove(0);
+            }
+            region
+        };
+        self.regions.push((key, region.clone()));
+        Ok(Mapping { region, _lease: fd })
+    }
+}
 
 impl Mapping {
     /// # Safety
@@ -328,6 +387,17 @@ impl Mapping {
         format: Format,
     ) -> io::Result<Self> {
         let len = validate_format(fd.as_fd(), width, height, format)?;
+        Self::uncached(fd, len)
+    }
+
+    fn uncached(fd: OwnedFd, len: usize) -> io::Result<Self> {
+        let region = Arc::new(Region::map(fd.as_fd(), len)?);
+        Ok(Self { region, _lease: fd })
+    }
+}
+
+impl Region {
+    fn map(fd: BorrowedFd<'_>, len: usize) -> io::Result<Self> {
         // SAFETY: validate checked size and seals, and the fd stays live.
         let addr = unsafe {
             libc::mmap(
@@ -347,24 +417,20 @@ impl Mapping {
             unsafe { libc::munmap(addr, len) };
             return Err(io::Error::other("null SHM mapping"));
         };
-        Ok(Self {
-            address,
-            len,
-            _lease: fd,
-        })
+        Ok(Self { address, len })
     }
 }
 
 impl AsRef<[u8]> for Mapping {
     fn as_ref(&self) -> &[u8] {
         // SAFETY: checked length and a live lease protect every byte.
-        unsafe { std::slice::from_raw_parts(self.address.as_ptr(), self.len) }
+        unsafe { std::slice::from_raw_parts(self.region.address.as_ptr(), self.region.len) }
     }
 }
 
-impl Drop for Mapping {
+impl Drop for Region {
     fn drop(&mut self) {
-        // SAFETY: this owner unmaps exactly once, before closing the lease.
+        // SAFETY: the last owner unmaps exactly once.
         unsafe { libc::munmap(self.address.as_ptr().cast(), self.len) };
     }
 }
@@ -381,6 +447,59 @@ mod tests {
         assert_eq!(map.as_ref(), b"abcdefgh");
         assert!(pool.publish_rows(b"abc", 2, 1).is_err());
         assert!(pool.publish_rows(b"abc", 1, 2).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn cached_mapping_releases_the_lock_and_reads_the_next_publication() -> io::Result<()> {
+        let mut pool = LeasePool::default();
+        let mut cache = MappingCache::default();
+        let mut region = std::sync::Weak::new();
+        for i in 0..8 {
+            let fd = pool.publish(&[i; 16])?.unwrap();
+            let format = if i % 2 == 0 {
+                Format::Bgra
+            } else {
+                Format::Bt2020Pq10
+            };
+            // SAFETY: the pool waits for every copy of the lease to close.
+            let frame = unsafe { cache.map(fd, 2, 2, format)? };
+            assert_eq!(pool.slots.len(), 1);
+            assert!(!released(&pool.slots[0].file));
+            if i != 0 {
+                assert!(Arc::ptr_eq(&region.upgrade().unwrap(), &frame.region));
+            }
+            assert_eq!(frame.as_ref(), &[i; 16]);
+            region = Arc::downgrade(&frame.region);
+            drop(frame);
+            assert!(released(&pool.slots[0].file));
+        }
+        drop(cache);
+        assert!(region.upgrade().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn cached_mappings_revalidate_leases_and_survive_eviction() -> io::Result<()> {
+        let mut cache = MappingCache::default();
+        let mut held = Vec::new();
+        for n in 0..=MAX_SLOTS {
+            let fd = LeasePool::default().publish(&[n as u8; 16])?.unwrap();
+            // SAFETY: these producers are dropped, so the bytes are immutable.
+            let frame = unsafe { cache.map(fd.try_clone()?, 2, 2, Format::Bgra)? };
+            assert!(unsafe { cache.map(fd, 3, 2, Format::Bgra) }.is_err());
+            held.push(frame);
+        }
+        assert_eq!(cache.regions.len(), MAX_SLOTS);
+        assert_eq!(Arc::strong_count(&held[0].region), 1);
+        let fd = LeasePool::default().publish(&[42; 32])?.unwrap();
+        let resized = unsafe { cache.map(fd, 4, 2, Format::Bgra)? };
+        assert_eq!(cache.regions.len(), 1);
+        assert_eq!(resized.as_ref(), &[42; 32]);
+        drop(cache);
+        for (n, frame) in held.iter().enumerate() {
+            assert_eq!(frame.as_ref(), &[n as u8; 16]);
+        }
         Ok(())
     }
 
