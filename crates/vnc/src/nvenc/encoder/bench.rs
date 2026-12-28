@@ -94,6 +94,43 @@ fn live_scanout_hevc() -> Result<()> {
     Ok(())
 }
 
+// Check the bitstream itself. Extracting a raw luma plane alone would
+// still pass if the VUI signaled the wrong display range.
+fn check_hdr_tags(hevc: &[u8]) -> Result<()> {
+    let mut child = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "hevc",
+            "-show_entries",
+            "stream=color_range,color_space,color_transfer,color_primaries",
+            "-of",
+            "default=noprint_wrappers=1",
+            "pipe:0",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    child.stdin.take().unwrap().write_all(hevc)?;
+    let output = child.wait_with_output()?;
+    ensure!(output.status.success(), "ffprobe failed");
+    let tags = String::from_utf8(output.stdout)?;
+    eprintln!("HDR HEVC tags: {tags}");
+    for expected in [
+        "color_range=pc",
+        "color_space=bt709",
+        "color_transfer=smpte2084",
+        "color_primaries=smpte432",
+    ] {
+        ensure!(
+            tags.lines().any(|line| line == expected),
+            "missing {expected}"
+        );
+    }
+    Ok(())
+}
+
 // Each picture represents a strip. Default frame-rate conversion can
 // discard strips when the demuxer estimates a lower playback rate.
 fn decode_tiles(
@@ -121,6 +158,9 @@ fn decode_tiles(
     })?;
     let frame = rx.recv_timeout(Duration::from_secs(3))??;
     assert_eq!(frame.tiles.len(), layout.tile_count);
+    if config.color.transfer == Transfer::Pq {
+        check_hdr_tags(&frame.tiles[0].data)?;
+    }
     let mut child = Command::new("ffmpeg")
         .args([
             "-v",
@@ -248,9 +288,8 @@ fn sdr_desktop_levels_in_sdr_and_hdr_hevc() -> Result<()> {
         for (code, expected) in sdr_levels.into_iter().zip([0, 128, 255]) {
             assert!(code.abs_diff(expected) <= 3);
         }
-        // Limited-range PQ at 0, 21.6 and 100 nits. A Mac puts desktop white
-        // at full-range PQ 520, which corresponds to luma 509 on this stream.
-        for (code, expected) in hdr_levels.into_iter().zip([64, 383, 509]) {
+        // Full-range PQ at 0, 21.6 and 100 nits, matching Apple's desktop white.
+        for (code, expected) in hdr_levels.into_iter().zip([0, 372, 520]) {
             assert!(code.abs_diff(expected) <= 4);
         }
     }
@@ -265,6 +304,7 @@ fn live_edr_hevc() -> Result<()> {
 
     // Linear white, two PQ video layers (100 and 203 nits), then 2x, 5x, 10x.
     const PATCHES: [usize; 6] = [1, 2, 3, 10, 12, 13];
+    const PQ_CODES: [u16; 6] = [520, 520, 594, 593, 692, 769];
     let Some(socket) = std::env::var_os("VVV_BENCH_SCANOUT") else {
         return Ok(());
     };
@@ -301,7 +341,7 @@ fn live_edr_hevc() -> Result<()> {
             u32::from_le_bytes(bytes[pos..pos + 4].try_into().unwrap())
         };
         let levels = PATCHES.map(sample);
-        if levels == [520, 520, 594, 593, 692, 769].map(|v| v * 0x100401) {
+        if levels == PQ_CODES.map(|v| u32::from(v) * 0x100401) {
             eprintln!("EDR lease 10-bit PQ codes = {:?}", levels.map(|v| v & 1023));
             break frame;
         }
@@ -322,7 +362,7 @@ fn live_edr_hevc() -> Result<()> {
                 u16::from_le_bytes(tile[off..off + 2].try_into().unwrap())
             });
             eprintln!("{chroma:?} decoded 10-bit luma = {levels:?}");
-            for (code, expected) in levels.into_iter().zip([509, 509, 573, 572, 657, 722]) {
+            for (code, expected) in levels.into_iter().zip(PQ_CODES) {
                 assert!(code.abs_diff(expected) <= 6);
             }
         }
@@ -399,11 +439,9 @@ fn live_linux_hdr_hevc() -> Result<()> {
         }
     };
     // KWin and Mutter map the HDR10 reference (203 nits) to the desktop
-    // reference (100 nits). The decoded HEVC signal uses limited range.
-    let expected = [0., 100., 200., 500., 1000.].map(|nits| {
-        let code = vvv_bridge_proto::hdr::pq10(nits * 100. / 203.);
-        (64 + (876 * code + 511) / 1023) as u16
-    });
+    // reference (100 nits). Full-range luma preserves the neutral PQ codes.
+    let expected = [0., 100., 200., 500., 1000.]
+        .map(|nits| vvv_bridge_proto::hdr::pq10(nits * 100. / 203.) as u16);
     let width = frame.buffer.width as usize;
     let layout = TileLayout::new(frame.buffer.width, frame.buffer.height);
     for chroma in [Chroma::Yuv444, Chroma::Yuv420] {

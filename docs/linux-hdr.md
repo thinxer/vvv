@@ -147,10 +147,9 @@ VVV_BENCH_SCANOUT="$PWD/.local/sessions/hdr/streamer.sock" \
     cargo test --locked --release -p vvv-vnc live_linux_hdr_hevc -- --ignored --nocapture
 ```
 
-The test requests HDR and checks decoded limited-range luma in every
-HEVC strip for both 4:4:4 and 4:2:0. With Plasma 6.8.3 and a GB10 host,
-the measured codes were `64, 448, 508, 590, 655`. GNOME 51.2 at 49%
-gave `64, 448, 507, 590, 655`. The expected values account for mapping
-the 203-nit HDR reference to the 100-nit desktop setting. This checks
+The test requests HDR and checks the HEVC color tags with ffprobe and
+decoded full-range luma in every strip for both 4:4:4 and 4:2:0.
+Mapping the 203-nit HDR reference to the 100-nit desktop setting gives
+expected 10-bit PQ codes of `0, 449, 518, 615, 691`. This checks
 luminance through encode and decode. Physical display calibration
 remains unverified.

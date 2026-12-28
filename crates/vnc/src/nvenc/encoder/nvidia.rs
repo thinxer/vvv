@@ -442,7 +442,7 @@ impl Nvidia {
         )
     }
 
-    /// Encode a PQ strip as 10-bit limited-range YCbCr with a BT.709 matrix.
+    /// Encode a PQ strip as 10-bit full-range YCbCr with a BT.709 matrix.
     pub(super) fn encode_pq(
         &mut self,
         source: &mut PqFrame<'_>,
@@ -509,9 +509,9 @@ impl Nvidia {
                 let b = ((pixel >> 20) & 1023) as f32;
                 let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
                 [
-                    64. + y * (876. / 1023.),
-                    512. + (b - y) * (896. / (1023. * 1.8556)),
-                    512. + (r - y) * (896. / (1023. * 1.5748)),
+                    y,
+                    512. + (b - y) * (1. / 1.8556),
+                    512. + (r - y) * (1. / 1.5748),
                 ]
             };
             let word = |v: f32| (v.round().clamp(0., 1023.) as u16) << 6;
@@ -789,7 +789,7 @@ mod tests {
                 color: ColorTags {
                     primaries: Primaries::DisplayP3,
                     transfer: Transfer::Pq,
-                    full_range: false,
+                    full_range: true,
                 },
                 ..Default::default()
             };

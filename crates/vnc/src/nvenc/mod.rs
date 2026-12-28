@@ -131,7 +131,7 @@ impl EncoderConfig {
             color: ColorTags {
                 primaries: Primaries::DisplayP3,
                 transfer: Transfer::Pq,
-                full_range: false,
+                full_range: true,
             },
             ..self.clone()
         })
@@ -156,7 +156,7 @@ mod tests {
         assert_eq!(hdr.chroma, Chroma::Yuv444);
         assert_eq!(hdr.color.primaries, Primaries::DisplayP3);
         assert_eq!(hdr.color.transfer, Transfer::Pq);
-        assert!(!hdr.color.full_range);
+        assert!(hdr.color.full_range);
         assert_eq!(
             sdr.hdr_variant(&[subsampled]).unwrap().chroma,
             Chroma::Yuv420

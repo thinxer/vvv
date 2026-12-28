@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Build: nvcc -ptx -arch=compute_75 --fmad=false pq.cu -o pq.ptx
 // Keep the operation order and rounding of the CPU fallback in Nvidia::convert_pq_cpu.
-// The limited-range matrix yields positive codes in [64, 960].
+// Full-range chroma can reach 1023.5. Saturate after averaging and rounding.
 __device__ __forceinline__ unsigned short word(float code) {
-    return (unsigned short)(code + 0.5f) << 6;
+    return (unsigned short)min(1023, max(0, (int)(code + 0.5f))) << 6;
 }
 
 // Each thread converts a 2x2 block of packed Display P3 PQ pixels. The NVENC
@@ -27,10 +27,10 @@ extern "C" __global__ void pq_to_yuv(const unsigned *rgb, unsigned short *dst,
             float g = (pixel >> 10) & 1023;
             float b = (pixel >> 20) & 1023;
             float l = 0.2126f * r + 0.7152f * g + 0.0722f * b;
-            float u = 512.f + (b - l) * (896.f / (1023.f * 1.8556f));
-            float v = 512.f + (r - l) * (896.f / (1023.f * 1.5748f));
+            float u = 512.f + (b - l) * (1.f / 1.8556f);
+            float v = 512.f + (r - l) * (1.f / 1.5748f);
             int pos = (y + dy) * stride + x + dx;
-            dst[pos] = word(64.f + l * (876.f / 1023.f));
+            dst[pos] = word(l);
             if (full_chroma) {
                 dst[plane + pos] = word(u);
                 dst[2 * plane + pos] = word(v);

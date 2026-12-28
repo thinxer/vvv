@@ -473,19 +473,19 @@ pub(crate) mod tests {
 
     #[test]
     #[ignore = "requires an NVIDIA GPU and driver"]
-    fn pq_planes_have_limited_range_and_repeat_the_last_row() -> Result<()> {
+    fn pq_planes_have_full_range_and_repeat_the_last_row() -> Result<()> {
         let pixels = [0, 0x3fff_ffff, 1023, 1023 << 20]; // black, white, red, blue
         for full in [true, false] {
             let mut surface = PqSurface::new(2, 4, full)?;
             assert!(surface.convert(&pixels, 4).is_err());
             assert!(surface.convert(&pixels[..2], 1).is_err());
             surface.convert(&pixels, 2)?;
-            let mut expected = vec![64, 940, 250, 127, 250, 127, 250, 127];
+            let mut expected = vec![0, 1023, 217, 74, 217, 74, 217, 74];
             if full {
-                expected.extend([512, 512, 409, 960, 409, 960, 409, 960]); // U
-                expected.extend([512, 512, 960, 471, 960, 471, 960, 471]); // V
+                expected.extend([512, 512, 395, 1023, 395, 1023, 395, 1023]); // U
+                expected.extend([512, 512, 1023, 465, 1023, 465, 1023, 465]); // V
             } else {
-                expected.extend([598, 614, 685, 715]); // UV averaged before quantization
+                expected.extend([611, 628, 709, 744]); // UV averaged before quantization
             }
             let mut actual = vec![0u16; expected.len()];
             let copy = Copy2D {

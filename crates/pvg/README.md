@@ -624,23 +624,26 @@ ceiling of 1,000 cd/m². On a 3840 × 2160 desktop, the 100-nit video
 patch matched linear white. The 10× patch survived capture even though
 `NSScreen` reported 5× headroom.
 
-| Metal patch | Full-range PQ code | Decoded limited-range luma |
-| --- | --- | --- |
-| Linear SDR white | 520 | 509 |
-| PQ video, 100 nits | 520 | 509 |
-| PQ video, 203 nits | 594 | 573 |
-| Linear 2× white | 593 | 572 |
-| Linear 5× white | 692 | 657 |
-| Linear 10× white | 769 | 722 |
+The Apple streamer signals full-range 10-bit HEVC with Display P3
+primaries, PQ transfer and a BT.709 matrix. Both 4:4:4 and 4:2:0
+preserved these neutral codes in all four strips on macOS 27.3.
 
-Both HEVC chroma layouts preserved these levels in all four strips.
+| Metal patch | Guest PQ code | Decoded full-range luma |
+| --- | --- | --- |
+| Linear SDR white | 520 | 520 |
+| PQ video, 100 nits | 520 | 520 |
+| PQ video, 203 nits | 594 | 594 |
+| Linear 2× white | 593 | 593 |
+| Linear 5× white | 692 | 692 |
+| Linear 10× white | 769 | 769 |
+
 The streamer borrows packed [`P3Pq10` pixels](../../docs/bridge.md#scanouts)
 directly from the lease. When an HDR controller shares the screen with
 an SDR reader, C1 compresses highlights above 75% of SDR white, converts
 P3 to sRGB and produces BGRA or 8-bit video. Native SDR bypasses that
-conversion. In a 4K SDR → HDR → SDR test, AppKit and WebKit patches
-at sRGB 128 and 255 decoded at full-range luma 128 and 255 in SDR
-and limited-range luma 383 and 509 in HDR.
+conversion. The SDR desktop test measures gray and white patches at
+sRGB 128 and 255. These decode to luma 128 and 255 in SDR and 372 and
+520 in HDR.
 With only previews attached, the bridge requests packed PQ. The mux
 samples at preview resolution. It preserves the 10-bit Display P3 values
 for HDR viewers and applies the same highlight compression as C1 for SDR
@@ -648,7 +651,7 @@ viewers. The next controlling viewer can change the guest profile after
 negotiating its mode.
 
 To check SDR desktop conversion without a guest, run this test with
-FFmpeg and a GPU with 10-bit HEVC 4:4:4 and 4:2:0 support.
+FFmpeg, ffprobe and a GPU with 10-bit HEVC 4:4:4 and 4:2:0 support.
 
 ```sh
 cargo test --locked -p vvv-vnc --lib sdr_desktop_levels_in_sdr_and_hdr_hevc -- --ignored --nocapture
@@ -658,8 +661,8 @@ To repeat the Metal test, log in to a 4K guest and disconnect other viewers.
 Set `session` to its session directory. Run the reader
 in the worktree, then run the second command in another terminal within
 30 seconds. The guest shows a temporary full-screen Metal test pattern.
-The reader checks the lease and decodes the 4:4:4 and 4:2:0 streams with
-FFmpeg.
+The reader checks the lease, verifies the HEVC color tags with ffprobe
+and decodes the 4:4:4 and 4:2:0 streams with FFmpeg.
 
 ```sh
 VVV_BENCH_SCANOUT="$session/streamer.sock" cargo test --release --locked \
