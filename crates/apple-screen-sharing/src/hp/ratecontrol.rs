@@ -522,7 +522,7 @@ impl RateController {
     /// bitrate when it changed enough to be worth applying.
     pub fn on_event(&mut self, ev: &RtcpEvent, now: Duration) -> Option<u32> {
         let before = self.target_bps();
-        self.on_event_checked(ev, now).ok()?;
+        self.on_event_checked(ev, now, false).ok()?;
         (self.target_bps() != before).then(|| self.target_bps())
     }
 
@@ -531,6 +531,7 @@ impl RateController {
         &mut self,
         ev: &RtcpEvent,
         now: Duration,
+        latest_packet_acked: bool,
     ) -> Result<Option<RateFeedback>, StaleFeedback> {
         let mut sample = None;
         let reason = match ev {
@@ -540,6 +541,7 @@ impl RateController {
                 };
                 self.feedback
                     .validate_clock(fb.rx_time_1024, self.last_feedback, now)?;
+                self.observe_delivery(&fb, now, latest_packet_acked);
                 sample = Some(fb);
                 self.on_feedback(&fb, now)
             }
@@ -586,15 +588,15 @@ impl RateController {
         if self.delay.observe_rtt(&report, now) {
             self.sustainable = SustainableRate::default();
         }
-        // Qualify on advancing reports, never on a timer or the receiver's
-        // bandwidth hint alone. Allow modest RTT jitter after qualification.
-        let rtt_limit = if was_fast {
-            FAST_PATH_MAX_DELAY
-        } else {
-            FAST_PATH_RTT
+        // Missing SR timing cannot establish a fast path. Once qualified,
+        // clean advancing reports and timely frame ACKs can maintain it.
+        let fast_rtt = match report.rtt {
+            Some(rtt) if was_fast => rtt < FAST_PATH_MAX_DELAY,
+            Some(rtt) => rtt < FAST_PATH_RTT,
+            None => was_fast,
         };
         if report.clean
-            && report.rtt.is_some_and(|rtt| rtt < rtt_limit)
+            && fast_rtt
             && self.has_estimate(now)
             && self.timely_ack(now)
             && !self.socket_failed
@@ -957,11 +959,15 @@ impl RateController {
     // RCTL continues during some forward-path outages. Look for an actual
     // counter change before relying on it, then require both clocks to
     // confirm the gap. Counter wrap counts as progress.
-    fn observe_delivery(&mut self, fb: &RateFeedback, now: Duration) {
+    fn observe_delivery(&mut self, fb: &RateFeedback, now: Duration, latest_packet_acked: bool) {
         let old = self.rx_packets.replace(fb.rx_packets);
         if !self.fresh_feedback(now) || self.submitted_bps == 0.0 || self.socket_failed {
             self.packet_progress = None;
-        } else if old.is_some_and(|count| count != fb.rx_packets) {
+        } else if old.is_some_and(|count| count != fb.rx_packets)
+            || (latest_packet_acked && self.packet_progress.is_some())
+        {
+            // The last socket window can still include a fully delivered
+            // frame. Exclude this idle time from the next packet's timeout.
             self.packet_progress = Some(now);
         }
         let wait = self.path_rtt(now).max(STALL_MIN);
@@ -1021,7 +1027,6 @@ impl RateController {
     }
 
     fn on_feedback(&mut self, fb: &RateFeedback, now: Duration) -> &'static str {
-        self.observe_delivery(fb, now);
         if !self.fresh_feedback(now) || fb.bwe_bps == 0 || self.stalled || !self.timely_ack(now) {
             self.fast_since = None;
         }
@@ -2402,6 +2407,43 @@ mod tests {
             assert_eq!(decision.encoder_bps, 20_000_000, "t={t}");
             assert!(f64::from(decision.bandwidth_bps.unwrap()) * PACER_SHARE > 20e6);
         }
+    }
+
+    #[test]
+    fn fast_desktop_keeps_probing_through_missing_rtt_on_advancing_reports() {
+        let cfg = RateConfig::default().with_pixels(2752 * 2064);
+        let mut rc = RateController::new_session(cfg, None);
+        light_desktop(&mut rc, 1.5, 7.4, 25_321);
+        // The viewer kept advancing at ~4 fps without usable SR timing.
+        // Its relative delay climbed by 128 ms in 10 s while ACKs stayed fast.
+        for t in (10_050..=30_000).step_by(50) {
+            let now = Duration::from_millis(t);
+            if t % 250 == 0 {
+                rc.on_socket_sample(12_000, false, PROBE_INTERVAL);
+                rc.on_ack_delay(7.7, now);
+            }
+            if t % 1000 == 0 {
+                rc.on_event(&rr(10_000 + (t as u32 - 10_000) / 250, 0), now);
+            }
+            let delay = ((t - 10_000) * 128 / 10_000).min(200) as u16;
+            rc.on_event(&rctl(25_321, delay), now);
+            assert!(rc.can_probe_light_traffic(now), "t={t}");
+            assert_eq!(rc.target_bps(), 20_000_000, "t={t}");
+        }
+
+        // A measured slow RTT must still revoke qualification. Missing
+        // timing on subsequent clean reports cannot qualify the path anew.
+        rc.on_rtt(35.0);
+        for t in (30_050..=35_000).step_by(50) {
+            let now = Duration::from_millis(t);
+            rc.on_ack_delay(7.7, now);
+            rc.on_event(&rctl(3305, 200), now);
+            if t % 1000 == 0 {
+                rc.on_event(&rr(t as u32, 0), now);
+                assert!(!rc.can_probe_light_traffic(now));
+            }
+        }
+        assert_eq!(rc.target_bps(), 2_974_500);
     }
 
     #[test]

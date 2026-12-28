@@ -1628,7 +1628,11 @@ fn handle_rtcp_event(
     let recoveries = rc.rr_recoveries();
     // Preserve raw RTT samples for diagnostics. Stale reports must not
     // affect refresh timing or replace the current bandwidth estimate.
-    let Ok(sample) = rc.on_event_checked(&ev, now.saturating_duration_since(start)) else {
+    let Ok(sample) = rc.on_event_checked(
+        &ev,
+        now.saturating_duration_since(start),
+        sent.latest_packet_acked(),
+    ) else {
         stats.stale_feedback += 1;
         let kind = if matches!(ev, RtcpEvent::RateControl { .. }) {
             "rctl"
@@ -2622,6 +2626,63 @@ mod tests {
         assert_eq!(stats.ack_ms, [4.0, 4.0, 2.0]);
         assert_eq!(stats.ack_bursts, 2);
         assert_eq!(stats.burst_gaps_ms, [6.0]);
+    }
+
+    #[test]
+    fn acknowledged_video_can_go_idle_but_new_packets_can_stall() {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let mut rc = RateController::new_session(RateConfig::default(), None);
+        let mut stats = Stats::default();
+        let mut sent = SentTiles::new();
+        let mut actions = Vec::new();
+        let feedback = |packets: u16, idle: u16| {
+            let mut data = vec![0; 20];
+            data[0] = 0x85;
+            data[3] = 4;
+            data[10..12].copy_from_slice(&idle.to_be_bytes());
+            data[16..18].copy_from_slice(&packets.to_be_bytes());
+            data[18..20].copy_from_slice(&25_321u16.to_be_bytes());
+            RtcpEvent::RateControl {
+                ssrc: 1,
+                subtype: 0,
+                data,
+            }
+        };
+        let mut receive = |t, ev, sent: &mut SentTiles, rc: &mut RateController| {
+            handle_rtcp_event(
+                ev,
+                Some(SystemTime::UNIX_EPOCH + ms(t)),
+                start + ms(t),
+                start,
+                1,
+                rc,
+                &mut stats,
+                sent,
+                &mut actions,
+            );
+        };
+        // The previous socket sample still contains a small desktop update.
+        rc.on_socket_sample(12_000, false, ms(250));
+        receive(0, feedback(40, 0), &mut sent, &mut rc);
+        sent.sent(7, SystemTime::UNIX_EPOCH + ms(40));
+        receive(
+            48,
+            RtcpEvent::DonAck { ssrc: 1, don: 7 },
+            &mut sent,
+            &mut rc,
+        );
+        receive(50, feedback(41, 0), &mut sent, &mut rc);
+        receive(220, feedback(41, 170), &mut sent, &mut rc);
+        assert!(rc.decision(ms(220)).allow_burst);
+
+        // Even a partial new picture needs a functioning stall detector.
+        sent.remember_rtp(vec![0x80, 100, 0, 42, 0, 0, 0, 0, 0, 0, 0, 2]);
+        rc.on_socket_sample(2_000_000, false, ms(250));
+        receive(250, feedback(41, 200), &mut sent, &mut rc);
+        assert!(rc.decision(ms(250)).allow_burst);
+        receive(450, feedback(41, 400), &mut sent, &mut rc);
+        assert!(!rc.decision(ms(450)).allow_burst);
     }
 
     #[test]

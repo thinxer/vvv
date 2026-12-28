@@ -86,6 +86,8 @@ pub(super) struct SentTiles {
     packets: std::collections::HashMap<u32, Vec<Option<CachedRtp>>>,
     reports: std::collections::VecDeque<(u32, u32, SystemTime)>,
     slots: Vec<Option<SentMeta>>,
+    // Slot for the latest successful primary packet, if it ended a tile.
+    latest_marker: Option<usize>,
 }
 
 impl SentTiles {
@@ -93,10 +95,19 @@ impl SentTiles {
         Self {
             packets: Default::default(),
             slots: vec![None; 4096],
+            latest_marker: None,
             reports: Default::default(),
         }
     }
+    pub(super) fn latest_packet_acked(&self) -> bool {
+        // Only a matching DON_ACK clears a slot. Older ACKs cannot hide
+        // an outstanding marker or a new picture still being packetized.
+        self.latest_marker.is_some_and(|i| self.slots[i].is_none())
+    }
     pub(super) fn remember_rtp(&mut self, bytes: Vec<u8>) {
+        if bytes[1] & 0x80 == 0 {
+            self.latest_marker = None;
+        }
         let sequence = u16::from_be_bytes([bytes[2], bytes[3]]);
         let ssrc = u32::from_be_bytes(bytes[8..12].try_into().unwrap());
         let slots = self
@@ -173,6 +184,7 @@ impl SentTiles {
         submitted_wire_bytes: u64,
     ) {
         let index = key as usize % self.slots.len();
+        self.latest_marker = Some(index);
         self.slots[index] = Some(SentMeta {
             key,
             sent: time,
@@ -240,6 +252,23 @@ mod tests {
         tiles.sent(4096, arrival);
         assert!(tiles.ack(0, arrival).is_none());
         assert_eq!(tiles.ack(4096, arrival), Some(0.0));
+    }
+
+    #[test]
+    fn only_the_latest_marker_ack_confirms_idle() {
+        let mut sent = SentTiles::new();
+        let t = UNIX_EPOCH + Duration::from_secs(1);
+        sent.sent(1, t);
+        sent.sent(2, t);
+        assert!(sent.ack(1, t).is_some());
+        assert!(!sent.latest_packet_acked());
+        assert!(sent.ack(2, t).is_some());
+        assert!(sent.latest_packet_acked());
+
+        // A new marker reuses the same slot. A late duplicate cannot clear it.
+        sent.sent(4098, t);
+        assert!(sent.ack(2, t).is_none());
+        assert!(!sent.latest_packet_acked());
     }
 }
 
