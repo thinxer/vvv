@@ -190,11 +190,13 @@ One Apple viewer (`vvv-vnc`) and multiple RDP viewers (`vvv-rdp`) can share a gu
 
 Apple High Performance sessions start at up to 8 Mbps in standard mode and 6 Mbps in low-bandwidth mode. The default ceilings are 60 and 20 Mbps respectively. In standard mode, sustained low latency and clean delivery let even a lightly changing desktop ramp to a 20 Mbps encoder target. Actual traffic depends on screen content. The sender can reduce encoding cadence to 30, 20 or 15 fps when frames take too long to send. The virtual display keeps its negotiated refresh rate. See [video pacing](crates/apple-screen-sharing/README.md#video-pacing) for how the encoder and UDP pacer share the link.
 
-Apple HP uses GPU-pipelined HEVC with the NVENC `P4` preset, single-pass `LOW_LATENCY` tuning and spatial adaptive quantization. The encoder adjusts its buffer size with frame rate and tile count. It prefers 4:4:4 and falls back to 4:2:0 when necessary. Use `--apple-420` to force 4:2:0.
+Apple HP uses GPU-pipelined HEVC with the NVENC `P4` preset, `LOW_LATENCY` tuning and spatial adaptive quantization up to the pixel rate of 4K at 60 Hz. Higher pixel rates use `P1` and `ULTRA_LOW_LATENCY`. The encoder adjusts its buffer size with frame rate and tile count. It prefers 4:4:4 and falls back to 4:2:0 when necessary. Use `--apple-420` to force 4:2:0.
 
 Apple HP automatically uses 10-bit HDR when the viewer requests it and NVENC supports a compatible 10-bit HEVC input. Otherwise it uses 8-bit SDR. The mux keeps the negotiated bit depth when switching guests. A viewer can switch between 8-bit SDR and 10-bit HDR by negotiating a new display mode.
 
 For single-picture HDR sessions opened at up to the 4K60 pixel rate, CUDA compares 64×16 strips of luma against the preceding picture. Unique vertical matches within 511 rows supply motion hints to NVENC. Only the hint table needs a host address. Unchanged areas, ambiguous matches and long-term reference recovery leave motion search to NVENC. If initialization with hints fails, the streamer retries without them.
+
+With hints enabled, targets up to 8 Mbps and 345.6 million pixels/s use full-resolution two-pass rate control. Other streams use a single pass.
 
 Apple HDR streams use BT.2020 primaries, PQ and full-range 10-bit YCbCr with the BT.2020 non-constant luminance matrix. The grid, zooms and guest desktops share this color space. [macOS desktop white](crates/pvg/README.md#extended-dynamic-range-on-macos-273) and SDR content promoted to HDR use 100 nits. [Linux HDR](docs/linux-hdr.md) also targets 100 nits when the desktop reports its nominal white. Without a report, the streamer passes through native PQ levels.
 

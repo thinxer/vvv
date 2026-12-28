@@ -35,22 +35,41 @@ fn inter_qp_floor(bitrate: u32, pixels: u64, tiles: u32) -> u32 {
     MIN_QP_INTER + 30_u64.saturating_sub(per_pixel).min(22) as u32
 }
 
-/// Below 30 Hz avoid increasing the buffer when we reduce capture
-/// cadence. Allow one frame for single-picture streams, two for shared
-/// tile budgets. Bound even slow displays to 100 ms of encoded video.
+// Full-resolution analysis competes with the encode for the frame interval.
+// At 2752x2064p60 on GB10 it takes about 12 ms combined. Leave headroom
+// for capture and avoid the extra pass on high-throughput streams.
+fn full_analysis(scroll: bool, pixels: u64, fps: u32, bitrate: u32) -> bool {
+    scroll && bitrate <= 8_000_000 && pixels * u64::from(fps) <= 3200 * 1800 * 60
+}
+
+/// At 30 Hz and above allow 1.5 frames, or 3 for shared tile budgets and
+/// full-resolution two-pass HDR. A smaller VBV leaves bandwidth unused on
+/// scrolling text in two-pass mode. Bound the buffer to 100 ms.
 /// NVENC's VBV is a rate-control hint, not a hard per-picture size cap.
-fn vbv_buffer_bits(bitrate: u32, fps: u32, tile_count: u32) -> u32 {
+fn vbv_buffer_bits(bitrate: u32, fps: u32, shared_or_two_pass: bool) -> u32 {
     let fps = u64::from(fps.max(1));
-    let half_frames = match (tile_count <= 1, fps < 30) {
-        (true, true) => 2,
-        (true, false) => 3,
-        (false, true) => 4,
-        (false, false) => 6,
+    let half_frames = if fps < 30 { 2 } else { 3 };
+    let half_frames = if shared_or_two_pass {
+        2 * half_frames
+    } else {
+        half_frames
     };
     let bits = u64::from(bitrate);
     (bits * half_frames)
         .div_ceil(fps * 2)
         .min(bits.div_ceil(10)) as u32
+}
+
+fn apply_budget(rc: &mut NV_ENC_RC_PARAMS, bitrate: u32, fps: u32, tiles: u32, two_pass: bool) {
+    let vbv = vbv_buffer_bits(bitrate, fps, tiles > 1 || two_pass);
+    rc.averageBitRate = bitrate;
+    rc.vbvBufferSize = vbv;
+    rc.vbvInitialDelay = vbv;
+    rc.multiPass = if two_pass {
+        NV_ENC_TWO_PASS_FULL_RESOLUTION
+    } else {
+        NV_ENC_MULTI_PASS_DISABLED
+    };
 }
 
 enum GpuSurface {
@@ -186,18 +205,17 @@ impl Nvidia {
         let picture_rate = fps.saturating_mul(tile_count);
         let bitrate = u32::try_from(cfg.bitrate_bps.context("missing average bitrate")?)?;
         ensure!(picture_rate > 0 && bitrate > 0, "invalid encoder rate");
-        let vbv = vbv_buffer_bits(bitrate, fps, tile_count);
-        let min_qp = inter_qp_floor(
-            bitrate,
-            u64::from(layout.width) * u64::from(layout.height),
-            tile_count,
-        );
+        let pixels = u64::from(layout.width) * u64::from(layout.height);
+        let two_pass = full_analysis(scroll, pixels, fps, bitrate);
+        let min_qp = inter_qp_floor(bitrate, pixels, tile_count);
         let ltr_enabled = tile_count == 1
             && driver
                 .get_encode_caps(guid::CODEC_HEVC, NV_ENC_CAPS_NUM_MAX_LTR_FRAMES)
                 .unwrap_or(0)
                 >= 2;
         let (preset, tuning, preset_name) = select_preset(layout.width, layout.height, fps);
+        let mut c = driver.preset_config(guid::CODEC_HEVC, preset, tuning)?;
+        apply_budget(&mut c.rcParams, bitrate, fps, tile_count, two_pass);
         tracing::info!(
             preset = preset_name,
             tuning = if tuning == NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY {
@@ -205,7 +223,7 @@ impl Nvidia {
             } else {
                 "LOW_LATENCY"
             },
-            multipass = "DISABLED",
+            multipass = if two_pass { "FULL" } else { "DISABLED" },
             scroll_hints = scroll,
             chroma = if full_chroma { "444" } else { "420" },
             min_qp_i = MIN_QP_INTRA,
@@ -213,11 +231,10 @@ impl Nvidia {
             bitrate_bps = ?cfg.bitrate_bps,
             fps,
             picture_rate,
-            vbv_bits = vbv,
+            vbv_bits = c.rcParams.vbvBufferSize,
             ltr = ltr_enabled,
             "Apple HEVC encoder configuration"
         );
-        let mut c = driver.preset_config(guid::CODEC_HEVC, preset, tuning)?;
         c.profileGUID = if full_chroma {
             guid::PROFILE_HEVC_FREXT
         } else if cfg.color.transfer == super::Transfer::Pq {
@@ -233,7 +250,6 @@ impl Nvidia {
             u64::from(layout.width) * u64::from(layout.height) * u64::from(fps)
                 <= HIGH_RATE_PIXELS_PER_SEC,
         ));
-        c.rcParams.multiPass = NV_ENC_MULTI_PASS_DISABLED;
         c.rcParams.set_enableMinQP(1);
         c.rcParams.minQP = NV_ENC_QP {
             qpInterP: min_qp,
@@ -241,9 +257,6 @@ impl Nvidia {
             qpIntra: MIN_QP_INTRA,
         };
         c.rcParams.rateControlMode = NV_ENC_PARAMS_RC_CBR;
-        c.rcParams.averageBitRate = bitrate;
-        c.rcParams.vbvBufferSize = vbv;
-        c.rcParams.vbvInitialDelay = vbv;
         let hevc = unsafe { &mut c.encodeCodecConfig.hevcConfig };
         if cfg.color.transfer == super::Transfer::Pq {
             hevc.inputBitDepth = NV_ENC_BIT_DEPTH_10;
@@ -366,32 +379,49 @@ impl Nvidia {
     }
 
     pub(super) fn rate(&mut self, bitrate: u32) -> Result<()> {
-        let mut config = self.config;
         ensure!(bitrate > 0, "invalid average bitrate");
-        let vbv = vbv_buffer_bits(bitrate, self.fps, self.tile_count);
-        config.rcParams.vbvBufferSize = vbv;
-        config.rcParams.vbvInitialDelay = vbv;
-        config.rcParams.averageBitRate = bitrate;
-        let pixels = u64::from(self.params.encodeWidth) * u64::from(self.params.encodeHeight);
-        config.rcParams.minQP.qpInterP = inter_qp_floor(bitrate, pixels, self.tile_count);
-        self.driver.reconfigure_encoder(&self.params, &mut config)?;
-        self.config = config;
-        Ok(())
+        self.reconfigure(bitrate, self.fps)
     }
 
     pub(super) fn set_fps(&mut self, fps: u32) -> Result<()> {
         let fps = fps.clamp(1, 240);
-        let picture_rate = fps.saturating_mul(self.tile_count);
-        if fps == self.fps && picture_rate == self.params.frameRateNum {
-            return Ok(());
+        if fps != self.fps {
+            self.reconfigure(self.config.rcParams.averageBitRate, fps)?;
         }
+        Ok(())
+    }
+
+    fn reconfigure(&mut self, bitrate: u32, fps: u32) -> Result<()> {
         let mut params = self.params;
+        params.frameRateNum = fps.saturating_mul(self.tile_count);
+        let pixels = u64::from(params.encodeWidth) * u64::from(params.encodeHeight);
         let mut config = self.config;
-        let vbv = vbv_buffer_bits(config.rcParams.averageBitRate, fps, self.tile_count);
-        params.frameRateNum = picture_rate;
-        config.rcParams.vbvBufferSize = vbv;
-        config.rcParams.vbvInitialDelay = vbv;
-        self.driver.reconfigure_encoder(&params, &mut config)?;
+        config.rcParams.minQP.qpInterP = inter_qp_floor(bitrate, pixels, self.tile_count);
+        let two_pass = full_analysis(params.enableExternalMEHints() != 0, pixels, fps, bitrate);
+        let previous = self.config.rcParams.multiPass == NV_ENC_TWO_PASS_FULL_RESOLUTION;
+        apply_budget(
+            &mut config.rcParams,
+            bitrate,
+            fps,
+            self.tile_count,
+            two_pass,
+        );
+        if let Err(error) = self.driver.reconfigure_encoder(&params, &mut config) {
+            if two_pass == previous {
+                return Err(error);
+            }
+            tracing::warn!(%error, "retrying NVENC rate change without changing pass count");
+            apply_budget(
+                &mut config.rcParams,
+                bitrate,
+                fps,
+                self.tile_count,
+                previous,
+            );
+            self.driver.reconfigure_encoder(&params, &mut config)?;
+        } else if two_pass != previous {
+            tracing::debug!(bitrate, fps, two_pass, "NVENC pass count changed");
+        }
         self.fps = fps;
         self.params = params;
         self.config = config;
@@ -778,9 +808,20 @@ mod tests {
     use apple_screen_sharing::encode::TileLayout;
 
     #[test]
+    fn hdr_analysis_respects_bandwidth_and_pixel_rate() {
+        let pixels = 2752 * 2064;
+        assert!(super::full_analysis(true, pixels, 60, 8_000_000));
+        assert!(!super::full_analysis(true, pixels, 60, 20_000_000));
+        assert!(!super::full_analysis(false, pixels, 60, 4_000_000));
+        assert!(!super::full_analysis(true, pixels, 120, 4_000_000));
+        assert!(!super::full_analysis(true, 3840 * 2160, 60, 4_000_000));
+        assert!(super::full_analysis(true, 3840 * 2160, 30, 4_000_000));
+    }
+
+    #[test]
     #[ignore = "requires NVENC HEVC 10-bit and external motion hints"]
     fn pq_scroll_survives_rate_changes_refresh_and_fallback() -> anyhow::Result<()> {
-        use super::PqFrame;
+        use super::{NV_ENC_MULTI_PASS_DISABLED, NV_ENC_TWO_PASS_FULL_RESOLUTION, PqFrame};
         use crate::nvenc::{Chroma, ColorTags, Primaries, Transfer};
         use cuda_scanout::buffer::DmabufBuffer;
         let (w, h) = (258, 258);
@@ -796,12 +837,26 @@ mod tests {
             };
             let mut nv = Nvidia::open(TileLayout::single(w, h), &cfg)?;
             assert_eq!(nv.params.enableExternalMEHints(), 1);
+            assert_eq!(nv.config.rcParams.multiPass, NV_ENC_MULTI_PASS_DISABLED);
             let ltr = nv.ltr_enabled();
             for i in 0..8 {
                 match i {
-                    1 => nv.rate(8_000_000)?,
-                    2 => nv.set_fps(30)?,
-                    4 => nv.rate(20_000_000)?,
+                    1 => {
+                        nv.rate(8_000_000)?;
+                        assert_eq!(
+                            nv.config.rcParams.multiPass,
+                            NV_ENC_TWO_PASS_FULL_RESOLUTION
+                        );
+                        assert_eq!(nv.config.rcParams.vbvBufferSize, 400_000);
+                    }
+                    2 => {
+                        nv.set_fps(30)?;
+                        assert_eq!(nv.config.rcParams.vbvBufferSize, 800_000);
+                    }
+                    4 => {
+                        nv.rate(20_000_000)?;
+                        assert_eq!(nv.config.rcParams.multiPass, NV_ENC_MULTI_PASS_DISABLED);
+                    }
                     6 => {
                         // An incompatible surface exercises the existing pre-submit fallback.
                         let mut incompatible =
@@ -845,16 +900,16 @@ mod tests {
 
     #[test]
     fn vbv_buffer_scales_by_single_vs_multi_tile_layout() {
-        assert_eq!(vbv_buffer_bits(20_000_000, 60, 1), 500_000);
-        assert_eq!(vbv_buffer_bits(20_000_000, 60, 4), 1_000_000);
-        assert_eq!(vbv_buffer_bits(6_000_000, 60, 1), 150_000);
-        assert_eq!(vbv_buffer_bits(6_000_000, 60, 4), 300_000);
-        assert_eq!(vbv_buffer_bits(20_000_000, 120, 4), 500_000);
-        assert_eq!(vbv_buffer_bits(400_000, 15, 1), 26_667);
-        assert_eq!(vbv_buffer_bits(800_000, 20, 1), 40_000);
-        assert_eq!(vbv_buffer_bits(400_000, 15, 4), 40_000);
-        assert_eq!(vbv_buffer_bits(20_000_000, 0, 1), 2_000_000);
-        assert_eq!(vbv_buffer_bits(u32::MAX, 1, 4), u32::MAX.div_ceil(10));
+        assert_eq!(vbv_buffer_bits(20_000_000, 60, false), 500_000);
+        assert_eq!(vbv_buffer_bits(20_000_000, 60, true), 1_000_000);
+        assert_eq!(vbv_buffer_bits(6_000_000, 60, false), 150_000);
+        assert_eq!(vbv_buffer_bits(6_000_000, 60, true), 300_000);
+        assert_eq!(vbv_buffer_bits(20_000_000, 120, true), 500_000);
+        assert_eq!(vbv_buffer_bits(400_000, 15, false), 26_667);
+        assert_eq!(vbv_buffer_bits(800_000, 20, false), 40_000);
+        assert_eq!(vbv_buffer_bits(400_000, 15, true), 40_000);
+        assert_eq!(vbv_buffer_bits(20_000_000, 0, false), 2_000_000);
+        assert_eq!(vbv_buffer_bits(u32::MAX, 1, true), u32::MAX.div_ceil(10));
     }
 
     #[test]
