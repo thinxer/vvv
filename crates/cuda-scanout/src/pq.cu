@@ -195,42 +195,53 @@ __device__ __forceinline__ unsigned pq10(float linear) {
 
 __device__ __forceinline__ uchar4 display_rgb(const unsigned char *encode, float r, float g, float b);
 
+template<int bits>
+__device__ __forceinline__ unsigned blend(unsigned src, unsigned bg, int fade) {
+    constexpr unsigned mask = (1u << bits) - 1;
+    unsigned pixel = bits == 8 ? 0xff000000u : 0;
+    #pragma unroll
+    for (int shift = 0; shift < 3 * bits; shift += bits) {
+        unsigned a = (src >> shift) & mask;
+        unsigned b = (bg >> shift) & mask;
+        pixel |= ((a * (256 - fade) + b * fade + 128) >> 8) << shift;
+    }
+    return pixel;
+}
+
+__device__ __forceinline__ unsigned tile_pixel(const CanvasParams &p, int x, int y) {
+    if (unsigned(x) >= unsigned(p.fw) || unsigned(y) >= unsigned(p.fh)) return p.bar;
+    if (p.format == 11 && p.output_pq && p.fw == p.sw && p.fh == p.sh)
+        return reinterpret_cast<const unsigned *>(p.src)[y * p.src_stride + x];
+
+    float3 c = p.src_stride ? filtered<false>(p, x, y) : filtered<true>(p, x, y);
+    if (p.format == 11) {
+        if (p.output_pq) return pq10(c.x) | pq10(c.y) << 10 | pq10(c.z) << 20;
+        uchar4 rgb = display_rgb(reinterpret_cast<const unsigned char *>(p.pq), c.x, c.y, c.z);
+        return rgb.x | rgb.y << 8 | rgb.z << 16 | 0xff000000u;
+    }
+    unsigned r = min(255u, __float2uint_rn(c.x));
+    unsigned g = min(255u, __float2uint_rn(c.y));
+    unsigned b = min(255u, __float2uint_rn(c.z));
+    if (p.output_pq) {
+        SdrSource lut = {};
+        lut.linear = p.linear;
+        lut.pq = p.pq;
+        return lut.pack(r, g, b);
+    }
+    return r | g << 8 | b << 16 | 0xff000000u;
+}
+
 extern "C" __global__ void grid_tile(CanvasParams p) {
     int x = blockIdx.x * blockDim.x + threadIdx.x;
     int y = blockIdx.y * blockDim.y + threadIdx.y;
     if (x >= p.w || y >= p.h) return;
     int pos = y * p.dst_stride + x;
-    x -= p.left;
-    y -= p.top;
-    if (unsigned(x) >= unsigned(p.fw) || unsigned(y) >= unsigned(p.fh)) {
-        p.dst[pos] = p.bar;
-        return;
+    unsigned pixel = tile_pixel(p, x - p.left, y - p.top);
+    if (p.fade) {
+        pixel = p.output_pq ? blend<10>(pixel, p.dst[pos], p.fade)
+                            : blend<8>(pixel, p.dst[pos], p.fade);
     }
-    if (p.format == 11 && p.output_pq && p.fw == p.sw && p.fh == p.sh) {
-        p.dst[pos] = reinterpret_cast<const unsigned *>(p.src)[y * p.src_stride + x];
-        return;
-    }
-    float3 c = p.src_stride ? filtered<false>(p, x, y) : filtered<true>(p, x, y);
-    uchar4 *rgba = reinterpret_cast<uchar4 *>(p.dst);
-    if (p.format == 11) {
-        if (p.output_pq) {
-            p.dst[pos] = pq10(c.x) | pq10(c.y) << 10 | pq10(c.z) << 20;
-        } else {
-            rgba[pos] = display_rgb(reinterpret_cast<const unsigned char *>(p.pq), c.x, c.y, c.z);
-        }
-    } else {
-        unsigned r = min(255u, __float2uint_rn(c.x));
-        unsigned g = min(255u, __float2uint_rn(c.y));
-        unsigned b = min(255u, __float2uint_rn(c.z));
-        if (p.output_pq) {
-            SdrSource lut = {};
-            lut.linear = p.linear;
-            lut.pq = p.pq;
-            p.dst[pos] = lut.pack(r, g, b);
-        } else {
-            rgba[pos] = make_uchar4(r, g, b, 255);
-        }
-    }
+    p.dst[pos] = pixel;
 }
 
 extern "C" __global__ void pq_fade(CanvasParams p) {
@@ -238,14 +249,7 @@ extern "C" __global__ void pq_fade(CanvasParams p) {
     int y = blockIdx.y * blockDim.y + threadIdx.y;
     if (x >= p.w || y >= p.h) return;
     unsigned src = reinterpret_cast<const unsigned *>(p.src)[y * p.src_stride + x];
-    unsigned pixel = 0;
-    #pragma unroll
-    for (int shift = 0; shift <= 20; shift += 10) {
-        unsigned a = (src >> shift) & 1023;
-        unsigned b = (p.bar >> shift) & 1023;
-        pixel |= ((a * (256 - p.fade) + b * p.fade + 128) >> 8) << shift;
-    }
-    p.dst[y * p.dst_stride + x] = pixel;
+    p.dst[y * p.dst_stride + x] = blend<10>(src, p.bar, p.fade);
 }
 
 // Keep in sync with bridge-proto::hdr::sdr_bgr.

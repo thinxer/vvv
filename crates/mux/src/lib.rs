@@ -303,7 +303,7 @@ impl Worker {
         let mut small = Grid::new(grid.size, guests.len(), focus);
         small.hints = grid.hints;
         let visible = &guests[small.first..small.first + small.cards.len()];
-        let frames: Vec<_> = visible
+        let mut frames: Vec<_> = visible
             .iter()
             .map(|g| {
                 let f = previews.get(g)?.screen.next_frame(0, Duration::ZERO)?;
@@ -324,6 +324,10 @@ impl Worker {
             .collect();
         let mut renderer = Renderer::default();
         renderer.set_hdr(hdr);
+        if let Err(e) = renderer.prepare_expansion(&small, focus, &mut frames) {
+            tracing::warn!("skipping card animation: {e:#}");
+            return;
+        }
         self.animate(grid.size, grid.expanded, |t| {
             renderer.render(&small.expansion(focus, t), guests, focus, &frames, &memory)
         });

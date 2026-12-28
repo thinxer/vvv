@@ -268,8 +268,10 @@ impl Staging {
         buffer: &Arc<DmabufBuffer>,
         rect: Rect,
         pq: bool,
+        fade: u16,
     ) -> Result<()> {
         let mut p = CanvasParams::target(&canvas.frame().lock().unwrap(), rect)?;
+        p.fade = fade.into();
         if let Some(device) = buffer.device_pq() {
             let src = device.lock().unwrap();
             p.source(&src);
@@ -344,6 +346,49 @@ impl GridCompositor {
         self.pool.clear();
     }
 
+    /// Freeze a receding preview at its initial size, including the fit bars.
+    pub fn thumbnail(
+        &mut self,
+        buffer: &Arc<DmabufBuffer>,
+        rect: Rect,
+        pq: bool,
+    ) -> Result<DmabufBuffer> {
+        let mut canvas = ObserverCanvas::new(rect.width.try_into()?, rect.height.try_into()?)?;
+        let target = whole(&canvas.frame().lock().unwrap());
+        self.staging.draw(&mut canvas, buffer, target, pq, 0)?;
+        Ok(Self::output(&canvas, pq))
+    }
+
+    fn background(canvas: &ObserverCanvas, rgba: &[u8], pq: bool) -> Result<()> {
+        let mut frame = canvas.frame().lock().unwrap();
+        let rect = whole(&frame);
+        frame.upload_rgba(rect, rgba)?;
+        if pq {
+            CanvasParams::target(&frame, rect)?.pack_rgba()?;
+        }
+        Ok(())
+    }
+
+    /// The geometry and chrome change every step, but the allocation can be
+    /// reused as soon as the encoder releases it. Fade into the painted card.
+    pub fn expansion<'a>(
+        &mut self,
+        pq: bool,
+        size: (u16, u16),
+        rgba: &[u8],
+        tiles: impl IntoIterator<Item = (&'a Arc<DmabufBuffer>, Rect, u16)>,
+    ) -> Result<DmabufBuffer> {
+        self.grid_pq = None;
+        let (canvas, _) = self.pool.acquire(size)?;
+        Self::background(canvas, rgba, pq)?;
+        for (buffer, rect, fade) in tiles {
+            if fade < 256 {
+                self.staging.draw(canvas, buffer, rect, pq, fade)?;
+            }
+        }
+        Ok(Self::output(canvas, pq))
+    }
+
     /// Tiles are disjoint. Call clear when the background or layout changes.
     pub fn grid<'a>(
         &mut self,
@@ -357,21 +402,10 @@ impl GridCompositor {
             self.grid_pq = Some(pq);
         }
         let (canvas, fresh) = self.pool.acquire(size)?;
-        if fresh {
-            let prepare = || -> Result<()> {
-                let mut frame = canvas.frame().lock().unwrap();
-                let rect = whole(&frame);
-                frame.upload_rgba(rect, rgba)?;
-                if pq {
-                    CanvasParams::target(&frame, rect)?.pack_rgba()?;
-                }
-                Ok(())
-            };
-            if let Err(e) = prepare() {
-                // An uninitialized canvas must never be reused as a cached grid.
-                self.pool.clear();
-                return Err(e);
-            }
+        if fresh && let Err(e) = Self::background(canvas, rgba, pq) {
+            // An uninitialized canvas must never be reused as a cached grid.
+            self.pool.clear();
+            return Err(e);
         }
         for (i, (buffer, rect)) in tiles.into_iter().enumerate() {
             if canvas
@@ -381,7 +415,7 @@ impl GridCompositor {
             {
                 continue;
             }
-            if let Err(err) = self.staging.draw(canvas, buffer, rect, pq) {
+            if let Err(err) = self.staging.draw(canvas, buffer, rect, pq, 0) {
                 canvas.grid_tiles.clear();
                 return Err(err);
             }
@@ -419,7 +453,7 @@ impl GridCompositor {
                 .with_gpu_source(|gpu, _| canvas.fade_grid(gpu, fade))
                 .context("expected a CUDA backdrop")??;
         }
-        self.staging.draw(canvas, desktop, rect, pq)?;
+        self.staging.draw(canvas, desktop, rect, pq, 0)?;
         Ok(Self::output(canvas, pq))
     }
 
@@ -480,6 +514,47 @@ pub(crate) mod tests {
             assert!(delta <= tolerance, "{w}x{h} max delta {delta}");
         }
         unsafe { ok((d.tex_destroy)(texture), "destroy grid test texture") }
+    }
+
+    #[test]
+    #[ignore = "requires an NVIDIA GPU and driver"]
+    fn expansion_fades_into_chrome_and_preserves_published_frames() -> Result<()> {
+        let mut pool = GridCompositor::default();
+        let rect = Rect {
+            x: 0,
+            y: 0,
+            width: 2,
+            height: 2,
+        };
+        let bg = [32, 48, 64, 255].repeat(4);
+        let sdr = Arc::new(DmabufBuffer::from_bgrx(
+            2,
+            2,
+            [200, 140, 80, 255].repeat(4),
+        )?);
+        let first = pool.expansion(false, (2, 2), &bg, [(&sdr, rect, 0)])?;
+        for (fade, rgb) in [(128, [132, 94, 56]), (256, [64, 48, 32])] {
+            let out = pool.expansion(false, (2, 2), &bg, [(&sdr, rect, fade)])?;
+            out.with_read(|r| assert_eq!(&r.bytes()[..3], &rgb))?;
+        }
+        first.with_read(|r| assert_eq!(&r.bytes()[..3], &[200, 140, 80]))?;
+        drop(first);
+
+        let src = 123 | (456 << 10) | (789 << 20);
+        let hdr = Arc::new(DmabufBuffer::from_bt2020_pq10(2, 2, vec![src; 4])?);
+        let dst = from_bgrx(&[64, 48, 32, 255]);
+        let mut half = 0;
+        for shift in [0, 10, 20] {
+            half |= (((src >> shift & 1023) + (dst >> shift & 1023) + 1) >> 1) << shift;
+        }
+        for (fade, expected) in [(0, src), (128, half), (256, dst)] {
+            let out = pool.expansion(true, (2, 2), &bg, [(&hdr, rect, fade)])?;
+            assert_eq!(words(&out)?, vec![expected; 4]);
+        }
+        // A static grid must initialize its own background after the animation.
+        let grid = pool.grid(true, (2, 2), &[0; 16], [])?;
+        assert_eq!(words(&grid)?, vec![from_bgrx(&[0; 4]); 4]);
+        Ok(())
     }
 
     #[test]

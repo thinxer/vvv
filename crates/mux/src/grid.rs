@@ -63,6 +63,7 @@ pub struct Grid {
     pub progress: u8,
     count: usize,
     scale: f32,
+    neighbor_fade: Option<u16>,
 }
 
 impl Grid {
@@ -188,6 +189,9 @@ impl Grid {
         let area = expanded.cards[0];
         let origin = self.cards[selected];
         let t = t * t * (3. - 2. * t);
+        // Fade the other cards from 3/8 to 1/8 of their starting size. A
+        // single output pixel must never integrate a whole guest scanout.
+        grid.neighbor_fade = Some(((t - 0.625) * 1024.).clamp(0., 256.).round() as u16);
         let mix = |a: u32, b: u32| (a as f32 + t * (b as f32 - a as f32)).round() as u32;
         let tween = |a: Rect, b: Rect| Rect {
             x: mix(a.x, b.x),
@@ -331,9 +335,17 @@ impl Grid {
         }
     }
 
-    fn paint(&self, names: &[String], focus: usize, live: &[bool]) -> Pixmap {
+    fn paint(
+        &self,
+        names: &[String],
+        focus: usize,
+        live: &[bool],
+        previous: Option<Pixmap>,
+    ) -> Pixmap {
         let (w, h) = (u32::from(self.size.0), u32::from(self.size.1));
-        let mut image = Pixmap::new(w, h).unwrap();
+        let mut image = previous
+            .filter(|image| image.width() == w && image.height() == h)
+            .unwrap_or_else(|| Pixmap::new(w, h).unwrap());
         image.fill(Color::from_rgba8(15, 19, 28, 255));
         let s = self.scale;
         let px = |n: f32| (n * s).round() as u32;
@@ -445,7 +457,16 @@ impl Grid {
         for (i, (&card, &preview)) in self.cards.iter().zip(&self.previews).enumerate() {
             let index = i + self.first;
             if self.expanded && index != focus {
-                panel(&mut image, card, 12. * s, [32, 39, 53]);
+                let fade = self.neighbor_fade.unwrap_or_default();
+                if fade < 256 {
+                    let mix = |a: u16, b: u16| ((a * (256 - fade) + b * fade + 128) / 256) as u8;
+                    panel(
+                        &mut image,
+                        card,
+                        12. * s,
+                        [mix(32, 15), mix(39, 19), mix(53, 28)],
+                    );
+                }
                 continue;
             }
             let card = self.visual_rect(i, card);
@@ -925,6 +946,42 @@ impl Renderer {
         self.background = None;
     }
 
+    fn use_cuda(frames: &[Preview]) -> bool {
+        frames.iter().flatten().any(|(_, f)| f.is_gpu())
+            || (frames.iter().any(Option::is_some) && GridCompositor::available())
+    }
+
+    fn pq_grid(&self, frames: &[Preview]) -> bool {
+        self.hdr
+            && frames
+                .iter()
+                .flatten()
+                .any(|(_, f)| f.lease_format() == Some(Format::Bt2020Pq10) || f.is_pq_canvas())
+    }
+
+    /// The focused preview grows, so retain its original resolution. Shrinking
+    /// previews only need a grid-sized snapshot throughout either direction.
+    pub fn prepare_expansion(
+        &mut self,
+        grid: &Grid,
+        focus: usize,
+        frames: &mut [Preview],
+    ) -> Result<()> {
+        ensure!(grid.previews.len() == frames.len(), "preview count changed");
+        if !Self::use_cuda(frames) {
+            return Ok(());
+        }
+        let pq = self.pq_grid(frames);
+        for (i, frame) in frames.iter_mut().enumerate() {
+            if i + grid.first != focus
+                && let Some((_, buffer)) = frame
+            {
+                *buffer = Arc::new(self.pool.thumbnail(buffer, grid.previews[i], pq)?);
+            }
+        }
+        Ok(())
+    }
+
     pub fn render(
         &mut self,
         grid: &Grid,
@@ -949,7 +1006,8 @@ impl Renderer {
         }
         if changed {
             let names: Vec<_> = guests.iter().map(|g| g.name.clone()).collect();
-            let image = grid.paint(&names, focus, &live);
+            let previous = self.background.take().map(|bg| bg.image);
+            let image = grid.paint(&names, focus, &live, previous);
             self.background = Some(Background {
                 grid: grid.clone(),
                 guests: guests.to_vec(),
@@ -959,6 +1017,7 @@ impl Renderer {
                 pq: None,
             });
         }
+        let pq_grid = self.pq_grid(frames);
         let Background { image, pq, .. } = self.background.as_mut().unwrap();
         if changed || memory_changed {
             *pq = None;
@@ -973,42 +1032,47 @@ impl Renderer {
                 paint_memory(image, rect, grid.scale, sample, grid.expanded);
             }
             self.memory = memory.to_vec();
-            self.pool.clear();
+            if grid.neighbor_fade.is_none() {
+                self.pool.clear();
+            }
         }
         let (w, h) = (image.width(), image.height());
-        let pq_grid = self.hdr
-            && frames
-                .iter()
-                .flatten()
-                .any(|(_, f)| f.lease_format() == Some(Format::Bt2020Pq10) || f.is_pq_canvas());
-        let gpu = frames.iter().flatten().any(|(_, f)| f.is_gpu());
-        let buffer = if gpu || (frames.iter().any(Option::is_some) && GridCompositor::available()) {
-            let tiles = frames.iter().enumerate().filter_map(|(i, frame)| {
-                let (_, buf) = frame.as_ref()?;
-                Some((buf, grid.visual_rect(i, grid.previews[i])))
-            });
-            self.pool.grid(pq_grid, grid.size, image.data(), tiles)?
+        let tiles = frames.iter().enumerate().filter_map(|(i, frame)| {
+            let (_, buf) = frame.as_ref()?;
+            let fade = if i + grid.first == focus {
+                0
+            } else {
+                grid.neighbor_fade.unwrap_or_default()
+            };
+            (fade < 256).then(|| (buf, grid.visual_rect(i, grid.previews[i]), fade))
+        });
+        let buffer = if Self::use_cuda(frames) {
+            if grid.neighbor_fade.is_some() {
+                self.pool
+                    .expansion(pq_grid, grid.size, image.data(), tiles)?
+            } else {
+                self.pool.grid(
+                    pq_grid,
+                    grid.size,
+                    image.data(),
+                    tiles.map(|(buf, rect, _)| (buf, rect)),
+                )?
+            }
         } else if pq_grid {
             // Convert static sRGB chrome once. Only scaled tile samples need
             // updating, and the result holds no references to guest surfaces.
             let mut pixels = pq.get_or_insert_with(|| pq_background(image)).clone();
-            for (i, frame) in frames.iter().enumerate() {
-                if let Some((_, buf)) = frame {
-                    let rect = grid.visual_rect(i, grid.previews[i]);
-                    draw_pq_tile(&mut pixels, w as usize, buf, rect)?;
-                }
+            for (buf, rect, _) in tiles {
+                draw_pq_tile(&mut pixels, w as usize, buf, rect)?;
             }
             DmabufBuffer::from_bt2020_pq10(w, h, pixels)?
         } else {
             let mut rgba = image.data().to_vec();
-            for (i, frame) in frames.iter().enumerate() {
-                if let Some((_, buf)) = frame {
-                    let rect = grid.visual_rect(i, grid.previews[i]);
-                    let tile = bitmap_tile(buf, rect)?;
-                    for (row, pixels) in tile.chunks_exact(4 * rect.width as usize).enumerate() {
-                        let start = 4 * ((rect.y as usize + row) * w as usize + rect.x as usize);
-                        rgba[start..start + pixels.len()].copy_from_slice(pixels);
-                    }
+            for (buf, rect, _) in tiles {
+                let tile = bitmap_tile(buf, rect)?;
+                for (row, pixels) in tile.chunks_exact(4 * rect.width as usize).enumerate() {
+                    let start = 4 * ((rect.y as usize + row) * w as usize + rect.x as usize);
+                    rgba[start..start + pixels.len()].copy_from_slice(pixels);
                 }
             }
             for p in rgba.as_chunks_mut::<4>().0 {
@@ -1189,6 +1253,63 @@ fn sample_tile<P: Copy>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn neighbors_fade_before_the_last_expansion_steps() {
+        let size = (2752, 2064);
+        let focus = PAGE + 1;
+        let grid = Grid::new(size, PAGE + 3, focus);
+        let selected = focus - grid.first;
+        let expanded = Grid::expanded(size, PAGE + 3, focus);
+        assert_eq!(grid.expansion(focus, 0.).neighbor_fade, Some(0));
+        let mut previous = 0;
+        let mut partial = false;
+        for step in 0..=120 {
+            let current = grid.expansion(focus, step as f32 / 120.);
+            let fade = current.neighbor_fade.unwrap();
+            assert!((previous..=256).contains(&fade));
+            partial |= (1..256).contains(&fade);
+            previous = fade;
+            for (i, r) in current.previews.iter().enumerate() {
+                if i == selected {
+                    assert!(r.width >= grid.previews[i].width);
+                } else if fade < 256 {
+                    assert!(8 * r.width >= grid.previews[i].width);
+                    assert!(8 * r.height >= grid.previews[i].height);
+                }
+            }
+        }
+        assert!(partial);
+        assert_eq!(previous, 256);
+        assert_eq!(
+            grid.expansion(focus, 1.).previews[selected],
+            expanded.previews[0]
+        );
+    }
+
+    #[test]
+    #[ignore = "requires CUDA"]
+    fn expansion_snapshots_only_neighbors_on_the_visible_page() -> Result<()> {
+        let focus = PAGE + 1;
+        let grid = Grid::new((800, 600), PAGE + 3, focus);
+        let frame = || DmabufBuffer::from_bgrx(1024, 768, vec![42; 1024 * 768 * 4]).map(Arc::new);
+        let neighbor = frame()?;
+        let old = Arc::downgrade(&neighbor);
+        let selected = frame()?;
+        let mut frames = [Some((3, neighbor)), Some((4, selected.clone())), None];
+        let mut renderer = Renderer::default();
+        renderer.prepare_expansion(&grid, focus, &mut frames)?;
+        assert!(old.upgrade().is_none());
+        let (seq, thumb) = frames[0].as_ref().unwrap();
+        assert_eq!(*seq, 3);
+        assert!(thumb.is_gpu());
+        let rect = grid.previews[0];
+        assert_eq!((thumb.width, thumb.height), (rect.width, rect.height));
+        assert!(Arc::ptr_eq(&frames[1].as_ref().unwrap().1, &selected));
+        assert!(frames[2].is_none());
+        Ok(())
+    }
+
     #[test]
     fn scaled_native_tiles_match_full_conversion() -> Result<()> {
         use vvv_bridge_proto::shm::{Format, LeasePool, Mapping};

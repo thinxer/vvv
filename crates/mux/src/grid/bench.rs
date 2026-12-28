@@ -117,3 +117,91 @@ fn bench_grid() -> Result<()> {
     }
     Ok(())
 }
+
+/// Exercise the last 1x1 neighbor and the reverse transition at a 60 Hz cadence.
+#[test]
+#[ignore = "requires CUDA"]
+fn bench_grid_expansion() -> Result<()> {
+    let (w, h) = (2752, 2064);
+    let size = (w as u16, h as u16);
+    let count = 4;
+    let focus = 3;
+    let grid = Grid::new(size, count, focus);
+    let guests: Vec<_> = (0..count)
+        .map(|i| Guest {
+            name: format!("guest-{i}"),
+            socket: Default::default(),
+            shm: false,
+            max_fps: 60,
+            vmapple: Some(i == focus),
+            supervisor_pid: 1,
+        })
+        .collect();
+    let memory = vec![Memory::default(); count];
+    let mut inputs = Vec::new();
+    for i in 0..count {
+        let format = (i > 0).then_some(Format::Bt2020Pq10);
+        let src = source(w, h, format, i as u8)?.frame(w, h)?;
+        let buf = if i == 1 || i == 2 {
+            let rect = Rect {
+                x: 0,
+                y: 0,
+                width: w,
+                height: h,
+            };
+            Arc::new(GridCompositor::default().thumbnail(&src, rect, true)?)
+        } else {
+            src
+        };
+        inputs.push(Some((1, buf)));
+    }
+    for opening in [true, false] {
+        let mut prep = Vec::new();
+        let mut measures = vec![vec![]; 13];
+        for rep in 0..=15 {
+            let mut renderer = Renderer::default();
+            renderer.set_hdr(true);
+            let mut frames = inputs.clone();
+            let start = Instant::now();
+            renderer.prepare_expansion(&grid, focus, &mut frames)?;
+            if rep != 0 {
+                prep.push(start.elapsed().as_secs_f64() * 1000.);
+            }
+            let mut last = None;
+            for n in 0..=12 {
+                let step = if opening { n } else { 12 - n };
+                let start = Instant::now();
+                let g = grid.expansion(focus, step as f32 / 12.);
+                let next = renderer
+                    .render(&g, &guests, focus, &frames, &memory)?
+                    .unwrap();
+                let ms = start.elapsed().as_secs_f64() * 1000.;
+                std::hint::black_box(last.replace(next));
+                if rep != 0 {
+                    measures[step].push(ms);
+                }
+            }
+        }
+        prep.sort_by(f64::total_cmp);
+        let mut all = Vec::new();
+        for (step, times) in measures.iter_mut().enumerate() {
+            times.sort_by(f64::total_cmp);
+            all.extend_from_slice(times);
+            println!(
+                "opening={opening} step={step} median={:.3} max={:.3}",
+                times[7], times[14]
+            );
+        }
+        all.sort_by(f64::total_cmp);
+        println!(
+            "opening={opening} prep={:.3}ms median={:.3}ms p95={:.3}ms max={:.3}ms over_budget={}/{}",
+            prep[7],
+            all[all.len() / 2],
+            all[all.len() * 95 / 100],
+            all.last().unwrap(),
+            all.iter().filter(|t| **t > 1000. / 60.).count(),
+            all.len()
+        );
+    }
+    Ok(())
+}

@@ -92,6 +92,13 @@ use hardware bilinear sampling to combine up to four taps per lookup.
 Pitched pixels and uploaded native planes are read directly. Without
 CUDA the existing bitmap renderer still uses point sampling.
 
+During the 200 ms transition between Grid and Observe, the selected
+desktop keeps its original resolution. On CUDA hosts the mux makes one
+GPU thumbnail per neighboring preview at its starting grid size. The
+neighbors fade away as they shrink from 3/8 to 1/8 of that size. This
+keeps the filter from averaging a whole desktop into a single pixel.
+Returning to Grid plays the same transition in reverse.
+
 The mux uploads the painted controls when a canvas needs a new background.
 It skips unchanged tiles already on that canvas without holding a guest
 lease. GPU previews stay on the device through conversion to NVENC input.
