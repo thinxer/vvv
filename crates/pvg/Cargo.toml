@@ -12,6 +12,9 @@ license = "MIT"
 anyhow = "1"
 ash = { version = "0.38", default-features = false }
 libc = "0.2"
+log = "0.4"
+reims-vgpu-video-core = { path = "../../.cache/pvg-rt/video/crates/reims-vgpu-video-core" }
+reims-vgpu-video-nvidia = { path = "../../.cache/pvg-rt/video/crates/reims-vgpu-video-nvidia" }
 rustix = { version = "1", features = ["event", "net", "stdio"] }
 vvv-pvg-proto = { path = "../vmapple/pvg-proto" }
 vvv-bridge-proto = { path = "../bridge-proto" }

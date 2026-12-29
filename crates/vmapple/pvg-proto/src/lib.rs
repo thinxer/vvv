@@ -2,9 +2,11 @@
 //!
 //! Startup passes guest RAM, the shared MMIO page and two KVM interrupt eventfds
 //! (`0x10` IOSurface, `0x11` PVG) via `SCM_RIGHTS`. The worker replies
-//! `b"OK\0\0"` when ready. Runtime MMIO uses the shared page.
+//! `b"OK\0\0"` for graphics or `b"VT01"` to also accept video channels.
+//! Runtime MMIO uses the shared page.
 
 pub mod gb10;
+pub mod video;
 
 use std::{
     io::{self, Read, Write},
@@ -28,6 +30,7 @@ pub const TOUCH_DISPLAY_UUID: &str = "8F040D72-362F-448A-9454-0B7E64C9EB46";
 
 const INIT_MAGIC: [u8; 4] = *b"PVG1";
 const READY_ACK: [u8; 4] = *b"OK\0\0";
+const VIDEO_ACK: [u8; 4] = *b"VT01";
 const INIT_HEADER_LEN: usize = 34;
 const MAX_WORK_DIR_LEN: usize = 4096;
 
@@ -35,6 +38,7 @@ pub const FLAG_BRIDGED: u8 = 1 << 0;
 // Bits 1 and 2 are retired. Ignore them from older VMMs.
 const FLAG_TOUCHSCREEN: u8 = 1 << 3;
 const FLAG_GB10_SPLIT: u8 = 1 << 4;
+const FLAG_VIDEO: u8 = 1 << 5;
 
 pub const OP_READ: u8 = 1;
 pub const OP_WRITE: u8 = 2;
@@ -65,6 +69,7 @@ pub struct PvgInit {
     pub ram_shm_offset: u64,
     pub refresh_hz: u16,
     pub bridged: bool,
+    pub video: bool,
     pub touchscreen: bool,
     pub gb10_split: bool,
     pub work_dir: PathBuf,
@@ -196,7 +201,7 @@ union CmsgSpace4 {
     align: libc::cmsghdr,
 }
 
-/// Wait for the worker to initialize before starting the guest.
+/// Returns whether the worker accepted the VideoToolbox device.
 pub fn send_init(
     mut stream: &UnixStream,
     init: &PvgInit,
@@ -204,7 +209,7 @@ pub fn send_init(
     irq_iosurface_fd: BorrowedFd<'_>,
     irq_gpu_fd: BorrowedFd<'_>,
     mmio_shm_fd: BorrowedFd<'_>,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     let dir_str = init
         .work_dir
         .to_str()
@@ -225,6 +230,9 @@ pub fn send_init(
     let mut flags = 0u8;
     if init.bridged {
         flags |= FLAG_BRIDGED;
+    }
+    if init.video {
+        flags |= FLAG_VIDEO;
     }
     if init.touchscreen {
         flags |= FLAG_TOUCHSCREEN;
@@ -290,7 +298,8 @@ pub fn send_init(
     let mut ack = [0u8; 4];
     stream.read_exact(&mut ack)?;
     match ack {
-        READY_ACK => Ok(()),
+        READY_ACK => Ok(false),
+        VIDEO_ACK if init.video => Ok(true),
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "unexpected readiness reply from vvv-pvg",
@@ -402,6 +411,7 @@ pub fn recv_init(mut stream: &UnixStream) -> io::Result<(PvgInit, PvgInitFds)> {
         ram_size: u64::from_le_bytes(header[12..20].try_into().unwrap()),
         ram_shm_offset: u64::from_le_bytes(header[20..28].try_into().unwrap()),
         refresh_hz: u16::from_le_bytes([header[28], header[29]]),
+        video: (flags & FLAG_VIDEO) != 0,
         touchscreen: (flags & FLAG_TOUCHSCREEN) != 0,
         gb10_split: (flags & FLAG_GB10_SPLIT) != 0,
         bridged: (flags & FLAG_BRIDGED) != 0,
@@ -410,8 +420,8 @@ pub fn recv_init(mut stream: &UnixStream) -> io::Result<(PvgInit, PvgInitFds)> {
     Ok((init, fds))
 }
 
-pub fn send_ready_ack(mut stream: &UnixStream) -> io::Result<()> {
-    stream.write_all(&READY_ACK)
+pub fn send_ready_ack(mut stream: &UnixStream, video: bool) -> io::Result<()> {
+    stream.write_all(if video { &VIDEO_ACK } else { &READY_ACK })
 }
 
 pub fn mmio_read(mut stream: &UnixStream, address: u64, data: &mut [u8]) -> io::Result<()> {
@@ -961,7 +971,9 @@ mod tests {
     fn handshake_eventfd_and_mmio_roundtrip() -> io::Result<()> {
         for touchscreen in [false, true] {
             for split in [false, true] {
-                handshake(touchscreen, split, READY_ACK)?;
+                handshake(touchscreen, split, false, READY_ACK)?;
+                handshake(touchscreen, split, true, READY_ACK)?; // graphics-only worker
+                handshake(touchscreen, split, true, VIDEO_ACK)?;
             }
         }
         Ok(())
@@ -969,11 +981,18 @@ mod tests {
 
     #[test]
     fn reject_unknown_ready_ack() {
-        let err = handshake(false, false, *b"????").unwrap_err();
+        let err = handshake(false, false, false, VIDEO_ACK).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        let err = handshake(false, false, false, *b"????").unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
     }
 
-    fn handshake(touchscreen: bool, gb10_split: bool, reply: [u8; 4]) -> io::Result<()> {
+    fn handshake(
+        touchscreen: bool,
+        gb10_split: bool,
+        video: bool,
+        reply: [u8; 4],
+    ) -> io::Result<()> {
         let (client, server) = UnixStream::pair()?;
         let memfd_raw =
             unsafe { libc::memfd_create(c"pvg-proto-test".as_ptr(), libc::MFD_CLOEXEC) };
@@ -990,6 +1009,7 @@ mod tests {
             ram_shm_offset: 0x4000,
             refresh_hz: 144,
             bridged: true,
+            video,
             touchscreen,
             gb10_split,
             work_dir: PathBuf::from("/tmp/boot-test"),
@@ -1006,10 +1026,10 @@ mod tests {
             f.read_to_end(&mut contents)?;
             assert_eq!(contents, b"guest-ram");
             signal_eventfd(fds.irq_gpu_fd.as_fd())?;
-            if reply != READY_ACK {
+            if reply != READY_ACK && (!video || reply != VIDEO_ACK) {
                 return (&server).write_all(&reply);
             }
-            send_ready_ack(&server)?;
+            send_ready_ack(&server, reply == VIDEO_ACK)?;
 
             let req1 = recv_mmio_req(&server)?.unwrap();
             assert_eq!(
@@ -1036,7 +1056,7 @@ mod tests {
             Ok(())
         });
 
-        send_init(
+        let accepted = send_init(
             &client,
             &expected,
             ram_file.as_fd(),
@@ -1044,6 +1064,7 @@ mod tests {
             irq1.as_fd(),
             mmio_fd.as_fd(),
         )?;
+        assert_eq!(accepted, reply == VIDEO_ACK);
         drop(mmio_shm);
         assert!(!drain_eventfd(irq0.as_fd())?);
         assert!(drain_eventfd(irq1.as_fd())?);

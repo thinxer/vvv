@@ -1,4 +1,4 @@
-//! Apple block and HID PCI identities over crosvm's virtio BARs, ioeventfds and MSI-X.
+//! Apple block, video and HID PCI identities over crosvm's virtio BARs, ioeventfds and MSI-X.
 use base::{RawDescriptor, SharedMemory};
 use devices::{
     BarRange, IrqLevelEvent, PciAddress, PciBarConfiguration, PciBarIndex, PciDevice,
@@ -6,9 +6,15 @@ use devices::{
 };
 use resources::SystemAllocator;
 
+enum Kind {
+    Block,
+    Hid,
+    Video,
+}
+
 pub struct AppleVirtioPci {
     inner: VirtioPciDevice,
-    hid: bool,
+    kind: Kind,
     caps: Option<(usize, usize)>,
 }
 
@@ -17,7 +23,15 @@ impl AppleVirtioPci {
         Self {
             inner,
             caps: None,
-            hid: false,
+            kind: Kind::Block,
+        }
+    }
+
+    pub fn video(inner: VirtioPciDevice) -> Self {
+        Self {
+            inner,
+            caps: None,
+            kind: Kind::Video,
         }
     }
 
@@ -25,7 +39,7 @@ impl AppleVirtioPci {
         Self {
             inner,
             caps: None,
-            hid: true,
+            kind: Kind::Hid,
         }
     }
 }
@@ -80,7 +94,7 @@ impl PciDevice for AppleVirtioPci {
 
     fn register_device_capabilities(&mut self) -> std::result::Result<(), PciDeviceError> {
         self.inner.register_device_capabilities()?;
-        if self.hid {
+        if !matches!(self.kind, Kind::Block) {
             return Ok(());
         }
         // Only AppleVirtIOBlockStorage needs the 14-byte Apple vendor capability.
@@ -112,7 +126,14 @@ impl PciDevice for AppleVirtioPci {
     }
 
     fn read_config_register(&self, reg_idx: usize) -> u32 {
-        if self.hid {
+        if matches!(self.kind, Kind::Video) {
+            return match reg_idx {
+                0 | 11 => 0x1a03_106b,
+                2 => 0x1200_0001, // Processing accelerator, revision 1
+                _ => self.inner.read_config_register(reg_idx),
+            };
+        }
+        if matches!(self.kind, Kind::Hid) {
             return match reg_idx {
                 0 | 11 => 0x1a04_106b, // Apple HID bridge, including subsystem IDs
                 2 => 0x0980_0001,      // Other input controller, revision 1

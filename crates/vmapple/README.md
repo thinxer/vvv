@@ -229,11 +229,37 @@ After verifying the new service, unload it with
 
 ### Video in the guest
 
-C1 provides Metal graphics. The VMM no longer exposes the guest
-VideoToolbox device or the `--videotoolbox` option. Remove any
-`VVV_VMAPPLE_VIDEO` setting and explicit `VVV_PVG_BIN` overrides that
-point to older binaries when upgrading. [Remote streaming](#streaming-from-a-c1-worker)
-can still use the host's NVENC encoder.
+Build the matching VMM and C1 worker with `tools/vmapple/build-pvg`.
+On each PVG boot, the VMM automatically exposes VideoToolbox when the
+worker finds [NVDEC or NVENC](../pvg/README.md#guest-video-codecs).
+The built-in macOS driver uses the available codecs. Without a compatible
+backend the guest boots with graphics only.
+[Remote streaming](#streaming-from-a-c1-worker) has its own encoder.
+
+Check for `videotoolbox:` in the host's `gpu.log` (`worker.log` for the
+disposable desktop). Inside macOS, run the [decode probe](../../tools/vmapple/check-videotoolbox.js)
+with absolute paths to short clips. It checks hardware-only session
+creation and then reads up to 120 frames per clip with AVAssetReader.
+For 10-bit clips, add `--p010` before the paths to request 10-bit output.
+Compare the frame counts with the worker's device write counts on session
+close to verify which decoder handled playback.
+
+```sh
+ioreg -w0 | grep AppleVideoToolboxParavirtualizationDriver
+osascript -l JavaScript check-videotoolbox.js "$PWD"/{h264,hevc,vp9,av1}.mp4
+```
+
+With the macOS command line tools, build the [round-trip probe](../../tools/vmapple/check-encode.c)
+and run it inside the guest. It requires hardware for both directions,
+checks the selected codecs, and verifies a moving stripe and timestamp on
+all 60 frames for each of H.264 and HEVC. At least one encoded sample
+must span multiple 16 KiB replies.
+
+```sh
+xcrun clang -Wall -O2 check-encode.c -framework VideoToolbox -framework CoreVideo \
+    -framework CoreMedia -framework CoreFoundation -o check-encode
+./check-encode
+```
 
 ### GB10 clock compatibility
 

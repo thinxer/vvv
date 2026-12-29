@@ -1,7 +1,8 @@
 //! Crosvm `PciRoot`, `PciConfigMmio`, `VirtioPciDevice`, `VhostUserFrontend`, and virtual HID
 //! assembly for the VMApple PCIe complex (`ECAM @ 0x4000_0000`, `MMIO @ 0x5000_0000..0x1_0000_0000`).
 use crate::{
-    apple_blk::AppleVirtioBlk, apple_pci::AppleVirtioPci, bdif::Drive, irqchip::GicV2mIrqChip,
+    apple_blk::AppleVirtioBlk, apple_pci::AppleVirtioPci, apple_video::AppleVideo, bdif::Drive,
+    irqchip::GicV2mIrqChip,
 };
 use anyhow::{Context, Result, bail};
 use base::{RawDescriptor, SendTube, Tube};
@@ -222,6 +223,12 @@ impl PciTopologyBuilder {
         Ok(())
     }
 
+    pub fn add_apple_video(&mut self, control: UnixStream) -> Result<()> {
+        let pci = self.wrap_virtio_pci(Box::new(AppleVideo::new(control)))?;
+        self.devices.push(Box::new(AppleVirtioPci::video(pci)));
+        Ok(())
+    }
+
     pub fn add_inputs(&mut self, input_dir: &Path, touchscreen: bool) -> Result<()> {
         let hid = crate::virtual_hid::Device::new(input_dir.to_owned(), touchscreen);
         let pci = self.wrap_virtio_pci(Box::new(hid))?;
@@ -315,5 +322,28 @@ impl PciTopologyBuilder {
             .context("insert PCIe ECAM into mmio_bus")?;
 
         Ok((self.irq_tubes, self.memory_tubes, self.device_tubes))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apple_video_pci_identity() -> Result<()> {
+        let mem = GuestMemory::new(&[(GuestAddress(crate::kvm::RAM), 0x10000)])?;
+        let (tx, _rx) = Tube::directional_pair()?;
+        let mut bus = PciTopologyBuilder::new(mem, tx);
+        let (client, _server) = UnixStream::pair()?;
+        bus.add_apple_video(client)?;
+        let mut dev = bus.devices.pop().unwrap();
+        let mut alloc = create_system_allocator()?;
+        dev.allocate_address(&mut alloc)?;
+        dev.allocate_io_bars(&mut alloc)?;
+        dev.register_device_capabilities()?;
+        assert_eq!(dev.read_config_register(0), 0x1a03_106b);
+        assert_eq!(dev.read_config_register(2), 0x1200_0001);
+        assert_eq!(dev.read_config_register(11), 0x1a03_106b);
+        Ok(())
     }
 }

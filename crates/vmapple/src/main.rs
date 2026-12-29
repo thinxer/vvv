@@ -3,6 +3,7 @@
 mod apple_aes;
 mod apple_blk;
 mod apple_pci;
+mod apple_video;
 mod bdif;
 mod irqchip;
 mod kvm;
@@ -566,8 +567,11 @@ fn main() -> Result<std::process::ExitCode> {
 
     let gb10_split =
         args.pvg_socket.is_some() && vvv_pvg_proto::gb10::saved_split(&args.pvg, args.cpus);
+    let mut video_control = None;
     if let Some(pvg_sock) = args.pvg_socket.as_ref() {
-        let proxy = pvg_proxy::PvgBus::connect(&vm, pvg_sock, &args, gb10_split, tx.clone())?;
+        let (proxy, control) =
+            pvg_proxy::PvgBus::connect(&vm, pvg_sock, &args, gb10_split, tx.clone())?;
+        video_control = control;
         mmio_bus.insert(
             Arc::new(CrosvmMutex::new(proxy)),
             PVG_MMIO_BASE,
@@ -650,6 +654,9 @@ fn main() -> Result<std::process::ExitCode> {
     }
     if let Some(input_dir) = &args.input_dir {
         pci_builder.add_inputs(input_dir, args.touchscreen)?;
+    }
+    if let Some(control) = video_control {
+        pci_builder.add_apple_video(control)?;
     }
 
     let (irq_tubes, memory_tubes, device_tubes) =

@@ -1,5 +1,6 @@
 //! One isolated PVG device per VMM connection. The control socket carries
-//! only the boot handshake. All subsequent requests use the shared ring.
+//! the boot handshake and optional video channel handoffs. MMIO uses
+//! the shared ring.
 mod arguments;
 mod batch;
 mod bundles;
@@ -11,6 +12,7 @@ mod ram;
 mod submit;
 mod surface;
 mod task;
+mod video;
 use crate::gpu::Gpu;
 use anyhow::{Context, Result, bail, ensure};
 pub(crate) use arguments::check_tables;
@@ -127,8 +129,15 @@ pub(crate) fn run_worker(stream: UnixStream, scanout: Option<PathBuf>) -> Result
         strict: std::env::var_os("VVV_C1_STRICT").is_some(),
     };
     device.regs[0xf] = u32::MAX;
+    if init.video {
+        match video::start(&stream) {
+            Ok(registry) => device.surfaces.video = Some(registry),
+            Err(error) => eprintln!("videotoolbox unavailable: {error:#}"),
+        }
+    }
+    let video_ready = device.surfaces.video.is_some();
     let state = RefCell::new(device);
-    if let Err(error) = wire::send_ready_ack(&stream) {
+    if let Err(error) = wire::send_ready_ack(&stream, video_ready) {
         finish(&state.borrow().gpu, Err(error.into()));
     }
     let shutdown = mmio.clone();

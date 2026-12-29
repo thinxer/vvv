@@ -151,10 +151,10 @@ Arch GNOME applications can use the host GPU through Vulkan Video. Build the
 [guest Venus driver and run the FFmpeg checks](docs/verification.md#arch-gnome-video-encoding)
 for H.264 and HEVC. The driver can be selected per process.
 
-The macOS [C1 worker](crates/pvg/README.md) supplies graphics and
-[streaming planes](crates/vmapple/README.md#streaming-from-a-c1-worker).
-VNC and RDP can use host NVENC for HEVC and AVC. The VMM provides no
-guest VideoToolbox acceleration device.
+On GB10, macOS applications can use [VideoToolbox](crates/vmapple/README.md#video-in-the-guest)
+through the C1 worker. It supports H.264 and HEVC encoding and decoding,
+plus VP9 and AV1 decoding. [VNC and RDP streaming](crates/vmapple/README.md#streaming-from-a-c1-worker)
+uses a separate encoder session.
 
 ## Integrate as Rust components
 

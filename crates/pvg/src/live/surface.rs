@@ -31,6 +31,7 @@ pub struct Mapper {
     produced: u64,
     consumed: u64,
     v2: bool,
+    pub(super) video: Option<std::sync::Arc<super::video::Registry>>,
     pub surfaces: BTreeMap<u32, Surface>,
 }
 
@@ -44,8 +45,15 @@ impl Mapper {
             produced: 0,
             consumed: 0,
             v2: false,
+            video: None,
             surfaces: BTreeMap::new(),
         }
+    }
+    fn clear(&mut self) {
+        if let Some(video) = &self.video {
+            video.clear();
+        }
+        self.surfaces.clear();
     }
     pub fn read(&self, off: u64, size: u8) -> u64 {
         let v = match off {
@@ -68,7 +76,7 @@ impl Mapper {
                 self.count = value;
             }
             0x1010 => {
-                self.surfaces.clear();
+                self.clear();
                 self.table = value;
             }
             0x1018 => {
@@ -79,7 +87,7 @@ impl Mapper {
             0x1030 => {
                 self.v2 = value & 1 != 0;
                 self.table = 0;
-                self.surfaces.clear();
+                self.clear();
             }
             _ => {}
         }
@@ -102,25 +110,29 @@ impl Mapper {
             let id = word(&data, 4)?;
             let op = word(&data, 0)?;
             let result = match op {
-                1 => self.map(ram, id),
+                1 => self.map(ram, id).map(|()| 0),
                 2 => self.unmap(ram, id),
                 _ => Err(anyhow::anyhow!("unsupported surface opcode")),
             };
-            let status = if let Err(error) = result {
+            let status = result.unwrap_or_else(|error| {
                 eprintln!("IOSurface {op} id {id}: {error:#}");
                 if op > 2 { 0xe00002c7 } else { 0xe00002c2 }
-            } else {
-                0
-            };
+            });
             ram.put(slot + 8, status)?;
             self.consumed = self.consumed.wrapping_add(1);
             vvv_pvg_proto::signal_eventfd(self.irq.as_fd())?;
         }
         Ok(())
     }
-    fn unmap(&mut self, ram: &Ram, id: u32) -> Result<()> {
+    fn unmap(&mut self, ram: &Ram, id: u32) -> Result<u32> {
+        if let Some(video) = &self.video
+            && !video.unmap(id)
+        {
+            return Ok(0xe000_02d5); // kIOReturnBusy
+        }
         let s = self.surfaces.remove(&id).context("unknown surface")?;
-        ram.put(s.desc, ram.word(s.desc)? & !2)
+        ram.put(s.desc, ram.word(s.desc)? & !2)?;
+        Ok(0)
     }
     fn map(&mut self, ram: &Ram, id: u32) -> Result<()> {
         ensure!(
@@ -213,6 +225,27 @@ impl Mapper {
             );
         }
         ram.put(desc, root | 2)?;
+        if let Some(video) = &self.video
+            && plane_count == 2
+            && !s.pages.is_empty()
+        {
+            let dimensions = |i: usize| -> Result<(u64, u64)> {
+                if self.v2 {
+                    Ok((wide(&data, i * 128 + 32)?, wide(&data, i * 128 + 40)?))
+                } else {
+                    Ok((
+                        (word(&data, i * 64 + 20)? >> 8).into(),
+                        (word(&data, i * 64 + 24)? >> 8).into(),
+                    ))
+                }
+            };
+            // Graphics may use layouts outside VideoToolbox's 4:2:0 subset.
+            if let Err(error) = video.map(ram, id, &s, [dimensions(1)?, dimensions(2)?])
+                && crate::trace()
+            {
+                eprintln!("surface {id} unavailable to codecs: {error:#}");
+            }
+        }
         self.surfaces.insert(id, s);
         Ok(())
     }
@@ -344,6 +377,98 @@ impl Surface {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn codec_mapping_holds_the_original_pages_until_release() -> Result<()> {
+        use super::super::video::Registry;
+        use reims_vgpu_video_core::surfaces::{MappingId, Surfaces};
+        use std::sync::Arc;
+
+        // Two discontiguous planes. The final allocation stops short of
+        // the last page boundary. Exercise both guest descriptor layouts.
+        let ram = Ram::new(crate::memory::ram(8 * PAGE as usize)?, page(8), 8 * PAGE, 0)?;
+        let registry = Arc::new(Registry::default());
+        let mut mapper = Mapper::new(vvv_pvg_proto::create_eventfd()?);
+        mapper.video = Some(registry.clone());
+        const ID: u32 = 1;
+        for v2 in [false, true] {
+            mapper.write(&ram, 0x1030, v2.into())?;
+            mapper.write(&ram, 0x1010, page(8))?;
+            ram.put(page(8), 9 << 2 | 1)?;
+            let step = if v2 { 128 } else { 64 };
+            let desc = page(9) + 8 * step;
+            ram.put(desc, 10 << 2 | 1)?;
+            ram.put(desc + 4, u32::from_be_bytes(*b"420v"))?;
+            ram.put(page(10), 14 << 2 | 1)?;
+            ram.put(page(10) + 4, 12 << 2 | 1)?;
+            ram.put(page(14), 0x11223344)?;
+            ram.put(page(12), 0x55667788)?;
+            let size = desc + if v2 { 24 } else { 16 };
+            let allocation = PAGE as u32 + 64 * 16;
+            ram.put(size, allocation)?;
+            for (i, (offset, width, height)) in [(0, 64, 32), (0, 64, 32), (PAGE as u32, 32, 16)]
+                .into_iter()
+                .enumerate()
+            {
+                let p = desc + i as u64 * step;
+                ram.put(p + 8, offset)?;
+                if v2 {
+                    ram.put(p + 32, width)?;
+                    ram.put(p + 40, height)?;
+                    ram.put(p + 48, 64)?;
+                } else {
+                    ram.put(p + 20, width << 8)?;
+                    ram.put(p + 24, height << 8)?;
+                    ram.put(p + 28, 64)?;
+                }
+            }
+            ram.write(desc + if v2 { 62 } else { 36 }, &[2])?;
+            mapper.map(&ram, ID)?;
+            assert!(registry.retain(MappingId((1 << 32) | 1)).is_err());
+            let held = registry.retain(MappingId(1))?;
+            assert_eq!(held.layout().planes[1].offset, PAGE as usize);
+            let memory = held.device_memory().unwrap();
+            let identity = memory.identity();
+            let view = memory.host_view()?;
+            assert_eq!(memory.length(), allocation as usize);
+            assert!(held.read(&mut |_| panic!()).is_err());
+            assert!(held.write(&mut |_| panic!()).is_err());
+            assert_eq!(mapper.unmap(&ram, ID)?, 0xe000_02d5);
+            assert_ne!(ram.word(desc)? & 2, 0);
+            drop(held);
+            assert_eq!(mapper.unmap(&ram, ID)?, 0);
+            assert!(!identity.is_live());
+            assert!(registry.retain(MappingId(1)).is_err());
+            // The import's view outlives the mapping and stays in page order.
+            assert_eq!(view.size, 2 * PAGE as usize);
+            // SAFETY: both words are aligned and inside the live test view.
+            unsafe {
+                assert_eq!(view.first.cast::<u32>().as_ptr().read(), 0x11223344);
+                assert_eq!(
+                    view.first.add(PAGE as usize).cast::<u32>().as_ptr().read(),
+                    0x55667788
+                );
+            }
+            // A shortened surface is still a valid graphics mapping, but
+            // the codec must not use page padding as a writable last row.
+            ram.put(size, allocation - 1)?;
+            mapper.map(&ram, ID)?;
+            assert!(registry.retain(MappingId(1)).is_err());
+            assert_eq!(mapper.unmap(&ram, ID)?, 0);
+            ram.put(size, allocation)?;
+            ram.write(desc + if v2 { 65 } else { 39 }, &[1])?;
+            mapper.map(&ram, ID)?;
+            let source = registry.retain(MappingId(1))?;
+            assert!(source.device_memory().is_none());
+            assert_ne!(
+                identity.key(),
+                source.source_memory().unwrap().identity().key()
+            );
+            mapper.write(&ram, 0x1010, 0)?;
+            assert!(registry.retain(MappingId(1)).is_err());
+        }
+        Ok(())
+    }
+
     #[test]
     fn raw_codes_preserve_channel_order_and_filter_centered_chroma() -> Result<()> {
         let ram = Ram::new(crate::memory::ram(PAGE as usize * 2)?, page(3), PAGE * 2, 0)?;

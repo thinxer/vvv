@@ -54,7 +54,7 @@ point desktop at 2× scale. The bridge accepts resize requests while idle.
 C1 waits for the previous mode list to be acknowledged before posting
 the latest request. It announces the actual frame size to the viewer.
 The requested viewer rate can be lower than the guest refresh rate.
-C1 uses leased frames for all remote output. Guest VideoToolbox acceleration is unavailable.
+C1 uses leased frames for all remote output.
 
 On display sleep (PVG command 9), C1 drops the current frame, sends
 `ScanoutRemoved` and hides the cursor. It acknowledges swaps while asleep
@@ -147,6 +147,41 @@ executable. The disposable launcher sets `VVV_C1_CACHE` to
 override alongside `VVV_PVG_BIN` on `vvv up -d` or `vvv restart`.
 Use separate directories to compare cold starts or test changes to the
 translator that could invalidate existing entries.
+
+## Guest video codecs
+
+The [video worker](src/live/video.rs) probes NVDEC and NVENC on the first
+CUDA device at boot. The [VMM](../vmapple/README.md#video-in-the-guest)
+automatically adds Apple's VideoToolbox PCI device if the worker offers
+codecs. Remote streaming uses separate encoder sessions.
+
+The IOSurface mapper publishes checked two-plane guest mappings to codec
+sessions. The device holds a mapping while a frame uses it. An unmap
+returns busy during the hold, and reuse of the same ID gets a fresh CUDA
+registration identity. Vulkan state stays on the graphics thread.
+
+NVDEC writes to the registered guest pages by DMA. For NVENC, CUDA copies
+both planes from the registered guest pages into an encoder input slot.
+The session keeps the slot until the corresponding output has drained.
+Transfers require compatible NV12 or P010 layouts and matching bit depths.
+The worker rejects failed imports and unsupported transfers without a CPU
+pixel copy. JPEG and motion estimation are disabled.
+
+On GB10 with macOS 27.3 (26C62), the [guest probes](../vmapple/README.md#video-in-the-guest)
+verified H.264 and HEVC round trips at 1920 × 1080 with 60 NV12 frames
+each. AVAssetReader decoded 20 frames per 640 × 360 clip in all seven
+cases below. The worker reported 260 device writes across those clips
+and the two round trips, zero declines and zero CPU copies.
+
+| Decoder | NV12 (8-bit) | P010 (10-bit) |
+| --- | --- | --- |
+| H.264 | Passed | Untested |
+| HEVC | Passed | Passed |
+| VP9 | Passed | Passed |
+| AV1 | Passed | Passed |
+
+These checks cover video buffers and bitstreams. They leave 10-bit
+encoding and HDR presentation untested.
 
 ## Live verification and limits
 

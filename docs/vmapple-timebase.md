@@ -91,7 +91,7 @@ Use the original guest firmware for existing installations of 26B123.
 
 ## Historical guest validation
 
-Before the removal of the guest video device, two isolated boots used 16 vCPUs, 8 GiB RAM, an NVIDIA GB10 and the
+Before the C1 migration, two isolated boots used 16 vCPUs, 8 GiB RAM, an NVIDIA GB10 and the
 VideoToolbox backend. Both reported 24 MHz. The second boot converted
 24,000,000 audio ticks to 1,000,000,000 ns and back with unmodified system
 libraries. A 3.1 s sleep took 3.191 s by the guest wall clock. Mach

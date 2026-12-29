@@ -31,6 +31,15 @@ its LLVM assembler (or `METAL2VULKAN_LLVM_AS`), it also assembles the
 public framebuffer fetch and fragment discard checks for GB10.
 Building the worker requires no fixtures.
 
+## VideoToolbox
+
+The wrapper also fetches the video core, codec and NVIDIA crates from
+[Reims f3cbad7](https://github.com/steelbrain/reims-vgpu/tree/f3cbad7fa3203cce9ae4d66a3e9887ad3c52573c).
+The [device patch](video/device.patch) passes checked IOSurface mappings
+through the codec interfaces and requires device transfers. The
+[CUDA input implementation](video/device.rs) uses the workspace's NVENC
+bindings. See [guest video verification](../../../crates/vmapple/README.md#video-in-the-guest).
+
 ## Firmware
 
 Run `tools/vmapple/pvg/bootstrap` before preparing or refreshing firmware.

@@ -12,6 +12,7 @@ storage and graphics devices.
 | Boot | Kernel and optional initrd | Ambrosia, installed system disk and matching auxiliary storage |
 | Graphics device | Virtio GPU (`gpu.sock`) in `vvv-gpu` | Apple GPU and IOSurface MMIO (`pvg.sock`) in `vvv-pvg` |
 | Vulkan renderer | `venus-renderer` in `vvv-gpu` (`scanout.sock`) | C1 and `metal2vulkan` in `vvv-pvg` (bridge v2 leases on `scanout.sock`) |
+| Guest video codecs | Vulkan Video via Venus | Apple VideoToolbox PCI device in the VMM, NVDEC and NVENC in `vvv-pvg` |
 | Network device | `vhost-user-net` (`vvv-net`) | `vhost-user-net` (`vvv-net`) via crosvm `VhostUserFrontend` |
 | Playback | `vhost-user-snd` in `vvv-bridge` | `vhost-user-snd` in `vvv-bridge` via crosvm `VhostUserFrontend` |
 | Input | Virtio keyboard, absolute tablet, relative mouse with both wheel resolutions, touchscreen and optional trackpad and gamepad | One Apple virtual HID device with keyboard, absolute pointer, relative mouse, trackpad and optional touchscreen |
@@ -22,7 +23,7 @@ storage and graphics devices.
 
 The VMM and `vvv-pvg-proto` share the VMApple Cargo workspace.
 [The worker](../crates/pvg) has a separate lockfile for the pinned
-metal2vulkan crates. Only that worker links the Vulkan renderer.
+metal2vulkan and Reims video crates. Only that worker links the Vulkan renderer.
 [Build both binaries](../tools/vmapple/pvg/README.md) from the same
 checkout. Use trusted images and keep session sockets private.
 
@@ -97,6 +98,15 @@ Linux uses [Venus scanout synchronization](scanout-sync.md). On macOS,
 the VMM sends the guest RAM file, shared MMIO page and interrupt eventfds
 to a fresh [C1 worker](../crates/pvg/src/live.rs). The worker imports
 guest pages and translates Metal commands through metal2vulkan.
+
+The VMM requests guest video in bit 5 of the boot flags. A worker with
+[hardware codecs](../crates/pvg/README.md#guest-video-codecs) acknowledges
+with `VT01`. The original `OK` reply keeps the graphics-only configuration.
+On each activation of the [Apple video device](../crates/vmapple/src/apple_video.rs)
+(`106b:1a03`), the VMM passes two new socket endpoints over `pvg.sock`.
+Queue 0 carries requests and synchronous statuses. Queue 1 carries
+callbacks, including compressed samples. Frames reference C1 IOSurface
+IDs. Reset closes both channels so late callbacks cannot reach a new session.
 
 The [output thread](../crates/pvg/src/live/output.rs) publishes a completed
 target as a read-only [bridge v2 lease](bridge.md). The GPU can convert

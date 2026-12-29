@@ -1,0 +1,519 @@
+diff --git a/crates/reims-vgpu-video-codec/src/encode/session.rs b/crates/reims-vgpu-video-codec/src/encode/session.rs
+index a76a177..8deb718 100644
+--- a/crates/reims-vgpu-video-codec/src/encode/session.rs
++++ b/crates/reims-vgpu-video-codec/src/encode/session.rs
+@@ -65,9 +65,8 @@ use reims_vgpu_video_core::wire::message::MediaTime;
+ use super::encoder::{Accelerator, Encoder};
+ use super::{
+     Codec, Coded, ColourDescription, EncoderSettings, Entropy, FailedSample, FrameRate,
+-    InputFormat, InputFrame, Plane, Profile, RateControl, SECOND_BUFFER_MILLISECONDS, Unsupported,
++    InputFrame, Profile, RateControl, SECOND_BUFFER_MILLISECONDS, Unsupported,
+ };
+-use crate::num::ToUsize;
+
+ /// Ours: the quality a stream with no bitrate and no `Quality` is made at.
+ const DEFAULT_QUALITY: f32 = 0.5;
+@@ -548,8 +547,6 @@ pub struct SessionEncoder<S> {
+     deferred: Vec<EncodedFrame>,
+     /// The configuration record of the frames last returned.
+     published: Arc<[u8]>,
+-    /// Planes converted to the stream's bit depth.
+-    scratch: [Vec<u8>; 2],
+ }
+
+ impl<S: Stream> SessionEncoder<S> {
+@@ -588,7 +585,6 @@ impl<S: Stream> SessionEncoder<S> {
+             times: HashMap::new(),
+             deferred: Vec::new(),
+             published,
+-            scratch: [Vec::new(), Vec::new()],
+         })
+     }
+
+@@ -719,7 +715,7 @@ impl<S: Stream> SessionEncoder<S> {
+         };
+         let id = frame.frame_id.cast_unsigned();
+         let input = InputFrame {
+-            planes: planes(frame, wanted.input_format(), &mut self.scratch)?,
++            device: frame.device,
+             pts,
+             duration,
+             force_key_frame: frame.force_key_frame,
+@@ -742,71 +738,6 @@ impl<S: Stream> SessionEncoder<S> {
+     }
+ }
+
+-/// `frame`'s planes in `format`: its own where it is in that depth, else
+-/// converted into `scratch`, 8-bit samples to the high byte of 16 and 16
+-/// to their high byte.
+-fn planes<'a>(
+-    frame: &'a SourceFrame<'_>,
+-    format: InputFormat,
+-    scratch: &'a mut [Vec<u8>; 2],
+-) -> Result<[Plane<'a>; 2], BackendError> {
+-    let [luma, chroma, ..] = frame.planes else {
+-        return Err(BackendError::BadData(format!(
+-            "a 4:2:0 frame needs two planes, not {}",
+-            frame.planes.len()
+-        )));
+-    };
+-    let from = if Facts::of(frame.pixel_format).ten_bit {
+-        InputFormat::P010
+-    } else {
+-        InputFormat::Nv12
+-    };
+-    if from == format {
+-        return Ok([luma, chroma].map(|plane| Plane {
+-            data: plane.bytes,
+-            bytes_per_row: plane.bytes_per_row,
+-        }));
+-    }
+-    // A row of either plane holds the width's samples: luma's, or Cb and
+-    // Cr for each pair of columns.
+-    let samples = frame.width.next_multiple_of(2).to_usize();
+-    let rows = [frame.height, frame.height.div_ceil(2)];
+-    let (from_bytes, to_bytes) = (from.bytes_per_sample(), format.bytes_per_sample());
+-    let too_large = || BackendError::BadData("a frame too large to convert".into());
+-    let (from_row, to_row) = (samples.checked_mul(from_bytes))
+-        .zip(samples.checked_mul(to_bytes))
+-        .ok_or_else(too_large)?;
+-    for ((plane, rows), out) in [luma, chroma].iter().zip(rows).zip(scratch.iter_mut()) {
+-        let rows = rows.to_usize();
+-        out.clear();
+-        out.reserve(to_row.checked_mul(rows).ok_or_else(too_large)?);
+-        for row in 0..rows {
+-            // An offset past a usize is past the plane's bytes.
+-            let source = (row.checked_mul(plane.bytes_per_row))
+-                .and_then(|start| plane.bytes.get(start..start.checked_add(from_row)?))
+-                .ok_or_else(|| BackendError::BadData("a source plane too small".into()))?;
+-            if from_bytes == 1 {
+-                for &sample in source {
+-                    out.extend_from_slice(&(u16::from(sample) << 8).to_le_bytes());
+-                }
+-            } else {
+-                out.extend(source.as_chunks::<2>().0.iter().map(|[_, high]| *high));
+-            }
+-        }
+-    }
+-    let [luma, chroma] = scratch;
+-    Ok([
+-        Plane {
+-            data: luma,
+-            bytes_per_row: to_row,
+-        },
+-        Plane {
+-            data: chroma,
+-            bytes_per_row: to_row,
+-        },
+-    ])
+-}
+-
+ impl<S: Stream> BackendEncoder for SessionEncoder<S> {
+     fn configuration(&self) -> Vec<u8> {
+         self.published.to_vec()
+diff --git a/crates/reims-vgpu-video-codec/src/encode.rs b/crates/reims-vgpu-video-codec/src/encode.rs
+index 3386655..05596fa 100644
+--- a/crates/reims-vgpu-video-codec/src/encode.rs
++++ b/crates/reims-vgpu-video-codec/src/encode.rs
+@@ -385,9 +385,8 @@ pub struct Plane<'a> {
+ /// A frame to encode, in display order.
+ #[derive(Clone, Copy, Debug)]
+ pub struct InputFrame<'a> {
+-    /// The luma plane, then the interleaved chroma plane, in the
+-    /// settings' input format.
+-    pub planes: [Plane<'a>; 2],
++    /// The source IOSurface held for device upload.
++    pub device: &'a reims_vgpu_video_core::device_memory::GuestTarget<'a>,
+     /// The presentation time stamp, in the settings' ticks; each frame's
+     /// later than the last.
+     pub pts: i64,
+diff --git a/crates/reims-vgpu-video-core/src/encoder_backend.rs b/crates/reims-vgpu-video-core/src/encoder_backend.rs
+index 5eee434..7844e17 100644
+--- a/crates/reims-vgpu-video-core/src/encoder_backend.rs
++++ b/crates/reims-vgpu-video-core/src/encoder_backend.rs
+@@ -14,7 +14,6 @@
+
+ use crate::backend::{BackendError, Codec, PixelFormat};
+ use crate::status::OsStatus;
+-use crate::surfaces::PlaneSource;
+ use crate::wire::message::MediaTime;
+
+ /// What a backend encodes of one codec: one entry of the host's encoder
+@@ -134,9 +133,8 @@ pub struct SourceFrame<'a> {
+     pub width: u32,
+     /// The height in pixels.
+     pub height: u32,
+-    /// The planes: luma, then interleaved chroma, each with at least the
+-    /// picture's rows and each row's bytes.
+-    pub planes: &'a [PlaneSource<'a>],
++    /// A checked source for device upload.
++    pub device: &'a crate::device_memory::GuestTarget<'a>,
+ }
+
+ /// One encoded frame: a sample, as the guest's format description says
+diff --git a/crates/reims-vgpu-video-core/src/host/decoder.rs b/crates/reims-vgpu-video-core/src/host/decoder.rs
+index c74d48d..09f4694 100644
+--- a/crates/reims-vgpu-video-core/src/host/decoder.rs
++++ b/crates/reims-vgpu-video-core/src/host/decoder.rs
+@@ -2002,14 +2002,13 @@ impl ZeroCopy {
+         }
+         if logged.len() >= MOST_DECLINES_LOGGED {
+             if !self.unlogged.swap(true, Ordering::Relaxed) {
+-                log::info!("zero copy: more reasons than are logged; the CPU copies those frames");
++                log::info!("zero copy: more reasons than are logged; frames rejected");
+             }
+             return;
+         }
+         logged.insert(why.to_owned());
+         log::info!(
+-            "zero copy: the CPU copies frame {:#x} into the guest's buffer, and the session's \
+-             like it: {why}",
++            "device write declined for frame {:#x}: {why}",
+             frame.frame_id()
+         );
+     }
+@@ -2069,33 +2068,8 @@ fn copy_frame(
+         );
+         return Err(Status::VideoDecoderMalfunction.code());
+     }
+-    if let Some(written) = zero_copy.write(frame, held, &layout, parts, clock) {
+-        return written;
+-    }
+-    parts.copied += 1;
+-    let reading = clock.now();
+-    let read = frame.read_back();
+-    parts.read_back += clock.elapsed_since(reading);
+-    let read = read.map_err(|error| error.status())?;
+-    let mut copied = Err(Status::VideoDecoderMalfunction.code());
+-    let lending = clock.now();
+-    let lent = surface.write(&mut |memory| {
+-        let filling = clock.now();
+-        copied = match layout.split(memory) {
+-            Ok(mut planes) => read.copy_to(&mut planes).map_err(|error| error.status()),
+-            Err(error) => {
+-                log::warn!("guest buffer: {error}");
+-                Err(Status::VideoDecoderMalfunction.code())
+-            }
+-        };
+-        parts.fill += clock.elapsed_since(filling);
+-    });
+-    parts.lend += clock.elapsed_since(lending);
+-    lent.map_err(|error| {
+-        log::warn!("guest buffer: {error}");
+-        Status::VideoDecoderMalfunction.code()
+-    })?;
+-    copied
++    zero_copy.write(frame, held, &layout, parts, clock)
++        .unwrap_or_else(|| Err(Status::VideoDecoderMalfunction.code()))
+ }
+
+ #[cfg(test)]
+diff --git a/crates/reims-vgpu-video-core/src/host/encoder/source_copy.rs b/crates/reims-vgpu-video-core/src/host/encoder/source_copy.rs
+index 09a35dd..dfc458a 100644
+--- a/crates/reims-vgpu-video-core/src/host/encoder/source_copy.rs
++++ b/crates/reims-vgpu-video-core/src/host/encoder/source_copy.rs
+@@ -19,10 +19,13 @@
+
+ use std::time::Duration;
+
++#[cfg(test)]
+ use crate::backend::PixelFormat;
++#[cfg(test)]
+ use crate::surfaces::PlaneSource;
+
+ /// A session's copy of its latest source frame's picture.
++#[cfg(test)]
+ #[derive(Debug, Default)]
+ pub(super) struct SourceCopy {
+     bytes: Vec<u8>,
+@@ -30,6 +33,7 @@ pub(super) struct SourceCopy {
+     geometry: [(usize, u32); 2],
+ }
+
++#[cfg(test)]
+ impl SourceCopy {
+     /// Copies the top left `width` by `height` of `planes`, luma then
+     /// interleaved chroma in `format`: luma's `height` rows of `width`
+diff --git a/crates/reims-vgpu-video-core/src/host/encoder.rs b/crates/reims-vgpu-video-core/src/host/encoder.rs
+index 4b4d235..3cf0f71 100644
+--- a/crates/reims-vgpu-video-core/src/host/encoder.rs
++++ b/crates/reims-vgpu-video-core/src/host/encoder.rs
+@@ -5,8 +5,7 @@
+ //! Each session has a thread of its own, its serial queue: the device's
+ //! thread hands it each message and returns at once, and the session's
+ //! thread handles them in order. The guest lends each source frame's surface
+-//! with its `efrm`; the session copies the frame out of it and hands the
+-//! copy to the backend with no lend held (ours: [`source_copy`]), and emits
++//! with its `efrm`. The backend reads the surface by DMA and the session emits
+ //! what comes out with `Eemt`, a sample buffer the guest's VideoToolbox
+ //! hands its client. Before the first one it asks the guest to make the
+ //! stream's format description (`Efds`), as Apple's encoders ask their
+@@ -52,7 +51,7 @@ use crate::wire::sample_buffer::{
+ };
+
+ use self::properties::{EncoderProperties, MULTI_PASS_STORAGE, PARAVIRTUALIZED, SetOutcome};
+-use self::source_copy::{EncodeTimes, SourceCopy};
++use self::source_copy::EncodeTimes;
+
+ /// An encoder session's thread (ours) and log name.
+ const KIND: SessionKind = SessionKind {
+@@ -157,7 +156,6 @@ fn start(
+         pending: BTreeMap::new(),
+         format: None,
+         multi_pass_storage: false,
+-        source: SourceCopy::default(),
+         times: EncodeTimes::default(),
+         runtime: host.runtime.clone(),
+     };
+@@ -200,8 +198,6 @@ struct Worker {
+     /// Whether Apple's host would hold a multi-pass storage for the guest
+     /// now: [`Worker::set_multi_pass_storage`].
+     multi_pass_storage: bool,
+-    /// The latest source frame, copied out of its surface for the backend.
+-    source: SourceCopy,
+     times: EncodeTimes,
+     /// The clock the times are on.
+     runtime: Arc<dyn Runtime>,
+@@ -639,9 +635,7 @@ impl Worker {
+         Ok(())
+     }
+
+-    /// Copies the frame out of its surface, in the surface's read lend,
+-    /// then hands the copy to the backend with no lend held
+-    /// ([`source_copy`]).
++    /// Give the backend a checked device view while the source is held.
+     fn encode(
+         &mut self,
+         surface: &SurfaceHold,
+@@ -674,41 +668,14 @@ impl Worker {
+         // The frame's top left at the stream's size: the guest's planes hold
+         // more by a column or a row where that is odd.
+         let (width, height) = encoded_size(layout.width, layout.height);
+-        let copying = self.runtime.now();
+-        let source = &mut self.source;
+-        let mut copied = Err(Status::VideoEncoderMalfunction.code());
+-        surface
+-            .surface
+-            .read(&mut |memory| {
+-                copied = match layout.split_for_reading(memory) {
+-                    Ok(planes)
+-                        if !planes_hold(&planes, pixel_format, layout.width, layout.height) =>
+-                    {
+-                        log::warn!("source buffer: its planes do not hold the picture");
+-                        Err(Status::Parameter.code())
+-                    }
+-                    Ok(planes) if !source.copy(&planes, pixel_format, width, height) => {
+-                        log::warn!("source buffer: its planes do not hold the picture's bytes");
+-                        Err(Status::Parameter.code())
+-                    }
+-                    Ok(_) => Ok(()),
+-                    Err(error) => {
+-                        log::warn!("source buffer: {error}");
+-                        Err(Status::Parameter.code())
+-                    }
+-                };
+-            })
+-            .map_err(|error| {
+-                log::warn!("source buffer: {error}");
+-                Status::Parameter.code()
+-            })?;
+-        copied?;
+-        self.times
+-            .add(|times| &mut times.copy, self.runtime.elapsed_since(copying));
++        let memory = surface.surface.source_memory().ok_or(Status::Parameter.code())?;
++        let device = crate::device_memory::GuestTarget::new(&layout, memory).map_err(|why| {
++            log::warn!("invalid encoder source: {why}");
++            Status::Parameter.code()
++        })?;
+         let Some(encoder) = self.encoder.as_mut() else {
+             return Err(Status::InvalidSession.code());
+         };
+-        let planes = self.source.planes();
+         let encoding = self.runtime.now();
+         let encoded = encoder
+             .encode(&SourceFrame {
+@@ -719,7 +686,7 @@ impl Worker {
+                 pixel_format,
+                 width,
+                 height,
+-                planes: &planes,
++                device: &device,
+             })
+             .map_err(|error| {
+                 log::warn!("frame {frame_id} does not encode: {error}");
+diff --git a/crates/reims-vgpu-video-core/src/surfaces.rs b/crates/reims-vgpu-video-core/src/surfaces.rs
+index 8b8cd1b..182dc6a 100644
+--- a/crates/reims-vgpu-video-core/src/surfaces.rs
++++ b/crates/reims-vgpu-video-core/src/surfaces.rs
+@@ -62,6 +62,11 @@ pub trait GuestSurface: Send + Sync {
+         None
+     }
+
++    /// Memory lent for a device read, including read-only IOSurfaces.
++    fn source_memory(&self) -> Option<&dyn DeviceMemory> {
++        None
++    }
++
+     /// A device wrote the surface's memory ([`GuestSurface::device_memory`]):
+     /// called once the write is in the guest's pages, before the guest is
+     /// told of it. The host may keep a copy of the pages elsewhere that the
+diff --git a/crates/reims-vgpu-video-nvidia/src/cuda/ffi.rs b/crates/reims-vgpu-video-nvidia/src/cuda/ffi.rs
+index ca54c26..d3261db 100644
+--- a/crates/reims-vgpu-video-nvidia/src/cuda/ffi.rs
++++ b/crates/reims-vgpu-video-nvidia/src/cuda/ffi.rs
+@@ -96,6 +96,7 @@ functions! {
+         cuMemFree_v2: fn(CUdeviceptr) -> CUresult = c"cuMemFree_v2";
+         cuMemHostAlloc: fn(*mut *mut c_void, usize, c_uint) -> CUresult = c"cuMemHostAlloc";
+         cuMemFreeHost: fn(*mut c_void) -> CUresult = c"cuMemFreeHost";
++        cuMemcpy2D_v2: fn(*const CUDA_MEMCPY2D) -> CUresult = c"cuMemcpy2D_v2";
+         cuMemcpy2DAsync_v2: fn(*const CUDA_MEMCPY2D, CUstream) -> CUresult
+             = c"cuMemcpy2DAsync_v2";
+         cuStreamCreate: fn(*mut CUstream, c_uint) -> CUresult = c"cuStreamCreate";
+diff --git a/crates/reims-vgpu-video-nvidia/src/encode.rs b/crates/reims-vgpu-video-nvidia/src/encode.rs
+index 731f058..c8a2bd2 100644
+--- a/crates/reims-vgpu-video-nvidia/src/encode.rs
++++ b/crates/reims-vgpu-video-nvidia/src/encode.rs
+@@ -378,10 +378,8 @@ impl Stream for NvencStream {
+     fn encode(&mut self, frame: &InputFrame<'_>) -> Result<Vec<Coded<BackendError>>, BackendError> {
+         let key = self.keys.place(frame.pts, frame.force_key_frame) == 0;
+         let index = self.next_index;
+-        let [luma, chroma] = frame.planes;
+         let raw = RawFrame {
+-            luma: (luma.data, luma.bytes_per_row),
+-            chroma: (chroma.data, chroma.bytes_per_row),
++            source: frame.device,
+             index,
+             force_idr: key,
+         };
+diff --git a/crates/reims-vgpu-video-nvidia/src/nvenc/encoder.rs b/crates/reims-vgpu-video-nvidia/src/nvenc/encoder.rs
+index a34181d..ff2b958 100644
+--- a/crates/reims-vgpu-video-nvidia/src/nvenc/encoder.rs
++++ b/crates/reims-vgpu-video-nvidia/src/nvenc/encoder.rs
+@@ -209,10 +209,8 @@ pub struct Packet {
+ /// tall, at the profile's bit depth (16-bit samples, high bits, for 10).
+ #[derive(Clone, Copy, Debug)]
+ pub struct RawFrame<'a> {
+-    /// The luma plane and its bytes per row.
+-    pub luma: (&'a [u8], usize),
+-    /// The chroma plane and its bytes per row.
+-    pub chroma: (&'a [u8], usize),
++    /// A checked, borrowed guest IOSurface.
++    pub source: &'a reims_vgpu_video_core::device_memory::GuestTarget<'a>,
+     /// The caller's index for the frame, given back with its packet; each
+     /// later than the last.
+     pub index: u64,
+@@ -292,7 +290,7 @@ impl NvencEncoder {
+         let count = usize::try_from(encoder.held).unwrap_or(0) + 1 + EXTRA_SLOTS;
+         for _ in 0..count {
+             let slot = Slot {
+-                input: encoder.session.create_input(
++                input: encoder.session.create_cuda_input(
+                     params.width,
+                     params.height,
+                     params.profile.buffer_format(),
+@@ -347,7 +345,7 @@ impl NvencEncoder {
+         let rows = usize::try_from(self.params.height).unwrap_or(0);
+         let pitch = self
+             .session
+-            .upload(input, frame.luma, frame.chroma, row_bytes, rows)?;
++            .upload_cuda(input, frame.source, row_bytes, rows)?;
+         let status = self.session.encode_picture(Submission::Frame {
+             input,
+             output,
+diff --git a/crates/reims-vgpu-video-nvidia/src/nvenc.rs b/crates/reims-vgpu-video-nvidia/src/nvenc.rs
+index c136c10..01eb9bf 100644
+--- a/crates/reims-vgpu-video-nvidia/src/nvenc.rs
++++ b/crates/reims-vgpu-video-nvidia/src/nvenc.rs
+@@ -50,6 +50,8 @@ macro_rules! entry {
+     };
+ }
+
++mod device;
++
+ impl Nvenc {
+     /// libnvidia-encode, loading it on the first call. Fails when the
+     /// driver's NVENC is older than API 13.1.
+@@ -165,6 +167,7 @@ pub(crate) struct Session {
+     config: Option<(ffi::NV_ENC_INITIALIZE_PARAMS, Box<ffi::NV_ENC_CONFIG>)>,
+     /// The buffers it made, which [`Buffer`] indexes.
+     buffers: Vec<Kept>,
++    cuda_inputs: std::collections::BTreeMap<usize, device::Input>,
+     /// The output buffers submitted and not yet locked: what NVENC may
+     /// still write, and what it may lock.
+     submitted: RefCell<Submitted>,
+@@ -264,6 +267,7 @@ impl Session {
+             gpu,
+             config: None,
+             buffers: Vec::new(),
++            cuda_inputs: Default::default(),
+             submitted: RefCell::new(Submitted::default()),
+             locks: OnceCell::new(),
+             stuck: RefCell::new(None),
+@@ -881,7 +885,11 @@ impl Drop for Session {
+         let api = &self.nvenc.api;
+         // Its buffers first, as the header asks; none is locked, since each
+         // lock is undone before the call that made it returns.
+-        for kept in &self.buffers {
++        for (index, kept) in self.buffers.iter().enumerate() {
++            if let Some(input) = self.cuda_inputs.get(&index) {
++                input.release(self, kept.handle);
++                continue;
++            }
+             let destroy = match kept.kind {
+                 BufferKind::Input { .. } => api.nvEncDestroyInputBuffer,
+                 BufferKind::Bitstream => api.nvEncDestroyBitstreamBuffer,
+@@ -926,6 +934,7 @@ impl Session {
+             gpu: Arc::clone(&self.gpu),
+             config: self.config.take(),
+             buffers: std::mem::take(&mut self.buffers),
++            cuda_inputs: std::mem::take(&mut self.cuda_inputs),
+             submitted: RefCell::new(submitted),
+             locks: OnceCell::from(None),
+             stuck: RefCell::new(None),
+diff --git a/crates/reims-vgpu-video-nvidia/src/zero_copy.rs b/crates/reims-vgpu-video-nvidia/src/zero_copy.rs
+index d2d76c2..6987501 100644
+--- a/crates/reims-vgpu-video-nvidia/src/zero_copy.rs
++++ b/crates/reims-vgpu-video-nvidia/src/zero_copy.rs
+@@ -108,7 +108,7 @@ impl Registration {
+
+     /// The host address of the buffer's first byte, which the GPU writes
+     /// by DMA.
+-    fn first(&self) -> NonNull<u8> {
++    pub(crate) fn first(&self) -> NonNull<u8> {
+         // SAFETY: the offset is inside the view (checked at registration).
+         unsafe { self.view.first.add(self.view.offset) }
+     }
+@@ -135,6 +135,15 @@ impl Drop for Registration {
+     }
+ }
+
++pub(crate) fn register(gpu: &Arc<Gpu>, memory: &dyn DeviceMemory) -> Result<Arc<Registration>, String> {
++    REGISTRATIONS.get().ok_or("no CUDA registrations")?.get_or_make(
++        &memory.identity(),
++        0,
++        || Registration::new(gpu, memory),
++        || "the buffer's mapping went while it was held".to_owned(),
++    )
++}
++
+ /// Writes `frame`, cropped, into `target` by the GPU's copies (module
+ /// docs): [`DeviceWrite::Declined`] where the buffer cannot be registered or
+ /// a copy fails; an `Err` where the frame did not decode.
+@@ -157,16 +166,7 @@ pub(crate) fn write(
+     }
+     let memory = target.memory();
+     let gpu = frame.picture.gpu();
+-    // Made with the decoders whose frame this is.
+-    let Some(registrations) = REGISTRATIONS.get() else {
+-        return declined("no decoders made the process's registrations".to_owned());
+-    };
+-    let registration = match registrations.get_or_make(
+-        &memory.identity(),
+-        0,
+-        || Registration::new(gpu, memory),
+-        || "the buffer's mapping went while it was held".to_owned(),
+-    ) {
++    let registration = match register(gpu, memory) {
+         Ok(registration) => registration,
+         Err(why) => return declined(why),
+     };

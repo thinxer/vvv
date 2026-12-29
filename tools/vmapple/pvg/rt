@@ -32,20 +32,29 @@ if [[ ! -d "$src" && -d "$out/upstream/.git" &&
       $(git -C "$out/upstream" rev-parse HEAD) == "$rev" ]]; then
     src="$out/upstream"
 fi
-if [[ ! -d "$src" ]]; then
-    mkdir -p "$out/sources"
-    tmp=$(mktemp -d "$out/sources/src.XXXXXXXX")
-    git init -q "$tmp"
-    git -C "$tmp" remote add origin https://github.com/steelbrain/metal2vulkan.git
-    git -C "$tmp" fetch --depth=1 --filter=blob:none origin "$rev"
-    git -C "$tmp" sparse-checkout set crates/metal2vulkan crates/metal2vulkan-air crates/metal2vulkan-runtime
-    git -C "$tmp" checkout -q --detach "$rev"
-    mv -T "$tmp" "$src"
-fi
-if [[ $(git -C "$src" rev-parse HEAD) != "$rev" || -n $(git -C "$src" status --porcelain) ]]; then
-    echo "Expected clean metal2vulkan at $rev. Move $src aside to fetch it again." >&2
-    exit 1
-fi
+checkout_pin() {
+    local name=$1 pin=$2 dest=$3 tmp
+    shift 3
+    if [[ ! -d "$dest" ]]; then
+        mkdir -p "$out/sources"
+        tmp=$(mktemp -d "$out/sources/src.XXXXXXXX")
+        git init -q "$tmp"
+        git -C "$tmp" remote add origin "https://github.com/steelbrain/$name.git"
+        git -C "$tmp" fetch --depth=1 --filter=blob:none origin "$pin"
+        git -C "$tmp" sparse-checkout set "$@"
+        git -C "$tmp" checkout -q --detach "$pin"
+        mv -T "$tmp" "$dest"
+    fi
+    if [[ $(git -C "$dest" rev-parse HEAD) != "$pin" || -n $(git -C "$dest" status --porcelain) ]]; then
+        echo "Expected clean $name at $pin. Move $dest aside to fetch it again." >&2
+        exit 1
+    fi
+}
+checkout_pin metal2vulkan "$rev" "$src" crates/metal2vulkan{,-air,-runtime}
+# Only the VideoToolbox protocol, codec syntax and NVIDIA backend.
+video_rev=f3cbad7fa3203cce9ae4d66a3e9887ad3c52573c
+video_src="$out/sources/$video_rev"
+checkout_pin reims-vgpu "$video_rev" "$video_src" LICENSES crates/reims-vgpu-video-{core,codec,nvidia}
 
 # Keep the pin pristine. Diagnostics use separate targets.
 project="$root/crates/pvg"
@@ -64,6 +73,22 @@ if [[ "$action" == *-linear* || "$action" == *-timing ]]; then
 fi
 prepare_source() {
     local key probe temp copy
+    local video="$root/tools/vmapple/pvg/video"
+    key=$(cat "$video/device.patch" "$video/device.rs" | sha256sum)
+    local video_dir="$out/experiments/$video_rev-${key%% *}"
+    if [[ ! -d "$video_dir" ]]; then
+        mkdir -p "$out/experiments"
+        local codecs
+        codecs=$(mktemp -d "$out/experiments/video.XXXXXXXX")
+        mkdir -p "$codecs/crates"
+        cp -a --reflink=auto "$video_src"/{Cargo.toml,LICENSE,LICENSES} "$codecs/"
+        cp -a --reflink=auto "$video_src"/crates/reims-vgpu-video-{core,codec,nvidia} "$codecs/crates/"
+        patch -d "$codecs" --batch --fuzz=0 -p1 < "$video/device.patch"
+        local nvidia="$codecs/crates/reims-vgpu-video-nvidia"
+        cp "$video/device.rs" "$nvidia/src/nvenc/"
+        printf '\n[dependencies.vvv-nvenc-driver]\npath = "%s/crates/nvenc-driver"\n' "$root" >> "$nvidia/Cargo.toml"
+        mv -T "$codecs" "$video_dir"
+    fi
     key=$(series_key)
     probe="$out/experiments/$rev-${key%% *}"
     if [[ ! -d "$probe" ]]; then
@@ -77,7 +102,9 @@ prepare_source() {
         mv -T "$temp" "$probe"
     fi
     # Anchor the shared protocol crates in the checkout for workspace inheritance.
-    sed '/^vvv-/s|path = "\.\./|path = "'"$root"'/crates/|' "$project/Cargo.toml" > "$probe/crates/pvg/Cargo.toml"
+    sed -e '/^reims-/s|path = "\.\./\.\./\.cache/pvg-rt/video/|path = "'"$video_dir"'/|' \
+        -e '/^vvv-/s|path = "\.\./|path = "'"$root"'/crates/|' \
+        "$project/Cargo.toml" > "$probe/crates/pvg/Cargo.toml"
     cp "$project/Cargo.lock" "$probe/crates/pvg/"
     project="$probe/crates/pvg"
 }

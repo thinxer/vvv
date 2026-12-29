@@ -121,10 +121,10 @@ fn consecutive_boots_have_fresh_devices_and_capture_sockets() -> io::Result<()> 
         return Err(io::Error::last_os_error());
     }
     let mut connected = None;
-    for (bridged, touchscreen, stop_live) in [
-        (true, true, false),
-        (false, false, false),
-        (true, false, true),
+    for (bridged, touchscreen, video, stop_live) in [
+        (true, true, true, false),
+        (false, false, false, false),
+        (true, false, true, true),
     ] {
         let stream = daemon.connect("pvg.sock")?;
         stream.set_read_timeout(Some(TIMEOUT))?;
@@ -135,12 +135,13 @@ fn consecutive_boots_have_fresh_devices_and_capture_sockets() -> io::Result<()> 
             ram_shm_offset: 0,
             refresh_hz: 60,
             bridged,
+            video,
             touchscreen,
             gb10_split: false,
             work_dir: ".".into(),
         };
         let gpu_irq = wire::create_eventfd()?;
-        wire::send_init(
+        let accepted = wire::send_init(
             &stream,
             &init,
             ram.as_fd(),
@@ -148,6 +149,16 @@ fn consecutive_boots_have_fresh_devices_and_capture_sockets() -> io::Result<()> 
             gpu_irq.as_fd(),
             fd.as_fd(),
         )?;
+        // Vulkan hosts without CUDA can still run the graphics checks.
+        if accepted {
+            assert!(video);
+            for _ in 0..2 {
+                let channels = wire::video::VideoChannels::activate(&stream)?;
+                channels.requests.set_read_timeout(Some(TIMEOUT))?;
+                assert_ne!(channels.request(b"malformed")?, 0);
+                channels.shutdown();
+            }
+        }
         assert_eq!(daemon.dir.join("gmem.sock").exists(), init.bridged);
         let _capture = daemon.connect("display.sock")?;
         // Bound a stalled MMIO read even if the worker exits before replying.

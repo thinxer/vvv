@@ -44,7 +44,7 @@ impl PvgBus {
         args: &crate::Args,
         gb10_split: bool,
         exit_tx: mpsc::Sender<Result<ExitCode>>,
-    ) -> Result<Self> {
+    ) -> Result<(Self, Option<UnixStream>)> {
         let mut ram_region = None;
         for region in vm.get_memory().regions() {
             if region.guest_addr.0 == kvm::RAM {
@@ -99,6 +99,7 @@ impl PvgBus {
             ram_shm_offset,
             refresh_hz: args.refresh,
             bridged: args.input_dir.is_some(),
+            video: true,
             touchscreen: args.touchscreen,
             gb10_split,
             work_dir: canonical_dir,
@@ -113,7 +114,7 @@ impl PvgBus {
                 BorrowedFd::borrow_raw(irq_gpu.as_raw_descriptor()),
             )
         };
-        send_init(
+        let video_ready = send_init(
             &stream,
             &init,
             ram_fd.as_fd(),
@@ -123,6 +124,10 @@ impl PvgBus {
         )
         .context("initializing standalone vvv-pvg daemon")?;
 
+        if !video_ready {
+            eprintln!("vvv-pvg did not offer VideoToolbox, continuing with graphics only");
+        }
+        let control = video_ready.then(|| stream.try_clone()).transpose()?;
         let watch_mmio = mmio.clone();
         let watch_exit_tx = exit_tx.clone();
         thread::Builder::new()
@@ -154,13 +159,14 @@ impl PvgBus {
                 }
             })?;
 
-        Ok(Self {
+        let bus = Self {
             mmio,
             _irq_iosurface: irq_iosurface,
             _irq_gpu: irq_gpu,
             exit_tx,
             disconnected: false,
-        })
+        };
+        Ok((bus, control))
     }
 
     fn report_disconnect(&mut self, err: anyhow::Error) {
