@@ -312,6 +312,7 @@ impl Gpu {
         width: u32,
         height: u32,
         ops: &[Op],
+        target: Option<&rt::Texture>,
     ) -> Result<()> {
         let mut pass = rt::RenderPassDescriptor {
             render_target_width: width,
@@ -407,7 +408,6 @@ impl Gpu {
         let attachments = &ops[..ops.len() - commands.len()];
         #[cfg(pvg_linear)]
         self.select_attachments(attachments, &ops[attachments.len()..], &mut pass)?;
-        let target = self.ordered_target(ops, true);
         if let Some(image) = target {
             // The missing color no longer supplies the sample count or
             // clips a requested render area to the storage image bounds.

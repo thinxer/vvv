@@ -11,7 +11,7 @@ use super::{
 use crate::{abi::Segment, gpu::Completion};
 use anyhow::Result;
 
-const LIMIT: usize = 16;
+const LIMIT: usize = crate::gpu::GROUP_LIMIT;
 // A separate submission only pays for a large leading copy (32 MiB of RGBA16F).
 const RESTORE_PIXELS: u64 = 4 * 1024 * 1024;
 

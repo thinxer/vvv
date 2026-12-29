@@ -1711,8 +1711,9 @@ aliases as usual and can use the uploaded pixels without copying them
 again. The worker waits for both completions before publishing stamps.
 If recording fails, it drains the upload before rolling back. This is
 limited to copied shared attachments of at least 4,194,304 pixels.
-It skips passes eligible for ordered color and skips an upload that
-an earlier write to the same primary color in the group could invalidate.
+The worker selects each pass's image before starting the upload. It
+skips direct writes and skips any upload that an earlier write to the
+same primary color in the group could invalidate.
 Single packets and two passes on the same color target do too little
 independent work to justify the extra submission.
 
@@ -1856,12 +1857,22 @@ the same command buffer. Direct passes alone still need no backing
 copies. When changing this interface, version both the render record
 and the cached fragment function with `ORDERED_COLOR_KEY`.
 
+Within a group of ready packets, two ordinary passes can reuse the
+same render target. If the first stores it and the second preserves
+it, the worker uses the ordinary pipeline for intervening draws to
+that color too. This avoids storing and restoring the entire image
+around a small direct write. Draws to other surfaces keep their own
+image choices. The worker preserves command order and never waits
+for another packet to extend this optimization across groups.
+
 `tools/vmapple/pvg/rt check` runs the ordinary attachment checks first.
 On a supported GB10 it also exercises a zero-copy reload, changes
 between shared and general images in one command buffer, CPU edits to
 scattered pages, sampling and view fallback. A three-stripe test
 alternates direct and ordinary passes in both orders, checks the
-entire surface and counts the backing copies.
+entire surface and counts the backing copies. A grouped test adds an
+interleaved draw to a second surface and checks that only the first
+surface needs a restore and store.
 
 Overlapping translucent triangles must produce identical bytes with
 the fixed-function and ordered versions of the supplied test shader.

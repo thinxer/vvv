@@ -100,6 +100,10 @@ struct Profile {
     segments: u64,
     grouped: u64,
 }
+
+/// Maximum number of ready packets considered together by the live FIFO.
+pub(crate) const GROUP_LIMIT: usize = 16;
+
 pub struct Recording {
     buffer: rt::CommandBuffer,
     restore: Restore,
@@ -1092,9 +1096,16 @@ impl Gpu {
             .with_context(|| format!("missing fence {id}"))
     }
 
-    fn encode(&self, cb: &rt::CommandBuffer, segment: &Segment) -> Result<()> {
+    fn encode(
+        &self,
+        cb: &rt::CommandBuffer,
+        segment: &Segment,
+        ordered: Option<&rt::Texture>,
+    ) -> Result<()> {
         match segment.encoder {
-            Encoder::Render { width, height } => self.render(cb, width, height, &segment.ops)?,
+            Encoder::Render { width, height } => {
+                self.render(cb, width, height, &segment.ops, ordered)?
+            }
             Encoder::Compute => {
                 let mut encoder = cb.compute_command_encoder(rt::DispatchType::Serial)?;
                 for op in &segment.ops {
@@ -1261,7 +1272,7 @@ impl Gpu {
         for (i, segment) in segments.iter().enumerate() {
             let cb = self.queue.command_buffer()?;
             cb.set_tag(tag);
-            self.encode(&cb, segment)
+            self.encode(&cb, segment, self.ordered_target(&segment.ops, true))
                 .with_context(|| format!("encode segment {i}"))?;
             cb.commit()?;
             self.pending.push(cb);
@@ -1311,13 +1322,13 @@ impl Gpu {
     /// Place every encoder in one recording, preserving its pass actions.
     /// Dropping a failed recording submits no part of it to the queue.
     pub fn record(&self, segments: &[Segment]) -> Result<Recording> {
-        self.record_inner(segments, None)
+        self.record_inner(segments, None, &[])
     }
 
-    /// Overlap one large, preserved color upload with recording. The group
-    /// has already passed the guest wait, residency and alias checks.
+    /// Choose the color image for each pass and overlap one large upload
+    /// with recording. The group passed guest wait, residency and alias checks.
     pub(crate) fn record_group(&self, segments: &[Segment], min_pixels: u64) -> Result<Recording> {
-        use crate::abi::render::{Cmd, Load};
+        use crate::abi::render::Cmd;
         // Two passes on the same target often use different render areas.
         // Splitting this pair costs CPU for little overlap. The linear
         // experiment can select a different image.
@@ -1326,46 +1337,66 @@ impl Gpu {
             _ => None,
         };
         if cfg!(pvg_linear)
-            || segments.len() < 2
+            || !(2..=GROUP_LIMIT).contains(&segments.len())
             || matches!(segments, [a, b] if color(a) == color(b))
         {
             return self.record(segments);
         }
-        let restore = segments
-            .iter()
-            .enumerate()
-            .find_map(|(i, segment)| {
-                let Op::Render(Cmd::Color {
-                    slot: 0,
-                    id,
-                    location: [0, 0, 0],
-                    load: Load::Preserve,
-                    store: true,
-                    resolve: None,
-                }) = segment.ops.first()?
-                else {
-                    return None;
-                };
-                let t = self.textures.get(id)?;
-                // Never start a separate restore for a pass that may switch
-                // to writing guest rows directly while we record the group.
-                (matches!(t.backing, Backing::Adaptive(_))
-                    && u64::from(t.desc.width) * u64::from(t.desc.height) >= min_pixels
-                    && self.ordered_target(&segment.ops, false).is_none())
-                .then_some((i, *id, &t.image))
-            })
-            .and_then(|(i, id, image)| {
-                // An earlier clear or direct write to this color would
-                // immediately invalidate a speculative upload of the old rows.
-                (!segments[..i].iter().any(|s| color(s) == Some(id))).then_some(image)
-            });
-        self.record_inner(segments, restore)
+        // Decide once, including variants that are still compiling. A pass
+        // chosen for an early restore must keep using the ordinary image.
+        let mut targets = [None; GROUP_LIMIT];
+        let mut first = None;
+        for (i, segment) in segments.iter().enumerate() {
+            targets[i] = self.ordered_target(&segment.ops, true);
+            if targets[i].is_some() {
+                continue;
+            }
+            let Some(id) = ordered::preserved_color(&segment.ops) else {
+                continue;
+            };
+            let Some(t) = self.textures.get(&id) else {
+                continue;
+            };
+            if !matches!(t.backing, Backing::Adaptive(_)) {
+                continue;
+            }
+            if first.is_none() && u64::from(t.desc.width) * u64::from(t.desc.height) >= min_pixels {
+                first = Some((i, id, &t.image));
+            }
+
+            // Two ordinary passes can share their image. A direct write
+            // between them would force a store and another full restore.
+            // Other targets can be interleaved by WindowServer.
+            if i >= 2
+                && self.ordered.is_some()
+                && let Some(prev) = (0..i)
+                    .rev()
+                    .find(|&j| targets[j].is_none() && color(&segments[j]) == Some(id))
+                && matches!(
+                    segments[prev].ops.first(),
+                    Some(Op::Render(Cmd::Color { store: true, .. }))
+                )
+            {
+                for j in prev + 1..i {
+                    if color(&segments[j]) == Some(id) {
+                        targets[j] = None;
+                    }
+                }
+            }
+        }
+        let restore = first.and_then(|(i, id, image)| {
+            // An earlier clear or direct write to this color would
+            // immediately invalidate a speculative upload of the old rows.
+            (!segments[..i].iter().any(|s| color(s) == Some(id))).then_some(image)
+        });
+        self.record_inner(segments, restore, &targets[..segments.len()])
     }
 
     fn record_inner(
         &self,
         segments: &[Segment],
         restore: Option<&rt::Texture>,
+        targets: &[Option<&rt::Texture>],
     ) -> Result<Recording> {
         ensure!(!segments.is_empty(), "empty batch");
         let start = self.start_sample();
@@ -1379,7 +1410,11 @@ impl Gpu {
         };
         let restore = Restore(upload);
         for (i, segment) in segments.iter().enumerate() {
-            self.encode(&buffer, segment)
+            let target = targets
+                .get(i)
+                .copied()
+                .unwrap_or_else(|| self.ordered_target(&segment.ops, true));
+            self.encode(&buffer, segment, target)
                 .with_context(|| format!("encode segment {i}"))?;
         }
         Ok(Recording {

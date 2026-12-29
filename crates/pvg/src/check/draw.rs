@@ -400,16 +400,6 @@ fn verify_pair(
     desc.colors.insert(1, second);
     gpu.render_pipeline(9, &desc, shaders.vertex, Some(shaders.fragment))?;
     geometry(&mut gpu)?;
-    let file = memory::ram(BYTES)?;
-    let pages: Vec<_> = (0..PAGES).rev().collect();
-    gpu.import(
-        View::map(&file, &pages)?,
-        &[BufferRange {
-            id: 1,
-            offset: 0,
-            size: BYTES as u64,
-        }],
-    )?;
     let spec = abi::Texture2D {
         samples: 1,
         width: 256,
@@ -419,16 +409,30 @@ fn verify_pair(
         storage: 1,
         swizzle: [2, 3, 4, 5],
     };
-    gpu.texture(
-        2,
-        spec,
-        Some(ImageLayout {
-            buffer: 1,
-            offset: 0,
-            row_bytes: 2048,
-        }),
-        AttachmentUse::Adaptive,
-    )?;
+    let shared = |gpu: &mut Gpu, buffer, texture| -> Result<std::fs::File> {
+        let file = memory::ram(BYTES)?;
+        let pages: Vec<_> = (0..PAGES).rev().collect();
+        gpu.import(
+            View::map(&file, &pages)?,
+            &[BufferRange {
+                id: buffer,
+                offset: 0,
+                size: BYTES as u64,
+            }],
+        )?;
+        gpu.texture(
+            texture,
+            spec,
+            Some(ImageLayout {
+                buffer,
+                offset: 0,
+                row_bytes: 2048,
+            }),
+            AttachmentUse::Adaptive,
+        )?;
+        Ok(file)
+    };
+    let file = shared(&mut gpu, 1, 2)?;
     let temporary = abi::Texture2D { storage: 3, ..spec };
     gpu.texture(4, temporary, None, AttachmentUse::DiscardedColor)?;
     gpu.texture(
@@ -606,6 +610,40 @@ fn verify_pair(
             "expected a restore and store for each general pass"
         );
         println!("verified shared color writes between two general passes");
+
+        // WindowServer interleaves passes on different surfaces. Keep
+        // both middle stripes on the ordinary image, but the other
+        // surface must still use direct writes with no backing copies.
+        let other = shared(&mut gpu, 7, 8)?;
+        let mut separate = draw(0, false, false, 4)?;
+        let Op::Render(Cmd::Color { id, .. }) = &mut separate.ops[0] else {
+            unreachable!()
+        };
+        *id = 8;
+        let passes = [
+            draw(48, false, false, 5)?,
+            draw(96, false, false, 4)?,
+            separate,
+            draw(144, false, true, 4)?,
+            draw(192, false, false, 5)?,
+        ];
+        let before = gpu.texture_copies();
+        let recording = gpu.record_group(&passes, 0)?;
+        gpu.retire(gpu.enqueue(recording, 0, || {})?)?;
+        for row in expected.as_chunks_mut::<256>().0 {
+            row[48..144].fill(red);
+            row[144..192].fill(green);
+            row[192..240].fill(red);
+        }
+        verify(&expected)?;
+        let mut pixel = [0; 8];
+        other.read_exact_at(&mut pixel, 0)?;
+        ensure!(pixel == red, "missing draw on the second surface");
+        ensure!(
+            gpu.texture_copies() - before == 2,
+            "unexpected copies between grouped color passes"
+        );
+        println!("verified interleaved color passes with a single restore and store");
     }
     if let Some(kernel) = sample {
         verify_sampling(

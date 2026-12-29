@@ -192,6 +192,21 @@ impl Compiler {
     }
 }
 
+/// Only these loads can use either ordered color or an early restore.
+pub(super) fn preserved_color(ops: &[Op]) -> Option<u32> {
+    match ops.first()? {
+        Op::Render(Cmd::Color {
+            slot: 0,
+            id,
+            location: [0, 0, 0],
+            load: Load::Preserve,
+            store: true,
+            resolve: None,
+        }) => Some(*id),
+        _ => None,
+    }
+}
+
 impl Gpu {
     // The rounding used for SourceOver has been checked on GB10. Leave
     // replay, other devices and the native attachment experiment alone.
@@ -213,25 +228,13 @@ impl Gpu {
         self.ordered.is_some()
     }
 
-    /// Before issuing an early restore, test eligibility alone. At encode
-    /// time request missing variants and require that every one is ready.
+    /// With prepare, request missing variants and require that every one
+    /// is ready. The offline checker also probes eligibility alone.
     pub(crate) fn ordered_target(&self, ops: &[Op], prepare: bool) -> Option<&rt::Texture> {
         let compiler = self.ordered.as_ref()?;
-        let [
-            Op::Render(Cmd::Color {
-                slot: 0,
-                id,
-                location: [0, 0, 0],
-                load: Load::Preserve,
-                store: true,
-                resolve: None,
-            }),
-            rest @ ..,
-        ] = ops
-        else {
-            return None;
-        };
-        let t = self.textures.get(id)?;
+        let id = preserved_color(ops)?;
+        let rest = &ops[1..];
+        let t = self.textures.get(&id)?;
         let Backing::Adaptive(alt) = &t.backing else {
             return None;
         };
@@ -272,8 +275,8 @@ impl Gpu {
                     slot: SLOT,
                     ..
                 }) => return None,
-                Op::Render(Cmd::Texture { id: read, .. }) if id == read => return None,
-                Op::UseResources { ids, .. } if ids.contains(id) => return None,
+                Op::Render(Cmd::Texture { id: read, .. }) if id == *read => return None,
+                Op::UseResources { ids, .. } if ids.contains(&id) => return None,
                 Op::Arguments { .. } => return None,
                 Op::Pipeline(pipe) => {
                     let variant = self.graphics.get(pipe)?.ordered.as_ref()?;
