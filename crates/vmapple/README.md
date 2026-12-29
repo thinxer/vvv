@@ -144,14 +144,15 @@ tools/vmapple/remote-smoke --size 2752x2048
 tools/vmapple/bench .local/sessions/macos --size 2752x2048 --rounds 3
 ```
 
-A supervised macOS guest starts at 30 Hz. The controlling viewer selects
-the refresh rate with its layout (60 Hz by default, up to 120 Hz). When
-the last viewer leaves, the display keeps its size and returns to 30 Hz.
-The VNC and RDP listeners can remain running. A reader on the local
-`display.sock` temporarily selects the standalone rate (144 Hz by
-default) for local measurements. Closing it restores the remote or
-unattended rate. These are guest display rates. The network encoder may
-send fewer frames depending on content and bandwidth.
+New macOS sessions default to 60 Hz. Existing sessions keep their saved
+`max_fps`. To change a stopped session, run
+`target/release/vvv up macos --max-fps 60 -d` or use `--max-fps 120` for
+120 Hz. The standalone `crosvm-vmapple` launcher defaults to 60 Hz and
+accepts `--refresh 120`.
+
+The [supervisor](../../src/supervisor.rs) uses `max_fps` for both the guest
+display rate and the viewer rate limit. A slower viewer, a disconnect or
+a local reader on `display.sock` leaves the guest display rate unchanged.
 
 ### Keyboard and pointer input
 
@@ -492,8 +493,8 @@ combined. The check fails if CPU measurements are unavailable. It leaves
 the existing default of 60 visible changes per second alone.
 
 Run a warm-up separately before scoring each scene. On 27.3 use
-3840 × 2160 at 2× and 120 Hz, eight vCPUs on X925 and the renderer on
-A725. Keep the [local chart page](../../tools/vmapple/pvg/bench-desktop.html)
+3840 × 2160 at 2× and 120 Hz (`--max-fps 120`), eight vCPUs on X925 and
+the renderer on A725. Keep the [local chart page](../../tools/vmapple/pvg/bench-desktop.html)
 at the top in Safari. Put a Finder window showing a folder with six
 subfolders in front. The second scene adds Activity Monitor in front of
 Finder. Use the same guest snapshot, window positions, content and update

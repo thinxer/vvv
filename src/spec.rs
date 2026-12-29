@@ -14,6 +14,7 @@ pub const DEFAULT_VNC_MEDIA_PORT: u16 = 5992;
 pub const DEFAULT_RDP_LISTEN: SocketAddr =
     SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 3389));
 pub const DEFAULT_CMDLINE: &str = "console=ttyS0 root=/dev/vda rw";
+const DEFAULT_VMAPPLE_MAX_FPS: u32 = 60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProfileKind {
@@ -306,6 +307,7 @@ impl SessionSpec {
         // spinning while the desktop and SSH stop responding.
         spec.cpus = 8;
         spec.mem_mib = 8192;
+        spec.max_fps = DEFAULT_VMAPPLE_MAX_FPS;
         spec.cmdline.clear();
         spec.zink_env = false;
         spec.gamepad = false;
@@ -444,6 +446,7 @@ impl SessionSpec {
         let mut spec = Self::for_profile("default", ProfileKind::Kde);
         spec.profile = None;
         let mut saw_name = false;
+        let mut saw_max_fps = false;
         let mut legacy_passt = false;
         for (lineno, raw_line) in input.lines().enumerate() {
             let line = raw_line.trim();
@@ -511,7 +514,10 @@ impl SessionSpec {
                 "audio" => spec.audio = val.parse()?,
                 "rtc" => spec.rtc = val.parse()?,
                 "gamepad" => spec.gamepad = val.parse()?,
-                "max_fps" => spec.max_fps = val.parse()?,
+                "max_fps" => {
+                    spec.max_fps = val.parse()?;
+                    saw_max_fps = true;
+                }
                 // Older sessions used "auto" and stored a backend selector.
                 "net.mode" => spec.net.enabled = val.parse::<AutoBool>()? != AutoBool::Off,
                 "net.backend" => match val.as_str() {
@@ -544,6 +550,9 @@ impl SessionSpec {
             }
         }
         ensure!(saw_name, "missing 'name' in session.conf");
+        if spec.vmapple.is_some() && !saw_max_fps {
+            spec.max_fps = DEFAULT_VMAPPLE_MAX_FPS;
+        }
         ensure!(spec.cpus > 0, "cpus must be >= 1");
         ensure!(spec.mem_mib >= 128, "mem_mib must be >= 128");
         if let Some(vram) = spec.vram_mib {
@@ -645,6 +654,18 @@ mod tests {
             assert!(!spec.serialize().contains("vnc.apple_hdr"));
             assert_eq!(SessionSpec::parse(&spec.serialize()).unwrap(), spec);
         }
+    }
+
+    #[test]
+    fn refresh_defaults_follow_the_guest_and_preserve_explicit_rates() -> Result<()> {
+        let apple = "name = mac\nvmapple = /guests/macos\ncmdline = \"\"\n";
+        assert_eq!(SessionSpec::parse(apple)?.max_fps, 60);
+        let linux = SessionSpec::parse("name = linux\nprofile = kde")?;
+        assert_eq!(linux.max_fps, 120);
+        let saved = SessionSpec::parse(&format!("max_fps = 120\n{apple}"))?;
+        assert_eq!(saved.max_fps, 120);
+        assert_eq!(SessionSpec::parse(&saved.serialize())?, saved);
+        Ok(())
     }
 
     #[test]

@@ -204,7 +204,7 @@ struct UpArgs {
     /// Use `O_DIRECT` for the guest root block device (`auto`, `on`, `off`).
     #[arg(long)]
     direct_block: Option<AutoBool>,
-    /// Maximum virtual display refresh rate in Hz (`24..=120`).
+    /// Maximum virtual display refresh rate in Hz (`24..=120`, default 60 for macOS and 120 for Linux).
     #[arg(long, value_parser = clap::value_parser!(u32).range(24..=120))]
     max_fps: Option<u32>,
     #[command(flatten)]
@@ -919,12 +919,16 @@ mod tests {
         let spec = build_session_spec(Path::new("macos"), &args)?;
         assert_eq!(spec.vmapple.as_deref(), Some(Path::new("/guests/macos")));
         assert_eq!(spec.cpus, 8);
+        assert_eq!(spec.max_fps, 60);
         assert_eq!(spec.vnc.listen.port(), 6090);
         assert_eq!(spec.vnc.media_port, 6092);
         assert_eq!(spec.rdp.listen.port(), 3399);
         assert_eq!(SessionSpec::parse(&spec.serialize())?, spec);
         args.cpus = Some(16);
-        assert_eq!(build_session_spec(Path::new("macos"), &args)?.cpus, 16);
+        args.max_fps = Some(120);
+        let spec = build_session_spec(Path::new("macos"), &args)?;
+        assert_eq!(spec.cpus, 16);
+        assert_eq!(spec.max_fps, 120);
         Ok(())
     }
 

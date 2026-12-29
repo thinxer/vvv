@@ -84,7 +84,7 @@ updated image.
    for `Swift clock: using 1 GHz task deadlines` or
    `Swift clock: no supported runtime found`. Compare idle CPU and playback.
 3. Run the [remote checks](../crates/vmapple/README.md#run-a-vvv-session)
-   for resize and button/keyboard mapping. Disconnect viewers
-   and close local display readers before checking the 30 Hz idle mode.
+   for resize and button/keyboard mapping. Check that the guest display
+   stays at the session's `max_fps` after the viewer disconnects.
 4. Shut down inside macOS, start the same test session again and verify
    persistence. A host stop or reboot can cut power to the guest.

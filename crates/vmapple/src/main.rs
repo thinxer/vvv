@@ -69,7 +69,7 @@ struct Args {
     #[arg(long, hide = true)]
     shm: bool,
     /// Advertised 4K display refresh rate in Hz
-    #[arg(long, default_value_t = 144, value_parser = clap::value_parser!(u16).range(1..))]
+    #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u16).range(1..))]
     refresh: u16,
     /// Optional Unix socket for sending keystrokes to the guest serial console
     #[arg(long)]
@@ -926,6 +926,15 @@ mod tests {
             42
         );
         assert!(file.set_len(0).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn standalone_display_defaults_to_60_hz() -> Result<()> {
+        let args = Args::try_parse_from(["vmm", "--guest-dir", "."])?;
+        assert_eq!(args.refresh, 60);
+        let args = Args::try_parse_from(["vmm", "--guest-dir", ".", "--refresh", "120"])?;
+        assert_eq!(args.refresh, 120);
         Ok(())
     }
 

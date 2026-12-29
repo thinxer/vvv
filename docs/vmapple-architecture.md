@@ -33,7 +33,7 @@ checkout. Use trusted images and keep session sockets private.
    assemble a self-contained guest directory (`disk`, `aux`, `ambrosia.bin`,
    `config.cpio` and `guest.json` with `ecid` / clock flags).
 2. The [supervisor](../src/supervisor.rs) selects the backend from
-   `SessionSpec.vmapple`. For macOS it starts unmodified `vvv-bridge --idle-refresh-hz 30`,
+   `SessionSpec.vmapple`. For macOS it starts `vvv-bridge --persistent --vmapple`,
    `vvv-pvg --persistent` (`pvg.sock` -> `scanout.sock`, spawning an isolated
    `--worker` subprocess per guest boot), `vvv-net` (`vhost-user-net` on
    `net.sock` when networking is on) and `crosvm-vmapple device console`
