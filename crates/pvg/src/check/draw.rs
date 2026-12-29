@@ -502,7 +502,7 @@ fn verify_pair(
         desc.colors.remove(&1);
         gpu.delete_object(1007, 9);
         gpu.render_pipeline(9, &desc, shaders.vertex, Some(shaders.fragment))?;
-        let single = abi::decode(&segment(256, 128, [96, 0, 48, 128], false, true))?;
+        let single = abi::decode(&segment(256, 128, [96, 0, 48, 128], false, false))?;
         let before = gpu.texture_copies();
         gpu.run(std::slice::from_ref(&single))?;
         ensure!(
@@ -510,12 +510,14 @@ fn verify_pair(
             "cold pipeline did not fall back"
         );
         for row in expected.as_chunks_mut::<256>().0 {
-            row[96..144].fill(green);
+            row[96..144].fill(red);
         }
         verify(&expected)?;
         gpu.delete_object(1007, 9);
         gpu.render_pipeline(9, &desc, shaders.vertex, Some(shaders.fragment))?;
-        let single = abi::decode(&segment(256, 128, [96, 0, 48, 128], false, false))?;
+        // Leave this stripe green so restoring the old rows over the
+        // first red draw of the mixed batch below is observable.
+        let single = abi::decode(&segment(256, 128, [96, 0, 48, 128], false, true))?;
         wait_for_variant(&gpu, &single)?;
         let before = gpu.texture_copies();
         gpu.run(&[single])?;
@@ -524,7 +526,7 @@ fn verify_pair(
             "unexpected single-color copies"
         );
         for row in expected.as_chunks_mut::<256>().0 {
-            row[96..144].fill(red);
+            row[96..144].fill(green);
         }
         verify(&expected)?;
         desc.colors.insert(1, second);
@@ -582,6 +584,29 @@ fn verify_pair(
         row[192..240].fill(red);
     }
     verify(&expected)?;
+    if ordered {
+        // Reuse the general image after a direct write to its backing.
+        // The last load must see the middle stripe in the shared rows.
+        let passes = [
+            draw(96, false, true, 5)?,
+            draw(144, false, false, 4)?,
+            draw(192, false, true, 5)?,
+        ];
+        let before = gpu.texture_copies();
+        let recording = gpu.record(&passes)?;
+        gpu.retire(gpu.enqueue(recording, 0, || {})?)?;
+        for row in expected.as_chunks_mut::<256>().0 {
+            row[96..144].fill(green);
+            row[144..192].fill(red);
+            row[192..240].fill(green);
+        }
+        verify(&expected)?;
+        ensure!(
+            gpu.texture_copies() - before == 4,
+            "expected a restore and store for each general pass"
+        );
+        println!("verified shared color writes between two general passes");
+    }
     if let Some(kernel) = sample {
         verify_sampling(
             &mut gpu,

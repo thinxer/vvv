@@ -426,7 +426,6 @@ impl Gpu {
         let mut encoder = cb.render_command_encoder(&pass)?;
         if let Some(image) = target {
             encoder.set_fragment_texture(Some(image), ordered::SLOT)?;
-            encoder.use_resource(rt::Resource::Texture(image), super::resource_usage(3)?)?;
         }
         let mut wrote_texture = false;
         for op in commands {

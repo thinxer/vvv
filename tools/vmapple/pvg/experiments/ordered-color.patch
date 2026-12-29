@@ -96,6 +96,43 @@
      out.alpha_test = d.alpha_test;
      out.depth_compare_clamp_mask = d.depth_compare_clamp_mask;
      out.texture_write_rounding = d.texture_write_rounding_mode;
+@@ -3590,6 +3594,27 @@
+             slots.insert(s.slot, SlotInterface::Texture(t));
+         }
+     }
++    // Ordered color accesses a bound storage image through a synthetic
++    // slot. The pushed ID alone does not tell the runtime to invalidate
++    // a cached attachment over the same rows after a direct store.
++    let stores_color = plan.families.stage_io.ordered.is_some();
++    if let Some(mode) = plan.families.fragment.ordered_color {
++        use crate::pipeline::interface::{TextureAccess, TextureSlot};
++        let fetch = plan.families.fragment.colors.iter().any(|c| c.color == 0);
++        let blend = stores_color && mode == crate::pipeline::OrderedColor::SourceOver;
++        slots.insert(
++            crate::lower::fragment::ordered::slot(),
++            SlotInterface::Texture(TextureSlot {
++                texture_type: crate::metal::TextureType::Type2D,
++                sampled_type: crate::pipeline::sym::SampledType::Float,
++                depth_compare: false,
++                access: TextureAccess::new(false, fetch || blend, stores_color),
++                storage: true,
++                declared_format: true,
++                rows: false,
++            }),
++        );
++    }
+     for s in plan.families.sampler.slots.values() {
+         slots.insert(s.slot, SlotInterface::Sampler(s.interface()));
+     }
+@@ -3612,7 +3637,7 @@
+         payload: plan.families.mesh.payload,
+         mesh_outputs: plan.families.mesh.output_shape(),
+         reaches_command_buffers,
+-        writes_textures,
++        writes_textures: writes_textures || stores_color,
+         reads_unbound_resources: unbound.reads,
+         writes_unbound_resources: unbound.writes,
+         unbound_storage_textures: unbound.storage_textures,
 --- a/crates/metal2vulkan/src/pipeline/lower_inputs.rs
 +++ b/crates/metal2vulkan/src/pipeline/lower_inputs.rs
 @@ -93,6 +93,9 @@
@@ -110,7 +147,42 @@
      /// The representation chosen for each storage texture slot whose format is a variant. A slot
 --- a/crates/metal2vulkan/src/pipeline/compile/key.rs
 +++ b/crates/metal2vulkan/src/pipeline/compile/key.rs
-@@ -285,6 +285,7 @@
+@@ -149,11 +149,16 @@
+     out
+ }
+
++// Both the render record and the independently cached fragment lowering
++// must describe the access to the storage image at OrderedColor::SLOT.
++const ORDERED_COLOR_KEY: &[u8] = b"ordered-rgba16f-slot-v2";
++
+ /// What a function's key records of the lowering inputs it is compiled under: their canonical form
+ /// ([`canonical_inputs`]) as text, and whether they are a kernel's of OpenCL mode.
+ pub struct InputsKey {
+     text: String,
+     open_cl_mode: bool,
++    ordered_color: bool,
+ }
+
+ impl InputsKey {
+@@ -167,6 +172,7 @@
+             // of the profile.
+             text: format!("{:?}", canonical_inputs(inputs)),
+             open_cl_mode: inputs.open_cl_mode,
++            ordered_color: inputs.ordered_color.is_some(),
+         }
+     }
+
+@@ -217,6 +223,9 @@
+     constants(&mut h, consts);
+     h.bytes(profile);
+     h.bytes(inputs.text.as_bytes());
++    if inputs.ordered_color {
++        h.bytes(ORDERED_COLOR_KEY);
++    }
+     // Each part only where it is present: its tag's length prefix keeps the encoding unambiguous.
+     // The form of a kernel of OpenCL mode has a version of its own: 2, where every slot past
+     // Metal's buffer table is reached at its address.
+@@ -285,6 +294,7 @@
      stage: impl Fn(&StageSource) -> (u64, Hash256),
  ) -> PipelineKey {
      let RenderPipelineDescriptor {
@@ -118,12 +190,12 @@
          vertex,
          fragment,
          vertex_descriptor,
-@@ -331,6 +332,9 @@
+@@ -331,6 +341,9 @@
      } = private;
      let mut h = KeyHasher::new(b"metal2vulkan/queried-render-descriptor-key/v1");
      h.bytes(profile);
 +    if let Some(mode) = ordered_color {
-+        h.bytes(b"ordered-rgba16f-v1").bytes(&[*mode as u8]);
++        h.bytes(ORDERED_COLOR_KEY).bytes(&[*mode as u8]);
 +    }
      let (kind, digest) = stage(vertex);
      h.u64(kind).bytes(&digest);
@@ -322,7 +394,8 @@
 +use crate::lower::select::SelectCx;
 +use crate::lower::stage_io;
 +use crate::pipeline::sym::{
-+    ImageAccess, ImageDim, ImageHandleClass, PushField, SampledType, Stage, StorageFormatClass,
++    ImageAccess, ImageDim, ImageHandleClass, PushField, SampledType, SlotClass, SlotRef, Stage,
++    StorageFormatClass,
 +};
 +use crate::pipeline::OrderedColor;
 +use crate::spirv::builder::constructs::{ArmEnd, ArmFn};
@@ -331,13 +404,12 @@
 +use crate::spirv::ids::Value as SValue;
 +use crate::spirv::ir::{Constant, ConvOp, ImageOperands, MemAccess, Type as SType};
 +
-+fn slot() -> PushField {
-+    use crate::pipeline::sym::{SlotClass, SlotRef};
-+    PushField::SlotGuestBase(SlotRef {
++pub(crate) fn slot() -> SlotRef {
++    SlotRef {
 +        stage: Stage::Fragment,
 +        class: SlotClass::Texture,
 +        index: OrderedColor::SLOT,
-+    })
++    }
 +}
 +
 +pub(super) fn plan(cx: &mut SelectCx<'_>) {
@@ -354,14 +426,14 @@
 +            format: StorageFormatClass::Format(crate::vk::Format::R16G16B16A16_SFLOAT),
 +        },
 +    );
-+    cx.push.insert(slot());
++    cx.push.insert(PushField::SlotGuestBase(slot()));
 +    cx.families.fragment.fetch_coord = Some(stage_io::frag_coord(cx));
 +}
 +
 +pub(super) fn view(cx: &mut EmitCx<'_>, fb: &mut FunctionBuilder<'_>) -> BResult<(SValue, SValue)> {
 +    let class = cx.plan.families.fragment.texture_fetches[&0];
 +    let g = cx.decl.families.texture.heap[&class];
-+    let id = cx.push_field(fb, slot())?;
++    let id = cx.push_field(fb, PushField::SlotGuestBase(slot()))?;
 +    let element = fb.composite_extract(id, &[0])?;
 +    let base = fb.module().global_value(g)?;
 +    let p = fb.access_chain(base, &[element])?;

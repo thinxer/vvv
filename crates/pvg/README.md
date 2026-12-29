@@ -1818,14 +1818,26 @@ with up to 32 jobs queued. A pending or rejected variant selects the
 original pipeline for the whole pass. Results belong to the original
 pipeline object even after the guest recycles a numeric ID.
 
+Slot 126 is a bound storage image in the compiled fragment interface.
+The runtime uses that access to order copies between the shared rows
+and the ordinary render target. A direct store makes the render target
+stale, so its next preserving load must read the updated rows even in
+the same command buffer. Direct passes alone still need no backing
+copies. When changing this interface, version both the render record
+and the cached fragment function with `ORDERED_COLOR_KEY`.
+
 `tools/vmapple/pvg/rt check` runs the ordinary attachment checks first.
 On a supported GB10 it also exercises a zero-copy reload, changes
 between shared and general images in one command buffer, CPU edits to
-scattered pages, sampling and view fallback. Overlapping translucent
-triangles must produce identical bytes with the fixed-function and
-ordered versions of the supplied test shader. A single-color pass
-exercises the no-attachment sample count, cold compilation and reuse of
-a pipeline ID. When the [conformance](#metal-runtime-conformance) checkout and
+scattered pages, sampling and view fallback. A three-stripe test
+alternates direct and ordinary passes in both orders, checks the
+entire surface and counts the backing copies.
+
+Overlapping translucent triangles must produce identical bytes with
+the fixed-function and ordered versions of the supplied test shader.
+A single-color pass exercises the no-attachment sample count, cold
+compilation and reuse of a pipeline ID.
+When the [conformance](#metal-runtime-conformance) checkout and
 LLVM assembler are available, the check also uses two upstream fixtures.
 `exf_fetch_blend` reads back the previous fragment's color and
 `smw_unread` discards every fourth column. Other shaders can round
