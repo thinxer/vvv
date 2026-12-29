@@ -935,8 +935,19 @@ can delay queue submission even when another thread releases the memory.
 Single-plane IOSurface textures on the same live mapping share the
 imported buffer, even when a second task samples the surface under a
 different object number. Each task still creates its own texture and
-tracks the physical pages for alias checks. The mapper holds only a weak
-reference. Unmapping and reusing the surface number starts a new binding.
+tracks the physical pages for alias checks. The first binding leaves a
+weak reference with the mapper. On GB10, a second binding of the same
+mapping can keep its buffer live between guest object deletions.
+
+WebKit can rotate through dozens of 1024 × 1024 BGRA tiles. Rebuilding
+a 4 MiB import can require 256 separate page mappings and a Vulkan
+allocation. For imports spanning 1–4 MiB, the device retains the 96
+most recently rebound surfaces. These references can pin at most
+384 MiB of existing guest RAM in addition to the retired block budget.
+No extra pixel storage or CPU copy is required. The mapping owns its
+reference, so unmapping releases it even if no other surface is bound.
+Eviction releases only this reference. Existing users keep their buffer
+and a new mapping with the same surface number starts a fresh binding.
 
 A task can reuse a shader-read image over the same live IOSurface buffer
 after deleting the old binding. The row offset, pitch and texture descriptor
@@ -957,6 +968,25 @@ uploads and synchronization are unchanged. Batched imports and YCbCr
 images bypass reuse. Eviction drops only the cache's claim, so live
 objects keep their backing. Destroying a task removes its entries
 from both lists.
+
+On macOS 27.3 build 26C62, we compared two disposable boots on GB10
+with eight vCPUs, 8 GiB, split CPU placement and a 2752 × 2064 HDR
+display at 120 Hz. Safari showed the video tiles on otty.sh. Each row
+covers three eight-second gestures over the same section, counting
+completed desktop frames before remote encoding. The trackpad replay
+can drift. A second test dragged the scrollbar between fixed endpoints.
+
+| Safari input | FPS before / after | p95 gap ms before / after | Gaps over 100 ms before / after |
+| --- | ---: | ---: | ---: |
+| Trackpad | 6.75 / 18.33 | 243 / 115 | 128 / 47 |
+| Scrollbar | 11.42 / 21.87 | 273 / 108 | 87 / 38 |
+
+The comparison isolated the mapping change on `dd8a418`. Over complete
+100-frame profiling intervals within the scrollbar runs, new imports
+fell from 7.95 to 4.22 per frame and their volume fell from 24.33 to
+4.20 MiB per frame. The host was shared. The figures exclude the
+initial scroll into position, which stalled for 2.79 seconds on the
+revised worker. They measure repeated scrolling after page load.
 
 On 20 December 2026 we ran two comparisons on 27.3 with the renderer
 on the A725 pool, 4K AppKit motion, local BGRA leases and immediate

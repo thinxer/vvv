@@ -4,13 +4,18 @@ use super::{Gpu, Texture, Texture2D, View, rt};
 use crate::memory::{ImageLayout, PAGE};
 use anyhow::{Result, ensure};
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::VecDeque,
     rc::{Rc, Weak},
 };
 
 const MAX_PAGES: usize = (64 << 20) / PAGE;
 const MAX_IMPORTS: usize = 128;
+
+// WebKit rotates through dozens of 1024 x 1024 BGRA tiles. Bound both
+// the number of retained bindings and the size of each import.
+const MAX_SURFACES: usize = 96;
+const SURFACE_PAGES: std::ops::RangeInclusive<usize> = (1 << 20) / PAGE..=(4 << 20) / PAGE;
 
 const MAX_IMAGES: usize = 16;
 const MAX_IMAGE_BYTES: u64 = 128 << 20;
@@ -44,6 +49,7 @@ struct Pool {
     live: VecDeque<Entry>,
     retired: VecDeque<Entry>,
     images: VecDeque<IdleImage>,
+    surfaces: VecDeque<Weak<SurfacePin>>,
 }
 
 fn insert(entries: &mut VecDeque<Entry>, entry: Entry) {
@@ -175,7 +181,31 @@ impl GuestImports {
 /// Unlike a retired block, this is the very same live buffer. Two tasks
 /// given this mapping by the guest can bind it under different object IDs.
 #[derive(Default)]
-pub(crate) struct SurfaceBuffer(RefCell<Weak<rt::Buffer>>);
+pub(crate) struct SurfaceBuffer {
+    current: RefCell<Weak<rt::Buffer>>,
+    pin: Rc<SurfacePin>,
+}
+
+// The mapping owns the extra buffer reference, so unmapping releases it
+// immediately. Eviction only drops that reference. Other bindings and views
+// remain live and can still share the buffer through SurfaceBuffer::current.
+#[derive(Default)]
+struct SurfacePin(Cell<Option<Rc<rt::Buffer>>>);
+
+impl Pool {
+    fn retain_surface(&mut self, pin: &Rc<SurfacePin>, buffer: &Rc<rt::Buffer>) {
+        let key = Rc::downgrade(pin);
+        self.surfaces
+            .retain(|old| old.strong_count() != 0 && !old.ptr_eq(&key));
+        if self.surfaces.len() == MAX_SURFACES
+            && let Some(old) = self.surfaces.pop_front().and_then(|old| old.upgrade())
+        {
+            old.0.take();
+        }
+        pin.0.set(Some(buffer.clone()));
+        self.surfaces.push_back(key);
+    }
+}
 
 impl Gpu {
     pub(crate) fn cached_import(&self, pages: &[u64], size: u64) -> bool {
@@ -190,7 +220,10 @@ impl Gpu {
         size: u64,
         map: impl FnOnce() -> Result<View>,
     ) -> Result<()> {
-        let mut current = surface.0.borrow_mut();
+        let mut current = surface.current.borrow_mut();
+        // An expired weak reference still identifies a previous binding,
+        // even when the guest released every ID between frames.
+        let repeat = !current.ptr_eq(&Weak::new());
         if let Some(buffer) = current.upgrade() {
             ensure!(!self.buffers.contains_key(&id), "live buffer {id}");
             ensure!(buffer.length() == size, "changed surface length");
@@ -198,6 +231,14 @@ impl Gpu {
         } else {
             self.import_pages(id, pages, size, map)?;
             *current = Rc::downgrade(self.shared_buffer(id)?);
+        }
+        // Only promote a mapping on a second binding. Streaming images
+        // seen once should not displace the compositor's rotating surfaces.
+        if repeat && self.is_gb10() && SURFACE_PAGES.contains(&pages.len()) {
+            self.guest_imports
+                .pool
+                .borrow_mut()
+                .retain_surface(&surface.pin, self.shared_buffer(id)?);
         }
         Ok(())
     }
@@ -334,8 +375,96 @@ mod tests {
         file.read_exact_at(&mut bytes, size)?;
         assert_eq!(bytes, [0; 4]);
         reader.delete(4);
-        assert!(mapping.0.borrow().upgrade().is_none());
+        assert!(mapping.current.borrow().upgrade().is_none());
         reader.import_surface(&mapping, 6, &[0], size, map)?;
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires Vulkan host pointer import"]
+    fn repeated_surface_binding_survives_ids_but_not_unmapping() -> Result<()> {
+        let _guard = TEST_DEVICE.lock().unwrap();
+        let mut gpu = Gpu::new()?;
+        let mut reader = gpu.task();
+        let mapping = SurfaceBuffer::default();
+        let count = *SURFACE_PAGES.start();
+        let size = (count * PAGE) as u64;
+        let file = memory::ram(2 * count * PAGE)?;
+        let pages: Vec<_> = (0..count as u64).collect();
+        let offsets: Vec<_> = (0..count).collect();
+        let map = || View::map(&file, &offsets);
+        gpu.import_surface(&mapping, 1, &pages, size, map)?;
+        gpu.delete(1);
+        assert!(mapping.current.borrow().upgrade().is_none());
+
+        // A second binding can arrive after the first buffer has expired.
+        gpu.import_surface(&mapping, 2, &pages, size, map)?;
+        let saved = Rc::downgrade(gpu.shared_buffer(2)?);
+        gpu.delete(2);
+        if !gpu.is_gb10() {
+            assert!(saved.upgrade().is_none());
+            return Ok(());
+        }
+        assert!(!gpu.cached_import(&pages, size));
+        drop(gpu);
+        reader.import_surface(&mapping, 1, &pages, size, || {
+            anyhow::bail!("remapped a retained surface")
+        })?;
+        assert!(saved.ptr_eq(&Rc::downgrade(reader.shared_buffer(1)?)));
+        assert_eq!(reader.guest_imports.pool.borrow().surfaces.len(), 1);
+        reader.delete(1);
+        assert!(saved.upgrade().is_some());
+        drop(mapping);
+        assert!(saved.upgrade().is_none());
+
+        // A new mapping can reuse the same ID with different guest pages.
+        let other = SurfaceBuffer::default();
+        let next = (count..2 * count).collect::<Vec<_>>();
+        let other_pages = (count as u64..2 * count as u64).collect::<Vec<_>>();
+        reader.import_surface(&other, 1, &other_pages, size, || View::map(&file, &next))?;
+        reader.run(&[Segment {
+            encoder: Encoder::Blit,
+            ops: vec![Op::Fill {
+                id: 1,
+                start: 0,
+                end: 4,
+                value: 0x55,
+            }],
+        }])?;
+        let mut bytes = [0; 4];
+        file.read_exact_at(&mut bytes, 0)?;
+        assert_eq!(bytes, [0; 4]);
+        file.read_exact_at(&mut bytes, size)?;
+        assert_eq!(bytes, [0x55; 4]);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires Vulkan host pointer import"]
+    fn surface_pins_are_bounded_and_refresh_in_access_order() -> Result<()> {
+        let _guard = TEST_DEVICE.lock().unwrap();
+        let mut gpu = Gpu::new()?;
+        let file = memory::ram(PAGE)?;
+        gpu.import_pages(1, &[0], PAGE as u64, || View::map(&file, &[0]))?;
+        let buffer = gpu.shared_buffer(1)?;
+        let pool = &mut *gpu.guest_imports.pool.borrow_mut();
+        let pins: Vec<_> = (0..MAX_SURFACES)
+            .map(|_| Rc::new(SurfacePin::default()))
+            .collect();
+        for pin in &pins {
+            pool.retain_surface(pin, buffer);
+        }
+        pool.retain_surface(&pins[0], buffer);
+        let extra = Rc::new(SurfacePin::default());
+        pool.retain_surface(&extra, buffer);
+        assert_eq!(pool.surfaces.len(), MAX_SURFACES);
+        assert!(pins[1].0.take().is_none());
+        drop(extra);
+        let fresh = Rc::new(SurfacePin::default());
+        pool.retain_surface(&fresh, buffer);
+        assert_eq!(pool.surfaces.len(), MAX_SURFACES);
+        assert!(pins[0].0.take().is_some());
+        assert!(pins[2].0.take().is_some());
         Ok(())
     }
 
@@ -437,7 +566,7 @@ mod tests {
         assert_eq!(pool.borrow().images.len(), MAX_IMAGES);
         owner.delete(1);
         assert!(pool.borrow().images.is_empty());
-        assert!(surface.0.borrow().upgrade().is_none());
+        assert!(surface.current.borrow().upgrade().is_none());
         Ok(())
     }
 
